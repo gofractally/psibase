@@ -7,7 +7,7 @@ use ex_model::check::check_invariants;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, kind, terms};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::stage2::Action2;
+use ex_model::stage2::{Action2, CoverWorst};
 use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
 
 pub const BASE: u32 = 1;
@@ -31,18 +31,23 @@ pub const PEOPLE: [&str; 12] = [
 pub struct Rules {
     pub name: &'static str,
     pub faults: Faults,
+    /// The model's switch for run 4's candidate "a cover step has a worst price" (MEASURED,
+    /// NOT ADOPTED). `Off` is the contract.
+    pub worst: CoverWorst,
 }
 /// actions-2.md as adopted in run 4: K2, K2a (candidate A), and K1 does
 /// not pass over the sender's own position (candidate B).
 pub const ADOPTED: Rules = Rules {
     name: "K2, K2a and B  ",
     faults: Faults::NONE,
+    worst: CoverWorst::Off,
 };
 /// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
 pub fn a_alone() -> Rules {
     Rules {
         name: "B planted off  ",
         faults: Faults::one(Fault::K1PassesOwn),
+        worst: CoverWorst::Off,
     }
 }
 /// A planted off, B stays ("B alone"): K2a not applied.
@@ -50,6 +55,7 @@ pub fn b_alone() -> Rules {
     Rules {
         name: "K2a planted off",
         faults: Faults::one(Fault::K2aOff),
+        worst: CoverWorst::Off,
     }
 }
 /// K2 alone (run 2's "as written"): K2a and B planted off.
@@ -57,6 +63,7 @@ pub fn no_k2a() -> Rules {
     Rules {
         name: "K2a, B off     ",
         faults: Faults::one(Fault::K2aOff).with(Fault::K1PassesOwn),
+        worst: CoverWorst::Off,
     }
 }
 /// None of the three: any trade takes any lend level, K1 passes over the sender's own.
@@ -66,6 +73,7 @@ pub fn off() -> Rules {
         faults: Faults::one(Fault::K2Off)
             .with(Fault::K2aOff)
             .with(Fault::K1PassesOwn),
+        worst: CoverWorst::Off,
     }
 }
 
@@ -123,6 +131,7 @@ impl World {
         }
         let mut m = Model::new(ledger);
         m.faults = faults;
+        m.s2.cover_worst = rules.worst;
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
         m.apply(

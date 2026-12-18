@@ -1304,3 +1304,166 @@ empty: the planted penalty on `payBack` no longer turned it red).
 `ex-vec faults` after (ii): exit 0; 129 caught, 11 with no family (held by the crate's tests),
 1 waits for its family, 0 still pass. `ex-vec check`: 152 vectors, 0 failed. Suite (logged):
 99 tests pass, 111.8 s.
+
+### (ii) The candidate "a cover step has a worst price": MEASURED, NOT ADOPTED
+
+Behind the model's switch `s2.cover_worst` (`src/stage2.rs` `CoverWorst`; `Off` is the
+contract and the default; no vector and no planted fault knows the switch). Three shapes were
+measured, because the first numbers showed where the candidate as worded leaks:
+
+| shape | what bounds a cover step's legs | the average |
+|---|---|---|
+| as written | nothing (K4) | the cover carries it (D28) |
+| "edge, carried" (the candidate as worded) | the band's edge from the average as it stands when the step begins; a level beyond the edge is not taken; a step that can sell nothing is not made and waits | carried, so the NEXT step's edge lies lower |
+| "edge, opening" (the brief's example) | the band's edge from the average as the block's clock step left it: one floor for all covers of a block | carried |
+| "like a trade" (suggested by the numbers) | the same edge as any trade's (9b's price bound) | NOT carried: a cover moves the pool and not the average |
+
+Why the third: with D28 a cover moves the average it is measured from. A bound taken from
+that average is a bound on ONE step; and a carried average also makes every other long read
+weaker at once (the line, M3, is read at the average), which is what turns a sweep of covers
+into a cascade. The opening shape fixes the floor inside a block but keeps both effects
+between blocks.
+
+`tests/adv.rs` `adv_cover_worst_price` and `adv_cover_worst_price_in_a_fall` print all of it;
+the figures are pinned (`WORST_WALKS`, `WORST_WEAKEST`, `WORST_DRAINS`, `WORST_FALLS`).
+Quote atoms; the pool is 100,000,000 a side; band 2.5%.
+
+**The nine walk settings: the borrowers' loss.** (A walker sells to the band's edge in each
+of 12 blocks, nobody else trades until he buys back. Under a bounded shape his own sale can
+find no room after K1's covers and is refused; he then calls `cover` instead.) K6 booked 0 in
+all 36 runs; in the end nothing unpaid and nobody outside.
+
+| positions | blocks apart | as written | edge, carried | edge, opening | like a trade |
+|---|---|---|---|---|---|
+| 1 long owing 10,000,000 | 6 s | 38,275 | 83,317 | 36,935 | 32,701 |
+| | 60 s | 196,340 | 149,375 | 140,788 | 77,544 |
+| | 600 s | 1,484,143 | 1,474,300 | 1,473,840 | 499,277 |
+| 1 long owing 40,000,000 | 6 s | 285,001 | 91,666 | 37,003 | 33,470 |
+| | 60 s | 175,672 | 341,358 | 156,782 | 68,297 |
+| | 600 s | 5,366,573 | 5,698,390 | 4,506,017 | 782,993 |
+| 20 longs owing 40,000,000 | 6 s | 21,663 | 14,849 | 14,849 | 14,680 |
+| | 60 s | 108,806 | 69,955 | 69,955 | 40,439 |
+| | 600 s | 5,845,050 | 1,511,788 | 1,511,788 | 660,920 |
+
+Worst unpaid on the way: 145,372 in the last setting as written and under both "edge"
+shapes; 0 under "like a trade"; 0 in the other eight under every shape.
+
+**adv-weakest** (`protect_weakest` off; ann is long owing 20,000,000 at her line; mal
+borrows 25,000,000, a quarter of the reserve, above her; his second account covers her).
+Ann's loss, then the attacker's gain. (Cover steps by his second account: 16; 18; 1 to 16;
+1 to 12.)
+
+| when he covers; who trades the pool back | as written | edge, carried | edge, opening | like a trade |
+|---|---|---|---|---|
+| in the block of the borrow; he trades back | 3,217,774; +3,131,517 | 3,255,539; +3,169,008 | 1,267,051; +1,189,983 | 46,900; +1,676 |
+| the same; an arbitrageur trades back | 3,217,774; -15,850 | 3,255,539; -15,789 | 1,267,051; -24,824 | 46,900; -24,389 |
+| the same; he holds the pool's shares | 3,217,774; +3,217,773 | 3,255,539; +3,255,538 | 1,267,051; +1,267,050 | 46,900; +46,899 |
+| in each of 12 blocks 600 s apart; nobody else trades | 3,217,799; +3,131,344 | 3,255,564; +3,168,836 | 3,094,069; +3,008,072 | 1,919,758; +1,840,847 |
+| in each of 12 blocks; an arbitrageur in every block | 3,217,774; -15,850 | 3,255,539; -15,789 | 1,793,470; -22,247 | 512,647; -20,517 |
+
+**adv-drain** (mal borrows the most, the founder asks for all his shares, 20 days of slices,
+a keeper's cover every 600 s). K6 booked 0 and nothing unpaid under every shape; `R >= SD`
+held at every block (least room 34.1% of R; with an arbitrageur 25.9% as written, 25.4%
+bounded).
+
+| | as written | edge, carried | edge, opening | like a trade |
+|---|---|---|---|---|
+| nobody else trades: cover steps | 63 | 149 | 149 | 149 |
+| the founder and mal | +15,737,514 | +15,142,007 | +15,147,673 | +15,132,744 |
+| ann | -15,843,889 | -15,251,529 | -15,256,773 | -15,242,008 |
+| an arbitrageur after every cover: cover steps | 22 | 52 | 52 | 52 |
+| the founder and mal | -641,605 | +674,855 | +674,855 | +674,817 |
+| ann | -1,022,254 | -995,036 | -995,036 | -995,036 |
+| the arbitrageur | +1,646,972 | +304,189 | +304,189 | +304,227 |
+
+A bound a block does nothing against a walk of 2,880 blocks: the drain's loss to ann when
+nobody else trades for 20 days is the same with it. With an arbitrageur it moves 1.3M from
+him to the pool's members (the covers move the pool less, so there is less to trade back).
+
+**adv-backlog: a real fall** (60 longs owing 40,000,000 between them, each 0% to 15% over
+its line; the price outside falls 30% in 33 minutes; an arbitrageur trades in every block;
+covers by K1 alone, 2 an action). "Borrowers": their worth in the end against their worth
+before, both at the END price (what the fall itself takes from a holder is in neither).
+
+| blocks | shape | cover steps | most outside their line at once (of 60) | longest outside | worst unpaid on the way | K6 booked | unpaid in the end | borrowers | pool | arbitrageur |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 6 s | as written | 182 | 0 | 0 | 0 | 0 | 0 | +1,313,310 | -2,645,421 | +1,331,330 |
+| | edge, carried | 820 | 12 | 654 s | 0 | 0 | 0 | +1,093,980 | -2,640,208 | +1,544,590 |
+| | edge, opening | 677 | 60 | 2,406 s | 54,581 | 0 | 0 | +746,205 | -2,453,997 | +1,704,779 |
+| | like a trade | 189 | 0 | 0 | 0 | 0 | 0 | +933,738 | -2,609,979 | +1,673,651 |
+| 60 s | as written | 201 | 60 | 1,500 s | 0 | 0 | 0 | +997,907 | -2,640,364 | +1,640,337 |
+| | edge, carried | 238 | 60 | 1,500 s | 0 | 0 | 0 | +740,815 | -2,208,163 | +1,464,229 |
+| | edge, opening | 241 | 60 | 1,980 s | 4,814 | 0 | 0 | +856,719 | -2,474,865 | +1,615,249 |
+| | like a trade | 191 | 9 | 420 s | 0 | 0 | 0 | +851,771 | -2,598,515 | +1,743,910 |
+| 600 s | as written | 291 | 58 | 2,400 s | 0 | 0 | 0 | -174,493 | -1,425,801 | +1,592,966 |
+| | edge, carried | 519 | 58 | 2,400 s | 0 | 0 | 0 | -7,092,110 | +4,801,836 | +2,275,977 |
+| | edge, opening | 319 | 58 | 2,400 s | 0 | 0 | 0 | -1,440,519 | -1,490,125 | +2,923,002 |
+| | like a trade | 210 | 47 | 2,400 s | 0 | 0 | 0 | +76,950 | -2,556,830 | +2,475,378 |
+
+(Blocks of 6 s are run when `ADV_WORST_6S=1`: four runs of 660 blocks, about a minute. Once
+measured with a keeper covering 8 more in every block, before the last edits and not kept in
+the test: the same picture; "edge, opening" still had all 60 outside at once and 54,581
+unpaid at the worst moment.)
+
+What the trace of the 600 s rows showed (`ADV_TRACE=1` prints the pool, the average, the
+price outside and the covers by phase):
+
+- AS WRITTEN a sweep of covers in one block has no floor. After the fall the pool stood at
+  0.700, the price outside; the keeper's last sweep (189 steps in one block, each carrying
+  the average) left it at 0.550, 21% under the price outside. That is the contract today.
+- "Edge, carried": a cover cannot run in a block once a trade has taken the pool to the
+  edge (the pool is AT the edge of the average), so during the fall and the trade back only
+  K1's two steps a block ran (37 in all, against 102 as written). The last sweep then had
+  all 60 to bring inside and, each step lowering the average the next is measured from, went
+  to 0.387: 45% under the price outside. Hence the 7.09M.
+- "Like a trade": the same sweep stops at the edge (0.688 against 0.700 outside) and the
+  rest is covered in the next 5 blocks.
+
+**Read plainly.**
+
+1. The candidate AS WORDED (the band's edge from the average, D28 untouched) does not do
+   what it is for. The borrowers' loss in the nine walks is lower in six and HIGHER in three
+   (more steps, a penalty on each); the weakest long loses the same 3.2M; and in a real fall
+   with blocks of 600 s the borrowers lose 7.09M of 40M owed where they lose 0.17M today.
+2. The opening-average shape cuts the weakest long's loss in ONE block (1.27M against 3.22M)
+   but a patient attacker has 3.09M after 12 blocks; in the real fall with fast blocks every
+   position stood outside its line at once, for up to 40 minutes, and 54,581 (0.14% of what
+   was owed) was unpaid at the worst moment. It was paid later; K6 booked nothing.
+3. The shape that holds in these numbers is the third (bounded like a trade, no carry). The
+   borrowers' loss falls in all nine walks (5.37M to 0.78M and 5.85M to 0.66M at 600 s;
+   1.48M to 0.50M); the weakest long loses 46,900 in the block of the borrow against
+   3,217,774, 0.51M over two hours with an arbitrageur present, 1.92M over two hours in
+   which nobody else trades at all. In the real fall covers keep up at least as well as
+   today, nothing was unpaid at any moment looked at and K6 booked nothing.
+4. DOES IT TRADE THE BORROWERS' LOSS FOR LENDERS' UNPAID DEBT? Not in anything measured: no
+   shape booked a loss in any run of the four reports, and the third shape left nothing
+   unpaid on the way either. What it costs instead, measured: in the real fall the borrowers
+   come out 0.38M (6 s blocks) and 0.15M (60 s) worse of 40M owed, and 0.25M better at
+   600 s. NOT measured, and where it would show if anywhere: a price that JUMPS (30% in one
+   block, not over 33 minutes), positions with less room than these, and long streams. A
+   bounded cover follows a real move only as fast as the band lets the pool follow (2.5% a
+   block from an average with a window of 600 s); as written a cover always sells at once.
+5. Three things the third shape brings that the text would have to settle: (a) "inside" is
+   read at the average, and the average no longer follows covers, so positions read
+   healthier while the pool lags; "covers keep up" in the table is partly that (the unpaid
+   figure does not depend on it: it is read at the pool as it stands). (b) K1's covers and
+   the taker's own legs share ONE band: a taker whose covers used the room is refused
+   `nothing done` and the covers go with the refusal; the coordinator's (v) would have to
+   hold for the band's stop as well as K2's. (c) Whoever takes the pool to the edge first in
+   a block makes that block's covers wait (it also stops him pushing further).
+
+**Fault -> red.** The switch is not the contract, so `fault.rs` has nothing for it. What holds
+its code: `cover_legs_keep_the_opening_edge` (no pool leg of a cover ends beyond the band's
+edge from the block's opening average; green under "edge, opening" and "like a trade") is
+RED with the switch off and under "edge, carried", through `each_promise_fails_with_its_fault`;
+and the pinned tables (the first fix of this piece, the opening average of a market's first
+block, moved `WORST_WEAKEST`; the walker's `cover` moved `WORST_WALKS`).
+
+Two things seen on the way, about the contract as it stands: a position can READ outside
+its line by a stale average for as long as nobody's action is accepted (a refused action
+undoes its clock step; a `poke` makes it stand); and the walk under the third shape first
+measured too well, because the walker's refused sale undid K1's covers and the clock step
+with them (so nothing ever happened): the driver now covers when his sale is refused.
+
+After this piece: `ex-vec check` 152 vectors, 0 failed (the switch is off in every vector);
+suite (logged) 101 tests pass, 102.2 s.

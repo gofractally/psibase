@@ -150,6 +150,27 @@ pub struct Exit {
     pub burnt: u64,
 }
 
+/// (Model only.) Run 4's candidate "a cover step has a worst price":
+/// MEASURED, NOT ADOPTED. `Off` is the contract (K4: a cover's legs are not
+/// bounded). The others are the shapes measured by `tests/adv.rs`
+/// `adv_cover_worst_price`; none applies while the band is off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CoverWorst {
+    #[default]
+    Off,
+    /// A cover's legs take nothing beyond the band's edge from the average
+    /// as it stands when the step begins. The cover still carries the
+    /// average (D28), so the next step's edge lies lower.
+    Edge,
+    /// The edge is taken from the average as the block's clock step left it
+    /// (the block's opening average): every cover of a block has one floor.
+    /// The cover still carries the average.
+    Opening,
+    /// A cover's legs are bounded like any trade's, and the cover does not
+    /// carry the average.
+    Plain,
+}
+
 /// actions-2.md section 2, "In `ex`".
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct State {
@@ -174,6 +195,11 @@ pub struct State {
     /// borrow that made it owe: for the planted fault that covers the oldest.
     pub owing: BTreeMap<(String, u32), u64>,
     pub borrows: u64,
+    /// (Model only; not the contract.) The candidate's switch, and, kept
+    /// only under `Opening`, each market's average as its last clock step
+    /// left it.
+    pub cover_worst: CoverWorst,
+    pub opening: BTreeMap<u32, i64>,
 }
 
 /// What a level's OPEN generation gains (section 2). Only `sl` moves in this build.
@@ -217,6 +243,8 @@ impl State {
             lend_orders: BTreeMap::new(),
             owing: BTreeMap::new(),
             borrows: 0,
+            cover_worst: CoverWorst::Off,
+            opening: BTreeMap::new(),
         }
     }
 
@@ -710,6 +738,10 @@ impl Run {
                     debt: [debt(), debt()],
                     queue: Queue::default(),
                 };
+                if self.m.s2.cover_worst == CoverWorst::Opening {
+                    // (The candidate, not the contract.) `createMarket` is the market's clock step of its block.
+                    self.m.s2.opening.insert(*id, m2.slow);
+                }
                 self.m.s2.markets.insert(*id, m2);
                 self.x2.params.push(*id);
                 self.x2.clock.push(*id);
@@ -970,6 +1002,11 @@ impl Run {
             }
         }
         m2.time = now;
+        let opened = m2.slow;
+        if self.m.s2.cover_worst == CoverWorst::Opening {
+            // (The candidate, not the contract.) The block's opening average.
+            self.m.s2.opening.insert(mk, opened);
+        }
         self.x2.clock.push(mk);
         // C5.
         self.slice(mk, None)?;

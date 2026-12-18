@@ -105,7 +105,9 @@ use crate::ledger::Address;
 use crate::math::*;
 use crate::model::{add, narrow, no, Data, Event, Legs, LevelKey, Model, Run, TakeResult, R};
 use crate::params::bit;
-use crate::stage2::{CoverLeg, Event2, LendGen, LendOrder, PoolLeg, Position, TakeMore};
+use crate::stage2::{
+    CoverLeg, CoverWorst, Event2, LendGen, LendOrder, PoolLeg, Position, TakeMore,
+};
 use crate::wide::W;
 
 /// What M3 reads of a market for a token `t`.
@@ -372,6 +374,9 @@ struct SaleOpts {
     bounded: bool,
     levels: u32,
     limit: Option<Ratio>,
+    /// (The candidate of run 4, not the contract.) The average the worst
+    /// price of a cover step is measured from; none: K4 as written.
+    worst: Option<i64>,
 }
 
 /// What K4's sale did.
@@ -555,9 +560,9 @@ impl Run {
             } else {
                 self.count_of(&who, mk)?
             };
-            let covered = p.ds[t] > 0 && !self.m.inside_position(mk, &p);
+            let mut covered = p.ds[t] > 0 && !self.m.inside_position(mk, &p);
             if covered {
-                self.cover_step(&who, mk, t, p)?;
+                covered = self.cover_step(&who, mk, t, p)?;
             }
             self.x2.covering = None;
             if covered {
@@ -730,16 +735,26 @@ impl Run {
                     continue;
                 }
             }
-            let level = found.filter(|(k, _)| {
-                o.limit
-                    .is_none_or(|l| within(side, Price::from_rank(k.2), l, f))
-            });
             let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
             let band = if o.bounded {
                 self.band2(mk, x, y)
+            } else if let Some(slow) = o.worst {
+                // (The candidate.) The band's edge from that average; 9b's
+                // other bound is not a cover's.
+                Band {
+                    rr: Some(clock::ref_reserves(x, y, slow)),
+                    speed: self.par(mk).speed_ppm,
+                    sd: [0, 0],
+                }
             } else {
                 Band::NONE
             };
+            let level = found.filter(|(k, _)| {
+                let p = Price::from_rank(k.2);
+                o.limit.is_none_or(|l| within(side, p, l, f))
+                    // (The candidate.) A level beyond the edge is not taken.
+                    && !(o.worst.is_some() && band.beyond(!sell, p.scaled()))
+            });
             let pool_beats_limit = o.limit.is_none_or(|l| {
                 let (yb, xq) = (w(y).mul(w(l.base)), w(x).mul(w(l.quote)));
                 if sell {
@@ -946,7 +961,23 @@ impl Run {
 
     /// K3 to K6: one cover step of the position of `who`, which owes `t`
     /// and is not inside its line.
-    fn cover_step(&mut self, who: &str, mk: u32, t: usize, mut p: Position) -> R<()> {
+    /// (The candidate of run 4, not the contract.) The average a cover
+    /// step's worst price is measured from, by the model's switch.
+    fn cover_worst(&self, mk: u32) -> Option<i64> {
+        let m2 = &self.m.s2.markets[&mk];
+        if !self.m.s2.is_open(bit::BAND) || m2.params.speed_ppm == 0 {
+            return None;
+        }
+        match self.m.s2.cover_worst {
+            CoverWorst::Off => None,
+            CoverWorst::Edge | CoverWorst::Plain => Some(m2.slow),
+            CoverWorst::Opening => Some(self.m.s2.opening.get(&mk).copied().unwrap_or(m2.slow)),
+        }
+    }
+
+    /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
+    /// step that could sell nothing within its worst price is not made and waits.)
+    fn cover_step(&mut self, who: &str, mk: u32, t: usize, mut p: Position) -> R<bool> {
         let f = self.f();
         let c = 1 - t;
         let par = self.par(mk);
@@ -961,6 +992,7 @@ impl Run {
         }
         // K4.
         let lq0 = clock::lq(m.x, m.y);
+        let worst = self.cover_worst(mk);
         let s = self.sale(
             mk,
             t,
@@ -971,9 +1003,17 @@ impl Run {
                 bounded: false,
                 levels: par.cover_levels_max,
                 limit: None,
+                worst,
             },
         )?;
-        let slow_moved = {
+        if worst.is_some() && s.sold == 0 && !s.out_of_collateral && p.held[c] > 0 {
+            // (The candidate.) Nothing could be sold within the worst price: the step waits.
+            return Ok(false);
+        }
+        let slow_moved = if self.m.s2.cover_worst == CoverWorst::Plain {
+            // (The candidate's third shape.) The cover does not carry the average.
+            0
+        } else {
             let after = &self.m.markets[&mk];
             (clock::lq(after.x, after.y) - lq0) << 16
         };
@@ -1096,7 +1136,7 @@ impl Run {
             loss,
             slow_moved,
         });
-        Ok(())
+        Ok(true)
     }
 
     /// K6: a position's shares are removed; `L = drop` is taken from the
@@ -1200,6 +1240,7 @@ impl Run {
                 bounded: true,
                 levels: self.m.max_levels,
                 limit: Some(limit),
+                worst: None,
             },
         )?;
         if s.raised == 0 {
@@ -1455,6 +1496,8 @@ impl Model {
                 }
                 let mut run = self.run(m2.time, crate::ledger::EX);
                 run.m.faults = crate::Faults::NONE;
+                // The measure is the contract's cover, whatever shape is being measured.
+                run.m.s2.cover_worst = CoverWorst::Off;
                 {
                     let par = &mut run.m.s2.markets.get_mut(&mk).expect("market").params;
                     par.cover_step_ppm = PPM as u32;
@@ -1483,7 +1526,7 @@ impl Model {
                     run.x2.covering = None;
                     let leg = run.x2.covers.last();
                     match (made, leg) {
-                        (Ok(()), Some(leg)) if leg.raised > 0 || leg.loss > 0 => {
+                        (Ok(true), Some(leg)) if leg.raised > 0 || leg.loss > 0 => {
                             short.loss += leg.loss;
                             if run
                                 .m

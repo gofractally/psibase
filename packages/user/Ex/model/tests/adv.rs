@@ -13,11 +13,12 @@
 mod world;
 use world::*;
 
+use ex_model::clock;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::terms;
 use ex_model::model::{Action, OrderInput};
 use ex_model::params::MarginParams;
-use ex_model::stage2::Action2;
+use ex_model::stage2::{Action2, CoverWorst};
 use ex_model::{Address, Outcome, Pair, Ratio};
 
 const POOL: u64 = 100_000_000;
@@ -32,6 +33,7 @@ fn planted(f: Fault) -> Rules {
     Rules {
         name: "planted        ",
         faults: Faults::one(f),
+        worst: CoverWorst::Off,
     }
 }
 
@@ -83,6 +85,15 @@ fn inside(w: &World, who: &str) -> bool {
         .positions
         .get(&(who.to_string(), MK))
         .is_none_or(|p| w.m.inside_position(MK, p))
+}
+
+/// What a cover looks at: the weakest position of each side is inside its line (or there is none).
+fn weakest_inside(w: &World) -> bool {
+    [0, 1].iter().all(|t| {
+        w.m.s2
+            .weakest(MK, *t, None)
+            .is_none_or(|(_, p)| w.m.inside_position(MK, p))
+    })
 }
 
 fn owes(w: &World, who: &str) -> u64 {
@@ -568,7 +579,8 @@ struct Weakest {
 /// of the quote reserve above her; his second account covers her; then
 /// the pool is traded back to the price outside by mal himself (`alone`)
 /// or by an arbitrageur. `holder`: the pool's shares are the attacker's.
-fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool) -> Weakest {
+/// `rounds`: the blocks in which his second account covers (1: the one block of the borrow).
+fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) -> Weakest {
     let mut w = market(rules, 60_000_000);
     if protect {
         set(&mut w, &|p| p.protect_weakest = true);
@@ -606,11 +618,21 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool) -> Weakest {
         assert_eq!(refused, None);
         assert!(!inside(&w, "ann"), "the borrow did not reach her");
     }
-    let covers = if refused.is_none() {
+    let mut covers = if refused.is_none() {
         w.cover_all("mal2")
     } else {
         0
     };
+    // `rounds` over 1: he comes back to cover in each of the next blocks, 600 s apart, before
+    // the pool is traded back (what a bound on one block's covers leaves him to do).
+    for _ in 1..rounds {
+        w.wait(600);
+        if !alone {
+            // The arbitrageur is there in every block, before the covers.
+            w.toward_outside("tak");
+        }
+        covers += w.cover_all("mal2");
+    }
     w.wait(600);
     w.back_to_outside(if alone { "mal" } else { "tak" });
     let after = worth(&w);
@@ -695,7 +717,7 @@ fn adv_weakest() {
         (false, true, true),
         (true, true, false),
     ] {
-        let r = weakest(ADOPTED, protect, alone, holder);
+        let r = weakest(ADOPTED, protect, alone, holder, 1);
         println!(
             "adv-weakest, protect_weakest {}, {}{}: the borrow of 25,000,000 above ann is {}; {} cover steps of her; ann {:+}, the attacker {:+}, the pool's other members {:+}, the arbitrageur {:+}; unpaid with everybody inside: {}.",
             if protect { "on" } else { "off" },
@@ -976,6 +998,12 @@ struct Backlog {
     booked: u64,
     lost: u64,
     unpaid_worst: u64,
+    /// In the end: what covering everything whole would leave unpaid, the positions still
+    /// outside their line, and the blocks of 600 s it took after the driver was done (only
+    /// under a bound on covers does anything wait that long).
+    unpaid_end: u64,
+    outside_end: u32,
+    settled_after: u32,
     borrowers_worth: i128,
     pool: i128,
     driver: i128,
@@ -1060,8 +1088,16 @@ fn backlog(
                 if arbitrageur {
                     w.toward_outside("tak");
                 }
-                w.sell("mal", POOL);
+                let sold = w.sell("mal", POOL);
+                if sold.2 == 9 && rules.worst != CoverWorst::Off {
+                    // Under a bound on covers (run 4's candidate) K1's covers can leave his own
+                    // sale no room: it is refused and the covers go with it. He covers instead.
+                    let _ = cover(&mut w, "mal", 8);
+                }
             }
+        }
+        if std::env::var("ADV_TRACE").is_ok() {
+            trace(&w, &names, &format!("block {b}"));
         }
         if keeper {
             let _ = cover(&mut w, "kee", 8);
@@ -1086,6 +1122,9 @@ fn backlog(
     }
     // After it: a keeper covers what is left, and the pool is traded to the price outside.
     w.cover_all("len1");
+    if std::env::var("ADV_TRACE").is_ok() {
+        trace(&w, &names, "the keeper's covers after it");
+    }
     w.wait(600);
     w.back_to_outside(
         if matches!(
@@ -1100,7 +1139,45 @@ fn backlog(
             who_drives
         },
     );
+    if std::env::var("ADV_TRACE").is_ok() {
+        trace(&w, &names, "traded back to the price outside");
+    }
     w.cover_all("len1");
+    if std::env::var("ADV_TRACE").is_ok() {
+        trace(&w, &names, "the keeper's last covers");
+    }
+    if rules.worst != CoverWorst::Off {
+        // Run 4's candidate bounds a block's covers: what waits is covered in later blocks, a
+        // trade toward the price outside and a keeper's covers in each, 200 blocks at most.
+        let trader = if matches!(
+            driver,
+            Driver::Walk {
+                arbitrageur: false,
+                ..
+            }
+        ) {
+            "mal"
+        } else {
+            "tak"
+        };
+        while r.settled_after < 200 && !weakest_inside(&w) {
+            w.wait(600);
+            // (A poke: the clock step of the block stands also when the trade and the cover
+            // after it are refused; without one the average is never brought up to date.)
+            poke(&mut w);
+            w.toward_outside(trader);
+            w.cover_all("len1");
+            r.settled_after += 1;
+        }
+    }
+    // (A position behind the weakest can read outside by an atom of its own debt while the
+    // weakest is inside, M3's run 2 line: no cover looks at it, and it is not counted here.)
+    r.outside_end = if weakest_inside(&w) {
+        0
+    } else {
+        names.iter().filter(|who| !inside(&w, who)).count() as u32
+    };
+    r.unpaid_end = w.short();
     r.arbitrageur = if who_drives == "tak" {
         0
     } else {
@@ -1117,6 +1194,29 @@ fn backlog(
 }
 
 fn as_written(_: &mut MarginParams) {}
+
+/// `ADV_TRACE=1`: where a run of `backlog` stands (the pool's price and the average in ppm of
+/// the first price, covers so far, positions outside, what they owe and hold between them).
+fn trace(w: &World, names: &[String], at: &str) {
+    let mk = &w.m.markets[&MK];
+    let price = mk.y as u128 * 1_000_000 / mk.x as u128;
+    let [rb, rq] = clock::ref_reserves(mk.x, mk.y, w.m.s2.markets[&MK].slow);
+    let (mut owed, mut held, mut outside) = (0u64, 0u64, 0);
+    for who in names {
+        let p = w.position(who);
+        held += p.0;
+        owed += p.1;
+        outside += !inside(w, who) as u32;
+    }
+    println!(
+        "    {at}: t {} | pool {price} | average {} | price outside {} | covers {} | outside {outside} | owed {owed} | base held {held} | K6 {}",
+        w.now,
+        rq as u128 * 1_000_000 / rb as u128,
+        w.outside.0 * 1_000_000 / w.outside.1,
+        w.covers,
+        w.booked
+    );
+}
 
 fn line_of(name: &str, r: &Backlog) -> String {
     format!(
@@ -1274,6 +1374,296 @@ fn adv_walk_residual() {
 }
 
 // ---------------------------------------------------------------------------
+// Run 4's candidate, MEASURED, NOT ADOPTED: "a cover step has a worst price". The model's
+// switch `s2.cover_worst`; the contract is `Off`.
+
+const SHAPES: [(&str, CoverWorst); 4] = [
+    ("as written                ", CoverWorst::Off),
+    ("edge, carried average     ", CoverWorst::Edge),
+    ("edge, opening average     ", CoverWorst::Opening),
+    ("like a trade, no carry    ", CoverWorst::Plain),
+];
+
+fn shaped(shape: CoverWorst) -> Rules {
+    Rules {
+        worst: shape,
+        ..ADOPTED
+    }
+}
+
+fn line_worst(name: &str, r: &Backlog) -> String {
+    format!(
+        "{name}: {:>4} cover steps; most outside at once {:>2} of {}; longest outside {:>5} s; worst unpaid on the way {:>9}; K6 booked {:>9}; in the end unpaid {:>9}, outside {:>2} ({:>3} more blocks); borrowers {:>+10}, pool {:>+10}, who moved the price {:>+10}, keeper {:>+8}",
+        r.covers,
+        r.backlog_most,
+        r.borrowers,
+        r.oldest,
+        r.unpaid_worst,
+        r.booked,
+        r.unpaid_end,
+        r.outside_end,
+        r.settled_after,
+        r.borrowers_worth,
+        r.pool,
+        r.driver,
+        r.keeper
+    )
+}
+
+/// The property of the shape "edge, opening average": ann is put outside her line by a large
+/// borrow above her (adv-weakest); in a later block a keeper covers 8 steps. No pool leg of a
+/// cover ends beyond the band's edge from the average the block opened with.
+fn cover_legs_keep_the_opening_edge(rules: Rules) {
+    let mut w = market(rules, 60_000_000);
+    w.long("ann", 40_000_000, 20_000_000);
+    w.withdraw_to_the_line("ann", 1_000);
+    w.ok(
+        "mal",
+        Action::ToMargin {
+            market: MK,
+            token: BASE,
+            amount: 100_000_000,
+        },
+    );
+    borrow(&mut w, "mal", 25_000_000).expect("the borrow");
+    assert!(!inside(&w, "ann"));
+    w.wait(6);
+    poke(&mut w);
+    let opening = w.m.s2.markets[&MK].slow;
+    let speed = params(&w).speed_ppm;
+    let mut legs = 0;
+    for _ in 0..2 {
+        let Ok(out) = cover(&mut w, "kee", 8) else {
+            break;
+        };
+        for leg in out.more.pool_legs.iter().filter(|l| l.cover) {
+            let ((x, y), (x1, y1)) = (leg.before, leg.after);
+            let band = clock::Band {
+                rr: Some(clock::ref_reserves(x, y, opening)),
+                speed,
+                sd: [0, 0],
+            };
+            assert!(
+                band.sell(x, y, x1 - x, y - y1),
+                "a cover's leg ended beyond the edge: {leg:?}"
+            );
+            legs += 1;
+        }
+    }
+    assert!(legs > 0, "no cover sold to the pool");
+}
+
+/// What the report pins of a run: (K6 booked, worst unpaid on the way, unpaid in the end,
+/// positions outside in the end, the borrowers' gain).
+type Pin = (u64, u64, u64, u32, i128);
+
+fn pin(r: &Backlog) -> Pin {
+    (
+        r.booked,
+        r.unpaid_worst,
+        r.unpaid_end,
+        r.outside_end,
+        r.borrowers_worth,
+    )
+}
+
+#[test]
+fn adv_cover_worst_price() {
+    cover_legs_keep_the_opening_edge(shaped(CoverWorst::Opening));
+    cover_legs_keep_the_opening_edge(shaped(CoverWorst::Plain));
+    let walk = Driver::Walk {
+        blocks: 12,
+        arbitrageur: false,
+    };
+    let mut walks: Vec<Pin> = vec![];
+    for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
+        for gap in [6u32, 60, 600] {
+            println!("cover-worst, the walk: {n} long(s) owing {owed} quote; mal sells to the band's edge in each of 12 blocks {gap} s apart; nobody else trades until he buys the pool back.");
+            for (name, shape) in SHAPES {
+                let r = backlog(shaped(shape), &as_written, n, owed, walk, gap, false);
+                println!("{}", line_worst(&format!("  {name}"), &r));
+                walks.push(pin(&r));
+            }
+        }
+    }
+    let mut weak = vec![];
+    for (alone, holder, rounds) in [
+        (true, false, 1u32),
+        (false, false, 1),
+        (true, true, 1),
+        (true, false, 12),
+        (false, false, 12),
+    ] {
+        println!(
+            "cover-worst, adv-weakest (protect_weakest off): mal borrows 25,000,000 above ann; his second account covers her in {}; {}.",
+            if rounds == 1 { "the block of the borrow".to_string() } else { format!("each of {rounds} blocks 600 s apart") },
+            if !alone && rounds > 1 { "an arbitrageur trades the pool toward the price outside in every block" } else if !alone { "then an arbitrageur trades the pool back" } else if holder { "then he, who holds the pool's shares, trades the pool back" } else { "then he trades the pool back" }
+        );
+        for (name, shape) in SHAPES {
+            let r = weakest(shaped(shape), false, alone, holder, rounds);
+            println!(
+                "  {name}: {:>3} cover steps of her; ann {:>+10}, the attacker {:>+10}, the pool's other members {:>+10}, the arbitrageur {:>+10}",
+                r.covers, r.ann, r.attacker, r.pool, r.arbitrageur
+            );
+            weak.push((r.covers, r.ann, r.attacker));
+        }
+    }
+    let mut drains = vec![];
+    for arbitrageur in [false, true] {
+        println!(
+            "cover-worst, adv-drain: mal borrows the most, the founder asks for all his shares, 20 days of slices, a keeper's cover every 600 s; {}.",
+            if arbitrageur { "an arbitrageur after every cover" } else { "nobody else trades" }
+        );
+        for (name, shape) in SHAPES {
+            let d = drain(shaped(shape), 20, arbitrageur);
+            println!(
+                "  {name}: R {} against SD {} (least room {:.1}% of R); {:>3} cover steps; the founder and mal {:>+11}, ann {:>+11}, the keeper {:>+8}, the arbitrageur {:>+10}; K6 booked {}; unpaid if all were covered whole now {}",
+                d.reserve_after,
+                d.sd_after,
+                d.least_room_ppm as f64 / 10_000.0,
+                d.covers,
+                d.attackers,
+                d.ann,
+                d.keeper,
+                d.arbitrageur,
+                d.booked,
+                d.unpaid
+            );
+            drains.push((d.covers, d.booked, d.unpaid, d.attackers, d.ann));
+        }
+    }
+    println!("walks {walks:?}\nweak {weak:?}\ndrains {drains:?}");
+    // Pinned: a change of the rules or of a shape moves these figures. (The first of every four
+    // is the contract; the other three are the model's switch, which is not the contract.)
+    assert_eq!(walks, WORST_WALKS, "the nine walks");
+    assert_eq!(weak, WORST_WEAKEST, "adv-weakest");
+    assert_eq!(drains, WORST_DRAINS, "adv-drain");
+    // K6 books nothing in any walk under any shape.
+    assert!(walks.iter().all(|w| w.0 == 0));
+}
+
+/// `adv_cover_worst_price`: the nine walks (1 long owing 10,000,000; 1 owing 40,000,000; 20
+/// owing 40,000,000; blocks 6, 60, 600 s apart), each under the four shapes of `SHAPES`.
+const WORST_WALKS: [Pin; 36] = [
+    (0, 0, 0, 0, -38_275),
+    (0, 0, 0, 0, -83_317),
+    (0, 0, 0, 0, -36_935),
+    (0, 0, 0, 0, -32_701),
+    (0, 0, 0, 0, -196_340),
+    (0, 0, 0, 0, -149_375),
+    (0, 0, 0, 0, -140_788),
+    (0, 0, 0, 0, -77_544),
+    (0, 0, 0, 0, -1_484_143),
+    (0, 0, 0, 0, -1_474_300),
+    (0, 0, 0, 0, -1_473_840),
+    (0, 0, 0, 0, -499_277),
+    (0, 0, 0, 0, -285_001),
+    (0, 0, 0, 0, -91_666),
+    (0, 0, 0, 0, -37_003),
+    (0, 0, 0, 0, -33_470),
+    (0, 0, 0, 0, -175_672),
+    (0, 0, 0, 0, -341_358),
+    (0, 0, 0, 0, -156_782),
+    (0, 0, 0, 0, -68_297),
+    (0, 0, 0, 0, -5_366_573),
+    (0, 0, 0, 0, -5_698_390),
+    (0, 0, 0, 0, -4_506_017),
+    (0, 0, 0, 0, -782_993),
+    (0, 0, 0, 0, -21_663),
+    (0, 0, 0, 0, -14_849),
+    (0, 0, 0, 0, -14_849),
+    (0, 0, 0, 0, -14_680),
+    (0, 0, 0, 0, -108_806),
+    (0, 0, 0, 0, -69_955),
+    (0, 0, 0, 0, -69_955),
+    (0, 0, 0, 0, -40_439),
+    (0, 145_372, 0, 0, -5_845_050),
+    (0, 145_372, 0, 0, -1_511_788),
+    (0, 145_372, 0, 0, -1_511_788),
+    (0, 0, 0, 0, -660_920),
+];
+/// (cover steps of ann, ann's gain, the attacker's gain), five settings by four shapes.
+const WORST_WEAKEST: [(u32, i128, i128); 20] = [
+    (16, -3_217_774, 3_131_517),
+    (18, -3_255_539, 3_169_008),
+    (1, -1_267_051, 1_189_983),
+    (1, -46_900, 1_676),
+    (16, -3_217_774, -15_850),
+    (18, -3_255_539, -15_789),
+    (1, -1_267_051, -24_824),
+    (1, -46_900, -24_389),
+    (16, -3_217_774, 3_217_773),
+    (18, -3_255_539, 3_255_538),
+    (1, -1_267_051, 1_267_050),
+    (1, -46_900, 46_899),
+    (16, -3_217_799, 3_131_344),
+    (18, -3_255_564, 3_168_836),
+    (16, -3_094_069, 3_008_072),
+    (12, -1_919_758, 1_840_847),
+    (16, -3_217_774, -15_850),
+    (18, -3_255_539, -15_789),
+    (7, -1_793_470, -22_247),
+    (9, -512_647, -20_517),
+];
+/// (cover steps, K6 booked, unpaid in the end, the founder and mal, ann), two settings by four shapes.
+const WORST_DRAINS: [(u32, u64, u64, i128, i128); 8] = [
+    (63, 0, 0, 15_737_514, -15_843_889),
+    (149, 0, 0, 15_142_007, -15_251_529),
+    (149, 0, 0, 15_147_673, -15_256_773),
+    (149, 0, 0, 15_132_744, -15_242_008),
+    (22, 0, 0, -641_605, -1_022_254),
+    (52, 0, 0, 674_855, -995_036),
+    (52, 0, 0, 674_855, -995_036),
+    (52, 0, 0, 674_817, -995_036),
+];
+/// `adv_cover_worst_price_in_a_fall`: (blocks apart, the pin, most outside at once, the longest
+/// any stood outside in seconds), three gaps by four shapes.
+const WORST_FALLS: [(u32, Pin, u32, u32); 12] = [
+    (6, (0, 0, 0, 0, 1_313_310), 0, 0),
+    (6, (0, 0, 0, 0, 1_093_980), 12, 654),
+    (6, (0, 54_581, 0, 0, 746_205), 60, 2_406),
+    (6, (0, 0, 0, 0, 933_738), 0, 0),
+    (60, (0, 0, 0, 0, 997_907), 60, 1_500),
+    (60, (0, 0, 0, 0, 740_815), 60, 1_500),
+    (60, (0, 4_814, 0, 0, 856_719), 60, 1_980),
+    (60, (0, 0, 0, 0, 851_771), 9, 420),
+    (600, (0, 0, 0, 0, -174_493), 58, 2_400),
+    (600, (0, 0, 0, 0, -7_092_110), 58, 2_400),
+    (600, (0, 0, 0, 0, -1_440_519), 58, 2_400),
+    (600, (0, 0, 0, 0, 76_950), 47, 2_400),
+];
+
+/// The candidate in a real fall (adv-backlog's): do covers keep up, what is unpaid at the
+/// worst moment, what K6 books in the end. Blocks of 60 s and 600 s; blocks of 6 s (four
+/// runs of 660 blocks, about a minute) when `ADV_WORST_6S=1`.
+#[test]
+fn adv_cover_worst_price_in_a_fall() {
+    let fall = Driver::Fall {
+        ppm: 300_000,
+        over: 1_980,
+    };
+    let fast = std::env::var("ADV_WORST_6S").is_ok();
+    let mut falls: Vec<(u32, Pin, u32, u32)> = vec![];
+    for gap in [6u32, 60, 600] {
+        if gap == 6 && !fast {
+            continue;
+        }
+        println!("cover-worst, adv-backlog: 60 longs owing 40,000,000 quote between them, each 0% to 15% over its line; the price outside falls 30% in 33 minutes; an arbitrageur trades in every block of {gap} s; covers by K1 alone.");
+        for (name, shape) in SHAPES {
+            let r = backlog(shaped(shape), &as_written, 60, 40_000_000, fall, gap, false);
+            println!("{}", line_worst(&format!("  {name}"), &r));
+            falls.push((gap, pin(&r), r.backlog_most, r.oldest));
+        }
+    }
+    println!("falls {falls:?}");
+    let pinned: Vec<_> = WORST_FALLS
+        .into_iter()
+        .filter(|f| fast || f.0 != 6)
+        .collect();
+    assert_eq!(falls, pinned, "the fall");
+}
+
+// ---------------------------------------------------------------------------
 // No vanity.
 
 fn red(name: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
@@ -1325,6 +1715,7 @@ fn each_promise_fails_with_its_fault() {
             true,
             true,
             false,
+            1,
         ))
     });
     red("adv-drain, (d) not tested", || {
@@ -1332,5 +1723,13 @@ fn each_promise_fails_with_its_fault() {
     });
     red("adv-clock, the band from the pool's own price", || {
         drop(clock(planted(Fault::RefFromPool), 6, 5, false))
+    });
+    // Run 4's candidate: the floor of a block's covers does not hold under the contract (the
+    // switch off), nor under the shape whose edge moves with the average the cover carries.
+    red("cover-worst, the switch off", || {
+        cover_legs_keep_the_opening_edge(ADOPTED)
+    });
+    red("cover-worst, the edge of the carried average", || {
+        cover_legs_keep_the_opening_edge(shaped(CoverWorst::Edge))
     });
 }
