@@ -176,7 +176,7 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
 
     assert!(open.press("1").text().contains("[Profile]"));
     let profile = open.text();
-    assert!(profile.contains("  @alice\n  Signed in\n"), "{profile}");
+    assert!(profile.ends_with("  @alice\n  Signed in"), "{profile}");
     assert!(!profile.contains("Apps you always trust"));
     assert!(open.press("Right").text().contains("[Services]"));
     assert!(open.press("Right").text().contains("[Profile]"));
@@ -725,10 +725,11 @@ fn the_words_are_the_pages() {
     said += &open.press("Enter").text();
     open.model.step = Step::Idle;
     for tab in ["1", "2"] {
+        said += "\n";
         said += &open.press(tab).text();
     }
     // (The whole line under the name is the page's word, and no more.)
-    assert!(said.contains("  @alice\n  Signed in\n"), "{said}");
+    assert!(said.lines().any(|line| line == "  Signed in"), "{said}");
     for words in [
         "The file was checked on this device and is a program. The one that runs now stops being used.",
         "These apps update a service of yours without asking you each time.",
