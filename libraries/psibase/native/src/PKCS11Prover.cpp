@@ -105,7 +105,12 @@ namespace
          handleOpenSSLError();
       }
       const unsigned char* result = ASN1_STRING_get0_data(decoded.get());
-      int                  n      = ASN1_STRING_length(decoded.get());
+#if OPENSSL_VERSION_NUMBER >= 0x40100000
+      // ASN1_STRING_length is deprecated since OpenSSL 4.1, which added this
+      std::size_t n = ASN1_STRING_get_length(decoded.get());
+#else
+      int n = ASN1_STRING_length(decoded.get());
+#endif
       return std::vector<unsigned char>(result, result + n);
    }
 
