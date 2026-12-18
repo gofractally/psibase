@@ -1,14 +1,19 @@
 //! The contacts view without a client: its screen is delivered a size and
-//! keys by hand, its app's plugin is played here (a list in memory, and a
-//! record of what it was asked), and the frames it sends are read back as
-//! text.
+//! keys by hand, and the frames it sends are read back as text. ITS APP'S
+//! PLUGIN IS PLAYED HERE: the view's live queries are answered by the
+//! plugin's own schema over the rows a test names (the bytes the view
+//! reads are the bytes the plugin writes), again whenever those rows
+//! change; what the view asks the plugin to DO is written down and answered
+//! by hand.
 
 use contacts_cli_view::__dispatcher as view;
+use contacts_cli_view::{queries, NOT_FOLLOWED, PAGE};
 use contacts_client_api::{self as api, api::args, what};
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use contacts_client_plugin as plugin;
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::testing as client;
 use psibase_client_plugin::term::{Frame, Key};
-use psibase_client_plugin::{Connection, Edge, PageInfo};
 
 const PLUGIN: &str = "contacts";
 
@@ -27,45 +32,122 @@ fn text(frame: &Frame) -> String {
         .join("\n")
 }
 
+/// A contact the played plugin holds, and the name its account shows.
+#[derive(Clone, Default)]
+struct Person {
+    account: String,
+    nickname: String,
+    note: String,
+    display_name: String,
+}
+
+/// A live query the view has open.
+struct Watched {
+    request: u64,
+    query: Vec<u8>,
+    /// The item it was answered with last.
+    last: Vec<u8>,
+}
+
 /// The plugin, played: what it holds and what the view asked of it.
 #[derive(Default)]
 struct Played {
-    contacts: Vec<api::Contact>,
-    waiting: Vec<api::Asking>,
-    granted: Vec<api::Granted>,
-    status: api::Status,
+    user: Option<String>,
+    contacts: Vec<Person>,
+    waiting: Vec<api::live::Asking>,
+    granted: Vec<api::live::Granted>,
+    profiles_on: bool,
+    profiles_refused: bool,
+    /// What is shown of Profiles is not kept current.
+    not_followed: bool,
     /// What `add` and `edit` answer.
     outcome: api::Outcome,
     /// What `show_profiles` fails with, if it does.
     profiles_say: Option<String>,
+    /// The plugin does what it is asked, and its queries are not answered
+    /// again until `pushed`.
+    silent: bool,
     /// The file the client gives for any path.
     file: Vec<u8>,
-    /// (method, its arguments in words) for everything but the reads of a load.
+    /// (method, its arguments in words) for everything the view had the plugin do.
     asked: Vec<(String, String)>,
-    /// How often the list was read.
-    loads: usize,
+    /// The live queries that are open, and how many were opened ever.
+    open: Vec<Watched>,
+    opened: usize,
     hint: String,
     quit: bool,
     screen: String,
 }
 
-fn connection<T>(rows: Vec<T>) -> Connection<T> {
-    let edges: Vec<Edge<T>> = rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, node)| Edge {
-            cursor: format!("C{i}"),
-            node,
-        })
-        .collect();
-    Connection {
-        page_info: PageInfo::default(),
-        edges,
-        block: 0,
-    }
-}
-
 impl Played {
+    fn user(&self) -> String {
+        self.user.clone().unwrap_or_else(|| "alice".to_string())
+    }
+
+    /// What the plugin answers a prepared query with, now.
+    fn answer(&self, query: &[u8]) -> Vec<u8> {
+        let mut held = plugin::Held::default();
+        for person in &self.contacts {
+            held.put(plugin::Kept {
+                account: person.account.clone(),
+                nickname: person.nickname.clone(),
+                note: person.note.clone(),
+                added_at: 1_780_000_000,
+            });
+        }
+        for ask in &self.waiting {
+            held.asked.insert(
+                ask.id.clone(),
+                plugin::Asked {
+                    id: ask.id.clone(),
+                    app: ask.app.clone(),
+                    origin: ask.origin.clone(),
+                    what: ask.what.clone(),
+                    text: ask.text.clone(),
+                    asked_at: ask.asked_at,
+                },
+            );
+        }
+        for granted in &self.granted {
+            held.permissions.insert(
+                granted.app.clone(),
+                plugin::Permission {
+                    app: granted.app.clone(),
+                    what: granted.what.clone(),
+                    since: granted.since,
+                },
+            );
+        }
+        held.profiles_on = self.profiles_on;
+        let names: Vec<(&str, &str)> = self
+            .contacts
+            .iter()
+            .filter(|p| !p.display_name.is_empty())
+            .map(|p| (p.account.as_str(), p.display_name.as_str()))
+            .collect();
+        plugin::hold(held, &names, self.profiles_refused);
+        let root = plugin::query::Root::new(self.user());
+        psio::to_pssz(&Live {
+            block: 0,
+            pending: false,
+            followed: !self.not_followed,
+            answer: psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default()),
+        })
+    }
+
+    /// THE PLUGIN ANSWERS ITS OPEN QUERIES AGAIN: each whose answer is
+    /// another than the one it gave last.
+    fn pushed(&mut self) {
+        for at in 0..self.open.len() {
+            let item = self.answer(&self.open[at].query);
+            if item != self.open[at].last {
+                client::reply(view, self.open[at].request, NEXT, item.clone());
+                self.open[at].last = item;
+            }
+        }
+        self.serve();
+    }
+
     /// Answers what the view sent until it sends nothing more.
     fn serve(&mut self) {
         for _ in 0..200 {
@@ -88,57 +170,61 @@ impl Played {
                         "file" => {
                             client::reply(view, envelope.request, OK, psio::to_pssz(&self.file))
                         }
+                        // (The view let go of a live query.)
+                        CANCEL => {
+                            let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
+                            self.open.retain(|w| w.request != gone);
+                        }
                         other => panic!("the view asked the client for {other}"),
                     }
                     continue;
                 }
-                self.answer(&envelope);
+                if envelope.method == "live" {
+                    let (query,): (Vec<u8>,) = psio::from_pssz(&envelope.body).unwrap();
+                    let item = self.answer(&query);
+                    self.opened += 1;
+                    client::reply(view, envelope.request, NEXT, item.clone());
+                    self.open.push(Watched {
+                        request: envelope.request,
+                        query,
+                        last: item,
+                    });
+                    continue;
+                }
+                self.answer_intent(&envelope);
+                if !self.silent {
+                    for at in 0..self.open.len() {
+                        let item = self.answer(&self.open[at].query);
+                        if item != self.open[at].last {
+                            client::reply(view, self.open[at].request, NEXT, item.clone());
+                            self.open[at].last = item;
+                        }
+                    }
+                }
             }
         }
         panic!("the view never came to rest");
     }
 
-    fn answer(&mut self, envelope: &Envelope) {
+    /// WHAT THE VIEW HAS THE PLUGIN DO. There is no method here that reads.
+    fn answer_intent(&mut self, envelope: &Envelope) {
         let mut said = |method: &str, words: String| self.asked.push((method.to_string(), words));
         let (method, body) = match envelope.method.as_str() {
-            "status" => {
-                let mut status = self.status.clone();
-                status.contacts = self.contacts.len() as u32;
-                status.waiting = self.waiting.len() as u32;
-                (OK, psio::to_pssz(&status))
-            }
-            "contacts" => {
-                self.loads += 1;
-                (OK, psio::to_pssz(&connection(self.contacts.clone())))
-            }
-            "find" => {
-                let a: args::find = psio::from_pssz(&envelope.body).unwrap();
-                said("find", a.prefix.clone());
-                let found = self
-                    .contacts
-                    .iter()
-                    .filter(|c| {
-                        !c.nickname.is_empty() && c.nickname.to_lowercase().starts_with(&a.prefix)
-                    })
-                    .cloned()
-                    .collect();
-                (OK, psio::to_pssz(&connection::<api::Contact>(found)))
-            }
-            "requests" => (OK, psio::to_pssz(&connection(self.waiting.clone()))),
-            "permissions" => (OK, psio::to_pssz(&connection(self.granted.clone()))),
-            "pending_request" => {
-                let a: args::pending_request = psio::from_pssz(&envelope.body).unwrap();
-                (
-                    OK,
-                    psio::to_pssz(&self.waiting.iter().find(|w| w.id == a.id).cloned()),
-                )
-            }
             "add" | "edit" => {
                 let a: args::add = psio::from_pssz(&envelope.body).unwrap();
                 said(
                     &envelope.method,
                     format!("{}|{}|{}", a.account, a.nickname, a.note),
                 );
+                if self.outcome.done() {
+                    self.contacts.retain(|c| c.account != a.account);
+                    self.contacts.push(Person {
+                        account: a.account,
+                        nickname: a.nickname,
+                        note: a.note,
+                        display_name: String::new(),
+                    });
+                }
                 (OK, psio::to_pssz(&self.outcome))
             }
             "remove" => {
@@ -174,7 +260,10 @@ impl Played {
                 said("show_profiles", a.on.to_string());
                 match &self.profiles_say {
                     Some(failure) => (ERROR, psio::to_pssz(failure)),
-                    None => (OK, psio::to_pssz(&a.on)),
+                    None => {
+                        self.profiles_on = a.on;
+                        (OK, Vec::new())
+                    }
                 }
             }
             "choose" => {
@@ -209,10 +298,11 @@ impl Played {
         client::reply(view, envelope.request, method, body);
     }
 
-    /// Opens the view at 120x30.
+    /// Opens the view at 120x30. (Once in a test: the view's own state is
+    /// its thread's.)
     fn open(mut self) -> Played {
         client::reset();
-        client::login(view, "alice", PLUGIN, "c0ffee");
+        client::login(view, &self.user(), PLUGIN, "c0ffee");
         client::request(view, HOST, 0, "resize", psio::to_pssz(&(120u16, 30u16)));
         self.serve();
         self
@@ -239,22 +329,57 @@ impl Played {
     fn asked(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.asked)
     }
-}
 
-fn contact(account: &str, nickname: &str, note: &str) -> api::Contact {
-    api::Contact {
-        account: account.to_string(),
-        nickname: nickname.to_string(),
-        note: note.to_string(),
-        added_at: 1_780_000_000,
-        ..Default::default()
+    /// The window of the list the view watches now: the one query that is
+    /// open besides the two it keeps.
+    fn window(&self) -> Vec<u8> {
+        let kept = [
+            queries::requests::Variables {}.request().unwrap(),
+            queries::permissions::Variables {}.request().unwrap(),
+        ];
+        let mut lists = self.open.iter().filter(|w| !kept.contains(&w.query));
+        let list = lists.next().expect("the list is watched").query.clone();
+        assert!(lists.next().is_none(), "one window is watched at a time");
+        list
     }
 }
 
-fn people() -> Vec<api::Contact> {
+/// The request of a window of the list, as the view prepares it.
+fn window(skip: u32, prefix: Option<&str>) -> Vec<u8> {
+    queries::list::Variables {
+        skip,
+        first: PAGE,
+        prefix: prefix.map(str::to_string),
+    }
+    .request()
+    .unwrap()
+}
+
+fn contact(account: &str, nickname: &str, note: &str) -> Person {
+    Person {
+        account: account.to_string(),
+        nickname: nickname.to_string(),
+        note: note.to_string(),
+        display_name: String::new(),
+    }
+}
+
+fn people() -> Vec<Person> {
     let mut bob = contact("bob", "Buddy", "owes me lunch");
     bob.display_name = "Robert Paulson".to_string();
     vec![bob, contact("carol", "", ""), contact("dave", "Zed", "")]
+}
+
+/// The list on the screen has a row of this account.
+fn listed(screen: &str, account: &str) -> bool {
+    screen.lines().any(|line| {
+        line.trim_start_matches(['▸', ' '])
+            .split_whitespace()
+            .nth(1)
+            == Some(account)
+            && line.starts_with(['▸', ' '])
+            && !line.contains(" is ")
+    })
 }
 
 fn said(method: &str, words: &str) -> (String, String) {
@@ -289,6 +414,7 @@ fn an_empty_list_says_how_to_begin_and_that_the_old_list_is_not_carried_over() {
 fn the_list_shows_name_account_what_it_says_of_itself_and_the_note() {
     let played = Played {
         contacts: people(),
+        profiles_on: true,
         ..Default::default()
     }
     .open();
@@ -309,8 +435,24 @@ fn the_list_shows_name_account_what_it_says_of_itself_and_the_note() {
         "Zed dave"
     );
     assert!(
+        screen.contains("What accounts say of themselves comes from Profiles.  p hides it"),
+        "{screen}"
+    );
+    assert!(!screen.contains(NOT_FOLLOWED), "{screen}");
+}
+
+#[test]
+fn what_accounts_say_of_themselves_is_not_shown_where_the_person_turned_that_off() {
+    let played = Played {
+        contacts: people(),
+        ..Default::default()
+    }
+    .open();
+    let screen = &played.screen;
+    assert!(
         screen
-            .contains("What accounts say of themselves (from Profiles) is not shown.  p shows it"),
+            .contains("What accounts say of themselves (from Profiles) is not shown.  p shows it")
+            && !screen.contains("Robert Paulson"),
         "{screen}"
     );
 }
@@ -344,7 +486,10 @@ fn adding_changing_and_removing_are_the_plugins_and_its_words_are_shown() {
     played.outcome = api::Outcome::default();
     let screen = played.key("Enter").to_string();
     assert!(
-        screen.contains("erin is in your contacts.") && !screen.contains("Add a contact"),
+        screen.contains("erin is in your contacts.")
+            && !screen.contains("Add a contact")
+            && screen.contains("4 contacts")
+            && screen.contains("Rin"),
         "{screen}"
     );
     assert_eq!(played.asked(), [said("add", "erin|Rin|a note")]);
@@ -364,7 +509,7 @@ fn adding_changing_and_removing_are_the_plugins_and_its_words_are_shown() {
     // Removing asks first.
     let screen = played.key("d").to_string();
     assert!(
-        screen.contains("Remove carol from your contacts?"),
+        screen.contains("Remove carol (Caz) from your contacts?"),
         "{screen}"
     );
     played.key("n");
@@ -373,24 +518,29 @@ fn adding_changing_and_removing_are_the_plugins_and_its_words_are_shown() {
     let screen = played.key("y").to_string();
     assert_eq!(played.asked(), [said("remove", "carol")]);
     assert!(
-        screen.contains("carol is removed from your contacts.") && screen.contains("2 contacts"),
+        screen.contains("carol is removed from your contacts.")
+            && screen.contains("3 contacts")
+            && !screen.contains("Caz"),
         "{screen}"
     );
 }
 
 #[test]
-fn finding_asks_the_plugin_for_each_beginning_typed() {
+fn finding_watches_the_window_of_what_begins_with_what_was_typed() {
     let mut played = Played {
         contacts: people(),
         ..Default::default()
     }
     .open();
+    assert_eq!((played.window(), played.opened), (window(0, None), 3));
     played.key("/");
     let screen = played.keys("ze").to_string();
+    // One window is watched at a time: the one before is let go of.
     assert_eq!(
-        played.asked(),
-        [said("find", ""), said("find", "z"), said("find", "ze")]
+        (played.window(), played.opened, played.open.len()),
+        (window(0, Some("ze")), 6, 3)
     );
+    assert!(played.asked().is_empty(), "finding is not something done");
     assert!(
         screen.contains("Nicknames beginning with: ze")
             && screen.contains("Zed")
@@ -408,6 +558,7 @@ fn finding_asks_the_plugin_for_each_beginning_typed() {
         screen.contains("Buddy") && !screen.contains("beginning with"),
         "{screen}"
     );
+    assert_eq!(played.window(), window(0, None));
     assert!(!played.quit);
 }
 
@@ -462,8 +613,11 @@ fn names_from_profiles_are_turned_on_here_and_a_refusal_is_said_in_plain_words()
     let screen = played.key("p").to_string();
     assert_eq!(played.asked(), [said("show_profiles", "true")]);
     assert!(screen.contains("Profiles has to let Contacts read names first: open Profiles and allow it there, then press p here."), "{screen}");
+    assert!(
+        screen.contains("is not shown.  p shows it"),
+        "nothing changed: {screen}"
+    );
     played.profiles_say = None;
-    played.status.profiles_on = true;
     let screen = played.key("p").to_string();
     assert_eq!(
         played.asked(),
@@ -471,16 +625,30 @@ fn names_from_profiles_are_turned_on_here_and_a_refusal_is_said_in_plain_words()
         "asked again: the user allowed it in Profiles meanwhile"
     );
     assert!(
-        screen.contains("What accounts say of themselves comes from Profiles.  p hides it"),
+        screen.contains("What accounts say of themselves comes from Profiles.  p hides it")
+            && screen.contains("Robert Paulson"),
         "{screen}"
     );
-    played.key("p");
+    // Shown, and Profiles does not let Contacts read: said under the list.
+    played.profiles_refused = true;
+    played.pushed();
+    assert!(
+        played.screen.contains(
+            "Profiles does not let Contacts read names: allow it in Profiles, then press p."
+        ),
+        "{}",
+        played.screen
+    );
+    played.profiles_refused = false;
+    played.pushed();
+    let screen = played.key("p").to_string();
     assert_eq!(played.asked(), [said("show_profiles", "false")]);
+    assert!(screen.contains("is not shown.  p shows it"), "{screen}");
 }
 
 #[test]
 fn another_app_asking_for_a_contact_is_shown_by_this_view_and_the_user_chooses() {
-    let asking = api::Asking {
+    let asking = api::live::Asking {
         id: "shop-pick-1".to_string(),
         app: "shop".to_string(),
         origin: "shop".to_string(),
@@ -534,8 +702,14 @@ fn another_app_asking_for_a_contact_is_shown_by_this_view_and_the_user_chooses()
 
     // Nobody.
     played.waiting = vec![asking];
-    client::request(view, PLUGIN, 0, "requests_changed", psio::to_pssz(&()));
-    played.serve();
+    played.pushed();
+    assert!(
+        played
+            .screen
+            .contains("shop asks you to choose a contact   (r: choose)"),
+        "{}",
+        played.screen
+    );
     played.key("r");
     let screen = played.key("n").to_string();
     assert_eq!(played.asked(), [said("choose", "shop-pick-1|")]);
@@ -544,7 +718,7 @@ fn another_app_asking_for_a_contact_is_shown_by_this_view_and_the_user_chooses()
 
 #[test]
 fn an_app_asking_to_look_up_names_is_explained_and_allowed_or_declined_and_taken_back() {
-    let asking = api::Asking {
+    let asking = api::live::Asking {
         id: "shop-resolve-1".to_string(),
         app: "shop".to_string(),
         origin: "shop".to_string(),
@@ -583,7 +757,7 @@ fn an_app_asking_to_look_up_names_is_explained_and_allowed_or_declined_and_taken
         !screen.contains("owes me lunch"),
         "the list is not on this screen: {screen}"
     );
-    played.granted = vec![api::Granted {
+    played.granted = vec![api::live::Granted {
         app: "shop".to_string(),
         what: what::RESOLVE.to_string(),
         since: 1_780_000_000,
@@ -615,7 +789,7 @@ fn an_app_asking_to_look_up_names_is_explained_and_allowed_or_declined_and_taken
 
 #[test]
 fn an_app_suggesting_a_contact_is_shown_by_this_view_and_the_user_adds_it_or_not() {
-    let asking = api::Asking {
+    let asking = api::live::Asking {
         id: "invite-add-1".to_string(),
         app: "invite".to_string(),
         origin: "invite".to_string(),
@@ -663,7 +837,18 @@ fn an_app_suggesting_a_contact_is_shown_by_this_view_and_the_user_adds_it_or_not
         screen.contains("carol is one of your contacts."),
         "{screen}"
     );
+}
 
+#[test]
+fn an_app_suggesting_a_contact_is_told_no_when_the_user_says_not_now() {
+    let asking = api::live::Asking {
+        id: "invite-add-1".to_string(),
+        app: "invite".to_string(),
+        origin: "invite".to_string(),
+        what: what::ADD.to_string(),
+        text: "carol\nMom\n/".to_string(),
+        asked_at: 0,
+    };
     let mut played = Played {
         contacts: people(),
         waiting: vec![asking],
@@ -687,22 +872,243 @@ fn an_app_suggesting_a_contact_is_shown_by_this_view_and_the_user_adds_it_or_not
 }
 
 #[test]
-fn the_view_reads_again_when_the_plugin_says_the_list_changed() {
+fn what_the_plugin_says_by_itself_is_drawn_and_the_view_asks_for_nothing() {
     let mut played = Played {
         contacts: people(),
+        profiles_on: true,
         ..Default::default()
     }
     .open();
-    let before = played.loads;
+    // Three queries, opened once: the list's window, the requests, the apps.
+    assert_eq!((played.opened, played.open.len()), (3, 3));
     played.contacts.push(contact("erin", "", ""));
-    client::request(view, PLUGIN, 0, "contacts_changed", psio::to_pssz(&()));
-    played.serve();
-    assert_eq!(played.loads, before + 1);
+    played.pushed();
     assert!(
         played.screen.contains("4 contacts") && played.screen.contains("erin"),
         "{}",
         played.screen
     );
+    // The name an account shows changed, in Profiles.
+    played.contacts[0].display_name = "Bob the Builder".to_string();
+    played.pushed();
+    assert!(
+        played.screen.contains("Bob the Builder") && !played.screen.contains("Robert Paulson"),
+        "{}",
+        played.screen
+    );
+    // Another app asks, and an app is allowed elsewhere.
+    played.waiting = vec![api::live::Asking {
+        id: "shop-resolve-1".to_string(),
+        app: "shop".to_string(),
+        origin: "shop".to_string(),
+        what: what::RESOLVE.to_string(),
+        ..Default::default()
+    }];
+    played.pushed();
+    assert!(
+        played
+            .screen
+            .contains("shop asks to look up names in your contacts   (r: decide)"),
+        "{}",
+        played.screen
+    );
+    // The plugin's event for the dock is nothing to this view.
+    client::request(view, PLUGIN, 0, "contacts_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!((played.opened, played.open.len()), (3, 3));
+    assert!(played.asked().is_empty());
+
+    // WHAT IS SHOWN OF PROFILES IS NOT KEPT CURRENT: said, for as long as it is so.
+    played.not_followed = true;
+    played.pushed();
+    assert!(played.screen.contains(NOT_FOLLOWED), "{}", played.screen);
+    played.not_followed = false;
+    played.pushed();
+    assert!(!played.screen.contains(NOT_FOLLOWED), "{}", played.screen);
     played.key("Esc");
     assert!(played.quit);
+}
+
+#[test]
+fn what_was_done_changes_the_screen_only_when_the_query_says_so() {
+    let mut played = Played {
+        contacts: people(),
+        granted: vec![api::live::Granted {
+            app: "shop".to_string(),
+            what: what::RESOLVE.to_string(),
+            since: 1_780_000_000,
+        }],
+        silent: true,
+        ..Default::default()
+    }
+    .open();
+    // Removed, the plugin said: the list is the query's, which has not said so.
+    played.key("Down");
+    played.key("d");
+    let screen = played.key("y").to_string();
+    assert_eq!(played.asked(), [said("remove", "carol")]);
+    assert!(
+        screen.contains("carol is removed from your contacts.")
+            && screen.contains("3 contacts")
+            && listed(&screen, "carol"),
+        "{screen}"
+    );
+    played.pushed();
+    assert!(
+        played.screen.contains("2 contacts") && !listed(&played.screen, "carol"),
+        "{}",
+        played.screen
+    );
+    // Added.
+    played.key("a");
+    played.keys("erin");
+    let screen = played.key("Enter").to_string();
+    assert!(
+        screen.contains("erin is in your contacts.") && screen.contains("2 contacts"),
+        "{screen}"
+    );
+    played.pushed();
+    assert!(played.screen.contains("3 contacts"), "{}", played.screen);
+    // Names from Profiles.
+    let screen = played.key("p").to_string();
+    assert_eq!(
+        played.asked(),
+        [said("add", "erin||"), said("show_profiles", "true")]
+    );
+    assert!(screen.contains("is not shown.  p shows it"), "{screen}");
+    played.pushed();
+    assert!(
+        played.screen.contains("comes from Profiles.  p hides it"),
+        "{}",
+        played.screen
+    );
+    // An app's permission taken back.
+    played.key("g");
+    let screen = played.key("x").to_string();
+    assert_eq!(played.asked(), [said("revoke", "shop")]);
+    assert!(screen.contains("▸ shop"), "{screen}");
+    played.pushed();
+    assert!(
+        played
+            .screen
+            .contains("None. An app that wants to is asked about, once."),
+        "{}",
+        played.screen
+    );
+}
+
+#[test]
+fn the_list_is_watched_a_window_at_a_time() {
+    let mut played = Played {
+        contacts: (0..45)
+            .map(|i| contact(&format!("acct{i:02}"), "", ""))
+            .collect(),
+        ..Default::default()
+    }
+    .open();
+    assert!(
+        played.screen.contains("45 contacts")
+            && played.screen.contains("acct19")
+            && !played.screen.contains("acct20")
+            && played.screen.contains("PageDown shows more."),
+        "{}",
+        played.screen
+    );
+    played.key("PageUp");
+    assert_eq!((played.window(), played.opened), (window(0, None), 3));
+    let screen = played.key("PageDown").to_string();
+    assert_eq!((played.window(), played.opened), (window(20, None), 4));
+    assert!(
+        screen.contains("▸ acct20")
+            && !screen.contains("acct19")
+            && screen.contains("PageDown shows more, PageUp the ones before."),
+        "{screen}"
+    );
+    let screen = played.key("PageDown").to_string();
+    assert_eq!(played.window(), window(40, None));
+    assert!(
+        screen.contains("acct44")
+            && screen.contains("The last of them: PageUp shows the ones before."),
+        "{screen}"
+    );
+    played.key("PageDown");
+    assert_eq!((played.window(), played.opened), (window(40, None), 5));
+    // A contact removed before the window: the window is the query's.
+    played.contacts.remove(0);
+    played.pushed();
+    assert!(
+        played.screen.contains("44 contacts") && !played.screen.contains("acct40"),
+        "{}",
+        played.screen
+    );
+    let screen = played.key("PageUp").to_string();
+    assert_eq!(played.window(), window(20, None));
+    assert!(screen.contains("▸ acct21"), "{screen}");
+}
+
+#[test]
+fn nobody_signed_in_is_told_to_sign_in() {
+    let played = Played {
+        user: Some(String::new()),
+        contacts: people(),
+        ..Default::default()
+    }
+    .open();
+    assert!(
+        played.screen.contains("Sign in to see your contacts.") && !played.screen.contains("Buddy"),
+        "{}",
+        played.screen
+    );
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_and_a_query_that_ended_are_said_and_the_list_stays() {
+    let mut played = Played {
+        contacts: people(),
+        ..Default::default()
+    }
+    .open();
+    let list = played.window();
+    let request = played
+        .open
+        .iter()
+        .find(|w| w.query == list)
+        .unwrap()
+        .request;
+    client::reply(
+        view,
+        request,
+        NEXT,
+        psio::to_pssz(&Live {
+            block: 0,
+            pending: false,
+            followed: true,
+            answer: vec![9, 9, 9],
+        }),
+    );
+    played.serve();
+    assert!(
+        played.screen.contains("Buddy"),
+        "what was shown stays: {}",
+        played.screen
+    );
+    let last = played
+        .screen
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap();
+    assert!(!last.contains("Esc") && !last.trim().is_empty(), "{last}");
+    // The query ended by itself.
+    client::reply(
+        view,
+        request,
+        ERROR,
+        psio::to_pssz(&"the plugin was started again".to_string()),
+    );
+    played.serve();
+    assert!(
+        played.screen.contains("the plugin was started again"),
+        "{}",
+        played.screen
+    );
 }
