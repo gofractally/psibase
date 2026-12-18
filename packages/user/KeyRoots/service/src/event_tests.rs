@@ -4,13 +4,15 @@
 
 #![cfg(test)]
 
-use crate::app_key_tests::{extended, first, plain};
-use crate::tests::{people, Outcome};
+use crate::app_key_tests::{extended, first, init, plain, statement};
+use crate::tests::{people, set, Outcome};
 use crate::*;
 use psibase::*;
 
 const NOTES: AccountNumber = account!("notes-x");
 const CHAT: AccountNumber = account!("chat");
+/// What an event about the account's own row or its roots names as its app.
+const NO_APP: AccountNumber = AccountNumber::new(0);
 
 /// THE SERVICE'S DECLARED SHAPES (its actions with their arguments and
 /// results, its tables with their rows and indexes, its history and
@@ -128,18 +130,110 @@ fn the_account_alone_is_told_when_its_key_for_an_app_is_published_or_removed(
     Ok(())
 }
 
-// FAULT: an action that changes no app key row emits the event (the
-// account's first-contact row published and removed, its roots set, an
-// account made): a transaction that publishes no key would pay for one.
+// FAULT: the account is not told when its own row (its first-contact key)
+// is published or removed; it is told with an app key's kind, or the
+// roots'; a publish over a row that is there, or a removal of none,
+// tells; somebody else is told.
 #[psibase::test_case(packages("KeyRoots"))]
-fn a_transaction_that_changes_no_app_key_tells_nobody(chain: psibase::Chain) -> Outcome {
+fn the_account_alone_is_told_when_its_own_row_is_published_or_removed(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _] = people(&chain)?;
+    told(&chain);
+    let as_alice = || Wrapper::push_from(&chain, alice);
+
+    as_alice()
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ACCOUNT, true)]);
+    // The row is there: the same key again, another key. Nothing is written, nobody is told.
+    as_alice()
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    as_alice()
+        .publishAccount(APP_KEYS_SUITE, first(2, alice))
+        .get()?;
+    assert_eq!(told(&chain), vec![]);
+    Wrapper::push_from(&chain, bob)
+        .publishAccount(APP_KEYS_SUITE, first(1, bob))
+        .get()?;
+    assert_eq!(told(&chain), vec![said(bob, NO_APP, KIND_ACCOUNT, true)]);
+
+    as_alice().removeAccount().get()?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ACCOUNT, false)]);
+    // Removed again: there is none, nobody is told.
+    as_alice().removeAccount().get()?;
+    assert_eq!(told(&chain), vec![]);
+    // Published again, by the account: told.
+    as_alice()
+        .publishAccount(APP_KEYS_SUITE, first(2, alice))
+        .get()?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ACCOUNT, true)]);
+    Ok(())
+}
+
+// FAULT: the row `auth-sig` writes for a new account tells nobody, or
+// tells `auth-sig` (the sender) and not the account; a refused
+// `initAccount` tells.
+#[psibase::test_case(packages("KeyRoots"))]
+fn the_account_is_told_of_the_row_auth_sig_writes_for_it(chain: psibase::Chain) -> Outcome {
     let [alice, _, _] = people(&chain)?;
     told(&chain);
-    chain.new_account(account!("dave"))?;
+    Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(alice, init(first(1, alice)))
+        .get()?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ACCOUNT, true)]);
+    // The account has its row: refused, and nobody is told.
+    assert!(Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(alice, init(first(2, alice)))
+        .get()
+        .is_err());
+    assert_eq!(told(&chain), vec![]);
+    Ok(())
+}
+
+// FAULT: the account is not told when its roots are set or replaced; it
+// is told with another kind than the roots'; a `set` "from none" over a
+// pair that is there (which writes nothing) tells; a refused `set` tells.
+#[psibase::test_case(packages("KeyRoots"))]
+fn the_account_alone_is_told_when_its_roots_are_set_or_replaced(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _] = people(&chain)?;
+    told(&chain);
+    set(&chain, alice, 0, 1)?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ROOTS, true)]);
+    // "From none" over the pair that is there: nothing is done, nobody is told.
+    set(&chain, alice, 0, 2)?;
+    assert_eq!(told(&chain), vec![]);
+    // Replaced: told again.
+    set(&chain, alice, 1, 2)?;
+    assert_eq!(told(&chain), vec![said(alice, NO_APP, KIND_ROOTS, true)]);
+    // Refused (not the version there is; the pair there is): nobody is told.
+    assert!(set(&chain, alice, 1, 3).is_err());
+    assert!(set(&chain, alice, 2, 2).is_err());
+    assert_eq!(told(&chain), vec![]);
+    set(&chain, bob, 0, 1)?;
+    assert_eq!(told(&chain), vec![said(bob, NO_APP, KIND_ROOTS, true)]);
+    Ok(())
+}
+
+// FAULT: a transaction that changes none of an account's published key
+// rows emits the event (an account made, a statement key filled into the
+// row that is there): it would pay for an event that says nothing.
+#[psibase::test_case(packages("KeyRoots"))]
+fn a_transaction_that_changes_no_published_key_row_tells_nobody(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, _, _] = people(&chain)?;
     Wrapper::push_from(&chain, alice)
         .publishAccount(APP_KEYS_SUITE, first(1, alice))
         .get()?;
-    Wrapper::push_from(&chain, alice).removeAccount().get()?;
+    told(&chain);
+    chain.new_account(account!("dave"))?;
+    Wrapper::push_from(&chain, alice)
+        .publishStatement(statement(1, alice))
+        .get()?;
     assert_eq!(told(&chain), vec![]);
     Ok(())
 }

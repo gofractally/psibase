@@ -61,16 +61,20 @@
 //! take, which an honest sender never sends.
 //!
 //! WHO IS TOLD (`KeyRootsUi::KeyPublished`, a UI event): THE ACCOUNT, AND
-//! NOBODY ELSE, when its row for an app is written (`publishAppKey` that
-//! found no row) or removed (`removeAppKey` that found one). An action
-//! that leaves the row as it is says nothing, and no other action of this
-//! service says anything. The event is 19 bytes of data
+//! NOBODY ELSE, when a published key row of its own is written or removed:
+//! its row for an app (`publishAppKey` that found no row, `removeAppKey`
+//! that found one; the row's kind, 1 or 2), its own row (`publishAccount`
+//! that found no row, `initAccount`, `removeAccount` that found one; kind
+//! 3, no app), its roots (`set` that wrote a pair; kind 4, no app). An
+//! action that leaves the row as it is says nothing, and neither does
+//! `publishStatement` (a statement key is no row of its own, and nothing
+//! uses one yet). The event is 19 bytes of data
 //! (`key_roots_core::KEY_PUBLISHED_DATA`: the account, the app, the kind,
 //! `on`), 58 with its one reader and what names the event
 //! (`KEY_PUBLISHED_RECORD`); the node keeps none of it and bills no
 //! storage for it. What it costs is one host call and one copy of those
 //! 58 bytes into the block's buffer, in the transaction that changes the
-//! row; a transaction that changes no app key row pays nothing.
+//! row; a transaction that changes none of these rows pays nothing.
 
 /// The suite this service knows: `psibase_app_keys::SUITE`.
 pub const SUITE: u8 = psibase_app_keys::SUITE;
@@ -90,6 +94,10 @@ pub const APP_KEYS_SUITE: u8 = psibase_app_keys::APP_KEYS_SUITE;
 /// declarations crate says them.
 pub const KIND_PLAIN: u8 = key_roots_core::KIND_PLAIN;
 pub const KIND_EXTENDED: u8 = key_roots_core::KIND_EXTENDED;
+/// What an event calls the account's own row and its roots: never a
+/// stored kind, and never an app key's.
+pub const KIND_ACCOUNT: u8 = key_roots_core::KIND_ACCOUNT;
+pub const KIND_ROOTS: u8 = key_roots_core::KIND_ROOTS;
 /// THE SERVICE'S UI EVENTS (`key-roots-core`): the service emits them,
 /// its client plugin decodes them by the same declaration. This is the
 /// name every other crate knows them by.
@@ -336,8 +344,13 @@ pub mod service {
         }
     }
 
-    /// Tells `account`, and nobody else, that its key for `app` is another
-    /// than it was: there (`on`, of `kind`), or removed.
+    /// No app: what an event about the account's own row or its roots
+    /// names as its app.
+    const NO_APP: AccountNumber = AccountNumber::new(0);
+
+    /// Tells `account`, and nobody else, that a published key row of its
+    /// own is another than it was: there (`on`), or removed. `kind`: an
+    /// app key's (its key for `app`), or which of its own rows.
     fn tell(account: AccountNumber, app: AccountNumber, kind: u8, on: bool) {
         KeyRootsUi::KeyPublished {
             account,
@@ -414,6 +427,7 @@ pub mod service {
             sig_root: sigRoot,
             set_at: at,
         }));
+        tell(account, NO_APP, KIND_ROOTS, true);
     }
 
     /// An `Account` row's content, checked: aborts on what is not one.
@@ -450,6 +464,7 @@ pub mod service {
             first_contact: firstContact,
             statement,
         }));
+        tell(account, NO_APP, KIND_ACCOUNT, true);
     }
 
     /// FILLS the statement key of the SENDER's `Account` row, where the
@@ -513,6 +528,7 @@ pub mod service {
             first_contact: init.first_contact,
             statement: init.statement,
         }));
+        tell(account, NO_APP, KIND_ACCOUNT, true);
     }
 
     /// Publishes the SENDER's one key for `app`, if it has none there.
@@ -579,6 +595,7 @@ pub mod service {
                 statement: row.statement,
             }));
             table.erase(&account);
+            tell(account, NO_APP, KIND_ACCOUNT, false);
         }
     }
 }

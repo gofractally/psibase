@@ -3,11 +3,23 @@
 //! Declarations only: the service emits a value, the plugin decodes the
 //! same value, and what each does with it is its own code.
 
-/// A key an account publishes for an app, of the plain kind: 33 bytes, a
+// THE KINDS OF AN ACCOUNT'S PUBLISHED KEY ROWS. 1 and 2 are the kinds of
+// an app key as the directory stores them (`AppKey::kind`, an argument of
+// `publishAppKey`, which takes no other number). 3 and 4 name the two
+// rows that are the account's own and are stored in tables of their own:
+// they are never a stored kind, and no app key can have them. (0 is not a
+// kind of the directory: a page uses it for "no row".)
+
+/// The key an account publishes for an app (`AppKey`), plain: 33 bytes, a
 /// compressed point.
 pub const KIND_PLAIN: u8 = 1;
-/// Of the extended kind: 65 bytes, a compressed point and its chain code.
+/// The key an account publishes for an app (`AppKey`), extended: 65
+/// bytes, a compressed point and its chain code.
 pub const KIND_EXTENDED: u8 = 2;
+/// The account's own row (`Account`): its first-contact key. No app.
+pub const KIND_ACCOUNT: u8 = 3;
+/// The account's two key roots (`Roots`), the pair `set` writes. No app.
+pub const KIND_ROOTS: u8 = 4;
 
 /// The bytes of the data of a [`ui::KeyRootsUi::KeyPublished`]: one byte
 /// that says how long the record's fixed part is, then two account
@@ -30,22 +42,27 @@ pub mod ui {
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum KeyRootsUi {
-        /// THE KEY `account` PUBLISHES FOR `app` IS ANOTHER THAN IT WAS: a
-        /// row of the directory's table of app keys was written
-        /// (`on`: the account has a key for the app now, of `kind`) or
-        /// removed (`on` false: it has none; `kind` is the kind of the
-        /// row that was removed). Sent TO `account` AND NOBODY ELSE.
+        /// A PUBLISHED KEY ROW OF `account` IS ANOTHER THAN IT WAS: it was
+        /// written (`on`: the account has the row now) or removed (`on`
+        /// false: it has none). Sent TO `account` AND NOBODY ELSE.
         ///
-        /// It is said only where the row changed: publishing over a row
-        /// that is there, and removing a row that is not, say nothing. A
-        /// key is replaced by removing it and publishing another: that is
-        /// two events (`on` false, then `on` true).
+        /// - `kind` [`crate::KIND_PLAIN`] or [`crate::KIND_EXTENDED`]: the
+        ///   account's key for `app`, of that kind (for a removal: the
+        ///   kind of the row that was removed). An app key is replaced by
+        ///   removing it and publishing another: two events.
+        /// - `kind` [`crate::KIND_ACCOUNT`]: the account's own row, its
+        ///   first-contact key. `app` is no account (0).
+        /// - `kind` [`crate::KIND_ROOTS`]: the account's key roots were
+        ///   set or replaced. `app` is no account (0). Always `on`: roots
+        ///   are never removed.
+        ///
+        /// It is said only where the stored row changed: an action that
+        /// finds the row there and leaves it, or removes a row that is
+        /// not there, says nothing.
         ///
         /// It carries no key: a reader that shows the account's keys asks
         /// the directory's query service for them, once, at the block the
         /// event is delivered with.
-        ///
-        /// - `kind`: [`crate::KIND_PLAIN`] or [`crate::KIND_EXTENDED`].
         #[bit(0)]
         KeyPublished {
             account: AccountNumber,
@@ -111,5 +128,13 @@ mod tests {
             psibase::pack_history_event(Some(&reader), 1, &data).len(),
             KEY_PUBLISHED_RECORD
         );
+        // The four kinds are four numbers, and none is 0.
+        let kinds = [
+            super::KIND_PLAIN,
+            super::KIND_EXTENDED,
+            super::KIND_ACCOUNT,
+            super::KIND_ROOTS,
+        ];
+        assert_eq!(kinds, [1, 2, 3, 4]);
     }
 }
