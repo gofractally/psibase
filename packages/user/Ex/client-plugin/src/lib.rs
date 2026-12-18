@@ -602,8 +602,7 @@ async fn after(part: &Part) -> Result<()> {
             // Newer history, if a view shows it; else when one next does. (On its own: the walk reads page
             // after page, and the one subscription's next events, of every part, are not kept waiting for it.)
             if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
-                let user = user.clone();
-                pcp::spawn(async move { walk(&user).await });
+                walk_beside(user.clone());
             }
         }
     }
@@ -982,8 +981,7 @@ fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
         moved && w.history_ready
     };
     if moved && HISTORY_VIEWS.with(Cell::get) > 0 {
-        let user = user.to_string();
-        pcp::spawn(async move { walk(&user).await });
+        walk_beside(user.to_string());
     }
     announce();
 }
@@ -1088,6 +1086,28 @@ async fn walk(user: &str) -> Result<()> {
         let Some(ask) = ask else { return Ok(()) };
         history_page(user, ask).await?;
     }
+}
+
+/// The walk for newer records, begun BESIDE the views (the person's own
+/// events; the wallet's word that a balance moved) and not waited for by
+/// what began it. What it could not read is the history's failure, exactly
+/// as for a query that waited for the walk itself: a history that is shown
+/// does not go on saying what it held (nothing, on a new device) when the
+/// node could not be asked. A walk that came through leaves no failure.
+fn walk_beside(user: String) {
+    pcp::spawn(async move {
+        let walked = walk(&user).await;
+        {
+            let w = world();
+            let mut w = w.borrow_mut();
+            match &walked {
+                Ok(()) => w.failed.remove(&Want::History),
+                Err(error) => w.failed.insert(Want::History, error.text().to_string()),
+            };
+        }
+        announce();
+        Ok(())
+    });
 }
 
 // ------------------------------------------------------ navigation

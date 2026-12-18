@@ -162,6 +162,25 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
     let query = host.open(&history(None));
     let answer = host.answers(&query).pop().unwrap().2;
     assert_eq!((&answer["data"]["history"], answer["errors"][0]["message"].as_str()), (&Value::Null, Some("the node refused the query (500): ex has not turned on its counterparty index")), "{answer}");
+    // THE SAME FOR A WALK BEGUN BESIDE THE VIEW (the wallet says her balance moved): a history that is
+    // shown and holds nothing does not go on saying "nothing" when the node could not be asked for the
+    // newer records. It fails in the same words.
+    let mut host = Host::with_market();
+    // (As a page has it: her balances are shown too, so the wallet is asked and says when one moves.)
+    let balances = host.open("{ balances { token { id } spot } }");
+    host.latest(&balances);
+    let query = host.open(&history(None));
+    let shown = host.answers(&query).pop().unwrap().2;
+    assert_eq!(shown["data"]["history"], json!([]), "she has no transfer with the exchange yet: {shown}");
+    host.chain.tokens.counterparty_index.clear();
+    let asked = host.chain.tokens.calls;
+    host.chain.transfer("alice", BASE, &Address::wallet("alice"), &Address::spot("alice"), 5, "deposit").unwrap();
+    host.block();
+    let answer = host.answers(&query).pop().expect("the view is answered again when the walk ended");
+    let answer = answer.2;
+    assert_eq!((&answer["data"]["history"], answer["errors"][0]["message"].as_str()), (&Value::Null, Some("the node refused the query (500): ex has not turned on its counterparty index")), "{answer}");
+    // Asked ONCE: what could not be read is the failure, and is not asked for again to say so.
+    assert_eq!(host.chain.tokens.calls - asked, 1);
 }
 
 // ---------------------------------------------------------------- one line a trade

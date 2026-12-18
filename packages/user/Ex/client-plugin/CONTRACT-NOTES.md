@@ -281,6 +281,11 @@ the count `legs`.
 - The live tail: newer history is due when an `orderChanged` of the person
   is heard, and when the wallet says an exchange balance moved (`heldBy`,
   whatever device moved it); it is walked while a view shows the history.
+  That walk runs BESIDE what began it (`lib.rs::walk_beside`), and when it
+  ends the views are answered again: a walk that could not read is the
+  history's failure, said once, and a history that held nothing does not
+  go on saying "nothing". (Found red on the chain: the join's page test
+  answered `history: []` where the token service had refused the read.)
 - OVER A REAL CHAIN THE HISTORY FAILS TODAY, in the token service's words.
   `ex+1` answers `me.transfers` with the token service's own range read of
   the pair (`transfersIn(ex, token?, the person, before, limit)`), and
