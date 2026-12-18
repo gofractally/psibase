@@ -120,7 +120,11 @@ namespace SystemService
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
             if (action.service == Accounts::service)
-               return action.method == MethodNumber{"setAuthServ"};
+               // (offerOwner, setManagerOf: what an account does as the
+               // OWNER, of itself or of another account, gofractally/psibase#2593)
+               return action.method == MethodNumber{"setAuthServ"} ||
+                      action.method == MethodNumber{"offerOwner"} ||
+                      action.method == MethodNumber{"setManagerOf"};
             if (action.service == Transact::service)
                return action.method == MethodNumber{"runAs"};
             return false;

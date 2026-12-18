@@ -301,7 +301,11 @@ pub mod service {
             .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
-            return action.method == method("setAuthServ");
+            // (offerOwner, setManagerOf: what an account does as the OWNER,
+            // of itself or of another account, gofractally/psibase#2593)
+            return action.method == method("setAuthServ")
+                || action.method == method("offerOwner")
+                || action.method == method("setManagerOf");
         }
         if action.service == TRANSACT {
             return action.method == method("runAs");

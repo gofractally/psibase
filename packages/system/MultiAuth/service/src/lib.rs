@@ -172,7 +172,10 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
     let is = |name: &str| method == MethodNumber::from(name);
     (service == SERVICE && (is("setRecord") || is("setDefiner")))
-        || (service == accounts::SERVICE && is("setAuthServ"))
+        // (offerOwner, setManagerOf: what an account does as the OWNER, of
+        // itself or of another account, gofractally/psibase#2593)
+        || (service == accounts::SERVICE
+            && (is("setAuthServ") || is("offerOwner") || is("setManagerOf")))
         || (service == transact::SERVICE && is("runAs"))
 }
 

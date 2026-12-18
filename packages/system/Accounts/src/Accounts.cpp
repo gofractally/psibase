@@ -2,6 +2,8 @@
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/UiEvent.hpp>
+#include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <services/system/AuthDelegate.hpp>
@@ -160,38 +162,105 @@ namespace SystemService
       assignAuth(getSender(), authService);
    }
 
+   namespace
+   {
+      // Who may offer the ownership of `account`, and take an offer back:
+      // its holder, or the account itself while it has no owner.
+      AccountNumber ownerOrSelf(AccountNumber account)
+      {
+         auto row =
+             Accounts::Tables{Accounts::service, KvMode::read}.open<OwnershipTable>().get(account);
+         return row ? row->holder : account;
+      }
+
+      template <typename Event>
+      void tell(const Event& event, std::initializer_list<AccountNumber> audience)
+      {
+         std::vector<AccountNumber> readers;
+         for (auto account : audience)
+            if (!std::ranges::contains(readers, account))
+               readers.push_back(account);
+         emitUiEvent(Event::eventBit, readers, psio::to_pssz(event));
+      }
+   }  // namespace
+
    void Accounts::offerOwner(AccountNumber account, AccountNumber to)
    {
-      abortMessage("offerOwner is not built");
+      check(exists(account), "account " + account.str() + " does not exist");
+      auto holder = ownerOrSelf(account);
+      if (getSender() != holder)
+         abortMessage("only the owner of " + account.str() + " changes its owner");
+      check(exists(to), "account " + to.str() + " does not exist");
+      check(to != holder, to.str() + " is the owner of " + account.str() + " already");
+      open<OwnerOfferTable>().put(OwnerOffer{.account = account, .to = to});
+      tell(OwnerOffered{.account = account, .holder = holder, .to = to}, {account, holder, to});
    }
 
    void Accounts::acceptOwner(AccountNumber account)
    {
-      abortMessage("acceptOwner is not built");
+      auto offers = open<OwnerOfferTable>();
+      auto offer  = offers.get(account);
+      if (!offer || offer->to != getSender())
+         abortMessage("the ownership of " + account.str() + " is not on offer to " +
+                      getSender().str());
+      auto owners   = open<OwnershipTable>();
+      auto previous = ownerOrSelf(account);
+      if (offer->to == account)
+      {
+         // Given back to the account: it has no owner
+         if (auto row = owners.get(account))
+            owners.remove(*row);
+      }
+      else
+         owners.put(Ownership{.account = account, .holder = offer->to});
+      offers.remove(*offer);
+      tell(OwnerSet{.account = account, .previous = previous, .holder = offer->to},
+           {account, previous, offer->to});
    }
 
    void Accounts::declineOwner(AccountNumber account)
    {
-      abortMessage("declineOwner is not built");
+      auto offers = open<OwnerOfferTable>();
+      auto offer  = offers.get(account);
+      if (!offer || offer->to != getSender())
+         abortMessage("the ownership of " + account.str() + " is not on offer to " +
+                      getSender().str());
+      offers.remove(*offer);
    }
 
    void Accounts::withdrawOffer(AccountNumber account)
    {
-      abortMessage("withdrawOffer is not built");
+      if (getSender() != ownerOrSelf(account))
+         abortMessage("only the owner of " + account.str() + " changes its owner");
+      auto offers = open<OwnerOfferTable>();
+      auto offer  = offers.get(account);
+      check(offer.has_value(), "the ownership of " + account.str() + " is not on offer");
+      offers.remove(*offer);
    }
 
    void Accounts::setManagerOf(AccountNumber account, AccountNumber authService)
    {
-      abortMessage("setManagerOf is not built");
+      auto row = open<OwnershipTable>(KvMode::read).get(account);
+      if (!row || row->holder != getSender())
+         abortMessage("only the owner of " + account.str() + " replaces its manager");
+      check(!open<FrozenTable>(KvMode::read).get(account).has_value(),
+            "account " + account.str() + " is frozen");
+      assignAuth(account, authService);
    }
 
    std::optional<AccountNumber> Accounts::getOwner(AccountNumber account)
    {
+      auto row = open<OwnershipTable>(KvMode::read).get(account);
+      if (row)
+         return row->holder;
       return {};
    }
 
    std::optional<AccountNumber> Accounts::getOwnerOffer(AccountNumber account)
    {
+      auto row = open<OwnerOfferTable>(KvMode::read).get(account);
+      if (row)
+         return row->to;
       return {};
    }
 
