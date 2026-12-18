@@ -33,13 +33,42 @@ pub mod tables {
     }
 }
 
+/// The owners above an account, nearest first: each is the owner of the
+/// one before, and all but the last are themselves under this service.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct OwnerChain {
+    /// At most `MAX_OWNER_STEPS` (5).
+    pub owners: Vec<psibase::AccountNumber>,
+    /// The auth service of the last of `owners`, which answers for the
+    /// account; none: there is no such owner.
+    pub authService: Option<psibase::AccountNumber>,
+    /// The last of `owners` is itself owned: the chain is longer than
+    /// is followed, and nobody answers for the account.
+    pub more: bool,
+}
+
 // (`recursive`: the guard is this file's, as the C++ dispatch has it: an
 // action refuses to be entered while another of this service runs, except
-// below checkAuthSys once it has its owner: an owner may itself be owned.)
+// below checkAuthSys once it has the owner that answers: that owner's auth
+// service may ask this one about another account.)
 #[allow(non_snake_case, unused_variables)]
 #[psibase::service(name = "auth-delg", recursive = "true", tables = "tables")]
 pub mod service {
     use crate::tables::*;
+    use crate::OwnerChain;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::{self, ServiceMethod};
@@ -79,6 +108,35 @@ pub mod service {
         }
     }
 
+    /// The most owners between an account and the one whose own auth
+    /// service answers for it: what the Roles query offers a person
+    /// (five levels, packages/system/Roles/query-service).
+    const MAX_OWNER_STEPS: usize = 5;
+
+    fn owner_chain(account: AccountNumber) -> OwnerChain {
+        let mut result = OwnerChain::default();
+        let accounts = accounts::Wrapper::call();
+        let mut next = owner_of(account);
+        while let Some(owner) = next {
+            if result.owners.len() == MAX_OWNER_STEPS {
+                result.more = true;
+                return result;
+            }
+            result.owners.push(owner);
+            if !accounts.exists(owner) {
+                return result;
+            }
+            let auth = accounts.getAuthOf(owner);
+            if auth != get_service() {
+                result.authService = Some(auth);
+                return result;
+            }
+            next = owner_of(owner);
+        }
+        // An owner under this service with no owner of its own: nobody answers.
+        result
+    }
+
     #[action]
     fn checkAuthSys(
         flags: u32,
@@ -87,10 +145,31 @@ pub mod service {
         claims: Vec<Claim>,
     ) -> bool {
         let _entered = enter();
-        let owner = checked_owner(sender);
+        // (The sender must have an owner: the words of that refusal are kept.)
+        checked_owner(sender);
+        let chain = owner_chain(sender);
+        if chain.more {
+            abort_message(&format!(
+                "{} is owned through more than {} accounts, one above another",
+                sender, MAX_OWNER_STEPS
+            ));
+        }
+        let last = *chain.owners.last().unwrap();
+        let Some(auth) = chain.authService else {
+            // The chain ends at an owner nobody answers for.
+            if accounts::Wrapper::call().exists(last) {
+                abort_message(&format!("{} does not have an owning account", last));
+            }
+            abort_message(&format!("{} is not an account", last));
+        };
         unsafe { RUNNING = false }
-        let auth = accounts::Wrapper::call().getAuthOf(owner);
-        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims)
+        AuthWrapper::call_to(auth).checkAuthSys(flags, last, action, claims)
+    }
+
+    #[action]
+    fn ownerChain(account: AccountNumber) -> OwnerChain {
+        let _entered = enter();
+        owner_chain(account)
     }
 
     #[action]

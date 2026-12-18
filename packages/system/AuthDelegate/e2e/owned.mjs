@@ -7,8 +7,11 @@
 //      nothing was told to `roles`)
 //   b  one press enters it: the bar says the account, the stack is confirmed by auth-delg's plugin (`level`)
 //   c  an app opened then is told the OWNED account, not the person
-//   d  one Save on the Profile page, as the owned account, is ONE transaction signed by the person whose one action
-//      is auth-delg::actAs; it is applied; the profile on the chain is the owned account's
+//   d  one Save on the Profile page, as the owned account, is ONE transaction SENT BY THE OWNED ACCOUNT, holding
+//      the page's own actions and no action of auth-delg (nothing wraps them), signed with the person's key; it is
+//      applied; the profile on the chain is the owned account's
+//      (WRITTEN FOR THE DIRECT SEND AND NOT YET RUN: it holds once the supervisor and the transact plugin send as
+//      the entered account, gofractally/psibase#2593)
 //   e  the Wallet opened then is told the owned account
 //
 // The owned account is made from the command line (`auth-delg::newAccount(name, owner = the person)`, sent by the
@@ -168,16 +171,17 @@ try {
     await page.waitForTimeout(4000);
     await shot("d-saved");
     const sent = published(from);
-    const mine = sent.filter((t) => t.actions.some((a) => /^auth-delg::/i.test(a)));
+    const mine = sent.filter((t) => t.sender === shop);
+    const wrapped = sent.filter((t) => t.actions.some((a) => /^auth-delg::/i.test(a)));
     const applied = p.log.slice(from).filter((l) => /Transaction applied/.test(l)).length;
     const onChain = JSON.stringify(reads("profiles", "getProfile", { account: shop }) ?? null).slice(0, 200);
     const personsOwn = JSON.stringify(reads("profiles", "getProfile", { account: name }) ?? null).slice(0, 200);
     say(
-        canSave && mine.length === 1 && mine[0].sender === name && mine[0].actions.length === 1 && mine[0].actions[0].toLowerCase() === "auth-delg::actas" && applied >= 1 && onChain.includes("Shop " + shop) && !personsOwn.includes("Shop " + shop),
-        `d. ONE SAVE AS THE OWNED ACCOUNT IS ONE TRANSACTION, auth-delg::actAs, SENT AND SIGNED BY THE PERSON, AND THE PROFILE CHANGED IS THE OWNED ACCOUNT'S: published ${JSON.stringify(sent)}; applied ${applied}; the chain's profile of ${shop}: ${onChain}; of the person: ${personsOwn}`,
+        canSave && mine.length === 1 && wrapped.length === 0 && mine[0].actions.length >= 1 && applied >= 1 && onChain.includes("Shop " + shop) && !personsOwn.includes("Shop " + shop),
+        `d. ONE SAVE AS THE OWNED ACCOUNT IS ONE TRANSACTION SENT BY THE OWNED ACCOUNT, ITS OWN ACTIONS AND NONE OF auth-delg, AND THE PROFILE CHANGED IS THE OWNED ACCOUNT'S: published ${JSON.stringify(sent)}; applied ${applied}; the chain's profile of ${shop}: ${onChain}; of the person: ${personsOwn}`,
     );
     // d2. WHAT THE PERSON READS OF A SEND THAT RAN: that it was saved. Never "Proposed for <name> — waiting for
-    // approval": nothing waits, the owner's one transaction did it (Home asks the auth plugin's `working-on`).
+    // approval": nothing waits, the one transaction the owner signed did it (Home asks the auth plugin's `working-on`).
     say(/Saved/.test(status) && !/Proposed|waiting for approval/.test(status) && !/Proposed|waiting for approval/.test(window_.note ?? ""), `d2. THE PERSON IS TOLD IT WAS SENT, not that it waits for approval: the page says "${status}"; the dock's sheet approved ${approved} time(s); the dock ${JSON.stringify(window_)}`);
 
     // e. THE WALLET IS TOLD THE OWNED ACCOUNT.

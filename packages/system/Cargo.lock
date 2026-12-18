@@ -2745,6 +2745,7 @@ dependencies = [
 name = "roles"
 version = "0.29.0"
 dependencies = [
+ "p256",
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_macros",

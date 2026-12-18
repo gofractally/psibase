@@ -1,7 +1,8 @@
 //! What the plugin decides and packs (`src/logic.rs`), asked directly on
-//! the host: who may act as an owned account, the one `actAs` an owned
-//! account's actions become, and what such an action says. Each test names
-//! the fault it is there to catch.
+//! the host: who may act as an owned account, whose auth plugin answers
+//! for it, what of that plugin's answer is passed on, and what the
+//! service's own actions say. Each test names the fault it is there to
+//! catch.
 
 #[allow(dead_code)]
 #[path = "../src/logic.rs"]
@@ -24,8 +25,19 @@ fn name(text: &str) -> AccountNumber {
     AccountNumber::from_exact(text).unwrap()
 }
 
+fn chain(owners: &[&str], auth: Option<&str>, more: bool) -> serde_json::Value {
+    json!({ "mayAct": "approve", "ownerChain": { "owners": owners, "authService": auth, "more": more } })
+}
+
 fn owner() -> serde_json::Value {
-    json!({ "mayAct": "approve", "ownerAuth": "auth-sig" })
+    chain(&["alice"], Some("auth-sig"), false)
+}
+
+fn answers(account: &str, auth: &str) -> Answerer {
+    Answerer {
+        account: account.to_string(),
+        auth_service: auth.to_string(),
+    }
 }
 
 // FAULT: `level` is approve for somebody who is not the owner (the
@@ -44,8 +56,19 @@ fn only_the_services_approve_is_ownership() {
     }
     assert_eq!(
         may_act_query("shop", "alice").unwrap(),
-        r#"query { mayAct(role: "shop", person: "alice") ownerAuth(account: "shop") }"#
+        r#"query { mayAct(role: "shop", person: "alice") }"#
     );
+    assert_eq!(
+        wrap_query("shop", "alice").unwrap(),
+        r#"query { mayAct(role: "shop", person: "alice") ownerChain(account: "shop") { owners authService more } }"#
+    );
+    assert_eq!(
+        owner_chain_query("shop").unwrap(),
+        r#"query { ownerChain(account: "shop") { owners authService more } }"#
+    );
+    assert_eq!(wrap_query("shop\") { x }", "alice"), None);
+    assert_eq!(wrap_query("shop", "Alice"), None);
+    assert_eq!(owner_chain_query("shop\") { x }"), None);
     // A name that is not an account never reaches a query's text.
     assert_eq!(may_act_query("shop\") { x }", "alice"), None);
     assert_eq!(may_act_query("shop", "Alice"), None);
@@ -104,20 +127,109 @@ fn wrap_refuses_in_words_and_lets_the_owner_through() {
         said(Some("alice"), &vec![mint.clone(); 17], &owner()).unwrap(),
         "Too many actions at once (at most 16)."
     );
-    // Owned by a shared account: said why, and nothing is answered to send.
-    assert_eq!(
-        said(
-            Some("larimerllc"),
-            &[mint],
-            &json!({ "mayAct": "approve", "ownerAuth": "auth-multi" })
-        )
-        .unwrap(),
-        "shop is owned by the shared account larimerllc; acting for it through a shared account is not built yet."
-    );
 }
 
-// FAULT: the action `wrap` answers is not `auth-delg::actAs(account,
-// actions)` as the service reads it: another service or method (the
+// FAULT: the claim, the proof or `wrap` is put to somebody who does not
+// answer for the account on the chain: not the top of its chain of owners
+// (the chain asks THAT account's auth service, `checkAuthSys`), or that
+// account under another service's plugin; a chain longer than the service
+// follows (5) is answered all the same, or one of 5 is refused; an owner
+// that is not under auth-sig (a shared account) is answered with keys; an
+// answer that cannot be read is taken for an owner.
+#[test]
+fn the_top_of_the_chain_of_owners_answers_and_no_one_else() {
+    // One owner, under auth-sig: that account, that service.
+    assert_eq!(answerer("shop", &owner()), Ok(answers("alice", "auth-sig")));
+    // kiosk < shop < alice: the top, not the account's own owner.
+    assert_eq!(
+        answerer("kiosk", &chain(&["shop", "alice"], Some("auth-sig"), false)),
+        Ok(answers("alice", "auth-sig"))
+    );
+    // Five owners are followed; a chain the service cut is refused in words.
+    assert_eq!(MAX_OWNER_STEPS, 5);
+    let five = ["own4", "own3", "own2", "own1", "alice"];
+    assert_eq!(
+        answerer("own5", &chain(&five, Some("auth-sig"), false)),
+        Ok(answers("alice", "auth-sig"))
+    );
+    let too_deep = "own6 is owned through more than 5 accounts, one above another; that is further than is followed.";
+    assert_eq!(
+        answerer(
+            "own6",
+            &chain(&["own5", "own4", "own3", "own2", "own1"], None, true)
+        )
+        .unwrap_err(),
+        too_deep
+    );
+    // (A longer list than the bound is not followed whatever it says of itself.)
+    assert_eq!(
+        answerer(
+            "own6",
+            &chain(
+                &["own5", "own4", "own3", "own2", "own1", "alice"],
+                Some("auth-sig"),
+                false
+            )
+        )
+        .unwrap_err(),
+        too_deep
+    );
+    // No owner; an owner nobody answers for.
+    assert_eq!(
+        answerer("alice", &chain(&[], None, false)).unwrap_err(),
+        "alice has no owner."
+    );
+    assert_eq!(
+        answerer("shop", &chain(&["ghost"], None, false)).unwrap_err(),
+        "Nobody answers for shop: ghost has no owner and is not an account of its own."
+    );
+    // AN OWNER THAT IS NOT UNDER auth-sig (a shared account, or any other
+    // service), directly or at the top of a chain, is named as the one that
+    // answers and does not sign alone: `wrap` and the hooks refuse in words.
+    assert_eq!(
+        NOT_ONE_KEY,
+        "this account's owner needs several approvals; acting for it from here is not available yet"
+    );
+    assert!(signs_alone(&answers("alice", "auth-sig")));
+    for (said, top, auth) in [
+        (
+            chain(&["larimerllc"], Some("auth-multi"), false),
+            "larimerllc",
+            "auth-multi",
+        ),
+        (
+            chain(&["shop", "larimerllc"], Some("auth-multi"), false),
+            "larimerllc",
+            "auth-multi",
+        ),
+        (
+            chain(&["dana"], Some("auth-any"), false),
+            "dana",
+            "auth-any",
+        ),
+    ] {
+        let owner = answerer("kiosk", &said).unwrap();
+        assert_eq!(owner, answers(top, auth));
+        assert!(!signs_alone(&owner), "{said}");
+    }
+    // What cannot be read is nobody.
+    let unreadable = "The owners of shop could not be read.";
+    for said in [
+        json!(null),
+        json!({}),
+        json!({ "ownerChain": null }),
+        json!({ "ownerChain": { "owners": "alice", "authService": "auth-sig", "more": false } }),
+        json!({ "ownerChain": { "owners": ["Alice"], "authService": "auth-sig", "more": false } }),
+        json!({ "ownerChain": { "owners": ["alice"], "authService": "auth-sig" } }),
+        json!({ "ownerChain": { "owners": ["alice"], "authService": "auth-delg", "more": false } }),
+    ] {
+        assert_eq!(answerer("shop", &said).unwrap_err(), unreadable, "{said}");
+    }
+}
+
+// FAULT: `act_as` (what an owner that does not sign alone would send; no
+// answer of `wrap` yet) is not `auth-delg::actAs(account, actions)` as the
+// service reads it: another service or method (the
 // supervisor then refuses to send it), a changed action inside, a lost
 // one, or another order.
 #[test]

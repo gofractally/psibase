@@ -95,7 +95,8 @@ impl HookUserAuth for AuthSig {
         transaction_hash: Vec<u8>,
         claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
-        if !from_transact() {
+        let for_owned = from_owned_account();
+        if !from_transact() && !for_owned {
             return Err(Unauthorized("get_proofs".to_string()).into());
         }
 
@@ -103,7 +104,14 @@ impl HookUserAuth for AuthSig {
         // account's key record is not read a second time (see `signer`).
         let public_key =
             signer::proof_key(&mut Chain, &account_name, claim.map(|claim| claim.raw_data))?;
-        let signature = AuthSig::sign(transaction_hash, public_key)?;
+        // (`sign` lets the transact plugin through and asks the person
+        // about anybody else; the pass for an owned account was let in
+        // above, see `from_owned_account`.)
+        let signature = if for_owned {
+            HostCrypto::sign(&transaction_hash, &public_key)?
+        } else {
+            AuthSig::sign(transaction_hash, public_key)?
+        };
         Ok(Some(Proof { signature }))
     }
 }

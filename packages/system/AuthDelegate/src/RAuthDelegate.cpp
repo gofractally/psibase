@@ -46,12 +46,22 @@ namespace SystemService
             return std::nullopt;
          return to<Accounts>().getAuthOf(*owner);
       }
+
+      /// The owners above `account`, nearest first, and the auth service of
+      /// the last of them, which answers for `account`
+      /// (`AuthDelegate::ownerChain`): whose signatures a transaction sent
+      /// as `account` needs.
+      OwnerChain ownerChain(AccountNumber account) const
+      {
+         return to<AuthDelegate>().ownerChain(account);
+      }
    };
    PSIO_REFLECT(Query,                        //
                 method(owned, account),       //
                 method(owner, account),       //
                 method(mayAct, role, person), //
-                method(ownerAuth, account)    //
+                method(ownerAuth, account),   //
+                method(ownerChain, account)   //
                                               //
    );
 

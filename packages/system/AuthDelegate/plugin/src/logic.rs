@@ -5,13 +5,26 @@ use psibase::{AccountNumber, Action, MethodNumber};
 use serde_json::Value;
 
 pub const SERVICE_NAME: &str = "auth-delg";
-/// The auth service of shared accounts (packages/system/MultiAuth).
-pub const SHARED_ACCOUNTS: &str = "auth-multi";
+/// The auth service of an account with keys of its own
+/// (packages/system/AuthSig): the one kind of owner whose one key signs
+/// for the accounts it owns.
+pub const KEYED_ACCOUNTS: &str = "auth-sig";
+
+/// What `wrap`, the claim and the proof say of an account whose top owner
+/// is not under `KEYED_ACCOUNTS` (a shared account, say): how such an owner
+/// acts for an account it owns is not decided, and nothing is built for it
+/// here (see `signs_alone`).
+pub const NOT_ONE_KEY: &str =
+    "this account's owner needs several approvals; acting for it from here is not available yet";
 
 /// The most actions one send holds. The supervisor's bound on what it
 /// carries (`MAX_ACTIONS`, packages/user/Supervisor/ui/src/host/roles-wire.ts)
 /// and the service's on `actAs` (`maxActAsActions`, AuthDelegate.hpp).
 pub const MAX_ACTIONS: usize = 16;
+
+/// The most owners between an account and the one whose own auth service
+/// answers for it: the service's bound (`maxOwnerSteps`, AuthDelegate.hpp).
+pub const MAX_OWNER_STEPS: usize = 5;
 
 /// The longest text `render` gives for one action, in characters. (The
 /// host shows one line of 60: Supervisor plugin/roles-host.ts `MAX_HEADLINE`.)
@@ -52,24 +65,105 @@ pub fn answer_data(json: &str) -> Result<Value, String> {
     Ok(value["data"].take())
 }
 
-/// The query `level` and `wrap` ask: what `person` may do as `account`,
-/// and the auth service of `account`'s owner.
+/// The query `level` asks: what `person` may do as `account`.
 pub fn may_act_query(account: &str, person: &str) -> Option<String> {
     account_number(account)?;
     account_number(person)?;
     Some(format!(
-        "query {{ mayAct(role: \"{account}\", person: \"{person}\") ownerAuth(account: \"{account}\") }}"
+        "query {{ mayAct(role: \"{account}\", person: \"{person}\") }}"
     ))
 }
 
-/// `person` owns the account, by the service's answer to `may_act_query`.
+const OWNER_CHAIN: &str = "{ owners authService more }";
+
+/// The query `wrap` asks: what `parent` may do as `account`, and the chain
+/// of owners above `account`.
+pub fn wrap_query(account: &str, parent: &str) -> Option<String> {
+    account_number(account)?;
+    account_number(parent)?;
+    Some(format!(
+        "query {{ mayAct(role: \"{account}\", person: \"{parent}\") ownerChain(account: \"{account}\") {OWNER_CHAIN} }}"
+    ))
+}
+
+/// The query the claim and the proof ask: the chain of owners above `account`.
+pub fn owner_chain_query(account: &str) -> Option<String> {
+    account_number(account)?;
+    Some(format!(
+        "query {{ ownerChain(account: \"{account}\") {OWNER_CHAIN} }}"
+    ))
+}
+
+/// The account whose own auth service answers for an owned account: the
+/// top of its chain of owners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answerer {
+    pub account: String,
+    pub auth_service: String,
+}
+
+/// Who answers for `account`, by the service's answer to a query with
+/// `ownerChain` in it; or why nobody does, in words for the person.
+///
+/// The chain is followed as the service follows it for a transaction sent
+/// as `account` (`checkAuthSys`): owner above owner while each is itself an
+/// owned account, at most `MAX_OWNER_STEPS` of them.
+pub fn answerer(account: &str, data: &Value) -> Result<Answerer, String> {
+    let chain = &data["ownerChain"];
+    let unreadable = || format!("The owners of {account} could not be read.");
+    let owners: Vec<&str> = chain["owners"]
+        .as_array()
+        .ok_or_else(unreadable)?
+        .iter()
+        .map(|owner| owner.as_str().filter(|name| account_number(name).is_some()))
+        .collect::<Option<_>>()
+        .ok_or_else(unreadable)?;
+    let more = chain["more"].as_bool().ok_or_else(unreadable)?;
+    if more || owners.len() > MAX_OWNER_STEPS {
+        return Err(format!(
+            "{account} is owned through more than {MAX_OWNER_STEPS} accounts, one above another; that is further than is followed."
+        ));
+    }
+    let Some(top) = owners.last() else {
+        return Err(format!("{account} has no owner."));
+    };
+    let Some(auth_service) = chain["authService"]
+        .as_str()
+        .filter(|name| account_number(name).is_some())
+    else {
+        return Err(format!(
+            "Nobody answers for {account}: {top} has no owner and is not an account of its own."
+        ));
+    };
+    if auth_service == SERVICE_NAME {
+        return Err(unreadable());
+    }
+    Ok(Answerer {
+        account: top.to_string(),
+        auth_service: auth_service.to_string(),
+    })
+}
+
+/// The owner's one key signs for the accounts it owns: it is under
+/// `KEYED_ACCOUNTS`. Any other owner (a shared account, say) is answered
+/// `NOT_ONE_KEY` for now.
+///
+/// (WHERE THE OTHER CASE GOES, when it is decided: such an owner sends
+/// `act_as(account, actions)` as its own action, so `wrap` would answer
+/// that one action for the owner's own layer to wrap, a proposal there.)
+pub fn signs_alone(owner: &Answerer) -> bool {
+    owner.auth_service == KEYED_ACCOUNTS
+}
+
+/// `person` owns the account, by the service's answer to a query with
+/// `mayAct` in it.
 pub fn owns(data: &Value) -> bool {
     data["mayAct"].as_str() == Some("approve")
 }
 
-/// Why these actions cannot be what `account` sends through `parent`;
-/// none: they can. `data`: the service's answer to
-/// `may_act_query(account, parent)`.
+/// Why these actions cannot be what `account` sends, entered through
+/// `parent`; none: they can. `data`: the service's answer to
+/// `wrap_query(account, parent)`.
 pub fn unsendable(
     account: &str,
     parent: Option<&str>,
@@ -93,14 +187,11 @@ pub fn unsendable(
     if !owns(data) {
         return Some(format!("{parent} does not own {account}."));
     }
-    if data["ownerAuth"].as_str() == Some(SHARED_ACCOUNTS) {
-        return Some(format!(
-            "{account} is owned by the shared account {parent}; acting for it through a shared account is not built yet."
-        ));
-    }
     None
 }
 
+// (Not called by `wrap` yet: see `signs_alone`.)
+#[allow(dead_code)]
 fn chain_action(act: &Act) -> Option<Action> {
     Some(Action {
         sender: account_number(&act.sender)?,
@@ -112,6 +203,7 @@ fn chain_action(act: &Act) -> Option<Action> {
 
 /// The one action the owner sends for `actions` of `account`:
 /// `auth-delg::actAs(account, actions)`. The sender is the host's to write.
+#[allow(dead_code)]
 pub fn act_as(account: &str, actions: &[Act]) -> Result<Act, String> {
     let owned = account_number(account).ok_or_else(|| format!("{account:?} is not an account"))?;
     let list: Vec<Action> = actions

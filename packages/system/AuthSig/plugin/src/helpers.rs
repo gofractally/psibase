@@ -113,3 +113,24 @@ pub fn get_partner_list(query: &str, partner: &str) -> Result<Vec<Status>, Commo
 pub fn from_transact() -> bool {
     Client::get_sender() == psibase::services::transact::SERVICE.to_string()
 }
+
+/// THE PLUGIN OF `auth-delg` ASKS FOR THE PROOF OF AN ACCOUNT'S OWNER.
+///
+/// An account under `auth-delg` is owned by another account, and the
+/// chain accepts a transaction sent as it when its owner's auth service
+/// accepts the signatures (`auth-delg::checkAuthSys` asks this service
+/// about the owner). The transact plugin asks the SENDER's auth plugin for
+/// the proof; for an owned account that is auth-delg's plugin, which has no
+/// key and passes the ask on here, under the owner's name.
+///
+/// WHAT THE CHECK IS THERE FOR: the proof is a signature by the account's
+/// key, so only the plugin that puts together the transaction the person
+/// approved (transact) may ask for one. Letting auth-delg's plugin ask as
+/// well rests on that plugin holding ITS caller to the same (its proof hook
+/// refuses anybody but transact) and passing on the hash it was given. It
+/// is let in for the proof alone (the claim and `wrap` it answers from the
+/// owner's public key record, which anybody may read), it is named here,
+/// and no other plugin is let in.
+pub fn from_owned_account() -> bool {
+    Client::get_sender() == psibase::services::auth_delegate::SERVICE.to_string()
+}
