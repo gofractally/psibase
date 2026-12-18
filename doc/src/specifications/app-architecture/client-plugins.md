@@ -7,6 +7,10 @@ rediscover them. Where it disagrees with the [Plugins](plugins.md) and
 ship; this page describes what replaces them. What is built and what is not is listed at the
 end and must be kept current.
 
+**Extended on 17 December 2026 (gofractally/psibase#2583):** a plugin's interface is a schema,
+and a view reads through live queries. The passages changed for that say so and name their
+source; everything else stands as decided.
+
 ![One client plugin, any view](../../_img/client-plugin-architecture.svg)
 
 ## The goal
@@ -55,8 +59,12 @@ terminal view under the same rules, a principle is being broken somewhere.
 5. **Keys live in a vault that no app code can reach.** The vault is its own security domain
    running `vault.wasm`: in a browser the origin `vault.<network>`, for `clpsi` a separate
    process. Only the broker can address it.
-6. **Events go to the plugin; a view is told that something changed.** The host owns the one
-   socket; decoding, folding events into state and deciding what is shown are plugin work.
+6. **Events go to the plugin; a view's open queries are answered again.** The host owns the
+   one socket; decoding, folding events into state and deciding what is shown are plugin work.
+   A view declares what it needs as a query and gets a new answer whenever the answer changes
+   (a live query; #2583, 2026-12-17: "A view declares what it needs as a query; the plugin
+   answers from its memory and answers again when the answer changes"). It does not apply
+   events itself and does not decide when to ask again.
 7. **Nothing above the host knows it is in a browser.** No origins, cookies, redirect URLs,
    popups or `localStorage` in a client plugin or its interface.
 
@@ -68,8 +76,12 @@ terminal view under the same rules, a principle is being broken somewhere.
   nothing aborted mid-call, that reason is gone.)
 - **Never blocks.** Messages in, messages out; every function returns at once. *Why:* a
   blocking call inside a browser needs synchronous XHR (deprecated; **nothing new may depend on
-  it**) or stack switching (JSPI, not in every browser). A plugin that never blocks needs
-  neither, on any host.
+  it**) or stack switching (JSPI). A plugin that never blocks needs neither, on any host.
+  (JSPI, as checked on 2026-12-16: in Chrome 137, Firefox 153 and Safari 27 and later, the
+  last since September 2026 and on an iPhone only with iOS 27; absent in Safari and iOS 26 and
+  older. So "no browser can" is not the reason. The reasons that hold whatever a browser
+  supports are the others on this page: every message crosses the broker, there is no
+  re-entrancy, the instance is live, and a plugin's imports are three.)
 - **Async Rust inside.** Authors write `async fn`; a small single-threaded executor in
   `rust/psibase_client_plugin` runs each incoming request as its own task and wakes it when the
   reply it awaits is delivered. Several requests are in flight at once and Rust keeps each
@@ -87,7 +99,7 @@ terminal view under the same rules, a principle is being broken somewhere.
   | actions | methods |
   | tables with primary and secondary keys | the same declarations and calls; *transient* tables in linear memory, *persistent* tables kept by the host, one API (`.await` on each call) |
   | `emit().ui().name(args)` to sockets | `emit().name(args)` to its views |
-  | a query answered at a block, then events | a read answered at a point, then events |
+  | a query answered at a block, then events | a live query: answered as of a block, and again whenever the answer changes (#2583) |
   | schema of actions, tables, events | schema of methods, tables, events (reflection drives `clpsi call`) |
   | `getSender` | `host.sender()` (who sent this message) and `host.origin()` (which view started the chain of messages) |
 
@@ -111,13 +123,56 @@ terminal view under the same rules, a principle is being broken somewhere.
 ### Every list is a connection
 
 Whatever returns a list (a plugin's method, a table's range, a query to the node) follows the
-GraphQL pagination protocol: `first` + `after` or `last` + `before`, opaque cursors, an answer
-of `edges { node, cursor }` and `pageInfo`, a page size that is always given and capped. There
+GraphQL pagination protocol: `first` + `after` or `last` + `before`, an answer
+of `edges { node, cursor }` and `pageInfo`, a page size that is always given and capped. A
+cursor is the list's key, typed, never text: a transfer's number for history, the address for
+a list of addresses, bytes where the key is internal (the owner, 2026-12-17: "sounds good, add
+if necessary and merge as needed"; gofractally/psio#31; this replaces "opaque cursors"). There
 is no "all of them" and there are no counts (a count reads every row: a view says "100+").
 *Why:* the node's rule is that linear scans are never an option and that lookups are open
 while enumeration needs permission; the client must not reintroduce what the node refuses. A
 plugin's working set is the pages its views have open, kept current by events.
 (The node's own queries are still catching up with this rule: see "What is built".)
+
+### The interface is a schema; a view reads through live queries
+
+Decided 2026-12-17, gofractally/psibase#2583, whose body is the record. What of it is built
+is under "What is built".
+
+- **A client plugin publishes one schema, and that is its whole interface.** `Query`: what a
+  view can read; a view declares what it needs as a query, the plugin answers from its memory
+  and answers again when the answer changes. `Mutation`: what a view, or another app's plugin,
+  can ask it to do; for the app's own view the plugin opens a transaction, adds its service's
+  action and submits; for another app's plugin it adds its action to the transaction that
+  caller has open. A plugin only ever adds actions of its own service. `Subscription`: the
+  events the plugin sends its views. (The owner, 2026-12-17: "the client-plugin needs an
+  interface to other client-plugins and the mutation could be just the way to express 'add
+  action'".)
+- **Two schemas per app:** the query service's, on the node; and the client plugin's, which
+  also has the fields the plugin derives and the fields it resolves from other apps' plugins
+  (a contact's name, a profile's picture). Each field says which of the three it is.
+- **Asking is explicit.** `hasPermission` is a query. `requestPermission(what, why)` and
+  `requestPayment(invoice)` are mutations that carry everything the person needs to decide. A
+  query never causes a prompt. (The owner, 2026-12-17: "a request permission is a legit
+  mutation, the query is 'has permission'".)
+- **Each field states who may call it:** the app's own view, another app, or anyone. The
+  broker refuses before the plugin runs.
+- **Every lookup by key has a list form**, so a page of rows is one request: capped, answered
+  in the order asked, a miss null at its index. (The owner, 2026-12-17: "the query service
+  should allow batch queries, vs individual point queries".)
+- **Queries are prepared when a view is built; bytes travel as bytes.** A view ships each
+  query as prepared bytes with the types of its variables and of its answer; nothing parses or
+  compiles a query at run time, and neither a query nor an answer is text on the way. JSON is
+  a convenience at the last step only. (The owner, 2026-12-13: "within Home and the Supervisor
+  we never use JSON or Hex... the only time pssz should go to json is at the final GUI display
+  layer"; 2026-12-10: "keep things in binary when passing around, and especially going to the
+  network".)
+- **One answer says three things beside its bytes:** the block it is as of; `pending`, that it
+  includes what the user did and the chain has not yet said; and `followed`, whether the node
+  sends the plugin its service's events now.
+- **The same queries serve the web page and the terminal view.** The pattern is proven only
+  when both work. (The owner, 2026-12-16: "it will be proven when the CLI also works in this
+  new model".)
 
 ### Where a plugin's state comes from
 
@@ -132,12 +187,21 @@ host must tell them apart:
   is shown, but no events come, and the node closes the socket with code 1013 shortly after.
   This is not a dropped connection. The *host* waits 30 to 60 seconds before asking again, for
   every plugin; a host that reconnects at once is the storm that close code exists to stop.
+  Meanwhile nothing is read because time passed: a live query's answer says it is not
+  followed, and data is read again when the person acts or navigates. (The owner, 2026-12-17:
+  "if the server runs out of websocket room; then the client needs to revert to a refresh on
+  action/navigation rather than live updates"; and, by board reply the same day: "Yes, keep
+  the spaced retry; data still refreshes only when the person acts or navigates.")
 - **Broken.** A reset or a gap (the chain switched forks, or the node no longer has the blocks
   since the answer) means "query again"; a socket closed as too slow (1008) or lost is
   reopened on the ordinary schedule.
 
-Reads a plugin does not keep (a page of history) are `host.query`, which returns the answer's
-text. The plugin must know what block such an answer was read at, to tell whether it is behind
+Reads a plugin does not keep (a page of history) are asked of the node as compiled queries
+and answered packed (`host.query_as` with the compiled content type; `host.subscribe_pql` on
+the event socket), not as query text answered as JSON (#2583, 2026-12-17: "Queries are
+prepared when a view is built; bytes travel as bytes"). `host.query`, which sends text and
+returns the answer's text, is what most plugins still call: it is not the end state, and
+nothing new is written on it. The plugin must know what block such an answer was read at, to tell whether it is behind
 what its tables have reached: a service's query says so itself (tokens answers a root field
 `headBlock` beside `history`, and the plugin reads the page again while that is behind). A
 transaction is one push; its effect arrives as events. See [Events](events.md) and
@@ -289,9 +353,22 @@ kind `out-of-fuel`.
   drawn in a colour no view may use; in a browser, the address bar) says who asked and which
   app the user is now in. *Why saved:* in a browser this is a page navigation, and nothing in
   memory may be assumed to survive it.
-- **In a browser, a request made for another app's page always comes back to that page, with
-  its id.** The user is looking at the asking app's tab, and a page cannot bring another
-  app's page to the front. So there `present`, asked while serving a chain of requests that
+- **Under the dock, the owning app's approval page is put on top and the call is held.** (The
+  owner, 2026-12-08: "in root home.app then home just loads token iframe on top and there are
+  no redirects through bridge and back.") A request made on a docked page's channel is one for
+  which another app's view CAN be shown: the supervisor tells the dock whose plugin asks and
+  that plugin's id for its record, and holds the caller. The dock puts that app's own approval
+  page in a slot of its own; the address is the dock's (the app from the supervisor's word, a
+  fixed path, the id, the dock's account) and the dock draws only the bar over it. When the
+  owning plugin says the decision is made the page comes down and the call is answered. If the
+  person closes it, the supervisor only relays the close to the owning plugin and keeps no
+  decision of its own: the call that waited is answered with that PLUGIN's own refusal. One at
+  a time. Nobody navigates. (`Supervisor/ui/src/host/host.ts:1344-1361` at `b2fabdf1a5`, with
+  `dock-present` sent at `:1359`; the release at `:1421-1430`; the close at `:607-617`.)
+- **For a page on a host of its own in a browser, a request made for another app's page
+  comes back to that page, with its id.** (This was "in a browser ... always"; it is narrowed
+  by the dock, above; `host.ts:1362-1384` at `b2fabdf1a5`.) The user is looking at the asking
+  app's tab, and a page cannot bring another app's page to the front. So there `present`, asked while serving a chain of requests that
   ANOTHER app's page started (the broker's stamp of the origin is not the plugin's own app),
   is never a presentation, whether or not a page of the asked app happens to be open: the
   broker records nothing and holds nothing for it, by any answer of the host or none
@@ -775,7 +852,10 @@ for the other. So:
 
 - **A version.** A module says the contract it was built for with one more export,
   `contract() -> u32` (`psibase_client_plugin::CONTRACT`, today 1; a module without the
-  export is of version 1). A host checks it once, right after instantiating the module and
+  export is of version 1). A module that answers a request more than once (a live query), or
+  asks another module such a request, is of contract 2 (`CONTRACT_STREAMS`): everything of 1,
+  one more answer to a request being served, and the host's word that the asker let go. A
+  client carries more than one answer only from such a module and only to one. A host checks it once, right after instantiating the module and
   before anything is delivered to it.
 - **A host refuses what it does not know, in words.** A module of a version the host does not
   run is not started. Where the app would have been shown the host says, in its own words
@@ -1229,9 +1309,24 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
 
 - **A page holds no credential and opens no connection.** No `fetch`, no GraphQL, no socket,
   no other plugin. The supervisor reads the app from the page's origin.
-- **Arguments and results are JSON by the plugin's schema** (`clpsi describe <service>
-  --typescript` writes the two type maps). Bytes are hex text; an absent optional is `null`,
-  and is written, not left out.
+- **What is read is a live query, in bytes** (#2583, 2026-12-17). The page opens it on its
+  own app's plugin and is handed every answer, the first at once and the next whenever what
+  the query reads changes:
+
+  ```ts
+  live(preparedBytes: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): () => void;
+  ```
+
+  `preparedBytes` is a query prepared when the page was built; an item's `answer` is a
+  `Uint8Array` the page reads with the types made for that query; the function returned stops
+  it. Neither is ever text. The `on(event)` handlers and the `call` that reads a page of rows,
+  in the example above, are the form from before live queries: they still work, and a page on
+  the model reads nothing that way.
+- **A `call`'s arguments and results are still JSON by the plugin's schema** (`clpsi describe
+  <service> --typescript` writes the two type maps): bytes are hex text there, except a
+  `Uint8Array` among the arguments, which travels beside them; an absent optional is `null`,
+  and is written, not left out. This is what is built, not the end state: an intent is to
+  travel packed as a live query does (#2583: "JSON is a convenience at the last step only").
 - **Every list is a connection**: `edges`, `pageInfo.hasNextPage` / `hasPreviousPage` (the
   "more" flags), and `block`, the block the answer is as of. A page that also holds events
   never replaces what it has with an answer of an earlier block.
@@ -1443,6 +1538,35 @@ fail as `instance-ended`).
 
 On `bytemaster/head` as of 2 December 2026:
 
+- **The interface as a schema and live queries (#2583, 2026-12-17).**
+  *Built, on head since `66c491e06c`:* the transport. A module of contract 2
+  (`export! { contract: 2, ... }`, `rust/psibase_client_plugin/src/macros.rs`), `fn
+  live(query: Vec<u8>) -> Live`, `live::serve` (the next item is sent only when its packed
+  bytes differ from the last), `live::open` and `live::watch` for another module
+  (`src/live.rs`); the broker's side for a page (`rust/psibase_broker/src/live.rs`: the app's
+  own view only, a query of at most 64 KiB); the browser host (`Supervisor/ui/src/host/host.ts`,
+  at most 64 a page); the page's `clientPlugin().live(...)` (`common-lib/src/client-plugin.ts`);
+  an answer of at most 8 MiB (`rust/psibase_client_plugin/src/live.rs:45`, `MAX_ITEM_BYTES`;
+  `common-lib/src/messaging/client-plugin.ts:58` and `Home/ui/src/carry.ts:96`,
+  `LIVE_ITEM_MAX_BYTES`); Home carrying it to the supervisor's frame and back in bytes
+  (`Home/ui/src/carry.ts`). The dock's approval slot with the call held (`host.ts`,
+  `dock-present` / `dock-dismiss`; `Home/ui/src/main.ts`, "ASKING").
+  *On the Profiles branch (`claude/profiles-live`, `b2fabdf1a5`), not on head:* `Live.followed`;
+  Profiles as the first app: a published schema with a `Query` root and descriptions
+  (`packages/user/Profiles/client-plugin/api/schema.graphql`), `live` and pending state in the
+  plugin, the service's public `Changed` event with bounded text and its fold, a page
+  (`ui/src/plugin-live.ts`) and a terminal view (`cli-view`) on the same queries, a list form
+  (`profiles(accounts)`; at that commit a miss is not null, which is being corrected before it
+  lands), the field `permission(what)` and the method
+  `request_permission(what, why)`. Its page prepares its queries with a Vite plugin of its own
+  (`ui/pql-prepared.vite.ts`), which is interim.
+  *Not built:* `Mutation` and `Subscription` roots (intents are methods a page calls, in
+  JSON); the caller class of a field refused by the broker (Profiles decides it inside the
+  plugin); a field resolved from another app's plugin; the page build step
+  `psibase_page_queries` with the workspace package for the run time (on the local branch
+  `claude/psio-pin-2`); typed cursors in the pinned PSIO (gofractally/psio#31: not
+  established); a terminal walk in the tree; any app but Profiles. Most plugins still send
+  query text and read JSON (`host.query`).
 - **Evidence in a transaction (a candidate, not on head when this was written):**
   `host.submit_with` and its bounds in the runtime; the broker's rules (the host's list of
   an app's verify services, the key verifiers refused, the app's own transaction only) with

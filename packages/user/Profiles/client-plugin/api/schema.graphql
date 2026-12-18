@@ -1,0 +1,171 @@
+scalar UInt64
+
+type Query {
+  """
+  An account's profile; null if the account has made none. The
+  Profiles app's own view may always select it. Another app's plugin
+  may once the user has let that app read profiles: until then the
+  field fails with `needs-permission` (the app asks with
+  `request_permission`), with `declined` if the user said no, and
+  with `not-signed-in` if nobody is signed in.
+  """
+  profile(account: String!): Profile
+  """
+  The profiles of several accounts in one answer: one for each, in
+  the order given. An account that has made none (or a name that is no
+  account) has its `account` and the rest empty. At most 200 accounts.
+  Who may select it, and how it fails, is as for `profile`.
+  """
+  profiles(accounts: [String!]!): [Profile!]
+  """
+  An account's preferred provider (a node's origin, such as
+  `https://node.example`); empty if it has named none. Who may select
+  it, and how it fails, is as for `profile`.
+  """
+  provider(account: String!): String
+  """
+  Whether the asking app may read `what` (`profiles`), and since when.
+  Any app's plugin may select it, about itself, and it asks the user
+  nothing. It does not fail with `needs-permission` or `declined`: the
+  answer's `state` says which it is.
+  """
+  permission(what: String!): Permission
+  """
+  The signed-in user's own profile. Only the Profiles app's own view
+  may select it; it fails with `not-signed-in` if nobody is signed in.
+  """
+  me: Mine
+  """
+  The apps the user let read profiles. Only the Profiles app's own
+  view may select it.
+  """
+  permissions: [Granted!]
+  """
+  The apps the user said no to. Only the Profiles app's own view may
+  select it.
+  """
+  declined: [Granted!]
+  """
+  The requests to read profiles that wait for the user's decision.
+  Only the Profiles app's own view may select it.
+  """
+  requests: [Asking!]
+  """
+  One request that waits for the user's decision, by its id; null if
+  it is not waiting (any more). Only the Profiles app's own view may
+  select it.
+  """
+  request(id: String!): Asking
+}
+
+"What an account shows of itself: a display name, a few words and a picture."
+type Profile {
+  "The account's name."
+  account: String!
+  "The name the account shows; empty if it has given none."
+  displayName: String!
+  "A few words the account wrote about itself; empty if it has given none."
+  bio: String!
+  """
+  The path of the account's picture on the Profiles app's own site
+  (`/avatar/<account>`); empty if it has no picture.
+  """
+  picture: String!
+  """
+  The block in which the picture was last seen to change; 0 if it has
+  not changed since it was first read. The picture's path stays the
+  same when the picture changes: fetch it again when this number changes.
+  """
+  pictureBlock: Int!
+}
+
+"Whether the asking app may read, by the user's decision."
+type Permission {
+  "What the permission is for: `profiles`."
+  what: String!
+  """
+  `none` (the user has not been asked), `asked` (a request waits for
+  the user's decision), `granted` or `declined`.
+  """
+  state: String!
+  """
+  When the user decided (`granted`, `declined`) or the request was
+  made (`asked`), in seconds since 1970; 0 for `none`.
+  """
+  since: UInt64!
+}
+
+"The signed-in user's own profile. Only the Profiles app's own view may select it."
+type Mine {
+  "The user's account name."
+  account: String!
+  "The name the user shows; empty if none."
+  displayName: String!
+  "A few words the user wrote about themselves; empty if none."
+  bio: String!
+  """
+  The path of the user's picture on the Profiles app's own site
+  (`/avatar/<account>`); empty if there is none.
+  """
+  picture: String!
+  """
+  The block in which the picture was last seen to change; 0 if it has
+  not changed since it was first read.
+  """
+  pictureBlock: Int!
+  """
+  The picture the user has just set, as bytes, while the chain has not
+  yet confirmed it; null otherwise.
+  """
+  unsavedPicture: Picture
+  """
+  The user's preferred provider (a node's origin, such as
+  `https://node.example`); empty if none is named.
+  """
+  provider: String!
+}
+
+"A picture as bytes."
+type Picture {
+  "The picture's type: `image/png`, `image/jpeg`, `image/webp` or `image/gif`."
+  contentType: String!
+  "The picture's bytes."
+  image: [Int!]!
+}
+
+"""
+An app and the user's decision about it: an app the user let read
+profiles, or one the user said no to.
+"""
+type Granted {
+  "The app's account name."
+  app: String!
+  "What the decision is about: `profiles`."
+  what: String!
+  "When the user decided, in seconds since 1970."
+  since: UInt64!
+}
+
+"An app's request to read profiles that waits for the user's decision."
+type Asking {
+  """
+  The request's id: what `request(id)` finds it by, and what the
+  user's decision names.
+  """
+  id: String!
+  "The app that asks."
+  app: String!
+  "The app the user was in when it asked."
+  origin: String!
+  "What it asks to read: `profiles`."
+  what: String!
+  """
+  The account whose profile the app wanted first; empty if it asked
+  with `request_permission`.
+  """
+  account: String!
+  "The app's reason, in its own words; empty if it gave none."
+  why: String!
+  "When it asked, in seconds since 1970."
+  askedAt: UInt64!
+}

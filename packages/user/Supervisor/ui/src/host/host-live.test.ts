@@ -49,10 +49,10 @@ const made = () => {
         return { channel, got };
     };
     /** The broker says: an answer of the live query `request`, or its end. */
-    const says = (request: number, app: string, what: { block: number; pending?: boolean; answer: Uint8Array } | { ok: true } | { error: string }) => {
+    const says = (request: number, app: string, what: { block: number; pending?: boolean; followed?: boolean; answer: Uint8Array } | { ok: true } | { error: string }) => {
         const message: Outside =
             "answer" in what
-                ? { to: `${app}/view`, from: app, inReplyTo: request, method: "next", json: "null", live: { block: what.block, pending: what.pending ?? false, answer: what.answer } }
+                ? { to: `${app}/view`, from: app, inReplyTo: request, method: "next", json: "null", live: { block: what.block, pending: what.pending ?? false, followed: what.followed ?? true, answer: what.answer } }
                 : "ok" in what
                   ? { to: `${app}/view`, from: app, inReplyTo: request, method: "ok", json: "null", live: null }
                   : { to: `${app}/view`, from: app, inReplyTo: request, method: "error", json: JSON.stringify(what.error), live: null };
@@ -75,12 +75,12 @@ describe("a page's live query (host.ts `live`)", () => {
         // The first answer, and the next after a change: the request stays open between them.
         const first = new Uint8Array([1, 0xff, 0, 0x80]);
         h.says(request, "board", { block: 5, answer: first });
-        h.says(request, "board", { block: 6, pending: true, answer: new Uint8Array([2, 0xfe]) });
+        h.says(request, "board", { block: 6, pending: true, followed: false, answer: new Uint8Array([2, 0xfe]) });
         expect(board.got).toHaveLength(2);
         const item = board.got[0] as Extract<Payload, { kind: "live" }>;
-        expect(item).toEqual({ kind: "live", id: 3, block: 5, pending: false, answer: first });
+        expect(item).toEqual({ kind: "live", id: 3, block: 5, pending: false, followed: true, answer: first });
         expect(item.answer).toBeInstanceOf(Uint8Array);
-        expect(board.got[1]).toEqual({ kind: "live", id: 3, block: 6, pending: true, answer: new Uint8Array([2, 0xfe]) });
+        expect(board.got[1]).toEqual({ kind: "live", id: 3, block: 6, pending: true, followed: false, answer: new Uint8Array([2, 0xfe]) });
         // The page stops it.
         h.host.liveStop(board.channel, 3);
         expect(h.asked.cancelled).toEqual([{ app: "board", request }]);
