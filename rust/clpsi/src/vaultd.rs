@@ -1248,6 +1248,7 @@ enum PeerProgram {
     Path(PathBuf),
     /// LINUX ONLY: a same-user process whose program the kernel does not
     /// let this one read, because it made itself undumpable (its pid).
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Undumpable(i32),
     /// It could not be said, and why.
     Unknown(String),
@@ -1622,11 +1623,6 @@ impl VaultClient {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error).context("removing vault.lock"),
         }
-    }
-    /// Whether the vault process holds key roots of the account `name`.
-    pub fn has_roots(&self, name: &str) -> bool {
-        self.ask(Self::named("has_roots", name))
-            .is_ok_and(|answer| answer.flag)
     }
     /// The account's key in ONE app, used: each box's secret (`sign`
     /// false) or each digest's signature. Only for what the broker
