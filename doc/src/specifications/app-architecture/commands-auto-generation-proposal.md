@@ -226,6 +226,63 @@ result by its type:
 for scripts. A failure is printed in the plugin's words, with a non-zero
 exit status, as today.
 
+#### Receipt renderer
+
+- **Schema-driven detection:** Inspect the method's return `AnyType` in
+  `psio::pssz::schema_ir`. When the resolved type is a record/object containing
+  a `String` member named `text` (matching the `Receipt` struct convention used
+  by Tokens, Exchange, Bridge, and similar plugins alongside fields like
+  `transaction`/`id`, `block`, and optional `note`), select the receipt
+  renderer.
+- **Conceptual generated wrapper:** After `Reflect` unpacks the packed response
+  into JSON, the generated command wrapper emits a one-line rendering step:
+
+  ```rust
+  // Conceptual wrapper emitted/dispatched for Receipt-shaped returns
+  let value = reflect.call_json(method, args)?;
+  if let Some(text) = value.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      println!("{text}");
+  }
+  ```
+
+- **Fallback:** If the returned record does not match the `Receipt` shape (no
+  string `text` member, or `text` is empty), fall back to the generic record
+  renderer (`member: value` lines). Passing `--json` bypasses the text renderer
+  and prints the full JSON record for scripts.
+
+#### Connection renderer
+
+- **Schema-driven detection:** Inspect the method's return `AnyType` in
+  `psio::pssz::schema_ir`. Match the Relay-style `Connection<T>` shape: a
+  record containing `edges` (a list of `{ node: T, cursor: String }`),
+  `pageInfo` (`{ hasNextPage, hasPreviousPage, startCursor, endCursor }`), and
+  `block` (`u32`).
+- **Conceptual generated wrapper:** Unwrap each `edge.node` into aligned table
+  columns derived from `T`'s schema members, print a block header when
+  `block > 0`, and emit a next-page cursor prompt when `pageInfo.hasNextPage`
+  is true:
+
+  ```rust
+  // Conceptual wrapper emitted/dispatched for Connection<T>-shaped returns
+  let conn = reflect.call_json(method, args)?;
+  if let Some(block) = conn.get("block").and_then(|b| b.as_u64()).filter(|&b| b > 0) {
+      println!("as of block {block}");
+  }
+  render_table(&node_fields, extract_nodes(&conn["edges"]));
+  if conn["pageInfo"]["hasNextPage"].as_bool() == Some(true) {
+      if let Some(cursor) = conn["pageInfo"]["endCursor"].as_str() {
+          println!("next page: --page.after {cursor}");
+      }
+  }
+  ```
+
+- **Fallback:** If the return type does not match the `Connection<T>` shape,
+  fall back to the generic list renderer (one line per item or a plain record
+  table) or the generic record renderer (`member: value`). If `T` itself is a
+  scalar or nested structure that does not fit flat table columns, print one
+  line per node (or compact JSON per row). Passing `--json` always prints the
+  raw `Connection` JSON.
+
 ### Help
 
 `clpsi <app> help` and `clpsi <app> <word> --help` are generated from the
