@@ -25,6 +25,12 @@ void AuthProbe::runAsUser(Action action)
    to<SystemService::Transact>().runAs(std::move(action), std::vector<ServiceMethod>{});
 }
 
+void AuthProbe::runAsAllowing(Action action, std::vector<ServiceMethod> allowed)
+{
+   auto _ = recurse();
+   to<SystemService::Transact>().runAs(std::move(action), std::move(allowed));
+}
+
 void AuthProbe::bump(AccountNumber account)
 {
    to<SystemService::Accounts>().incAuthSeq(account);
