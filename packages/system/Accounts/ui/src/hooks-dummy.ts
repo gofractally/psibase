@@ -1,12 +1,14 @@
 // THE DUMMY HOOKS: the contract of hooks.ts answered from memory, with
 // nothing random and no clock of its own, for the mock build and the unit
-// tests. It keeps the rules the page can see: only an owner changes the
+// tests. A watch is answered when it is opened and again whenever the
+// dummy's world changes what it selects (by an intent of the page's, or by
+// the test or the mock from outside): by itself, as a plugin answers. It keeps the rules the page can see: only an owner changes the
 // owner or the manager; where several own an account a change waits for
 // the others; an answer to another app's request is kept, a trust covers
 // later requests, a request is answered once. The question and the box of
 // a request are in the plugin's own words (a test holds them to
 // packages/system/Accounts/client-plugin/src/lib.rs).
-import type { About, Access, AccountsHooks, Asking, AuthService, Changed, Choice, Holder, Outcome, Panel, Person, Related, ServiceState, Session, Slot, TrustedApp } from "./hooks";
+import type { About, Access, AccountsHooks, Asking, AuthService, Choice, Holder, Live, Outcome, Panel, Person, Profile, Related, ServiceState, Session, Slot, Slots, TrustedApp } from "./hooks";
 
 /** The plugin's `question` and `always`. */
 export const question = (app: string, account: string) => `Allow ${app} to replace the program of ${account}?`;
@@ -214,8 +216,18 @@ export type Dummy = AccountsHooks & {
     signIn(user: string): void;
     /** Every call the page made that changes something, in order. */
     readonly did: string[];
-    /** Every read the page made of an account's things, in order. */
-    readonly reads: string[];
+    /** Every watch the page opened, in order: what it watches ("profile alice1", "requests"). */
+    readonly watched: string[];
+    /** The watches that are open now, in the order they were opened. */
+    open(): string[];
+    /**
+     * WHAT A TEST SAYS OF THE ANSWERS (the page cannot tell): `followed` false, every answer from now on says
+     * changes do not arrive by themselves; `pending`, every answer says something of it waits for the network;
+     * `silent`, the world changes and no watch is answered until `silent` is false again (then all are).
+     */
+    say(what: { followed?: boolean; pending?: boolean; silent?: boolean }): void;
+    /** Every open watch of `what` ("requests", "profile alice1") is handed this failure. */
+    fail(what: string, error: string): void;
 };
 
 export const makeDummy = (options: DummyOptions = {}): Dummy => {
@@ -237,19 +249,49 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     if (session.user && options.services) sample(session.user).services = options.services;
     let requests: Asking[] = [...(options.requests ?? [])];
     let trusted: TrustedApp[] = [...(options.trusted ?? [])];
+    /** They are the decisions of the person signed in at first: the plugin says nothing of them to another. */
+    const whose = session.user;
+    const mine = () => session.user === whose;
     let nextRequest = 1;
     const did: string[] = [];
-    const reads: string[] = [];
+    const watched: string[] = [];
 
     const sessionHandlers = new Set<(session: Session) => void>();
-    const changeHandlers = new Set<(what: Changed) => void>();
     const presentHandlers = new Set<(request: string) => void>();
     const placeHandlers = new Set<(path: string) => void>();
     const listen = <T>(set: Set<T>, handler: T) => {
         set.add(handler);
         return () => void set.delete(handler);
     };
-    const changed = (what: Changed) => changeHandlers.forEach((handler) => handler(what));
+    // THE OPEN WATCHES: each is answered when it is opened, and again when the world changes (its answer is made
+    // anew, and handed over if it is not what was said last).
+    type Watching = { what: string; kind: string; answer: () => unknown; onItem: (item: Live<never>) => void; last?: string };
+    const watching: Watching[] = [];
+    const saying = { followed: true, pending: false, silent: false };
+    const tell = (one: Watching) => {
+        let item: Live<unknown>;
+        try {
+            item = { pending: saying.pending, followed: saying.followed, data: one.answer() };
+        } catch (e) {
+            item = { pending: false, followed: saying.followed, error: (e as Error).message };
+        }
+        const said = JSON.stringify(item);
+        if (said === one.last) return;
+        one.last = said;
+        one.onItem(item as Live<never>);
+    };
+    const watch = <T>(kind: string, account: string, answer: () => T, onItem: (item: Live<T>) => void) => {
+        const what = account ? `${kind} ${account}` : kind;
+        watched.push(what);
+        const one: Watching = { what, kind, answer, onItem: onItem as (item: Live<never>) => void };
+        watching.push(one);
+        if (!saying.silent) tell(one);
+        return () => void watching.splice(watching.indexOf(one), 1);
+    };
+    /** The world changed: every open watch says what it selects now, if that is not what it said last. */
+    const changed = () => {
+        if (!saying.silent) for (const one of [...watching]) tell(one);
+    };
     const exists = (name: string) => name in world || name in OTHERS;
 
     /** Why `user` may act as `account`. */
@@ -282,7 +324,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
 
     return {
         did,
-        reads,
+        watched,
         session: () => session,
         onSession: (handler) => {
             handler(session);
@@ -292,8 +334,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
 
         now,
 
-        profile: async (account) => {
-            reads.push(`profile ${account}`);
+        watchProfile: (account, onItem) =>
+            watch<Profile>("profile", account, () => {
             const it = sample(account);
             const how = access(session.user, account);
             const accounts: Related[] = Object.keys(world)
@@ -310,30 +352,32 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                 access: how,
                 accounts,
             };
-        },
+            }, onItem),
         saveAbout: async (account, about) => {
             does(`about ${account} ${JSON.stringify([about.displayName, about.bio])}`);
             if (access(session.user, account) === "none") throw new Error(`You may not act as ${account}.`);
             sample(account).about = { ...sample(account).about, ...about };
-            changed("profile");
+            changed();
         },
 
-        slots: async (account) => {
-            reads.push(`slots ${account}`);
-            const it = sample(account);
-            const may = owns(session.user, account);
-            return {
-                owner: holderOf(it.owner, account, "owner"),
-                manager: holderOf(it.manager, account, "manager"),
-                canChange: { owner: may, manager: may },
-                ...(it.waiting.length ? { waiting: it.waiting.map((one) => ({ ...one })) } : {}),
-            };
-        },
-        authServices: async (account) => {
-            reads.push(`auth-services ${account}`);
-            return AUTH_SERVICES.map((one) => serviceOf(one.service, account));
-        },
-        person: async (name) => (exists(name) ? personOf(name) : null),
+        watchSlots: (account, onItem) =>
+            watch<Slots | null>(
+                "slots",
+                account,
+                () => {
+                    const it = sample(account);
+                    const may = owns(session.user, account);
+                    return {
+                        owner: holderOf(it.owner, account, "owner"),
+                        manager: holderOf(it.manager, account, "manager"),
+                        canChange: { owner: may, manager: may },
+                        ...(it.waiting.length ? { waiting: it.waiting.map((one) => ({ ...one })) } : {}),
+                    };
+                },
+                onItem,
+            ),
+        watchAuthServices: (account, onItem) => watch<AuthService[]>("auth-services", account, () => AUTH_SERVICES.map((one) => serviceOf(one.service, account)), onItem),
+        watchPerson: (name, onItem) => watch<Person | null>("person", name, () => (exists(name) ? personOf(name) : null), onItem),
         changeSlot: async (account, slot, to: Choice): Promise<Outcome> => {
             does(`change ${account} ${slot} ${to.kind === "account" ? `@${to.account}` : to.service}`);
             const it = sample(account);
@@ -343,7 +387,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             const name = to.kind === "account" ? `@${to.account}` : AUTH_SERVICES.find((one) => one.service === to.service)!.name;
             if (it.ownersNeeded > 1) {
                 it.waiting = [...it.waiting, { slot, words: `Make ${name} the ${slot}. Asked by @${session.user}; 1 of the ${it.ownersNeeded} approvals it needs.` }];
-                changed("slots");
+                changed();
                 return { applied: false };
             }
             const held: Held = to.kind === "account" ? { account: to.account } : { service: to.service, summary: AUTH_SERVICES.find((one) => one.service === to.service)!.fresh };
@@ -351,43 +395,28 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             const people = to.kind === "account" ? [to.account] : [session.user];
             if (slot === "owner") Object.assign(it, { owner: held, owners: people, passkeyOf: "" });
             else Object.assign(it, { manager: held, managers: people });
-            changed("slots");
-            changed("profile");
+            changed();
             return { applied: true };
         },
 
-        services: async (account) => {
-            reads.push(`services ${account}`);
-            return sample(account).services;
-        },
+        watchServices: (account, onItem) => watch<ServiceState>("services", account, () => sample(account).services, onItem),
 
-        requests: async () => {
-            reads.push("requests");
-            return [...requests];
-        },
-        pendingRequest: async (id) => requests.find((r) => r.id === id) ?? null,
+        watchRequests: (onItem) => watch<Asking[]>("requests", "", () => (mine() ? [...requests] : []), onItem),
         answerRequest: async (id, allow, forever) => {
             const request = requests.find((r) => r.id === id);
-            did.push(`answer ${id} ${allow ? "allow" : "refuse"}${forever ? " always" : ""}`);
+            does(`answer ${id} ${allow ? "allow" : "refuse"}${forever ? " always" : ""}`);
             if (!request) throw new Error("that request is not waiting any more");
             requests = requests.filter((r) => r.id !== id);
-            if (allow && forever) {
-                trusted = [...trusted.filter((t) => t.account !== request.account || t.app !== request.app), { account: request.account, app: request.app, since: now() }];
-                changed("trusted");
-            }
-            changed("requests");
+            if (allow && forever) trusted = [...trusted.filter((t) => t.account !== request.account || t.app !== request.app), { account: request.account, app: request.app, since: now() }];
+            changed();
         },
-        trusted: async () => {
-            reads.push("trusted");
-            return [...trusted];
-        },
+        watchTrusted: (onItem) => watch<TrustedApp[]>("trusted", "", () => (mine() ? [...trusted] : []), onItem),
         distrust: async (account, app) => {
-            did.push(`distrust ${account} ${app}`);
+            does(`distrust ${account} ${app}`);
             trusted = trusted.filter((t) => t.account !== account || t.app !== app);
-            changed("trusted");
+            changed();
         },
 
-        onChange: (handler) => listen(changeHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
         // (The mock is one file opened from disk: its address names a place after `#`, and no Home shows it.)
         home: {
@@ -402,14 +431,25 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         appAsks: (app, account, size = 48_211) => {
             if (trusted.some((t) => t.account === account && t.app === app)) return "";
             const id = `request-${nextRequest++}`;
-            requests = [...requests, { id, app, account, code_hash: "5d".repeat(32), size, question: question(app, account), always: always(app), asked_at: now() }];
-            changed("requests");
+            requests = [...requests, { id, app, account, codeHash: "5d".repeat(32), size, question: question(app, account), always: always(app), askedAt: now() }];
+            changed();
             return id;
         },
         present: (id) => presentHandlers.forEach((handler) => handler(id)),
         signIn: (user) => {
             session = { ...session, user };
             sessionHandlers.forEach((handler) => handler(session));
+        },
+        open: () => watching.map((one) => one.what),
+        say: (what) => {
+            Object.assign(saying, what);
+            changed();
+        },
+        fail: (what, error) => {
+            for (const one of watching.filter((it) => it.what === what)) {
+                one.last = undefined;
+                one.onItem({ pending: false, followed: saying.followed, error } as Live<never>);
+            }
         },
     };
 };

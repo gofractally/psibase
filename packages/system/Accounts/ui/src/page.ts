@@ -4,6 +4,14 @@
 // they answer and tells them what the person did. The same code is the live
 // page, the mock and what the unit tests press.
 //
+// ONE WAY: the page WATCHES what it shows (each watch hands it every answer,
+// now and whenever what it selects changes) and SENDS what the person did.
+// It reads nothing, and nothing it does changes what is shown: the list a
+// request leaves, the trust a row leaves, the owner that changed are drawn
+// when a watch says so. An answer that says changes do not arrive by
+// themselves has the page say "Not live"; one that could not be read says
+// why, and what was shown stays.
+//
 // WHAT ACCOUNTS DOES ITSELF IS SMALL, and the page shows that: it says who
 // an account is, who its OWNER and its MANAGER are, changes either, and
 // sends the person to the page that owns the rest.
@@ -61,6 +69,7 @@ import {
     type AuthService,
     type Choice,
     type Holder,
+    type Live,
     type Person,
     type Profile,
     type Related,
@@ -68,6 +77,7 @@ import {
     type Session,
     type Slot,
     type Slots,
+    type Stop,
     type TrustedApp,
     why,
 } from "./hooks";
@@ -136,8 +146,10 @@ export type Mounted = {
 type Flow = {
     slot: Slot;
     stage: "choose" | "confirm" | "sending";
-    /** The services offered; undefined: not read yet. */
+    /** The services offered; undefined: not said yet. */
     offered?: AuthService[];
+    /** The name was sent to be looked up, and Continue waits for the answer. */
+    looking?: boolean;
     /** Those the producers do not stand behind are shown too. */
     all: boolean;
     /** What is picked: a service's account, "@" for another account, "": nothing yet. */
@@ -164,7 +176,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     let viewing = firstAccount;
     const shown = () => (viewing && viewing !== session.user ? viewing : session.user);
 
-    // What was read. `undefined`: not read yet; `null`: the hooks cannot say (no such tab).
+    // What the watches said last. `undefined`: nothing yet; `null`: the hooks cannot say (no such tab).
     let profile: Profile | undefined;
     let slots: Slots | null | undefined;
     let services: ServiceState = { known: false };
@@ -177,6 +189,16 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     let requestNote = "";
     let trustNote = "";
     const removing = new Set<string>();
+    /** The requests whose answer was taken: no longer the person's to press, and on the page until the watch says they are gone. */
+    const answered = new Set<string>();
+    /** What each watch said last beside its data, by what it watches ("requests", "profile", …). */
+    type Kind = "profile" | "slots" | "services" | "requests" | "trusted";
+    const told = new Map<Kind, { pending: boolean; followed: boolean; error: string }>();
+    /** The open watches: of the signed-in person, of the account shown, and of a change being made. */
+    let userStops: Stop[] = [];
+    let accountStops: Stop[] = [];
+    let flowStop: Stop | undefined;
+    let personStop: Stop | undefined;
 
     type Note = { text: string; bad: boolean };
     const none: Note = { text: "", bad: false };
@@ -202,13 +224,20 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     const narrow = () => !!view?.matchMedia?.("(max-width: 700px)").matches;
     const isOpen = (slot: Slot) => opened[slot] ?? (!narrow() && slot === "manager");
 
+    /** The change being made is over: nothing is watched for it any more. */
+    const closeFlow = () => {
+        flowStop?.();
+        personStop?.();
+        flowStop = personStop = undefined;
+        flow = null;
+    };
     /** Nothing staged, typed or half done is another account's. */
     const forget = () => {
         profile = slots = undefined;
         services = { known: false };
         busy = "";
         about = null;
-        flow = null;
+        closeFlow();
         delete opened.owner;
         delete opened.manager;
         profileNote = slotsNote = none;
@@ -224,39 +253,67 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         while (working.size) await Promise.all([...working]);
     };
 
-    // ----------------------------------------------------------- reading
-    // An answer about an account that is no longer the one shown is dropped.
-    const read = <T>(ask: (account: string) => Promise<T>, keep: (answer: T) => void, without: T) => async () => {
+    // ---------------------------------------------------------- watching
+    // An item is what its watch says NOW: its data is kept and drawn; what it says of itself (pending, followed,
+    // an error) is kept beside it. An item for an account that is no longer the one shown is dropped.
+    const take =
+        <T>(kind: Kind, keep: (data: T) => void, still: () => boolean = () => true) =>
+        (item: Live<T>) => {
+            if (!still()) return;
+            told.set(kind, { pending: item.pending, followed: item.followed, error: item.error ?? "" });
+            if (item.data !== undefined) keep(item.data);
+            draw();
+        };
+    const stopAll = (stops: Stop[]) => stops.forEach((stop) => stop());
+    /** The signed-in person's: the requests that wait, and the apps that are trusted. */
+    const watchUser = () => {
+        stopAll(userStops);
+        userStops = [];
+        told.delete("requests");
+        told.delete("trusted");
+        if (!session.ready || !session.user) return;
+        const user = session.user;
+        const still = () => user === session.user;
+        userStops = [
+            hooks.watchRequests(
+                take<Asking[]>(
+                    "requests",
+                    (rows) => {
+                        requests = rows;
+                        for (const id of [...answered]) if (!rows.some((row) => row.id === id)) answered.delete(id);
+                    },
+                    still,
+                ),
+            ),
+            hooks.watchTrusted(
+                take<TrustedApp[]>(
+                    "trusted",
+                    (rows) => {
+                        trusted = rows;
+                        // (A row that was being removed and is gone: done.)
+                        for (const key of [...removing]) if (!rows.some((row) => `${row.account}/${row.app}` === key)) removing.delete(key);
+                    },
+                    still,
+                ),
+            ),
+        ];
+    };
+    /** The account shown: who it is, its owner and manager, the service it runs. */
+    const watchAccount = () => {
+        stopAll(accountStops);
+        accountStops = [];
+        told.delete("profile");
+        told.delete("slots");
+        told.delete("services");
         const account = shown();
-        const answer = account ? await ask(account) : without;
-        if (account !== shown()) return;
-        keep(answer);
-        draw();
+        if (!session.ready || !account) return;
+        const still = () => account === shown();
+        accountStops = [
+            hooks.watchProfile(account, take<Profile>("profile", (answer) => void (profile = answer), still)),
+            hooks.watchSlots(account, take<Slots | null>("slots", (answer) => void (slots = answer), still)),
+            hooks.watchServices(account, take<ServiceState>("services", (answer) => void (services = answer), still)),
+        ];
     };
-    const readProfile = read<Profile | undefined>(
-        (account) => hooks.profile(account),
-        (answer) => void (profile = answer),
-        undefined,
-    );
-    const readSlots = read<Slots | null>(
-        (account) => hooks.slots(account),
-        (answer) => void (slots = answer),
-        null,
-    );
-    const readServices = read<ServiceState>(
-        (account) => hooks.services(account),
-        (answer) => void (services = answer),
-        { known: false },
-    );
-    const readRequests = async () => {
-        requests = session.user ? await hooks.requests() : [];
-        draw();
-    };
-    const readTrusted = async () => {
-        trusted = session.user ? await hooks.trusted() : [];
-        draw();
-    };
-    const readAll = () => [readProfile, readSlots, readServices, readRequests, readTrusted].forEach((one) => run(one()));
 
     /** The tabs there are: one whose hooks cannot say anything is not among them. */
     const tabs = (): Tab[] => TABS.filter((name) => (name === "security" ? !!slots : true));
@@ -276,11 +333,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         if (other) forget();
         address();
         draw();
-        if (other && session.ready) readAll();
+        if (other) watchAccount();
     };
 
-    /** One sending at a time: `work`, then what it says, then the reading again. */
-    const send = (name: string, work: () => Promise<Note | void>, say: (note: Note) => void, after: () => Promise<void>) => {
+    /** One sending at a time: `work`, then what it says. (What it changed is drawn when a watch says so.) */
+    const send = (name: string, work: () => Promise<Note | void>, say: (note: Note) => void) => {
         if (busy) return;
         busy = name;
         say(none);
@@ -293,7 +350,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 )
                 .then(() => {
                     busy = "";
-                    return after();
+                    draw();
                 }),
         );
     };
@@ -312,12 +369,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     () => {
                         alwaysTrust = false;
                         if (front === request.id) front = "";
+                        // TAKEN. The request is not taken off the page here: the watch says when it is gone.
+                        if (requests.some((row) => row.id === request.id)) answered.add(request.id);
                     },
                     (e) => void (requestNote = why(e)),
                 )
                 .then(() => {
                     answering = false;
-                    return Promise.all([readRequests(), readTrusted()]);
+                    draw();
                 }),
         );
     };
@@ -330,11 +389,15 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         run(
             hooks
                 .distrust(row.account, row.app)
-                .catch((e) => void (trustNote = why(e)))
-                .then(() => {
-                    removing.delete(key);
-                    return readTrusted();
-                }),
+                // TAKEN: the row stays, not to be pressed again, until the watch says it is gone.
+                .then(
+                    () => void (trusted.some((one) => `${one.account}/${one.app}` === key) || removing.delete(key)),
+                    (e) => {
+                        removing.delete(key);
+                        trustNote = why(e);
+                    },
+                )
+                .then(draw),
         );
     };
 
@@ -428,19 +491,20 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         const check = el("label", undefined, "check");
         const box = el("input", undefined, undefined, "request-always");
         box.type = "checkbox";
+        const taken = answering || answered.has(request.id);
         box.checked = alwaysTrust;
-        box.disabled = answering;
+        box.disabled = taken;
         box.addEventListener("change", () => void (alwaysTrust = box.checked));
         check.append(box, el("span", request.always));
         sheet.append(check);
 
-        sheet.append(actions(button("Allow", "request-allow", () => answer(request, true), true, answering), button("Don't allow", "request-decline", () => answer(request, false), false, answering)));
+        sheet.append(actions(button("Allow", "request-allow", () => answer(request, true), true, taken), button("Don't allow", "request-decline", () => answer(request, false), false, taken)));
         if (requestNote) sheet.append(el("p", requestNote, "note bad", "request-note"));
         sheet.append(
             facts([
-                ["Asked", dateWords(request.asked_at)],
+                ["Asked", dateWords(request.askedAt)],
                 ["Size of the new program", `${sizeWords(request.size)} (${request.size} bytes)`],
-                ["Fingerprint (SHA-256)", fingerprintWords(request.code_hash)],
+                ["Fingerprint (SHA-256)", fingerprintWords(request.codeHash)],
             ]),
         );
         return sheet;
@@ -454,7 +518,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             "about",
             () => hooks.saveAbout(shown(), { displayName: next.displayName.trim(), bio: next.bio.trim() }).then(() => void (about = null)),
             (note) => void (profileNote = note.bad ? { text: `Not saved: ${note.text}`, bad: true } : note),
-            readProfile,
         );
     };
     const drawProfile = () => {
@@ -684,25 +747,20 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         const change = () => {
             if (!state.canChange[slot]) return;
             const made = button("Change", `slot-change-${slot}`, () => {
-                flow = { slot, stage: "choose", all: false, pick: "", name: "", note: "" };
+                closeFlow();
+                const at: Flow = (flow = { slot, stage: "choose", all: false, pick: "", name: "", note: "" });
                 slotsNote = none;
                 draw();
-                const at = flow;
-                run(
-                    hooks.authServices(account).then(
-                        (offered) => {
-                            if (flow !== at) return;
-                            at.offered = offered;
-                            draw();
-                        },
-                        (e) => {
-                            if (flow !== at) return;
-                            at.offered = [];
-                            at.note = why(e);
-                            draw();
-                        },
-                    ),
-                );
+                // What the network offers is watched while the person chooses.
+                flowStop = hooks.watchAuthServices(account, (item) => {
+                    if (flow !== at) return;
+                    if (item.data !== undefined) at.offered = item.data;
+                    else if (item.error !== undefined) {
+                        at.offered ??= [];
+                        at.note = item.error;
+                    }
+                    draw();
+                });
             });
             made.setAttribute("aria-label", `Change the ${slot} of ${account}`);
             head.append(spec(made, "slot.change"));
@@ -736,7 +794,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         const now = state[at.slot];
         const card = spec(el("section", undefined, "request", "flow"), "slot.change");
         const leave = () => {
-            flow = null;
+            closeFlow();
             draw();
         };
         const chosen = (): Choice | null => (at.pick === "@" ? (at.person ? { kind: "account", account: at.person.account } : null) : at.pick ? { kind: "service", service: at.pick } : null);
@@ -786,7 +844,20 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             person.append(picture("", "@", "icon"), text);
             group.append(list, person);
             if (at.pick === "@")
-                group.append(field("Account name", "flow-name", at.name, (value) => void ((at.name = value), (at.person = undefined)), { clean: cleanName, enter: () => next() }));
+                group.append(
+                    field(
+                        "Account name",
+                        "flow-name",
+                        at.name,
+                        (value) => {
+                            // Another name: the one before is watched no more.
+                            personStop?.();
+                            personStop = undefined;
+                            Object.assign(at, { name: value, person: undefined, looking: false });
+                        },
+                        { clean: cleanName, enter: () => next() },
+                    ),
+                );
             if (others.length) {
                 const more = spec(el("div", undefined, "cards", "flow-others"), "slot.change.unbacked");
                 if (at.all) more.append(...others.map(offer));
@@ -811,23 +882,29 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     draw();
                 };
                 if (at.pick !== "@" || !at.name || at.person) return go(chosen());
-                run(
-                    hooks.person(at.name).then(
-                        (found) => {
-                            if (flow !== at) return;
-                            if (!found) {
-                                at.note = `No account is named @${at.name}.`;
-                                return draw();
-                            }
-                            at.person = found;
-                            go(chosen());
-                        },
-                        (e) => {
-                            at.note = why(e);
-                            draw();
-                        },
-                    ),
-                );
+                if (at.looking) return;
+                // The account of that name is watched from here on, while the person is asked to confirm it: the
+                // first answer goes on (or says there is none), a later one is drawn where the flow is.
+                const name = at.name;
+                at.looking = true;
+                personStop?.();
+                personStop = hooks.watchPerson(name, (item) => {
+                    if (flow !== at || at.name !== name) return;
+                    const first = at.looking;
+                    at.looking = false;
+                    if (item.data === undefined) {
+                        at.note = item.error ?? "";
+                        return draw();
+                    }
+                    if (!item.data) {
+                        at.person = undefined;
+                        Object.assign(at, { stage: "choose", note: `No account is named @${name}.` });
+                        return draw();
+                    }
+                    at.person = item.data;
+                    if (first) go(chosen());
+                    else draw();
+                });
             };
             card.append(actions(button("Continue", "flow-continue", next, true), button("Cancel", "flow-cancel", leave)));
             return card;
@@ -853,14 +930,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     .changeSlot(account, at.slot, choice)
                     .then(
                         (outcome) => {
-                            flow = null;
-                            // What was changed is shown.
+                            closeFlow();
+                            // What was changed is shown (by the watch of the slots, when it says so).
                             opened[at.slot] = true;
                             slotsNote = { text: outcome.applied ? `${to} is now the ${at.slot} of @${account}.` : `Sent. It waits for the other owners of @${account} to approve.`, bad: false };
                         },
                         (e) => void Object.assign(at, { stage: "confirm", note: `Not changed: ${why(e)}` }),
                     )
-                    .then(() => Promise.all([readSlots(), readProfile()])),
+                    .then(draw),
             );
         };
         card.append(
@@ -960,7 +1037,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
         const list = spec(el("section", undefined, undefined, "trusted"), "services.trusted");
         list.append(el("h2", "Apps you always trust"));
-        if (!trusted.length) list.append(el("p", "No app is trusted.", "empty", "trusted-empty"));
+        // (Nothing is said of the list before its watch has said it: "none" is an answer too.)
+        if (!trusted.length && told.has("trusted") && !told.get("trusted")!.error) list.append(el("p", "No app is trusted.", "empty", "trusted-empty"));
         for (const row of trusted) {
             const line = el("div", undefined, "row", "trusted-row");
             line.dataset.app = row.app;
@@ -977,6 +1055,24 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         }
         if (trustNote) list.append(el("p", trustNote, "note bad", "trusted-note"));
         out.push(list);
+        return out;
+    };
+
+    /** What each tab shows is watched by these. */
+    const WATCHED: Record<Tab, Kind[]> = { profile: ["profile"], security: ["slots"], services: ["services", "trusted"] };
+    /**
+     * What the watches of what is on the page said of themselves: "Not live" where an answer said changes do not
+     * arrive by themselves, and why where one could not be read. Nothing where all is well.
+     */
+    const said = (kinds: Kind[]): HTMLElement[] => {
+        const out: HTMLElement[] = [];
+        if (kinds.some((kind) => told.get(kind)?.followed === false)) out.push(el("span", "Not live", "badge live-state", "not-live"));
+        const errors = [...new Set(kinds.map((kind) => told.get(kind)?.error ?? "").filter(Boolean))];
+        for (const error of errors) {
+            const note = el("p", error, "note bad", "live-error");
+            note.setAttribute("role", "status");
+            out.push(note);
+        }
         return out;
     };
 
@@ -1014,7 +1110,9 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             parts.push(card);
         } else if (requests.length) {
             // A request waits: it is the one thing on the page until it is answered.
-            parts.push(drawRequest(requests.find((r) => r.id === front) ?? requests[0], requests.length));
+            const sheet = drawRequest(requests.find((r) => r.id === front) ?? requests[0], requests.length);
+            sheet.prepend(...said(["requests"]));
+            parts.push(sheet);
         } else {
             // A tab the hooks have nothing for is not there: the address may have named it.
             if (tab === "security" && slots === null) tab = "profile";
@@ -1034,7 +1132,10 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             const panel = el("div", undefined, "panel", "panel");
             panel.setAttribute("role", "tabpanel");
             panel.setAttribute("aria-label", TAB_NAME[tab]);
-            panel.append(...drawTab());
+            const kinds = WATCHED[tab];
+            // (Something of it is on its way to the network, or has not been said yet.)
+            if (kinds.some((kind) => told.get(kind)?.pending ?? true)) panel.setAttribute("aria-busy", "true");
+            panel.append(...said(kinds), ...drawTab());
             parts.push(strip, panel);
         }
         root.replaceChildren(...parts);
@@ -1042,21 +1143,22 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     };
 
     // ------------------------------------------------------------ wiring
-    // Subscribe first, then read.
-    const reads: Record<string, () => Promise<void>> = { requests: readRequests, trusted: readTrusted, services: readServices, profile: readProfile, slots: readSlots };
     view?.addEventListener("message", heard);
     const stops = [
         () => view?.removeEventListener("message", heard),
-        hooks.onChange((what) => run(reads[what]())),
+        () => stopAll(userStops),
+        () => stopAll(accountStops),
+        () => closeFlow(),
         hooks.onPresent((request) => {
+            // (What it is, is in what the watch of the requests says.)
             front = request;
-            run(readRequests());
+            draw();
         }),
         hooks.onSession((next) => {
             const other = next.user !== session.user || next.ready !== session.ready;
             session = next;
             if (other) {
-                // Another account: nothing read, chosen or half answered is this one's.
+                // Another account: nothing shown, chosen or half answered is this one's.
                 viewing = "";
                 forget();
                 requests = [];
@@ -1064,9 +1166,16 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 front = "";
                 alwaysTrust = false;
                 requestNote = trustNote = "";
+                answered.clear();
+                removing.clear();
+                // (And nothing a watch said of the one before is said of this one.)
+                told.clear();
             }
             draw();
-            if (other && next.ready) readAll();
+            if (other) {
+                watchUser();
+                watchAccount();
+            }
         }),
     ];
     run(
@@ -1076,7 +1185,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         }),
     );
     draw();
-    if (session.ready) readAll();
+    watchUser();
+    watchAccount();
 
     return { idle, show, stop: () => stops.forEach((stop) => stop()) };
 };
