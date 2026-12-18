@@ -16,6 +16,7 @@ use tokens_core::ledger::Addr;
 
 const WALLET: &str = include_str!("../../ui/src/queries/wallet.graphql");
 const TOKENS: &str = include_str!("../../ui/src/queries/tokens.graphql");
+const GROUPS: &str = include_str!("../../ui/src/queries/groups.graphql");
 
 fn file(name: &str) -> String {
     format!(
@@ -110,4 +111,61 @@ fn the_pages_query_of_several_tokens_and_its_answer() {
         serde_json::Value::Null
     );
     kept("tokens.answer", &answered.answer);
+}
+
+/// One token's groups: alice's own balance, a payment that waits for her
+/// (its tag past 2^53), what an exchange holds for her, and what she holds
+/// for carol.
+#[test]
+fn the_pages_groups_query_and_its_answer() {
+    let subscription = start();
+    answer(subscription, 40);
+    let groups = Prepared::new(GROUPS);
+    let values = r#"{"token":1,"rows":100}"#;
+    kept("groups.request", &groups.request(values));
+    let page = open(7, groups.request(values));
+    let row = |trustee: &str, beneficiary: &str, kind: u8, tag: u64, amount: u64, terms: u8| {
+        format!(
+            r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0}}}}"#
+        )
+    };
+    let rows = format!(
+        r#""mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":77"#,
+        row("alice", "alice", 0, 0, 1_000_000, 3),
+        row("bob", "alice", 1, WAITING_TAG, 50_000, 0x43),
+        row("exchange", "alice", 16, 0, 125_000, 0x23),
+        row("alice", "carol", 16, 0, 20_000, 0x01),
+    );
+    // The token's two lists are one read; whatever else the plugin asks
+    // of the node for them (what a waiting payment's sender wrote) is not
+    // answered here, and the rows are shown without it.
+    for _ in 0..8 {
+        let asked = queries();
+        if asked.is_empty() {
+            break;
+        }
+        for (request, text) in asked {
+            if text.contains("mine(user: \"alice\", tokenId: 1") {
+                reply(request, OK, token_answer(&rows));
+            } else {
+                reply(
+                    request,
+                    psibase_client_plugin::envelope::ERROR,
+                    psio::to_pssz(&"refused: not now".to_string()),
+                );
+            }
+        }
+    }
+    let answered = last(page);
+    let said = groups.read(&answered.answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    let g = &said["data"]["groups"];
+    assert_eq!(g["title"], "psi");
+    assert_eq!(g["heldForYou"]["rows"][0]["actions"][0]["label"], "Claim");
+    assert_eq!(
+        g["heldForYou"]["rows"][0]["actions"][0]["draft"]["tag"],
+        WAITING_TAG.to_string()
+    );
+    assert_eq!(g["heldByYou"]["rows"][0]["party"], "carol");
+    kept("groups.answer", &answered.answer);
 }

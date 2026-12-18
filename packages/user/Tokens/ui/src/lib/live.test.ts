@@ -31,9 +31,11 @@ vi.mock("./plugin", () => ({
     },
 }));
 
+import { groupsQuery } from "../generated/groups.pql";
 import { tokensQuery } from "../generated/tokens.pql";
 import { walletQuery } from "../generated/wallet.pql";
 import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
+import { rowsOf, zGroups } from "./groups";
 import { watchLive, written } from "./live";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../fixtures", `${name}.bin`)));
@@ -194,6 +196,40 @@ describe("several tokens in one query", () => {
         const read = tokensQuery.read(fixture("tokens.answer"));
         if (read.kind !== "data" || !read.data?.tokens) throw new Error("not data");
         expect(read.data.tokens.map((token) => (token === null ? null : tokenOfAnswer(token).label))).toEqual([null, "psi", "carol.gold"]);
+    });
+});
+
+describe("a token's groups, of an answer", () => {
+    // The fault this catches: an answer's records not read as the plugin's
+    // (a member named otherwise, a 64-bit tag through a float), so that a
+    // row is not drawn, or its draft goes back to the plugin as another one.
+    it("are the plugin's records as the page reads them, and a row's draft goes back as it came", () => {
+        expect(hex(groupsQuery.request({ token: 1, rows: 100 }))).toBe(hex(fixture("groups.request")));
+        const read = groupsQuery.read(fixture("groups.answer"));
+        if (read.kind !== "data" || !read.data?.groups) throw new Error("not data");
+        const groups = zGroups.parse({ ...(written(read.data.groups) as object), block: 77 });
+        expect([groups.title, groups.accepted, groups.yours.total, groups.held_for_you.total, groups.held_by_you.total]).toEqual([
+            "psi",
+            true,
+            "100.0000",
+            "17.5000",
+            "2.0000",
+        ]);
+        expect(rowsOf(groups).map((row) => [row.what, row.party, row.amount])).toEqual([
+            ["balance", "", "100.0000"],
+            ["waiting", "bob", "5.0000"],
+            ["holding", "exchange", "12.5000"],
+            ["holding", "carol", "2.0000"],
+        ]);
+        const claim = groups.held_for_you.rows[0].actions[0];
+        expect(claim.label).toBe("Claim");
+        // What `form` and `place` are handed: every member of the plugin's
+        // record, named as the plugin names it, the tag exact.
+        expect(Object.keys(claim.draft).sort()).toEqual(
+            ["account", "amount", "beneficiary", "days", "each", "fixed", "from", "from_now_on", "kind", "memo", "name", "option", "other", "require_ack", "second", "tag", "to", "token", "token_text", "total", "type_text"].sort(),
+        );
+        expect(claim.draft).toMatchObject({ token: 1, account: "bob", tag: "18000000000000000001" });
+        expect(groups.held_for_you.rows[0].address).toEqual({ trustee: "bob", beneficiary: "alice", kind: 1, tag: "18000000000000000001", name: "" });
     });
 });
 
