@@ -174,9 +174,10 @@ pub fn wallet_asks(refusal: &str) -> Option<(String, String)> {
 }
 
 /// What opens a transfer on the network it is for: for somebody with an
-/// account there.
+/// account there. An app is used in Home, never at its own address: the
+/// link is the bridge's place in that network's Home.
 pub fn link(network: &str, from_chain: &str, seq: u64, body: &str) -> String {
-    format!("https://{BRIDGE}.{network}/receive?from={from_chain}&n={seq}&body={body}")
+    format!("https://home.{network}/@{BRIDGE}/receive?from={from_chain}&n={seq}&body={body}")
 }
 
 /// A network as a person is shown it: its address, and beside it the
@@ -1244,13 +1245,13 @@ mod tests {
         .contains("another network known here uses the same name"));
         assert_eq!(
             link("closed.localhost:8843", "ab12", 7, "Qk9EWQ"),
-            "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ"
+            "https://home.closed.localhost:8843/@bridge/receive?from=ab12&n=7&body=Qk9EWQ"
         );
         // Nobody signed in there: said plainly, with the link and the two commands; no word of how it is shown.
         let waits = not_signed_in(
             &home(),
             "closed.localhost:8843",
-            "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ",
+            "https://home.closed.localhost:8843/@bridge/receive?from=ab12&n=7&body=Qk9EWQ",
         );
         assert!(!waits.arrived);
         assert_eq!(
@@ -1263,7 +1264,7 @@ mod tests {
         );
         assert_eq!(
             waits.more[1],
-            "  https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ"
+            "  https://home.closed.localhost:8843/@bridge/receive?from=ab12&n=7&body=Qk9EWQ"
         );
         assert!(waits
             .more

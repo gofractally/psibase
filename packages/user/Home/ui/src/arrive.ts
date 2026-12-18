@@ -43,7 +43,8 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * is one of the dock's own two, or IT IS THE AUTH SERVICE OF THE ACCOUNT IN USE (`sessionAuth`: the person's, or the
  * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
  * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
- * service, and not known until the accounts service has answered for THIS account.
+ * service, and not known until the accounts service has answered for THIS account. OR IT IS ONE OF THE NETWORK'S OWN
+ * PAGES (`networksOwn`: `isNetworksOwn`, below).
  *
  * AND THE AUTH SERVICE OF EVERY ACCOUNT ON THE STACK IN USE, the person's own included (`stackAuth`: as the
  * supervisor's frame read them FROM THE CHAIN when it confirmed the stack). Each is asked in turn when something is
@@ -51,8 +52,26 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * service, and the chain is the authority: whether the store lists it, or the person has it in their list, is not
  * asked. Still not: the auth service of an account that is not on the stack.
  */
-export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[] }): boolean =>
-    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app);
+export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[]; networksOwn?: boolean }): boolean =>
+    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app) || app.networksOwn === true;
+
+/**
+ * THE NETWORK'S OWN PAGES (`networksOwn`, above; the owner, 2026-12-13: "If the producer account has authority to RW
+ * the app... you trust the app to the same extent you trust the producers"). An account THE STORE DOES NOT LIST is
+ * framed where the chain says that the producers speak for it: its account is owned, one owner above another, by an
+ * account of the producers' own (roles-hooks.ts `standingOf`). The accounts service's page is one such ("Account
+ * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
+ * whatever name, has another owner and gets the dock's plain line.
+ *
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
+ * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
+ * AND ONLY A PAGE THAT COMES UP IN THE DOCK'S FRAME (`silent`: a frame was made for it and its page never announced
+ * itself; its site does not let the dock frame it). Such a site is not one of the dock's pages: its frame is taken
+ * away and the address gets the dock's plain line, as it did before this rule (main.ts `slotIs`).
+ */
+export const isNetworksOwn = (app: { listed: boolean; standing: { there: boolean; producers: boolean } | undefined; silent?: boolean }): boolean =>
+    !app.listed && !app.silent && app.standing?.there === true && app.standing.producers === true;
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its

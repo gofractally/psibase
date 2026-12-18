@@ -137,6 +137,8 @@ export const story: RolesHooks = {
     waitingCount: (_person, account) => ok(PERSON.find((r) => r.account === account)?.waiting ?? 0),
     // (An account of the story is not on the chain: the story says its service. Any other has none, answered so.)
     authServiceOf: async (account) => SAYS[account]?.service,
+    // (No account of the story is one the producers speak for.)
+    standingOf: async (account) => ({ there: !!SAYS[account], producers: false }),
     // (THE STORY'S SERVICES, each deciding for itself: an account owned outright has nothing to ask and answers at
     // once; a shared account and the union ask on their own pages; a person's own service asks before it signs.)
     wrap: async (account, actions, _parent, said) => {

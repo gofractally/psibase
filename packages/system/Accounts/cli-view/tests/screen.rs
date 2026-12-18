@@ -99,7 +99,7 @@ struct Open {
 }
 
 impl Open {
-    /// Signed in as `user`, on the Program tab, everything read.
+    /// Signed in as `user`, on the Services tab, everything read.
     fn new(user: &str, dummy: Dummy) -> Open {
         let mut open = Open {
             model: Model {
@@ -172,7 +172,7 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
     let text = open.text();
     assert!(text.starts_with("psinet / Accounts / alice\n"), "{text}");
     // Only the tabs the view can answer: no tab that says where else to go.
-    assert!(text.contains("\n Profile  [Program]\n"), "{text}");
+    assert!(text.contains("\n Profile  [Services]\n"), "{text}");
 
     assert!(open.press("1").text().contains("[Profile]"));
     let profile = open.text();
@@ -181,12 +181,12 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
             .contains("  @alice\n  You can act as this account because you are signed in as it."),
         "{profile}"
     );
-    assert!(!profile.contains("Trusted apps"));
-    assert!(open.press("Right").text().contains("[Program]"));
+    assert!(!profile.contains("Apps you always trust"));
+    assert!(open.press("Right").text().contains("[Services]"));
     assert!(open.press("Right").text().contains("[Profile]"));
-    assert!(open.press("Left").text().contains("[Program]"));
+    assert!(open.press("Left").text().contains("[Services]"));
     // A key for a tab there is not does nothing.
-    assert!(open.press("3").press("4").text().contains("[Program]"));
+    assert!(open.press("3").press("4").text().contains("[Services]"));
     let mut all = open.text() + &open.press("1").text();
     all.make_ascii_lowercase();
     for gone in [
@@ -265,20 +265,20 @@ fn whether_the_account_runs_a_program_is_said_only_where_known() {
         .text()
     };
     let none = with(ProgramState::None);
-    assert!(none.contains("  @alice runs no program.\n"), "{none}");
+    assert!(none.contains("  @alice runs no service.\n"), "{none}");
     // It has none to replace: the action is to add one.
     assert!(
-        none.contains("  Adding one takes effect at once.\n\n  Enter   Add a program")
+        none.contains("  Adding its program takes effect at once.\n\n  Enter   Add a program")
             && !none.contains("Replace")
             && none.contains("  No app is trusted."),
         "{none}"
     );
-    assert!(with(ProgramState::Runs { since: None }).contains("  @alice runs a program.\n"));
+    assert!(with(ProgramState::Runs { since: None }).contains("  @alice runs a service.\n"));
     let since = with(ProgramState::Runs {
         since: Some(1_776_000_000),
     });
     assert!(
-        since.contains("  @alice runs a program, since 2026-04-12.\n"),
+        since.contains("  @alice runs a service, since 2026-04-12.\n"),
         "{since}"
     );
     let unknown = with(ProgramState::Unknown);
@@ -370,13 +370,13 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     // Cancelled: nothing sent, nothing said.
     open.press("Esc");
     assert!(open.dummy.did.is_empty() && open.model.message.is_empty());
-    assert!(open.text().contains("  @alice runs a program."));
+    assert!(open.text().contains("  @alice runs a service."));
 
     // Chosen again and confirmed: sent once, and the account runs it.
     let done = open.press("Enter").press("Enter").text();
     assert_eq!(open.dummy.did, ["replace alice service.wasm"]);
     assert!(
-        done.contains("  @alice runs a program, since 2026-06-09."),
+        done.contains("  @alice runs a service, since 2026-06-09."),
         "{done}"
     );
     assert!(done.ends_with("\n  The program was replaced."), "{done}");
@@ -501,7 +501,9 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
         "{text}"
     );
     assert!(
-        !text.contains("[Program]") && !text.contains("Trusted apps") && !text.contains("2048"),
+        !text.contains("[Services]")
+            && !text.contains("Apps you always trust")
+            && !text.contains("2048"),
         "{text}"
     );
     assert!(open.press("i").text().contains("2.0 KB (2048 bytes)"));
@@ -513,7 +515,7 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
     let after = open.press("a").text();
     assert_eq!(open.dummy.did, ["answer r1 allow"]);
     assert!(
-        after.contains("[Program]") && after.contains("  No app is trusted."),
+        after.contains("[Services]") && after.contains("  No app is trusted."),
         "{after}"
     );
 }
@@ -696,31 +698,16 @@ fn the_words_are_the_pages() {
     );
     assert_eq!(fingerprint_words("93a44bbb96c7"), "93a4 4bbb 96c7");
     assert_eq!(when(1_781_000_000), "2026-06-09");
-    // What both views say in the same words: read from the page's source.
+    // What both views say in the same words: read from the page's source. (Replacing the program from a file
+    // is the terminal's alone now: the page's design has it in the App Store, ui/SPEC.md `services.replace`.
+    // The page explains nothing in sentences any more; the terminal's two explaining lines are its own.)
     let page =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
     for words in [
         "You can act as this account because you are signed in as it.",
-        "This file is not a program an account can run.",
-        "What the check said",
-        "Add a program",
-        "Add program",
-        "The program was added.",
-        "Not added",
-        " as the program of ",
-        "The program was replaced.",
-        "The file was checked on this device and is a program.",
-        " The one that runs now stops being used.",
-        "These apps replace the program without asking you each time.",
+        "Apps you always trust",
         "No app is trusted.",
-        "Replace program",
-        "Choose another file",
-        "Try again",
         "Don't allow",
-        "Not replaced",
-        "Replace the program of ",
-        "this file is not a program this network can run.",
-        "What the network said",
     ] {
         assert!(page.contains(words), "the page does not say: {words}");
     }
@@ -743,7 +730,7 @@ fn the_words_are_the_pages() {
     for words in [
         "You can act as this account because you are signed in as it.",
         "The file was checked on this device and is a program. The one that runs now stops being used.",
-        "These apps replace the program without asking you each time.",
+        "These apps update a service of yours without asking you each time.",
         "No app is trusted.",
         "Replace program",
         "Try again",
