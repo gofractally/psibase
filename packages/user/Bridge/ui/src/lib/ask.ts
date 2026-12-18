@@ -8,7 +8,19 @@
 // address. In the dock the wallet's page is shown on top and the call
 // simply waits. Back here the page asks its plugin again, the same.
 
+import { MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT } from "@shared/lib/schemas/account";
+
 import { OWN_BALANCE, type PaidFrom, tagOf } from "./plugin";
+
+/**
+ * THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can name
+ * one, in characters (the plugin's `tokens_core::name::MAX_LABEL`): an
+ * account's name (10), a sub-account's suffix ("+255": 4), the dot, and a
+ * token's name (18): 33. Text longer than this names no token: it is
+ * refused, never cut.
+ */
+export const MAX_TOKEN_NAME_LENGTH = 18;
+export const MAX_TOKEN_LABEL_LENGTH = MAX_ACCOUNT_NAME_LENGTH + `+${MAX_SUBACCOUNT}`.length + 1 + MAX_TOKEN_NAME_LENGTH;
 
 /** The addresses such a visit arrives at: `/` (as they were given out while that was the whole bridge), Send and History. */
 const ownPath = (pathname: string) => pathname === "/" || pathname === "/send" || pathname === "/history";
@@ -40,13 +52,16 @@ export const KEPT_FOR_MS = 10 * 60 * 1000;
  * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
  * bridge"): `/?to=<name@network>&token=<number or name>&amount=<amount>`.
  * It only fills the form; nothing is sent without the person's press.
- * Null: the address carries none of it.
+ * A token's text longer than any label (`MAX_TOKEN_LABEL_LENGTH`) is NOT
+ * CUT (a label cut short can be another token's): the link then names no
+ * token. Null: the address carries none of it.
  */
 export const handedOver = (where: { pathname: string; search: string }): { to: string; token: string; amount: string } | null => {
     const asked = new URLSearchParams(where.search);
     if (!ownPath(where.pathname) || asked.has("back")) return null;
     const short = (name: string, most: number) => (asked.get(name) ?? "").trim().slice(0, most);
-    const [to, token, amount] = [short("to", 300), short("token", 32), short("amount", 40)];
+    const named = (asked.get("token") ?? "").trim();
+    const [to, token, amount] = [short("to", 300), named.length <= MAX_TOKEN_LABEL_LENGTH ? named : "", short("amount", 40)];
     return to || token || amount ? { to, token, amount } : null;
 };
 

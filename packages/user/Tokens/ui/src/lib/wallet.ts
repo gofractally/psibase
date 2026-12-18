@@ -1,5 +1,10 @@
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
+import {
+    MAX_ACCOUNT_NAME_LENGTH,
+    MAX_SUBACCOUNT,
+} from "@shared/lib/schemas/account";
+
 import { type Tag, NO_TAG } from "./addresses";
 import { formatAmount, fromUnits, sumAmounts } from "./decimal";
 
@@ -93,6 +98,20 @@ export const tokenInitial = (tokenId: number) => {
 export const tokenName = (tokenId: number) =>
     labels.get(tokenId) || `Token #${tokenId}`;
 
+/** The longest name of a token, in characters (the plugin's `tokens_core::name::MAX_NAME`). */
+export const MAX_TOKEN_NAME_LENGTH = 18;
+/**
+ * THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can name
+ * one (the plugin's `tokens_core::name::MAX_LABEL`): an account's name
+ * (10), a sub-account's suffix ("+255": 4), the dot, and a token's name
+ * (18): 33. `TOKEN_NAME_PATTERN` is made of the same parts.
+ */
+export const MAX_TOKEN_LABEL_LENGTH =
+    MAX_ACCOUNT_NAME_LENGTH +
+    `+${MAX_SUBACCOUNT}`.length +
+    1 +
+    MAX_TOKEN_NAME_LENGTH;
+
 /**
  * WHAT MAY BE A TOKEN, as a person types one: its number ("3", "#3") or
  * what it is called: one word ("psi": the token of that name issued by
@@ -104,8 +123,14 @@ export const tokenName = (tokenId: number) =>
  * about a text that has none of the forms (`find_token` says whether
  * there is such a token, and the plugin's rule for a name is its own).
  */
-export const TOKEN_NAME_PATTERN =
-    /^(#?[1-9]\d{0,9}|[a-z][a-z0-9-]{0,17}|[a-z0-9][a-z0-9-]{0,17}\.([a-z][a-z0-9-]{0,17}|#[1-9]\d{0,9}))$/i;
+const NUMBER_FORM = "[1-9]\\d{0,9}";
+const NAME_FORM = `[a-z][a-z0-9-]{0,${MAX_TOKEN_NAME_LENGTH - 1}}`;
+// (An account's name, and a sub-account's: `+1` to `+255`.)
+const ISSUER_FORM = `[a-z0-9][a-z0-9-]{0,${MAX_ACCOUNT_NAME_LENGTH - 1}}(\\+(?:[1-9]\\d?|1\\d\\d|2[0-4]\\d|25[0-5]))?`;
+export const TOKEN_NAME_PATTERN = new RegExp(
+    `^(#?${NUMBER_FORM}|${NAME_FORM}|${ISSUER_FORM}\\.(${NAME_FORM}|#${NUMBER_FORM}))$`,
+    "i",
+);
 
 /**
  * THE TOKEN AN ADDRESS OF A TOKEN'S SCREEN NAMES BY WHAT IT IS CALLED:

@@ -231,6 +231,8 @@ struct Host {
     payments_asked: Vec<(u32, String, u64)>,
     /// A text the wallet's `find_token` refuses, with its words.
     find_refused: Option<(String, String)>,
+    /// Every text the wallet's `find_token` was asked.
+    finds: Vec<String>,
     balances_asked: usize,
     read_asked: usize,
     // ---- the bridge's query service ----
@@ -347,6 +349,7 @@ impl Host {
             pays: Pays::Covered,
             payments_asked: Vec::new(),
             find_refused: None,
+            finds: Vec::new(),
             balances_asked: 0,
             read_asked: 0,
             wrapped: Vec::new(),
@@ -744,6 +747,7 @@ impl Host {
         match envelope.method.as_str() {
             "find_token" => {
                 let a: w::find_token = psio::from_pssz(&envelope.body).unwrap();
+                self.finds.push(a.name.clone());
                 if let Some((_, words)) = self
                     .find_refused
                     .as_ref()
@@ -4856,6 +4860,49 @@ fn this_chain_is_the_chain_the_plugin_runs_on() {
     let said: String =
         psio::from_pssz(&host.view("this_chain", psio::to_pssz(&())).unwrap()).unwrap();
     assert_eq!(said, here());
+}
+
+/// A typed token is bounded by THE LONGEST LABEL A TOKEN CAN HAVE
+/// (`tokens_core::name::MAX_LABEL`, 33: an account's 10 characters, a
+/// sub-account's "+255", the dot, a name's 18): text up to it is the
+/// wallet's to read, whole; longer text names no token and nobody is
+/// asked.
+#[test]
+fn a_typed_token_is_read_whole_up_to_the_longest_label_and_longer_text_is_no_token() {
+    use bridge_client_plugin::api::About;
+    let longest = "abcdefghij+255.abcdefghijklmnopqr";
+    assert_eq!(longest.len(), tokens_core::name::MAX_LABEL);
+    assert_eq!(tokens_core::name::MAX_LABEL, 33);
+    let mut host = Host::start();
+    host.tokens.push(token(20, longest, true, true));
+    let mut about = |host: &mut Host, token: &str| -> About {
+        psio::from_pssz(
+            &host
+                .view("about", psio::to_pssz(&(token.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    // The longest label: asked of the wallet as it is, and found.
+    let found = about(&mut host, &format!(" {longest} "));
+    assert_eq!((found.token, found.token_name.as_str()), (20, longest));
+    assert_eq!(host.finds, [longest]);
+    assert_eq!(host.preview(longest, "1", "bob").map(drop), Ok(()));
+    // One character more: no token, and the wallet is not asked.
+    host.finds.clear();
+    for long in [format!("{longest}s"), "x".repeat(37)] {
+        assert_eq!(about(&mut host, &long), About::default(), "{long}");
+        assert_eq!(
+            host.preview(&long, "1", "bob"),
+            Err(format!("there is no token {long}")),
+        );
+        assert_eq!(
+            host.send(&long, "1", &there(), "bob", 7).map(drop),
+            Err(format!("there is no token {long}")),
+        );
+    }
+    assert!(host.finds.is_empty(), "{:?}", host.finds);
+    host.nothing_signed();
 }
 
 /// ONE READING OF A TYPED TOKEN on the bridge's host: one word is the

@@ -38,6 +38,21 @@
 /// The longest name, in characters.
 pub const MAX_NAME: usize = 18;
 
+/// The longest text of an issuer's account, in characters: an account's
+/// name has at most 10 (`psibase::MAX_ACCOUNT_NAME_LENGTH`), and a
+/// sub-account's is that with `+` and its number, at most `+255`: 4 more.
+/// (This crate has no chain dependency: the plugin's tests hold the
+/// number to `psibase`'s.)
+pub const MAX_ISSUER: usize = 10 + 4;
+
+/// THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can
+/// name a token ([`typed`]), in characters: the longest issuer, the dot
+/// and the longest name: 14 + 1 + 18 = 33. (`issuer.#number` is shorter:
+/// 14 + 2 + a number's 10 digits = 26.) THE ONE BOUND of a typed token's
+/// length: whoever bounds what a person or a link gives for a token
+/// bounds it by this, and refuses longer text instead of cutting it.
+pub const MAX_LABEL: usize = MAX_ISSUER + 1 + MAX_NAME;
+
 /// A token's name: the code of its text. Never 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TokenName(u64);

@@ -190,7 +190,10 @@ answers it as `Token.label`, the client plugin as `TokenInfo.label`.
 issued by the account of that name. A number written with an issuer names the token of that
 number only where that account is its issuer: `typed` gives the issuer with the number, the
 reader checks it against the token's record, and a number written with another account is
-refused: "bob.#7 is not a token: token 7 is alice.gold." The wallet's plugin lower-cases what a person types before it reads it.
+refused: "bob.#7 is not a token: token 7 is alice.gold." The longest label a token can have, and so
+the longest text that names one, is 33 characters (`tokens_core::name::MAX_LABEL`): an
+account's name (10), a sub-account's suffix (`+255`, 4), the dot, and a name (18). Whatever
+bounds a typed token's length bounds it by this, and refuses longer text: it is never cut. The wallet's plugin lower-cases what a person types before it reads it.
 
 **The network's token.** The account `psi` issues the network's token and names it `psi`, so
 it is called `psi`. It is created at boot by the `genesis` service acting as `psi`

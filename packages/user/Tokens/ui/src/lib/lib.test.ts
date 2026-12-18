@@ -39,6 +39,7 @@ import {
 import { type Wallet, zWallet } from "./schemas";
 import {
     acceptedIn,
+    MAX_TOKEN_LABEL_LENGTH,
     TOKEN_NAME_PATTERN,
     followsToken,
     listedBalances,
@@ -843,6 +844,11 @@ describe("the wallet a plugin answers with", () => {
             "alice.#7",
             // (The longest name: 18 characters.)
             "alice.abcdefghijklmnopqr",
+            // An issuer that is a sub-account, and THE LONGEST LABEL: an
+            // account of 10 characters, "+255", the dot, a name of 18.
+            "psi+1.gold",
+            "psi+1.#7",
+            "abcdefghij+255.abcdefghijklmnopqr",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
@@ -861,9 +867,20 @@ describe("the wallet a plugin answers with", () => {
             "a.b.c",
             // (19 characters.)
             "alice.abcdefghijklmnopqrs",
+            // (An account's name has at most 10 characters; a sub-account is 1 to 255.)
+            "abcdefghijk.gold",
+            "abcdefghijk.#7",
+            "psi+0.gold",
+            "psi+256.gold",
+            "psi+1000.gold",
+            "psi+.gold",
+            "psi+1+2.gold",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(bad), bad).toBe(false);
         }
+        // THE LONGEST LABEL is 33 characters: each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
+        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {

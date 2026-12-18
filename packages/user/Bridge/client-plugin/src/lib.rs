@@ -346,11 +346,12 @@ fn name_of(info: &TokenInfo) -> String {
 /// token of that name where it has one (`logic::named_by_bridge`:
 /// `open-gold` is `bridge.open-gold`). Anything else, and a word under
 /// which the bridge has no token, is read as the wallet reads what a
-/// person types. `None`: no such token (or text too long to be one).
+/// person types. `None`: no such token; and text longer than any label
+/// (`tokens_core::name::MAX_LABEL`) is none, without anybody being
+/// asked: it is never cut to fit.
 async fn typed_token(text: &str) -> Result<Option<TokenInfo>> {
-    // (The longest name is `issuer.name`: 18 + 1 + 18 characters.)
     let named = text.trim().to_lowercase();
-    if named.is_empty() || named.len() > 37 {
+    if named.is_empty() || named.len() > tokens_core::name::MAX_LABEL {
         return Ok(None);
     }
     if let Some(label) = logic::named_by_bridge(&named) {

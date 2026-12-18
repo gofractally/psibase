@@ -1,7 +1,7 @@
 // What the page keeps across a visit to the wallet, and what an address may start: nothing.
 import { describe, expect, it } from "vitest";
 
-import { type Draft, KEPT_FOR_MS, backToTake, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "./ask";
+import { type Draft, KEPT_FOR_MS, MAX_TOKEN_LABEL_LENGTH, backToTake, handedOver, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "./ask";
 
 const store = () => {
     const held = new Map<string, string>();
@@ -75,6 +75,25 @@ describe("the send's draft", () => {
         const kept = store();
         kept.setItem("bridge:send-draft:alice", JSON.stringify(DRAFT));
         expect(takeDraft("alice", T0, kept)?.fresh).toBe(false);
+    });
+});
+
+describe("another app's link", () => {
+    const link = (token: string) => handedOver({ pathname: "/", search: `?${new URLSearchParams({ to: "bob@chain-b.example", token, amount: "2" })}` });
+    // The longest label: an account of 10 characters, "+255", the dot, a name of 18.
+    const LONGEST = "abcdefghij+255.abcdefghijklmnopqr";
+    it("hands the form a token's text whole, up to the longest label a token can have", () => {
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
+        expect(LONGEST).toHaveLength(MAX_TOKEN_LABEL_LENGTH);
+        expect(link(LONGEST)?.token).toBe(LONGEST);
+        expect(link(` ${LONGEST} `)?.token).toBe(LONGEST);
+        expect(link("bridge.open-gold")?.token).toBe("bridge.open-gold");
+    });
+    // THE FAULT: a text cut at 32 characters, which is the label of ANOTHER token of the same issuer.
+    it("a token's text longer than any label is NOT CUT to one: the link names no token, and the rest of it still fills the form", () => {
+        for (const long of [`${LONGEST}s`, "x".repeat(40), "abcdefghijklmnopqr.abcdefghijklmnopqr"]) {
+            expect(link(long), long).toEqual({ to: "bob@chain-b.example", token: "", amount: "2" });
+        }
     });
 });
 
