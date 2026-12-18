@@ -414,7 +414,7 @@ build_dep(${OPENSSL_EXTRACTED} ${OPENSSL_ARCHIVE} ${OPENSSL_SHA256} lib/libssl.a
        rm -rf ${OPENSSL_EXTRACTED}                                                  \
     && tar xf <ARCHIVE>                                                             \
     && cd ${OPENSSL_EXTRACTED}                                                      \
-    && perl ./Configure linux-generic32                                             \
+    && ./Configure linux-generic32                                                  \
         --prefix=${OPENSSL_INSTALLED}                                               \
         --openssldir=${OPENSSL_INSTALLED}/ssl                                       \
         no-afalgeng no-asm no-autoalginit no-autoerrinit no-autoload-config no-dso no-async no-shared no-sock no-tests no-threads no-ui       \
