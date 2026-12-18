@@ -287,29 +287,9 @@ impl TransferRecord {
     }
 }
 
-/// WHICH ENTRIES `transfersIn` ANSWERS: a transfer; where a counterparty
-/// is named, one between an address of `party` and an address of it;
-/// where a kind is named, one in or out of an address of `party` of that
-/// kind (and, with a prefix, whose tag's upper 32 bits are the prefix).
-pub fn range_filter(
-    entry: &tokens_core::log::Entry,
-    party: u64,
-    counterparty: Option<u64>,
-    kind: Option<u8>,
-    tag_prefix: Option<u32>,
-) -> bool {
-    let tokens_core::log::Entry::Transfer { from, to, .. } = entry else {
-        return false;
-    };
-    let between =
-        |other: u64| (from.has(party) && to.has(other)) || (from.has(other) && to.has(party));
-    let own = |a: &tokens_core::ledger::Addr, kind: u8| {
-        a.has(party)
-            && a.kind == kind
-            && tag_prefix.is_none_or(|prefix| (a.tag >> 32) as u32 == prefix)
-    };
-    counterparty.is_none_or(between) && kind.is_none_or(|kind| own(from, kind) || own(to, kind))
-}
+/// The refusal of `transfersIn` with a counterparty for a party that has
+/// no counterparty index (after the party's name).
+pub const NO_COUNTERPARTY_INDEX: &str = "has not turned on its counterparty index";
 
 /// A page of `transfersIn`.
 #[derive(
@@ -325,13 +305,13 @@ pub fn range_filter(
     psio::Serde,
 )]
 pub struct TransferPage {
-    /// The party's transfers after `after` that pass the filters,
-    /// ascending by number, at most `limit`.
+    /// The party's transfers before `before`, newest first, at most
+    /// `limit`.
     pub transfers: Vec<TransferRecord>,
     /// The number of the last entry READ (answered or left out): the
-    /// `after` of the next call. `Seq::NONE` (0) where nothing was read.
+    /// `before` of the next call. `Seq::NONE` (0) where nothing was read.
     pub last: psibase::services::tokens::Seq,
-    /// Whether the party has more entries after `last`.
+    /// Whether the party has more entries before `last`.
     pub more: bool,
 }
 
@@ -1535,70 +1515,56 @@ mod service {
 
     /// A RANGE OF A PARTY'S OWN TRANSFERS, FOR THE PARTY'S OWN SERVICES:
     /// the transfers `party` is a party of (an account of one of the two
-    /// addresses) whose numbers are after `after`, ASCENDING by number,
-    /// at most `limit` (100 at most), of every token or of one. Read from
-    /// the party's own list in the history log, which reaches back 18
-    /// months: a service keeps no list of its transfers' numbers. A
-    /// number's high half is its block's time in seconds, so "since a
-    /// time" is `after = seconds << 32`.
+    /// addresses) whose numbers are before `before`, DESCENDING by number
+    /// (newest first), at most `limit` (100 at most), of every token or
+    /// of one. Read backwards from the party's own list in the history
+    /// log, which reaches back 18 months: a service keeps no list of its
+    /// transfers' numbers. A number's high half is its block's time in
+    /// seconds, so "before a time" is `before = seconds << 32`.
     ///
     /// - `party`: the account whose transfers are read.
     /// - `token_id`: absent, of every token; else of that token only
     ///   (read from the index of that token: no scan).
-    /// - `counterparty`: only the transfers between an address of
-    ///   `party` and an address of this account (one address names the
-    ///   party, the other names the counterparty).
-    /// - `kind`, `tag_prefix`: only the transfers in or out of an address
-    ///   of `party` of this kind, and (with `tag_prefix`) whose tag's
-    ///   upper 32 bits are these. `tag_prefix` does nothing without
-    ///   `kind`.
-    /// - `after`: the page has only transfers with a greater number;
-    ///   `Seq::NONE` (0) for the start.
+    /// - `counterparty`: only the transfers between `party` and this
+    ///   account. NOT ANSWERED YET: it needs the party's counterparty
+    ///   links, which are not built, and nothing is scanned in their
+    ///   place: every call that names a counterparty is refused,
+    ///   "<party> has not turned on its counterparty index".
+    /// - `before`: the page has only transfers with a smaller number;
+    ///   `Seq::NONE` (0) for the newest.
     /// - `limit`: the most transfers wanted; above 100 it is 100.
     ///
-    /// The answer: `transfers`, ascending, each with BOTH full addresses
-    /// (`from` and `to`, with kind and tag), its memo and its data;
-    /// `last`, the number of the last entry READ (give it as the next
-    /// `after`); `more`, whether the party has entries after `last`.
-    ///
-    /// WHAT A FILTER COSTS. `counterparty`, `kind` and `tag_prefix` have
-    /// no index: the party's entries (of the token, where one is given)
-    /// are read in order and those that do not pass are left out, at
-    /// most 512 entries a call. A page may therefore be short, or empty,
-    /// with `more` true: the next call goes on from `last`. The party's
-    /// list also holds entries that are no transfers (changes of tokens
-    /// it issues, sweeps), left out the same way.
+    /// The answer: `transfers`, newest first, each with BOTH full
+    /// addresses (`from` and `to`, with kind and tag), its memo and its
+    /// data; `last`, the number of the last entry READ (give it as the
+    /// next `before`); `more`, whether the party has entries before
+    /// `last`. The party's list also holds entries that are no transfers
+    /// (changes of tokens it issues, sweeps): they are read and left out
+    /// (at most 512 entries a call), so a page may be short with `more`
+    /// true.
     ///
     /// For a sender that is `party` or one of its sub-accounts, and
     /// nobody else: the refusal aborts with `NOT_THE_PARTY`.
     #[action]
-    #[allow(clippy::too_many_arguments)]
     fn transfersIn(
         party: AccountNumber,
         token_id: Option<u32>,
         counterparty: Option<AccountNumber>,
-        kind: Option<Kind>,
-        tag_prefix: Option<u32>,
-        after: Seq,
+        before: Seq,
         limit: u32,
     ) -> crate::TransferPage {
         asks_as_party(party);
+        if counterparty.is_some() {
+            abort_message(&format!("{party} {}", crate::NO_COUNTERPARTY_INDEX));
+        }
         let limit = (limit as usize).min(MAX_IDS);
         let reader = log();
         let (kept, last, more) = page_of(
             &reader,
-            |after, before, n| reader.of_account(party.value, token_id, after, before, false, n),
-            |entry| {
-                crate::range_filter(
-                    entry,
-                    party.value,
-                    counterparty.map(|a| a.value),
-                    kind.map(|k| k.0),
-                    tag_prefix,
-                )
-            },
-            ((!after.is_none()).then_some(after.0), None),
-            false,
+            |after, before, n| reader.of_account(party.value, token_id, after, before, true, n),
+            |entry| matches!(entry, Entry::Transfer { .. }),
+            (None, (!before.is_none()).then_some(before.0)),
+            true,
             limit,
         );
         crate::TransferPage {
