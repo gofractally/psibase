@@ -405,6 +405,10 @@ TEST_CASE("producer cancel fork switch")
    node.send(fork1);
    node.send(makeViewChange("b", 5));
    node.send(makeViewChange("c", 5));
+   // (fork1 is dated the clock's second: a producer does not date its
+   // own block ahead of its clock, gofractally/psibase#2591, so a second
+   // goes by before "a" can have a block open on it)
+   runFor(node.ctx, 1s);
    // start block production for "a"
    node.send(makeViewChange("b", 8));
    node.send(makeViewChange("c", 8));
