@@ -17,7 +17,9 @@ use dirfee::*;
 
 struct Digest(u64);
 impl Digest {
-    fn new() -> Digest { Digest(0xcbf29ce484222325) }
+    fn new() -> Digest {
+        Digest(0xcbf29ce484222325)
+    }
     fn line(&mut self, s: &str) {
         for b in s.bytes().chain(std::iter::once(b'\n')) {
             self.0 ^= b as u64;
@@ -27,7 +29,9 @@ impl Digest {
 }
 
 fn main() {
-    println!("# The outputs of the PAPER MODEL's own functions, from its own source compiled as it is:");
+    println!(
+        "# The outputs of the PAPER MODEL's own functions, from its own source compiled as it is:"
+    );
     println!("# exchange-model/packages/user/Exchange/margin-model/src/dirfee.rs (log2_q32, exp2_q32, exp2_int, decay,");
     println!("# pow_q64, ema) with src/wide.rs (isqrt). Written 2026-12-18 by a scratch program that includes the two");
     println!("# files by path; never typed. model/tests/clock.rs compares the port in model/src/clock.rs with every line;");
@@ -66,7 +70,11 @@ fn main() {
     println!("#");
     println!("# 2. Its exact checks at whole powers, n = 0..99: whole <n> <log2_q32(2^n)> <exp2_int(n << 32, 2^128-1)>");
     for n in 0..100u32 {
-        println!("whole {n} {} {}", log2_q32(1u128 << n), exp2_int((n as i128) << 32, u128::MAX));
+        println!(
+            "whole {n} {} {}",
+            log2_q32(1u128 << n),
+            exp2_int((n as i128) << 32, u128::MAX)
+        );
     }
     println!("#");
     println!("# 3. Its windows and gaps (w in 1, 2, 60, 3600, 86400, 2^40; n in 0, 1, 2, 7, 1000, 123456), and the");
@@ -84,7 +92,9 @@ fn main() {
     println!("# 4. NOT the paper model's inputs (it has no test of these): exp2_int past 2^62 and its clamp, and ema as");
     println!("#    its model.rs:846 uses it. A stream of our own (xorshift64* from 0x2545F4914F6CDD1D, 20,000 rounds):");
     println!("#    digest lines `e max exp2_int(e, max)` and `avg to factor ema(avg, to, factor)`; a sample every 250th:");
-    println!("#    big <round> <e> <max> <exp2_int(e, max)>     ema <round> <avg> <to> <factor> <ema>");
+    println!(
+        "#    big <round> <e> <max> <exp2_int(e, max)>     ema <round> <avg> <to> <factor> <ema>"
+    );
     let mut r = 0x2545F4914F6CDD1Du64;
     let mut next = || {
         r ^= r >> 12;
@@ -96,12 +106,20 @@ fn main() {
     let mut samples = vec![];
     for i in 0..20_000 {
         let e = (next() % (140u64 << 32)) as i128 - (4i128 << 32);
-        let max = if next() % 2 == 0 { u64::MAX as u128 } else { u128::MAX };
+        let max = if next() % 2 == 0 {
+            u64::MAX as u128
+        } else {
+            u128::MAX
+        };
         let x = exp2_int(e, max);
         d4.line(&format!("{e} {max} {x}"));
         // Averages are log2 prices in Q48, within 2^55 either way.
         let avg = (next() % (1u64 << 56)) as i64 - (1i64 << 55);
-        let to = if next() % 4 == 0 { avg + (next() % 2001) as i64 - 1000 } else { (next() % (1u64 << 56)) as i64 - (1i64 << 55) };
+        let to = if next() % 4 == 0 {
+            avg + (next() % 2001) as i64 - 1000
+        } else {
+            (next() % (1u64 << 56)) as i64 - (1i64 << 55)
+        };
         let w = [1u64, 2, 60, 600, 3600, 86_400][(next() % 6) as usize];
         let n = [0u64, 1, 2, 7, 600, 1000, 86_400, 31_536_000][(next() % 8) as usize];
         let factor = pow_q64(decay(w), n);
@@ -127,11 +145,29 @@ fn main() {
             println!("edge log2 {v} {}", log2_q32(v));
         }
     }
-    for v in [3u128, 5, 10, 100, 1_000_000, u64::MAX as u128, u128::MAX, 13043817825332782212, 13043817825332782213] {
+    for v in [
+        3u128,
+        5,
+        10,
+        100,
+        1_000_000,
+        u64::MAX as u128,
+        u128::MAX,
+        13043817825332782212,
+        13043817825332782213,
+    ] {
         println!("edge log2 {v} {}", log2_q32(v));
     }
-    for whole in [-2i128, -1, 0, 1, 61, 62, 63, 64, 65, 125, 126, 127, 128, 200] {
-        for e in [(whole << 32) - 1, whole << 32, (whole << 32) + 1, (whole << 32) + 0x8000_0000, (whole << 32) + 0xFFFF_FFFF] {
+    for whole in [
+        -2i128, -1, 0, 1, 61, 62, 63, 64, 65, 125, 126, 127, 128, 200,
+    ] {
+        for e in [
+            (whole << 32) - 1,
+            whole << 32,
+            (whole << 32) + 1,
+            (whole << 32) + 0x8000_0000,
+            (whole << 32) + 0xFFFF_FFFF,
+        ] {
             for max in [u64::MAX as u128, u128::MAX] {
                 println!("edge exp2 {e} {max} {}", exp2_int(e, max));
             }

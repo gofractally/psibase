@@ -19,12 +19,18 @@ pub(crate) type Step = (&'static str, Value);
 const RICH: u64 = 10_000_000_000_000;
 
 pub fn vec(name: &str, rules: &[&str], note: &str) -> V {
-    V { v: json!({ "v": 1, "name": name, "rules": rules, "note": note, "config": { "max_levels": 32 }, "tokens": [], "accounts": [], "funds": [], "steps": [] }), clock: 1000 }
+    V {
+        v: json!({ "v": 1, "name": name, "rules": rules, "note": note, "config": { "max_levels": 32 }, "tokens": [], "accounts": [], "funds": [], "steps": [] }),
+        clock: 1000,
+    }
 }
 
 impl V {
     pub fn token(mut self, id: u32, precision: u8) -> V {
-        self.v["tokens"].as_array_mut().unwrap().push(json!({ "id": id, "precision": precision, "listable": true }));
+        self.v["tokens"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": id, "precision": precision, "listable": true }));
         self
     }
     pub fn token_as(mut self, t: Value) -> V {
@@ -39,7 +45,10 @@ impl V {
     }
     pub fn fund(mut self, account: &str, token: u32, spot: u64) -> V {
         self.account(account);
-        self.v["funds"].as_array_mut().unwrap().push(json!({ "account": account, "token": token, "spot": spot.to_string() }));
+        self.v["funds"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "account": account, "token": token, "spot": spot.to_string() }));
         self
     }
     pub fn fund_as(mut self, f: Value) -> V {
@@ -49,7 +58,10 @@ impl V {
     }
     pub fn wallet(mut self, account: &str, token: u32, amount: u64) -> V {
         self.account(account);
-        self.v["funds"].as_array_mut().unwrap().push(json!({ "account": account, "token": token, "wallet": amount.to_string() }));
+        self.v["funds"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "account": account, "token": token, "wallet": amount.to_string() }));
         self
     }
     /// Marks the vector as one the real Tokens cannot play (README).
@@ -67,7 +79,10 @@ impl V {
     }
     pub fn step(mut self, sender: &str, s: Step) -> V {
         self.account(sender);
-        self.v["steps"].as_array_mut().unwrap().push(json!({ "time": self.clock, "sender": sender, "action": s.0, "args": s.1 }));
+        self.v["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "time": self.clock, "sender": sender, "action": s.0, "args": s.1 }));
         self.clock += 1;
         self
     }
@@ -81,7 +96,8 @@ impl V {
     }
     /// The usual market, number 1, created by alice.
     pub fn usual(self) -> V {
-        self.people().step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+        self.people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
     }
     pub fn done(self) -> (String, Value) {
         (self.v["name"].as_str().unwrap().to_string(), self.v)
@@ -107,16 +123,28 @@ pub fn report(token: u32) -> Step {
     ("report", json!({ "token": token }))
 }
 pub fn create(base: u32, quote: u32, x: u64, y: u64, fee: u32) -> Step {
-    ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": n(x), "quoteAmount": n(y), "feePpm": fee }))
+    (
+        "createMarket",
+        json!({ "base": base, "quote": quote, "baseAmount": n(x), "quoteAmount": n(y), "feePpm": fee }),
+    )
 }
 pub fn enter(market: u32, base: u64, quote: u64, at_least: u64) -> Step {
-    ("enterPool", json!({ "market": market, "base": n(base), "quote": n(quote), "atLeast": n(at_least) }))
+    (
+        "enterPool",
+        json!({ "market": market, "base": n(base), "quote": n(quote), "atLeast": n(at_least) }),
+    )
 }
 pub fn exit(market: u32, shares: u64, least: (u64, u64)) -> Step {
-    ("exitPool", json!({ "market": market, "shares": n(shares), "atLeast": { "base": n(least.0), "quote": n(least.1) } }))
+    (
+        "exitPool",
+        json!({ "market": market, "shares": n(shares), "atLeast": { "base": n(least.0), "quote": n(least.1) } }),
+    )
 }
 pub fn order(market: u32, mode: u8, side: u8, amount: u64, limit: (u64, u64), kind: u8) -> Step {
-    ("placeLimit", json!({ "order": { "market": market, "mode": mode, "side": side, "amount": n(amount), "limit": { "quote": n(limit.0), "base": n(limit.1) }, "kind": kind } }))
+    (
+        "placeLimit",
+        json!({ "order": { "market": market, "mode": mode, "side": side, "amount": n(amount), "limit": { "quote": n(limit.0), "base": n(limit.1) }, "kind": kind } }),
+    )
 }
 /// A standard limit order: takes, then rests back.
 pub fn limit(market: u32, side: u8, amount: u64, at: (u64, u64)) -> Step {
@@ -135,8 +163,18 @@ pub fn cancel_all(market: u32) -> Step {
 pub fn claim(id: u64) -> Step {
     ("claim", json!({ "order": n(id) }))
 }
-pub fn take_as(market: u32, mode: u8, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Step {
-    ("take", json!({ "market": market, "mode": mode, "side": side, "amount": n(amount), "worstPrice": { "quote": n(worst.0), "base": n(worst.1) }, "atLeast": n(at_least) }))
+pub fn take_as(
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: (u64, u64),
+    at_least: u64,
+) -> Step {
+    (
+        "take",
+        json!({ "market": market, "mode": mode, "side": side, "amount": n(amount), "worstPrice": { "quote": n(worst.0), "base": n(worst.1) }, "atLeast": n(at_least) }),
+    )
 }
 pub fn take(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Step {
     take_as(market, 0, side, amount, worst, at_least)
@@ -145,7 +183,10 @@ pub fn set_max(v: u32) -> Step {
     ("setMaxLevels", json!({ "n": v }))
 }
 pub fn move_tokens(token: u32, from: &str, to: &str, amount: u64) -> Step {
-    ("tokens.transfer", json!({ "token": token, "from": from, "to": to, "amount": n(amount) }))
+    (
+        "tokens.transfer",
+        json!({ "token": token, "from": from, "to": to, "amount": n(amount) }),
+    )
 }
 pub fn margin(action: &'static str) -> Step {
     (action, json!({ "market": 1, "token": 1, "amount": "1" }))
@@ -368,7 +409,14 @@ fn book() -> Vec<(String, Value)> {
     for i in 0..34 {
         many = many.step("bob", post(1, BUY, 100, p(700 + i)));
     }
-    out.push(many.step("bob", cancel_all(9)).step("dave", cancel_all(1)).step("bob", cancel_all(1)).step("bob", cancel_all(1)).step("bob", cancel_all(1)).done());
+    out.push(
+        many.step("bob", cancel_all(9))
+            .step("dave", cancel_all(1))
+            .step("bob", cancel_all(1))
+            .step("bob", cancel_all(1))
+            .step("bob", cancel_all(1))
+            .done(),
+    );
     out
 }
 
@@ -554,7 +602,17 @@ fn takes() -> Vec<(String, Value)> {
 }
 
 fn pools() -> Vec<(String, Value)> {
-    let worked = |v: V| v.token(1, 4).token(2, 4).fund("alice", 1, RICH).fund("alice", 2, RICH).fund("bob", 1, RICH).fund("bob", 2, RICH).fund("carol", 1, RICH).fund("carol", 2, RICH).step("alice", create(1, 2, 1_000_000_000, 2_000_000_000, 1000));
+    let worked = |v: V| {
+        v.token(1, 4)
+            .token(2, 4)
+            .fund("alice", 1, RICH)
+            .fund("alice", 2, RICH)
+            .fund("bob", 1, RICH)
+            .fund("bob", 2, RICH)
+            .fund("carol", 1, RICH)
+            .fund("carol", 2, RICH)
+            .step("alice", create(1, 2, 1_000_000_000, 2_000_000_000, 1000))
+    };
     vec![
         worked(vec("enter-worked-example", &["4", "N4", "I1", "I5", "TS A1"], "The example of design 1.10 recomputed WITH the fee pot: pool 1,000,000,000 / 2,000,000,000, 1,000,000,000 shares, fee 1,000 ppm; the entrant brings 100,000,000 base and no quote. The design's figures (48,784,455 converted; 48,784,454 shares) had the fee inside the reserves."))
             .step("bob", enter(1, 100_000_000, 0, 0))
@@ -631,7 +689,14 @@ fn pools() -> Vec<(String, Value)> {
 }
 
 fn edges() -> Vec<(String, Value)> {
-    let low = |v: V| v.token(1, 0).token(2, 8).fund("alice", 1, RICH).fund("alice", 2, RICH).fund("bob", 1, RICH).fund("bob", 2, 1_000_000_000_000);
+    let low = |v: V| {
+        v.token(1, 0)
+            .token(2, 8)
+            .fund("alice", 1, RICH)
+            .fund("alice", 2, RICH)
+            .fund("bob", 1, RICH)
+            .fund("bob", 2, 1_000_000_000_000)
+    };
     let mut out = vec![
         vec("rounding-one-atom", &["9", "N4", "TS 1"], "One atom each way: a buy of 1 base atom pays ceil and a fee of at least one atom; a sell of 1 atom receives floor and pays a fee of one atom on top.")
             .usual()
@@ -824,8 +889,14 @@ fn edges() -> Vec<(String, Value)> {
     for round in 0..6u64 {
         for (i, who) in makers.iter().enumerate() {
             let i = i as u64;
-            v = v.step(who, post(1, SELL, 13 + 7 * i + round, p(801 + (i + round) % 3)));
-            v = v.step(who, post(1, BUY, 17 + 5 * i + round, p(799 - (i + round) % 3)));
+            v = v.step(
+                who,
+                post(1, SELL, 13 + 7 * i + round, p(801 + (i + round) % 3)),
+            );
+            v = v.step(
+                who,
+                post(1, BUY, 17 + 5 * i + round, p(799 - (i + round) % 3)),
+            );
             id += 2;
         }
         v = v.step("alice", take(1, BUY, 2_500_000 + 31 * round, p(803), 0));
@@ -911,8 +982,12 @@ fn adv_time(name: &str, crowd: u64, note: &str) -> (String, Value) {
     for i in 0..crowd {
         let who = format!("crowd{i}");
         v = v.fund(&who, 1, 1_000_000).fund(&who, 2, 1_000_000);
-        v = v.at(3000).step(&who, post(1, SELL, 100 + i, p(810 + i % 20)));
-        v = v.at(3000).step(&who, post(1, BUY, 100 + i, p(790 - i % 20)));
+        v = v
+            .at(3000)
+            .step(&who, post(1, SELL, 100 + i, p(810 + i % 20)));
+        v = v
+            .at(3000)
+            .step(&who, post(1, BUY, 100 + i, p(790 - i % 20)));
     }
     v = v.at(3000).step("bob", post(1, SELL, 1001, p(801)));
     v = v.at(3000).step("bob", post(1, BUY, 1000, p(799)));
@@ -943,25 +1018,43 @@ fn adversarial() -> Vec<(String, Value)> {
         .step("mallory", create(1, 2, 20_000, 4_096, 100_000))
         .step("mallory", move_tokens(1, "mallory.mallory.0.0", "ex.ex.18.1", 1_000_000));
     for _ in 0..20 {
-        v = v.step("mallory", take(1, SELL, 20_000, ANY_SELL, 0)).step("mallory", take(1, BUY, 10_000, ANY_BUY, 0));
+        v = v
+            .step("mallory", take(1, SELL, 20_000, ANY_SELL, 0))
+            .step("mallory", take(1, BUY, 10_000, ANY_BUY, 0));
     }
-    out.push(v.step("victor", enter(1, 1_000_000, 204_800, 1_000_000)).step("victor", enter(1, 1_000_000, 204_800, 0)).step("victor", exit(1, 562_896, (0, 0))).done());
+    out.push(
+        v.step("victor", enter(1, 1_000_000, 204_800, 1_000_000))
+            .step("victor", enter(1, 1_000_000, 204_800, 0))
+            .step("victor", exit(1, 562_896, (0, 0)))
+            .done(),
+    );
 
     // Minimum orders on every next grid position.
     let mut v = vec("adv-dust-minimum-orders", &["6", "9", "N5", "N7"], "adv-dust: mallory puts a minimum order (13 atoms) on each of 40 grid positions above the pool to shorten takers' orders. A take is cut at max_levels = 32 levels, never fails, and fills each level at that level's own price and never past its limit; the rest of the order is returned, and a second take goes on from there. Mallory's orders fill at the prices she asked: no gain beyond that.").usual().step("victor", open(1)).fund("victor", 2, RICH);
     for i in 0..40 {
-        v = v.step("mallory", post(1, SELL, 13, p(801 + i))).fund("mallory", 1, 1000);
+        v = v
+            .step("mallory", post(1, SELL, 13, p(801 + i)))
+            .fund("mallory", 1, 1000);
     }
-    out.push(v.step("victor", take(1, BUY, 400_000_000, p(900), 0)).step("victor", take(1, BUY, 400_000_000, p(900), 0)).step("victor", limit(1, BUY, 400_000_000, p(900))).done());
+    out.push(
+        v.step("victor", take(1, BUY, 400_000_000, p(900), 0))
+            .step("victor", take(1, BUY, 400_000_000, p(900), 0))
+            .step("victor", limit(1, BUY, 400_000_000, p(900)))
+            .done(),
+    );
 
     // Rounding extraction over many small trades.
     let mut v = vec("adv-rounding-small-trades", &["9", "4", "5", "N4", "I6"], "adv-rounding: mallory makes 60 round trips of one atom and of near-minimum sizes (buy then sell the same base), and enters and leaves the pool with dust. Every rounding is against her: her base ends where it began, her quote lower; the pot only grows.").usual().fund("mallory", 1, 1_000_000).fund("mallory", 2, 100_000_000);
     for i in 0..60u64 {
         let d = 1 + (i % 5) * 3;
-        v = v.step("mallory", take(1, BUY, d, ANY_BUY, d)).step("mallory", take(1, SELL, d, ANY_SELL, d));
+        v = v
+            .step("mallory", take(1, BUY, d, ANY_BUY, d))
+            .step("mallory", take(1, SELL, d, ANY_SELL, d));
     }
     for _ in 0..5 {
-        v = v.step("mallory", enter(1, 10, 1000, 0)).step("mallory", exit(1, 5, (0, 0)));
+        v = v
+            .step("mallory", enter(1, 10, 1000, 0))
+            .step("mallory", exit(1, 5, (0, 0)));
     }
     out.push(v.done());
 
@@ -984,14 +1077,28 @@ fn adversarial() -> Vec<(String, Value)> {
 
     // Claim races.
     let mut v = vec("adv-claim-races", &["7", "8", "E5", "I3"], "adv-claim: three makers in one ask generation; fills in pieces with claims, double claims and a cancel between them, across blocks; claims after the generation closed. Nobody is paid more than floor(s * (acc - acc0) / 2^64) - taken, `fault: due` never fires, a second claim is `nothing done`, and the dust ends in the pot.").usual().step("alice", take(1, BUY, 624_414, p(801), 0));
-    v = v.step("bob", post(1, SELL, 1013, p(801))).step("carol", post(1, SELL, 2027, p(801))).step("dave", post(1, SELL, 3041, p(801)));
+    v = v
+        .step("bob", post(1, SELL, 1013, p(801)))
+        .step("carol", post(1, SELL, 2027, p(801)))
+        .step("dave", post(1, SELL, 3041, p(801)));
     for i in 0..6u64 {
-        v = v.step("alice", take(1, BUY, 501 + i, p(801), 0)).step("bob", claim(1)).step("bob", claim(1)).step("carol", claim(2));
+        v = v
+            .step("alice", take(1, BUY, 501 + i, p(801), 0))
+            .step("bob", claim(1))
+            .step("bob", claim(1))
+            .step("carol", claim(2));
         if i == 2 {
             v = v.step("carol", cancel(2)).step("carol", claim(2));
         }
     }
-    out.push(v.step("alice", take(1, BUY, 100_000, p(801), 0)).step("dave", claim(3)).step("dave", claim(3)).step("bob", claim(1)).step("bob", cancel(1)).done());
+    out.push(
+        v.step("alice", take(1, BUY, 100_000, p(801), 0))
+            .step("dave", claim(3))
+            .step("dave", claim(3))
+            .step("bob", claim(1))
+            .step("bob", cancel(1))
+            .done(),
+    );
 
     // Fee evasion by entering and leaving.
     out.push(

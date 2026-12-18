@@ -18,8 +18,13 @@ pub const SELL: u8 = 1;
 /// MARGIN, BAND, BORROW, COVER, LEND, QUEUE.
 pub const PARTS: u32 = 63;
 pub const RICH: u64 = 1 << 44;
-pub const ANY_SELL: Ratio = Ratio { quote: 1, base: u64::MAX };
-pub const PEOPLE: [&str; 12] = ["lp", "mm", "len1", "len2", "len3", "ann", "bea", "cyd", "tak", "kee", "mal", "mal2"];
+pub const ANY_SELL: Ratio = Ratio {
+    quote: 1,
+    base: u64::MAX,
+};
+pub const PEOPLE: [&str; 12] = [
+    "lp", "mm", "len1", "len2", "len3", "ann", "bea", "cyd", "tak", "kee", "mal", "mal2",
+];
 
 /// The rules a run is made under: actions-2.md, less what is planted off.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -28,23 +33,38 @@ pub struct Rules {
     pub faults: Faults,
 }
 /// actions-2.md: K2 and K2a.
-pub const ADOPTED: Rules = Rules { name: "K2 and K2a     ", faults: Faults::NONE };
+pub const ADOPTED: Rules = Rules {
+    name: "K2 and K2a     ",
+    faults: Faults::NONE,
+};
 /// K2 alone (run 2's "as written").
 pub fn no_k2a() -> Rules {
-    Rules { name: "K2a planted off", faults: Faults::one(Fault::K2aOff) }
+    Rules {
+        name: "K2a planted off",
+        faults: Faults::one(Fault::K2aOff),
+    }
 }
 /// Neither: any trade takes any lend level.
 pub fn off() -> Rules {
-    Rules { name: "K2, K2a off    ", faults: Faults::one(Fault::K2Off).with(Fault::K2aOff) }
+    Rules {
+        name: "K2, K2a off    ",
+        faults: Faults::one(Fault::K2Off).with(Fault::K2aOff),
+    }
 }
 /// Run 2's candidate B on top (not adopted): K1 does not pass over the sender's own position.
 pub fn own() -> Rules {
-    Rules { name: "K1 covers own  ", faults: Faults::one(Fault::K1CoversOwn) }
+    Rules {
+        name: "K1 covers own  ",
+        faults: Faults::one(Fault::K1CoversOwn),
+    }
 }
 
 /// A grid price near 1: `m / 1024`.
 pub fn px(m: u64) -> Ratio {
-    Ratio { quote: m, base: 1024 }
+    Ratio {
+        quote: m,
+        base: 1024,
+    }
 }
 
 pub struct World {
@@ -75,7 +95,17 @@ impl World {
         let faults = rules.faults;
         let mut ledger = Ledger::default();
         for id in [BASE, QUOTE] {
-            ledger.tokens.insert(id, Token { precision: 4, flags: flags::LISTABLE, may_proxy: 0, issuer: "issuer".into(), supply: 0, denies_ex: false });
+            ledger.tokens.insert(
+                id,
+                Token {
+                    precision: 4,
+                    flags: flags::LISTABLE,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            );
             ledger.accepted.insert(id);
             for who in PEOPLE {
                 ledger.fund(&Address::spot(who), id, RICH, terms::SPOT);
@@ -85,9 +115,34 @@ impl World {
         m.faults = faults;
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
-        m.apply(1, "lp", &Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: x, quote_amount: y, fee_ppm: fee }).expect("the market");
-        m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS })).expect("the parts");
-        let mut w = World { m, now: 1, outside: (y as i128, x as i128), booked: 0, covers: 0, ended: 0, worst: (0, 0), worst_inside: 0, unprotected: 0, steps: 0, checked: faults == Faults::NONE, quick: false };
+        m.apply(
+            1,
+            "lp",
+            &Action::CreateMarket {
+                base: BASE,
+                quote: QUOTE,
+                base_amount: x,
+                quote_amount: y,
+                fee_ppm: fee,
+            },
+        )
+        .expect("the market");
+        m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS }))
+            .expect("the parts");
+        let mut w = World {
+            m,
+            now: 1,
+            outside: (y as i128, x as i128),
+            booked: 0,
+            covers: 0,
+            ended: 0,
+            worst: (0, 0),
+            worst_inside: 0,
+            unprotected: 0,
+            steps: 0,
+            checked: faults == Faults::NONE,
+            quick: false,
+        };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
                 w.ok(who, Action::Two(Action2::OpenMargin { market: MK, token }));
@@ -99,9 +154,20 @@ impl World {
     pub fn act(&mut self, who: &str, a: Action) -> Result<Outcome, String> {
         let (next, out) = self.m.step(self.now, who, &a)?;
         // A fill the sender was paid out of a level that was lendable.
-        let lendable = out.transfers.iter().any(|t| t.data.w == "fill" && t.from.kind == kind::LEVEL && self.m.s2.lend.keys().any(|(key, _)| Address::level(key.0, key.1, key.2) == t.from));
+        let lendable = out.transfers.iter().any(|t| {
+            t.data.w == "fill"
+                && t.from.kind == kind::LEVEL
+                && self
+                    .m
+                    .s2
+                    .lend
+                    .keys()
+                    .any(|(key, _)| Address::level(key.0, key.1, key.2) == t.from)
+        });
         if self.checked {
-            check_invariants(&self.m, who, &a, &next, &out).unwrap_or_else(|t| panic!("step {} ({who} {a:?}): {t}\n{}", self.steps, lines(&next)));
+            check_invariants(&self.m, who, &a, &next, &out).unwrap_or_else(|t| {
+                panic!("step {} ({who} {a:?}): {t}\n{}", self.steps, lines(&next))
+            });
         }
         self.m = next;
         self.steps += 1;
@@ -112,7 +178,12 @@ impl World {
         if short > self.worst.1 {
             self.worst = (self.steps, short);
         }
-        let inside = [0, 1].iter().all(|t| self.m.s2.weakest(MK, *t, None).is_none_or(|(_, p)| self.m.inside_position(MK, p)));
+        let inside = [0, 1].iter().all(|t| {
+            self.m
+                .s2
+                .weakest(MK, *t, None)
+                .is_none_or(|(_, p)| self.m.inside_position(MK, p))
+        });
         if inside {
             self.worst_inside = self.worst_inside.max(short);
         } else if lendable {
@@ -122,7 +193,8 @@ impl World {
     }
 
     pub fn ok(&mut self, who: &str, a: Action) -> Outcome {
-        self.act(who, a.clone()).unwrap_or_else(|t| panic!("step {} ({who} {a:?}) was refused: {t}", self.steps))
+        self.act(who, a.clone())
+            .unwrap_or_else(|t| panic!("step {} ({who} {a:?}) was refused: {t}", self.steps))
     }
 
     pub fn wait(&mut self, secs: u32) {
@@ -131,7 +203,11 @@ impl World {
 
     /// I8's second half now: what covering everything whole would leave unpaid.
     pub fn short(&self) -> u64 {
-        self.m.liquidate_all().iter().map(|s| (s.loss + s.stuck).saturating_sub(s.positions as u64)).sum()
+        self.m
+            .liquidate_all()
+            .iter()
+            .map(|s| (s.loss + s.stuck).saturating_sub(s.positions as u64))
+            .sum()
     }
 
     pub fn value(&self, base: i128, quote: i128) -> i128 {
@@ -174,7 +250,11 @@ impl World {
     }
 
     pub fn position(&self, who: &str) -> (u64, u64) {
-        self.m.s2.positions.get(&(who.to_string(), MK)).map_or((0, 0), |p| (p.held[0], self.m.debt(MK, 1, p.ds[1])))
+        self.m
+            .s2
+            .positions
+            .get(&(who.to_string(), MK))
+            .map_or((0, 0), |p| (p.held[0], self.m.debt(MK, 1, p.ds[1])))
     }
 
     // ----- the moves of the scenarios ---------------------------------------
@@ -182,29 +262,91 @@ impl World {
     /// A long: `collateral` base into the margin account, `buy` base bought
     /// with borrowed quote from the asks at 1.
     pub fn long(&mut self, who: &str, collateral: u64, buy: u64) {
-        self.ok(who, Action::ToMargin { market: MK, token: BASE, amount: collateral });
-        let out = self.ok(who, Action::Take { market: MK, mode: 1, side: BUY, amount: buy, worst_price: px(1025), at_least: buy });
-        assert!(out.more.take.is_some_and(|t| t.borrowed > 0), "{who} borrowed nothing");
+        self.ok(
+            who,
+            Action::ToMargin {
+                market: MK,
+                token: BASE,
+                amount: collateral,
+            },
+        );
+        let out = self.ok(
+            who,
+            Action::Take {
+                market: MK,
+                mode: 1,
+                side: BUY,
+                amount: buy,
+                worst_price: px(1025),
+                at_least: buy,
+            },
+        );
+        assert!(
+            out.more.take.is_some_and(|t| t.borrowed > 0),
+            "{who} borrowed nothing"
+        );
     }
 
     /// A short, the mirror: `collateral` quote into the margin account,
     /// `sell` borrowed base sold into the bids at 1.
     pub fn short_of(&mut self, who: &str, collateral: u64, sell: u64) {
-        self.ok(who, Action::ToMargin { market: MK, token: QUOTE, amount: collateral });
-        let out = self.ok(who, Action::Take { market: MK, mode: 1, side: SELL, amount: sell, worst_price: px(1023), at_least: sell });
-        assert!(out.more.take.is_some_and(|t| t.borrowed > 0), "{who} borrowed nothing");
+        self.ok(
+            who,
+            Action::ToMargin {
+                market: MK,
+                token: QUOTE,
+                amount: collateral,
+            },
+        );
+        let out = self.ok(
+            who,
+            Action::Take {
+                market: MK,
+                mode: 1,
+                side: SELL,
+                amount: sell,
+                worst_price: px(1023),
+                at_least: sell,
+            },
+        );
+        assert!(
+            out.more.take.is_some_and(|t| t.borrowed > 0),
+            "{who} borrowed nothing"
+        );
     }
 
     /// The most collateral `who` may take back to spot now, less `keep`
     /// ppm of what stays: by trying (the model answers a copy).
     pub fn withdraw_to_the_line(&mut self, who: &str, keep_ppm: u64) -> u64 {
         // A long's collateral is base, a short's quote.
-        let p = self.m.s2.positions.get(&(who.to_string(), MK)).cloned().unwrap_or_default();
-        let (token, held) = if p.ds[0] > 0 { (QUOTE, p.held[1]) } else { (BASE, p.held[0]) };
+        let p = self
+            .m
+            .s2
+            .positions
+            .get(&(who.to_string(), MK))
+            .cloned()
+            .unwrap_or_default();
+        let (token, held) = if p.ds[0] > 0 {
+            (QUOTE, p.held[1])
+        } else {
+            (BASE, p.held[0])
+        };
         let (mut lo, mut hi) = (0u64, held);
         while lo < hi {
             let mid = lo + (hi - lo + 1) / 2;
-            if self.m.step(self.now, who, &Action::ToSpot { market: MK, token, amount: mid }).is_ok() {
+            if self
+                .m
+                .step(
+                    self.now,
+                    who,
+                    &Action::ToSpot {
+                        market: MK,
+                        token,
+                        amount: mid,
+                    },
+                )
+                .is_ok()
+            {
                 lo = mid;
             } else {
                 hi = mid - 1;
@@ -212,21 +354,57 @@ impl World {
         }
         let amount = lo.saturating_sub(((held - lo) as u128 * keep_ppm as u128 / 1_000_000) as u64);
         if amount > 0 {
-            self.ok(who, Action::ToSpot { market: MK, token, amount });
+            self.ok(
+                who,
+                Action::ToSpot {
+                    market: MK,
+                    token,
+                    amount,
+                },
+            );
         }
         amount
     }
 
     /// A lendable ask of `base` at `m / 512` (over the price). Answers the order.
     pub fn lend_ask(&mut self, who: &str, m: u64, base: u64) -> u64 {
-        match self.ok(who, Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: base, limit: Ratio { quote: m, base: 512 }, kind: 2 })).result {
+        match self
+            .ok(
+                who,
+                Action::PlaceLimit(OrderInput {
+                    market: MK,
+                    mode: 0,
+                    side: SELL,
+                    amount: base,
+                    limit: Ratio {
+                        quote: m,
+                        base: 512,
+                    },
+                    kind: 2,
+                }),
+            )
+            .result
+        {
             Answer::Place(p) => p.order,
             other => panic!("{other:?}"),
         }
     }
 
     pub fn buy(&mut self, who: &str, amount: u64) -> (u64, u64, u8) {
-        match self.act(who, Action::Take { market: MK, mode: 0, side: BUY, amount, worst_price: Ratio { quote: u64::MAX, base: 1 }, at_least: 0 }) {
+        match self.act(
+            who,
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: BUY,
+                amount,
+                worst_price: Ratio {
+                    quote: u64::MAX,
+                    base: 1,
+                },
+                at_least: 0,
+            },
+        ) {
             Ok(out) => match out.result {
                 Answer::Take(t) => (t.base, t.quote, out.more.take.map_or(0, |t| t.stopped)),
                 other => panic!("{other:?}"),
@@ -238,14 +416,37 @@ impl World {
     /// A lendable bid for `quote` at `m / 1024`. Answers the order.
     pub fn lend_bid(&mut self, who: &str, m: u64, quote: u64) -> u64 {
         let amount = (quote as u128 * 1024 / m as u128) as u64;
-        match self.ok(who, Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: BUY, amount, limit: px(m), kind: 2 })).result {
+        match self
+            .ok(
+                who,
+                Action::PlaceLimit(OrderInput {
+                    market: MK,
+                    mode: 0,
+                    side: BUY,
+                    amount,
+                    limit: px(m),
+                    kind: 2,
+                }),
+            )
+            .result
+        {
             Answer::Place(p) => p.order,
             other => panic!("{other:?}"),
         }
     }
 
     pub fn sell(&mut self, who: &str, amount: u64) -> (u64, u64, u8) {
-        match self.act(who, Action::Take { market: MK, mode: 0, side: SELL, amount, worst_price: ANY_SELL, at_least: 0 }) {
+        match self.act(
+            who,
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: SELL,
+                amount,
+                worst_price: ANY_SELL,
+                at_least: 0,
+            },
+        ) {
             Ok(out) => match out.result {
                 Answer::Take(t) => (t.base, t.quote, out.more.take.map_or(0, |t| t.stopped)),
                 other => panic!("{other:?}"),
@@ -272,8 +473,22 @@ impl World {
         let mk = &self.m.markets[&MK];
         // Under the price outside: buy base; over it: sell.
         let cheap = (mk.y as i128) * self.outside.1 < (mk.x as i128) * self.outside.0;
-        let limit = Ratio { quote: self.outside.0 as u64, base: self.outside.1 as u64 };
-        self.act(who, Action::Take { market: MK, mode: 0, side: if cheap { BUY } else { SELL }, amount: mk.x, worst_price: limit, at_least: 0 }).is_ok()
+        let limit = Ratio {
+            quote: self.outside.0 as u64,
+            base: self.outside.1 as u64,
+        };
+        self.act(
+            who,
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: if cheap { BUY } else { SELL },
+                amount: mk.x,
+                worst_price: limit,
+                at_least: 0,
+            },
+        )
+        .is_ok()
     }
 
     /// The pool is traded back to the price outside by `who` (an
@@ -289,19 +504,35 @@ impl World {
     }
 }
 
-
 /// Every position owing quote as M3 reads it (for a failure's message).
 pub fn lines(m: &Model) -> String {
     let line = m.line(MK, 1);
     let walk = m.walk_w(MK, 1);
-    let mut out = format!("line: RR {} SD {} FF {}; W: {:?}; pool {:?}\n", line.rr, line.sd, line.ff, walk.iter().map(|(k, _, size)| (ex_model::Price::from_rank(k.2), *size)).collect::<Vec<_>>(), (m.markets[&MK].x, m.markets[&MK].y));
+    let mut out = format!(
+        "line: RR {} SD {} FF {}; W: {:?}; pool {:?}\n",
+        line.rr,
+        line.sd,
+        line.ff,
+        walk.iter()
+            .map(|(k, _, size)| (ex_model::Price::from_rank(k.2), *size))
+            .collect::<Vec<_>>(),
+        (m.markets[&MK].x, m.markets[&MK].y)
+    );
     for ((who, _), p) in &m.s2.positions {
         if p.ds[1] == 0 {
             continue;
         }
         let (c, d) = (p.held[0], m.debt(MK, 1, p.ds[1]));
-        let b: u128 = walk.iter().filter(|(k, _, _)| line.reaches(c, d, ex_model::Price::from_rank(k.2))).map(|x| x.2 as u128).sum();
-        out += &format!("  {who}: C {c} D {d} shares {} B {b} inside {}\n", p.ds[1], m.inside_position(MK, p));
+        let b: u128 = walk
+            .iter()
+            .filter(|(k, _, _)| line.reaches(c, d, ex_model::Price::from_rank(k.2)))
+            .map(|x| x.2 as u128)
+            .sum();
+        out += &format!(
+            "  {who}: C {c} D {d} shares {} B {b} inside {}\n",
+            p.ds[1],
+            m.inside_position(MK, p)
+        );
     }
     out
 }

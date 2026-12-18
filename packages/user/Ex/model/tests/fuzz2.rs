@@ -24,8 +24,8 @@ mod picture2;
 use ex_model::check::{check_invariants, check_state};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
-use ex_model::model::{Action, Answer, OrderInput};
 use ex_model::math::mul_div_floor;
+use ex_model::model::{Action, Answer, OrderInput};
 use ex_model::stage2::Action2;
 use ex_model::wide::{w, W};
 use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
@@ -72,12 +72,31 @@ impl Rng {
 
 const PEOPLE: [&str; 6] = ["alice", "bob", "carol", "dave", "erin", "frank"];
 const RICH: u64 = 1 << 50;
-const ANY: [Ratio; 2] = [Ratio { quote: u64::MAX, base: 1 }, Ratio { quote: 1, base: u64::MAX }];
+const ANY: [Ratio; 2] = [
+    Ratio {
+        quote: u64::MAX,
+        base: 1,
+    },
+    Ratio {
+        quote: 1,
+        base: u64::MAX,
+    },
+];
 
 fn start(faults: Faults, bits: u32) -> Model {
     let mut ledger = Ledger::default();
     for (id, precision) in [(1, 4), (2, 4), (3, 0), (4, 8)] {
-        ledger.tokens.insert(id, Token { precision, flags: flags::LISTABLE, may_proxy: 0, issuer: "issuer".into(), supply: 0, denies_ex: false });
+        ledger.tokens.insert(
+            id,
+            Token {
+                precision,
+                flags: flags::LISTABLE,
+                may_proxy: 0,
+                issuer: "issuer".into(),
+                supply: 0,
+                denies_ex: false,
+            },
+        );
         ledger.accepted.insert(id);
         for who in PEOPLE {
             ledger.fund(&Address::spot(who), id, RICH, terms::SPOT);
@@ -88,37 +107,75 @@ fn start(faults: Faults, bits: u32) -> Model {
     }
     let mut m = Model::new(ledger);
     m.faults = faults;
-    for (base, quote, x, y, fee) in [(1u32, 2u32, 1_000_000_000u64, 100_000_000_000u64, 1000u32), (3, 2, 50_000, 7_000_000, 3000), (4, 1, 4_000_000_000, 90_000, 0)] {
-        m.apply(1, "alice", &Action::CreateMarket { base, quote, base_amount: x, quote_amount: y, fee_ppm: fee }).expect("the markets");
+    for (base, quote, x, y, fee) in [
+        (1u32, 2u32, 1_000_000_000u64, 100_000_000_000u64, 1000u32),
+        (3, 2, 50_000, 7_000_000, 3000),
+        (4, 1, 4_000_000_000, 90_000, 0),
+    ] {
+        m.apply(
+            1,
+            "alice",
+            &Action::CreateMarket {
+                base,
+                quote,
+                base_amount: x,
+                quote_amount: y,
+                fee_ppm: fee,
+            },
+        )
+        .expect("the markets");
     }
     // Every part this build has.
-    m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits })).expect("the parts");
+    m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits }))
+        .expect("the parts");
     m
 }
 
 fn near(rng: &mut Rng, m: &Model, market: u32) -> Ratio {
     match m.markets.get(&market) {
-        Some(mk) => Ratio { quote: (mk.y / 1000).max(1) * (970 + rng.below(61)), base: (mk.x / 1000).max(1) * 1000 },
+        Some(mk) => Ratio {
+            quote: (mk.y / 1000).max(1) * (970 + rng.below(61)),
+            base: (mk.x / 1000).max(1) * 1000,
+        },
         None => Ratio { quote: 1, base: 1 },
     }
 }
 
 /// The weights of the kinds of action, per flavour.
 const WEIGHTS: [[u64; 23]; 6] = [
-    [6, 3, 4, 8, 6, 4, 10, 5, 8, 8, 8, 6, 4, 5, 2, 8, 4, 1, 2, 1, 0, 0, 0],
-    [16, 4, 8, 14, 12, 8, 10, 2, 3, 3, 2, 1, 1, 4, 1, 6, 2, 1, 0, 0, 0, 0, 0],
-    [3, 2, 2, 6, 3, 2, 14, 22, 10, 3, 2, 1, 1, 8, 5, 12, 3, 1, 0, 0, 0, 0, 0],
-    [2, 1, 1, 3, 2, 1, 4, 4, 4, 22, 20, 12, 10, 8, 3, 4, 2, 1, 2, 1, 0, 0, 0],
-    [1, 0, 0, 1, 1, 0, 2, 1, 1, 5, 14, 9, 7, 10, 1, 2, 1, 0, 18, 3, 0, 0, 0],
+    [
+        6, 3, 4, 8, 6, 4, 10, 5, 8, 8, 8, 6, 4, 5, 2, 8, 4, 1, 2, 1, 0, 0, 0,
+    ],
+    [
+        16, 4, 8, 14, 12, 8, 10, 2, 3, 3, 2, 1, 1, 4, 1, 6, 2, 1, 0, 0, 0, 0, 0,
+    ],
+    [
+        3, 2, 2, 6, 3, 2, 14, 22, 10, 3, 2, 1, 1, 8, 5, 12, 3, 1, 0, 0, 0, 0, 0,
+    ],
+    [
+        2, 1, 1, 3, 2, 1, 4, 4, 4, 22, 20, 12, 10, 8, 3, 4, 2, 1, 2, 1, 0, 0, 0,
+    ],
+    [
+        1, 0, 0, 1, 1, 0, 2, 1, 1, 5, 14, 9, 7, 10, 1, 2, 1, 0, 18, 3, 0, 0, 0,
+    ],
     // 2c and 2d (BORROW and COVER open): collateral in and out, takes on
     // borrowed funds, pokes over long gaps, `cover`, `payBack`, and
     // collateral taken back to the line.
-    [4, 8, 3, 14, 6, 3, 18, 10, 3, 2, 1, 1, 1, 8, 0, 8, 1, 0, 0, 0, 8, 8, 7],
+    [
+        4, 8, 3, 14, 6, 3, 18, 10, 3, 2, 1, 1, 1, 8, 0, 8, 1, 0, 0, 0, 8, 8, 7,
+    ],
 ];
 
 fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
-    let market = if rng.below(40) == 0 { 9 } else { 1 + rng.below(3) as u32 };
-    let (base, quote, share) = m.markets.get(&market).map_or((1, 2, 0), |k| (k.base, k.quote, k.share_token));
+    let market = if rng.below(40) == 0 {
+        9
+    } else {
+        1 + rng.below(3) as u32
+    };
+    let (base, quote, share) = m
+        .markets
+        .get(&market)
+        .map_or((1, 2, 0), |k| (k.base, k.quote, k.share_token));
     let usual = match market {
         1 => 2_000_000,
         2 => 300,
@@ -131,7 +188,11 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         _ => quote,
     };
     let held = m.ledger.balance(&Address::margin(who, market), token);
-    let side = if rng.below(60) == 0 { 2 } else { rng.below(2) as u8 };
+    let side = if rng.below(60) == 0 {
+        2
+    } else {
+        rng.below(2) as u8
+    };
     let out_amount = |rng: &mut Rng| match rng.below(6) {
         0 | 1 => held,
         2 => held.saturating_add(1),
@@ -146,16 +207,47 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                 1 => "mallory",
                 _ => *rng.pick(&PEOPLE),
             };
-            return (from, Action::TokensTransfer { token, from: Address::wallet(from), to: Address::margin(who, market), amount: 1 + rng.below(usual) });
+            return (
+                from,
+                Action::TokensTransfer {
+                    token,
+                    from: Address::wallet(from),
+                    to: Address::margin(who, market),
+                    amount: 1 + rng.below(usual),
+                },
+            );
         }
         1 => Action::Two(Action2::OpenMargin { market, token }),
         2 => Action::Two(Action2::Credit { market }),
-        3 => Action::ToMargin { market, token, amount: rng.amount(usual) },
-        4 => Action::ToSpot { market, token, amount: out_amount(rng) },
-        5 => Action::WithdrawMargin { market, token, amount: out_amount(rng) },
+        3 => Action::ToMargin {
+            market,
+            token,
+            amount: rng.amount(usual),
+        },
+        4 => Action::ToSpot {
+            market,
+            token,
+            amount: out_amount(rng),
+        },
+        5 => Action::WithdrawMargin {
+            market,
+            token,
+            amount: out_amount(rng),
+        },
         6 => {
-            let worst_price = if rng.below(3) == 0 { ANY[side as usize % 2] } else { near(rng, m, market) };
-            Action::Take { market, mode: 1, side, amount: rng.amount(usual), worst_price, at_least: 0 }
+            let worst_price = if rng.below(3) == 0 {
+                ANY[side as usize % 2]
+            } else {
+                near(rng, m, market)
+            };
+            Action::Take {
+                market,
+                mode: 1,
+                side,
+                amount: rng.amount(usual),
+                worst_price,
+                at_least: 0,
+            }
         }
         7 => {
             // To the band's edge: more than the band lets through, at any
@@ -163,15 +255,50 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let side = (rng.below(2)) as u8;
             if rng.below(3) == 0 {
                 let (x, y) = m.markets.get(&market).map_or((1, 1), |k| (k.x, k.y));
-                let pays = m.ledger.balance(&Address::margin(who, market), if side == 0 { quote } else { base });
-                let amount = if side == 0 { (pays as u128 * x as u128 / (y as u128 * 11 / 10).max(1)) as u64 } else { pays };
-                Action::Take { market, mode: 1, side, amount, worst_price: ANY[side as usize], at_least: 0 }
+                let pays = m.ledger.balance(
+                    &Address::margin(who, market),
+                    if side == 0 { quote } else { base },
+                );
+                let amount = if side == 0 {
+                    (pays as u128 * x as u128 / (y as u128 * 11 / 10).max(1)) as u64
+                } else {
+                    pays
+                };
+                Action::Take {
+                    market,
+                    mode: 1,
+                    side,
+                    amount,
+                    worst_price: ANY[side as usize],
+                    at_least: 0,
+                }
             } else {
-                let amount = m.markets.get(&market).map_or(1, |k| k.x / (1 + rng.below(12)));
-                Action::Take { market, mode: 0, side, amount, worst_price: ANY[side as usize], at_least: 0 }
+                let amount = m
+                    .markets
+                    .get(&market)
+                    .map_or(1, |k| k.x / (1 + rng.below(12)));
+                Action::Take {
+                    market,
+                    mode: 0,
+                    side,
+                    amount,
+                    worst_price: ANY[side as usize],
+                    at_least: 0,
+                }
             }
         }
-        8 => Action::PlaceLimit(OrderInput { market, mode: (rng.below(20) == 0) as u8, side, amount: rng.amount(usual), limit: near(rng, m, market), kind: if rng.below(50) == 0 { 2 } else { rng.below(2) as u8 } }),
+        8 => Action::PlaceLimit(OrderInput {
+            market,
+            mode: (rng.below(20) == 0) as u8,
+            side,
+            amount: rng.amount(usual),
+            limit: near(rng, m, market),
+            kind: if rng.below(50) == 0 {
+                2
+            } else {
+                rng.below(2) as u8
+            },
+        }),
         9 => {
             let (x, y) = m.markets.get(&market).map_or((1, 1), |k| (k.x, k.y));
             let (b, q) = match rng.below(6) {
@@ -183,44 +310,116 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     (b, (b as u128 * y as u128 / x.max(1) as u128) as u64)
                 }
             };
-            Action::EnterPool { market, base: b, quote: q, at_least: 0 }
+            Action::EnterPool {
+                market,
+                base: b,
+                quote: q,
+                at_least: 0,
+            }
         }
         10 => {
             let shares = m.ledger.balance(&Address::spot(who), share);
-            Action::ExitPool { market, shares: if shares > 0 && rng.below(5) != 0 { 1 + rng.below(shares.min(usual * 4)) } else { rng.amount(usual) }, at_least: Pair::default() }
+            Action::ExitPool {
+                market,
+                shares: if shares > 0 && rng.below(5) != 0 {
+                    1 + rng.below(shares.min(usual * 4))
+                } else {
+                    rng.amount(usual)
+                },
+                at_least: Pair::default(),
+            }
         }
         11 => Action::Two(Action2::ClaimExit { market }),
         12 => Action::Two(Action2::CancelExit { market }),
         13 => return (who, Action::Two(Action2::Poke { market })),
         14 => {
             // The operator, inside the bounds mostly; now and then outside, or somebody else.
-            let mut p = m.s2.markets.get(&market).map_or(m.s2.defaults, |k| k.params);
+            let mut p =
+                m.s2.markets
+                    .get(&market)
+                    .map_or(m.s2.defaults, |k| k.params);
             match rng.below(5) {
                 0 => p.speed_ppm = *rng.pick(&[0, 10_000, 30_000, 50_000, 60_000]),
                 1 => p.slow_window = *rng.pick(&[1, 60, 600, 3600, 0]),
-                2 => p.exit_rate_ppm = *rng.pick(&[0, 1_000, 50_000, 400_000, 1_000_000, 1_000_001]),
+                2 => {
+                    p.exit_rate_ppm = *rng.pick(&[0, 1_000, 50_000, 400_000, 1_000_000, 1_000_001])
+                }
                 3 => p.exit_gap_cap = *rng.pick(&[1, 600, 86_400]),
                 _ => p.exit_day = *rng.pick(&[1, 3600, 86_400, 0]),
             }
             let to = if rng.below(5) == 0 { 0 } else { market };
-            return (if rng.below(8) == 0 { who } else { "ex" }, Action::Two(Action2::SetParams { market: to, params: p }));
+            return (
+                if rng.below(8) == 0 { who } else { "ex" },
+                Action::Two(Action2::SetParams {
+                    market: to,
+                    params: p,
+                }),
+            );
         }
         15 => {
-            let worst_price = if rng.below(4) == 0 { ANY[side as usize % 2] } else { near(rng, m, market) };
-            Action::Take { market, mode: 0, side, amount: rng.amount(usual), worst_price, at_least: 0 }
+            let worst_price = if rng.below(4) == 0 {
+                ANY[side as usize % 2]
+            } else {
+                near(rng, m, market)
+            };
+            Action::Take {
+                market,
+                mode: 0,
+                side,
+                amount: rng.amount(usual),
+                worst_price,
+                at_least: 0,
+            }
         }
         16 => {
-            let order = match m.orders.iter().nth(rng.below(m.orders.len().max(1) as u64) as usize) {
-                Some((id, o)) if rng.below(6) != 0 => return (PEOPLE.iter().find(|p| **p == o.owner).copied().unwrap_or(who), if rng.below(2) == 0 { Action::Cancel { order: *id } } else { Action::Claim { order: *id } }),
+            let order = match m
+                .orders
+                .iter()
+                .nth(rng.below(m.orders.len().max(1) as u64) as usize)
+            {
+                Some((id, o)) if rng.below(6) != 0 => {
+                    return (
+                        PEOPLE
+                            .iter()
+                            .find(|p| **p == o.owner)
+                            .copied()
+                            .unwrap_or(who),
+                        if rng.below(2) == 0 {
+                            Action::Cancel { order: *id }
+                        } else {
+                            Action::Claim { order: *id }
+                        },
+                    )
+                }
                 _ => 1 + rng.below(m.next_order + 1),
             };
             Action::Cancel { order }
         }
-        17 => return (if rng.below(3) == 0 { who } else { "ex" }, Action::Two(Action2::SetOpen { bits: *rng.pick(&[35, 35, 3, 39, 1023]) })),
-        20 => Action::Two(Action2::Cover { market, max: *rng.pick(&[1, 1, 2, 8, 0, 9]) }),
+        17 => {
+            return (
+                if rng.below(3) == 0 { who } else { "ex" },
+                Action::Two(Action2::SetOpen {
+                    bits: *rng.pick(&[35, 35, 3, 39, 1023]),
+                }),
+            )
+        }
+        20 => Action::Two(Action2::Cover {
+            market,
+            max: *rng.pick(&[1, 1, 2, 8, 0, 9]),
+        }),
         22 => {
             // A borrower takes back all the collateral its line lets go (found by asking a copy).
-            let Some(((account, mk), p)) = m.s2.positions.iter().filter(|(_, p)| p.ds != [0, 0]).nth(rng.below(m.s2.positions.len().max(1) as u64) as usize % m.s2.positions.values().filter(|p| p.ds != [0, 0]).count().max(1)) else {
+            let Some(((account, mk), p)) =
+                m.s2.positions.iter().filter(|(_, p)| p.ds != [0, 0]).nth(
+                    rng.below(m.s2.positions.len().max(1) as u64) as usize
+                        % m.s2
+                            .positions
+                            .values()
+                            .filter(|p| p.ds != [0, 0])
+                            .count()
+                            .max(1),
+                )
+            else {
                 return (who, Action::Two(Action2::Poke { market }));
             };
             let owner = PEOPLE.iter().copied().find(|x| x == account).unwrap_or(who);
@@ -229,22 +428,48 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let (mut lo, mut hi) = (0u64, p.held[c]);
             while lo < hi {
                 let mid = lo + (hi - lo + 1) / 2;
-                if m.clone().step(m.s2.markets[mk].time, owner, &Action::ToSpot { market: *mk, token, amount: mid }).is_ok() {
+                if m.clone()
+                    .step(
+                        m.s2.markets[mk].time,
+                        owner,
+                        &Action::ToSpot {
+                            market: *mk,
+                            token,
+                            amount: mid,
+                        },
+                    )
+                    .is_ok()
+                {
                     lo = mid;
                 } else {
                     hi = mid - 1;
                 }
             }
-            return (owner, Action::ToSpot { market: *mk, token, amount: lo });
+            return (
+                owner,
+                Action::ToSpot {
+                    market: *mk,
+                    token,
+                    amount: lo,
+                },
+            );
         }
         21 => {
             // Rule 15: all of it or a part, at any price or near the pool's.
-            let amount = if rng.below(3) == 0 { 0 } else { rng.amount(usual * 40) };
+            let amount = if rng.below(3) == 0 {
+                0
+            } else {
+                rng.amount(usual * 40)
+            };
             let worst_price = match rng.below(4) {
                 0 => near(rng, m, market),
                 n => ANY[(n % 2) as usize],
             };
-            Action::Two(Action2::PayBack { market, amount, worst_price })
+            Action::Two(Action2::PayBack {
+                market,
+                amount,
+                worst_price,
+            })
         }
         18 => {
             // The next step of the set-up, by what the queue holds. While
@@ -256,23 +481,45 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let q = m.s2.markets.get(&market).map(|k| &k.queue);
             let waiting = q.map_or(0, |q| q.waiting()) as u64;
             let newest = q.and_then(|q| q.gens.get(&q.qg)).map_or(0, |g| g.qr);
-            let (x, y, t) = m.markets.get(&market).map_or((1, 1, 1), |k| (k.x.max(1), k.y.max(1), k.t));
+            let (x, y, t) = m
+                .markets
+                .get(&market)
+                .map_or((1, 1, 1), |k| (k.x.max(1), k.y.max(1), k.t));
             // An entry cannot mint to the share where an atom is worth many.
             let fine = 4 * (1 + t / x + t / y);
             if newest > fine && rng.below(5) != 0 {
                 let want = waiting - 1 - rng.below(3);
                 let b = (want as u128 * x as u128 / t.max(1) as u128) as u64;
-                Action::EnterPool { market, base: b, quote: (b as u128 * y as u128 / x as u128) as u64, at_least: 0 }
+                Action::EnterPool {
+                    market,
+                    base: b,
+                    quote: (b as u128 * y as u128 / x as u128) as u64,
+                    at_least: 0,
+                }
             } else {
-                let holder = PEOPLE.iter().copied().max_by_key(|p| m.ledger.balance(&Address::spot(p), share)).expect("people");
+                let holder = PEOPLE
+                    .iter()
+                    .copied()
+                    .max_by_key(|p| m.ledger.balance(&Address::spot(p), share))
+                    .expect("people");
                 let shares = m.ledger.balance(&Address::spot(holder), share);
-                return (holder, Action::ExitPool { market, shares: shares / 2 + 1, at_least: Pair::default() });
+                return (
+                    holder,
+                    Action::ExitPool {
+                        market,
+                        shares: shares / 2 + 1,
+                        at_least: Pair::default(),
+                    },
+                );
             }
         }
         _ => {
             // The operator: how many generations may hold waiting shares,
             // and a rate under which a few waiting shares outlive a second.
-            let mut p = m.s2.markets.get(&market).map_or(m.s2.defaults, |k| k.params);
+            let mut p =
+                m.s2.markets
+                    .get(&market)
+                    .map_or(m.s2.defaults, |k| k.params);
             p.exit_generations_max = *rng.pick(&[1, 1, 2, 2, 3, 8, 32, 0, 33]);
             p.exit_rate_ppm = *rng.pick(&[0, 0, 1, 20, 1000, 50_000]);
             return ("ex", Action::Two(Action2::SetParams { market, params: p }));
@@ -377,16 +624,29 @@ impl Shadow {
     ///     its last slice;
     /// (c) is (a) for the others: nothing the sender does takes from them,
     ///     and what it may give them is the part of an atom its own floor left.
-    fn promises(&mut self, before: &Model, who: &str, act: &Action, after: &Model, out: &Outcome, seen: &mut Seen) -> Result<(), String> {
+    fn promises(
+        &mut self,
+        before: &Model,
+        who: &str,
+        act: &Action,
+        after: &Model,
+        out: &Outcome,
+        seen: &mut Seen,
+    ) -> Result<(), String> {
         let request = matches!(act, Action::ExitPool { .. });
-        let leaver = request || matches!(act, Action::Two(Action2::ClaimExit { .. }) | Action::Two(Action2::CancelExit { .. }));
+        let leaver = request
+            || matches!(
+                act,
+                Action::Two(Action2::ClaimExit { .. }) | Action::Two(Action2::CancelExit { .. })
+            );
         // The slices, each for the rows as the action found them.
         for leg in &out.more.slices {
             for ((account, market), e) in &before.s2.exits {
                 if (*market, e.g) == (leg.market, leg.generation) {
                     let row = self.rows.entry((account.clone(), *market)).or_default();
                     for t in 0..2 {
-                        row.ideal[t] = row.ideal[t].add(w(leg.pay[t]).shl(ATOM).mul(w(e.stake)).div_floor(w(leg.qs)));
+                        row.ideal[t] = row.ideal[t]
+                            .add(w(leg.pay[t]).shl(ATOM).mul(w(e.stake)).div_floor(w(leg.qs)));
                     }
                 }
             }
@@ -394,13 +654,19 @@ impl Shadow {
             seen.legs += 1;
         }
         for (id, a2) in &after.s2.markets {
-            let Some(b2) = before.s2.markets.get(id) else { continue };
+            let Some(b2) = before.s2.markets.get(id) else {
+                continue;
+            };
             let (mk, was) = (&after.markets[id], &before.markets[id]);
             let key = (who.to_string(), *id);
             // What the sender's claim paid.
             for x in &out.transfers {
-                if x.data.w == "exit" && x.from == Address::pool(*id) && x.to == Address::spot(who) {
-                    if let Some(t) = [mk.base, mk.quote].iter().position(|token| *token == x.token) {
+                if x.data.w == "exit" && x.from == Address::pool(*id) && x.to == Address::spot(who)
+                {
+                    if let Some(t) = [mk.base, mk.quote]
+                        .iter()
+                        .position(|token| *token == x.token)
+                    {
                         self.rows.entry(key.clone()).or_default().paid[t] += x.amount;
                     }
                 }
@@ -413,7 +679,10 @@ impl Shadow {
                     *self.since.entry((*id, b.g)).or_default() += 1;
                     for ((account, market), e) in &after.s2.exits {
                         if market == id && e.g == b.g {
-                            self.rows.entry((account.clone(), *market)).or_default().gifts += 1;
+                            self.rows
+                                .entry((account.clone(), *market))
+                                .or_default()
+                                .gifts += 1;
                         }
                     }
                 }
@@ -430,23 +699,40 @@ impl Shadow {
                 if b2.queue.gens.get(g).is_some_and(|b| b.qs != gen.qs) {
                     for ((account, market), e) in &after.s2.exits {
                         if market == id && e.g == *g && *account != who {
-                            self.rows.entry((account.clone(), *market)).or_default().moves += 1;
+                            self.rows
+                                .entry((account.clone(), *market))
+                                .or_default()
+                                .moves += 1;
                         }
                     }
                 }
             }
             // (b) A generation went.
-            for g in b2.queue.gens.keys().filter(|g| !a2.queue.gens.contains_key(g)) {
+            for g in b2
+                .queue
+                .gens
+                .keys()
+                .filter(|g| !a2.queue.gens.contains_key(g))
+            {
                 let rows = self.since.remove(&(*id, *g)).unwrap_or(0);
                 if !leaver {
                     return Err(format!("rule 18 (b): generation {g} of market {id} went in an action that is no leaver's"));
                 }
                 for (t, (pot, is)) in [(was.fx, mk.fx), (was.fy, mk.fy)].into_iter().enumerate() {
-                    let taken: u64 = out.more.slices.iter().filter(|l| l.market == *id).map(|l| mul_div_floor([l.pool.1, l.pool.3][t], l.shares, l.pool.4) as u64).sum();
+                    let taken: u64 = out
+                        .more
+                        .slices
+                        .iter()
+                        .filter(|l| l.market == *id)
+                        .map(|l| mul_div_floor([l.pool.1, l.pool.3][t], l.shares, l.pool.4) as u64)
+                        .sum();
                     // A leaver's action changes `SD` only by its clock step's interest (C4), and what
                     // of that is not the lenders' (`OWED`) went to this pot before the slice.
-                    let interest = (a2.debt[t].sd - b2.debt[t].sd) - (a2.debt[t].owed - b2.debt[t].owed);
-                    let dust = (is + taken).checked_sub(pot + interest).ok_or(format!("rule 18 (b): the fee pot of market {id} fell when generation {g} went"))?;
+                    let interest =
+                        (a2.debt[t].sd - b2.debt[t].sd) - (a2.debt[t].owed - b2.debt[t].owed);
+                    let dust = (is + taken).checked_sub(pot + interest).ok_or(format!(
+                        "rule 18 (b): the fee pot of market {id} fell when generation {g} went"
+                    ))?;
                     if dust > rows {
                         return Err(format!("rule 18 (b): generation {g} of market {id} left {dust} atoms of token {t} to the fee pot; {rows} rows were written down in it since its last slice"));
                     }
@@ -470,7 +756,12 @@ impl Shadow {
             let claimable = match after.s2.exit_figures(&key.0, key.1) {
                 Some((_, c)) => c,
                 None if !there => [0, 0],
-                None => return Err(format!("rule 18 (a): what {} may claim in market {} does not fit", key.0, key.1)),
+                None => {
+                    return Err(format!(
+                        "rule 18 (a): what {} may claim in market {} does not fit",
+                        key.0, key.1
+                    ))
+                }
             };
             // Under 2^-48 of an atom for each time the units changed, and once for each stake it held.
             let small = w(2 * (row.writes + row.moves + 1)).shl(112);
@@ -510,7 +801,13 @@ fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, S
 
 /// `shadow_only`: the invariants of the model's own `check` are not asked,
 /// so that what the shadow sees by itself can be shown.
-fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bool) -> Result<Seen, String> {
+fn stream(
+    seed: u64,
+    flavour: usize,
+    steps: u32,
+    faults: Faults,
+    shadow_only: bool,
+) -> Result<Seen, String> {
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     // Flavour 5 has BORROW and COVER open; the others run the parts of 2a, 2b and 2f alone.
     let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
@@ -546,13 +843,17 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
         m.at_block(now);
         let (who, act) = action(&mut rng, &m, flavour);
         let before = m.clone();
-        let said = |t: String| format!("{t} (seed {seed}, flavour {flavour}, step {i} at {now}: {who} {act:?})");
+        let said = |t: String| {
+            format!("{t} (seed {seed}, flavour {flavour}, step {i} at {now}: {who} {act:?})")
+        };
         match m.step(now, who, &act) {
             Ok((next, out)) => {
                 if !shadow_only {
                     check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
                 }
-                shadow.promises(&m, who, &act, &next, &out, &mut seen).map_err(&said)?;
+                shadow
+                    .promises(&m, who, &act, &next, &out, &mut seen)
+                    .map_err(&said)?;
                 *seen.accepted.entry(name(&act)).or_default() += 1;
                 if out.more.take.as_ref().is_some_and(|t| t.stopped == 3) {
                     seen.band_stops += 1;
@@ -560,7 +861,9 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
                 seen.borrows += out.more.take.as_ref().is_some_and(|t| t.borrowed > 0) as u32;
                 seen.covers += out.more.covers.len() as u32;
                 seen.losses += out.more.losses.len() as u32;
-                seen.paid_back += (matches!(act, Action::Two(Action2::PayBack { .. })) && out.more.take.as_ref().is_some_and(|t| t.repaid > 0)) as u32;
+                seen.paid_back += (matches!(act, Action::Two(Action2::PayBack { .. }))
+                    && out.more.take.as_ref().is_some_and(|t| t.repaid > 0))
+                    as u32;
                 if let Action::TokensTransfer { to, .. } = &act {
                     if to.is_margin() && to.beneficiary != who {
                         seen.strangers += 1;
@@ -568,10 +871,20 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
                 }
                 // What the queue did, from the figures before and after.
                 for (id, a) in &next.s2.markets {
-                    let Some(b) = m.s2.markets.get(id) else { continue };
-                    let burnt: u64 = out.transfers.iter().filter(|t| t.from == Address::queue(*id) && t.to == Address::issuer()).map(|t| t.amount).sum();
+                    let Some(b) = m.s2.markets.get(id) else {
+                        continue;
+                    };
+                    let burnt: u64 = out
+                        .transfers
+                        .iter()
+                        .filter(|t| t.from == Address::queue(*id) && t.to == Address::issuer())
+                        .map(|t| t.amount)
+                        .sum();
                     let retired = a.queue.retired + burnt - b.queue.retired;
-                    if matches!((&act, &out.result), (Action::EnterPool { .. }, Answer::Enter(_))) {
+                    if matches!(
+                        (&act, &out.result),
+                        (Action::EnterPool { .. }, Answer::Enter(_))
+                    ) {
                         // The clock step's slice comes first; what is left of the rise is 4n's.
                         seen.by_entries += retired;
                     } else {
@@ -579,7 +892,16 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
                     }
                     seen.generations += a.queue.qg - b.queue.qg;
                     for t in 0..2 {
-                        let paid: u64 = out.transfers.iter().filter(|x| x.data.w == "exit" && x.from == Address::pool(*id) && x.token == [next.markets[id].base, next.markets[id].quote][t]).map(|x| x.amount).sum();
+                        let paid: u64 = out
+                            .transfers
+                            .iter()
+                            .filter(|x| {
+                                x.data.w == "exit"
+                                    && x.from == Address::pool(*id)
+                                    && x.token == [next.markets[id].base, next.markets[id].quote][t]
+                            })
+                            .map(|x| x.amount)
+                            .sum();
                         seen.paid += paid as u128;
                     }
                 }
@@ -588,7 +910,9 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
                     if shadow_only {
                         break;
                     }
-                    p1.step(who, &act, &out).and_then(|_| p1.agrees(&m)).map_err(|t| said(format!("live: {t}")))?;
+                    p1.step(who, &act, &out)
+                        .and_then(|_| p1.agrees(&m))
+                        .map_err(|t| said(format!("live: {t}")))?;
                     p2.step(&out);
                     p2.agrees(&m).map_err(|t| said(format!("live-2: {t}")))?;
                 }
@@ -598,7 +922,10 @@ fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bo
                 if text.starts_with("fault:") && !shadow_only {
                     return Err(said(text));
                 }
-                assert!(m == before, "seed {seed}, step {i}: a refused action changed the state");
+                assert!(
+                    m == before,
+                    "seed {seed}, step {i}: a refused action changed the state"
+                );
                 *seen.refused.entry(text).or_default() += 1;
             }
         }
@@ -632,7 +959,10 @@ fn the_streams_keep_every_invariant() {
             all.by_entries += seen.by_entries;
             all.generations += seen.generations;
             all.same_block += seen.same_block;
-            all.derived = [all.derived[0] + seen.derived[0], all.derived[1] + seen.derived[1]];
+            all.derived = [
+                all.derived[0] + seen.derived[0],
+                all.derived[1] + seen.derived[1],
+            ];
             all.swept += seen.swept;
             all.paid += seen.paid;
             all.legs += seen.legs;
@@ -654,33 +984,126 @@ fn the_streams_keep_every_invariant() {
         );
         // Not a stream of refusals: what the flavour is for was ACCEPTED.
         let least: &[(&str, u32)] = match flavour {
-            0 => &[("toMargin", 100), ("toSpot", 40), ("withdrawMargin", 30), ("take(margin)", 60), ("credit", 100), ("tokens.transfer", 50), ("exitPool", 100), ("claimExit", 30), ("cancelExit", 20), ("enterPool", 150), ("poke", 150), ("setParams", 30)],
-            1 => &[("toMargin", 300), ("toSpot", 150), ("withdrawMargin", 100), ("credit", 300), ("tokens.transfer", 200), ("openMargin", 100), ("take(margin)", 100)],
-            2 => &[("take", 600), ("take(margin)", 150), ("setParams", 100), ("poke", 250)],
-            3 => &[("exitPool", 500), ("enterPool", 600), ("claimExit", 150), ("cancelExit", 100), ("poke", 250)],
-            5 => &[("toMargin", 300), ("toSpot", 150), ("take(margin)", 200), ("payBack", 20), ("cover", 20), ("poke", 200)],
-            _ => &[("exitPool", 500), ("enterPool", 300), ("claimExit", 150), ("cancelExit", 100), ("poke", 250), ("setParams", 60)],
+            0 => &[
+                ("toMargin", 100),
+                ("toSpot", 40),
+                ("withdrawMargin", 30),
+                ("take(margin)", 60),
+                ("credit", 100),
+                ("tokens.transfer", 50),
+                ("exitPool", 100),
+                ("claimExit", 30),
+                ("cancelExit", 20),
+                ("enterPool", 150),
+                ("poke", 150),
+                ("setParams", 30),
+            ],
+            1 => &[
+                ("toMargin", 300),
+                ("toSpot", 150),
+                ("withdrawMargin", 100),
+                ("credit", 300),
+                ("tokens.transfer", 200),
+                ("openMargin", 100),
+                ("take(margin)", 100),
+            ],
+            2 => &[
+                ("take", 600),
+                ("take(margin)", 150),
+                ("setParams", 100),
+                ("poke", 250),
+            ],
+            3 => &[
+                ("exitPool", 500),
+                ("enterPool", 600),
+                ("claimExit", 150),
+                ("cancelExit", 100),
+                ("poke", 250),
+            ],
+            5 => &[
+                ("toMargin", 300),
+                ("toSpot", 150),
+                ("take(margin)", 200),
+                ("payBack", 20),
+                ("cover", 20),
+                ("poke", 200),
+            ],
+            _ => &[
+                ("exitPool", 500),
+                ("enterPool", 300),
+                ("claimExit", 150),
+                ("cancelExit", 100),
+                ("poke", 250),
+                ("setParams", 60),
+            ],
         };
         for (action, n) in least {
-            assert!(all.accepted.get(action).copied().unwrap_or(0) >= *n, "flavour {flavour}: {action} accepted {:?} times", all.accepted.get(action));
+            assert!(
+                all.accepted.get(action).copied().unwrap_or(0) >= *n,
+                "flavour {flavour}: {action} accepted {:?} times",
+                all.accepted.get(action)
+            );
         }
         match flavour {
-            1 => assert!(all.strangers >= 150, "strangers' deposits {}", all.strangers),
-            2 => assert!(all.band_stops >= 200, "takes ended at the band {}", all.band_stops),
+            1 => assert!(
+                all.strangers >= 150,
+                "strangers' deposits {}",
+                all.strangers
+            ),
+            2 => assert!(
+                all.band_stops >= 200,
+                "takes ended at the band {}",
+                all.band_stops
+            ),
             5 => {
                 println!("flavour 5: takes that borrowed {}, cover steps {}, K6 losses {}, payBacks that repaid {}", all.borrows, all.covers, all.losses, all.paid_back);
-                assert!(all.borrows >= 50 && all.covers >= 150 && all.losses >= 3 && all.paid_back >= 20, "2c and 2d were not worked: {} borrows, {} covers, {} losses, {} payBacks", all.borrows, all.covers, all.losses, all.paid_back);
+                assert!(
+                    all.borrows >= 50
+                        && all.covers >= 150
+                        && all.losses >= 3
+                        && all.paid_back >= 20,
+                    "2c and 2d were not worked: {} borrows, {} covers, {} losses, {} payBacks",
+                    all.borrows,
+                    all.covers,
+                    all.losses,
+                    all.paid_back
+                );
             }
-            3 => assert!(all.by_rate > 0 && all.by_entries > 0 && all.generations >= 20 && all.derived[0] > 1000 && all.derived[1] > 0, "the queue was not worked"),
+            3 => assert!(
+                all.by_rate > 0
+                    && all.by_entries > 0
+                    && all.generations >= 20
+                    && all.derived[0] > 1000
+                    && all.derived[1] > 0,
+                "the queue was not worked"
+            ),
             4 => {
                 // The set-up was done: generations were closed by their bound, several waited at once, and the queue was busy.
-                assert!(all.by_bound >= 10 && all.live_most >= 2 && all.rows_done >= 100 && all.legs >= 1000, "rule 18's bound was not reached");
-                assert!(all.refused.get("exit queue busy").copied().unwrap_or(0) >= 5, "`exit queue busy` was not reached");
+                assert!(
+                    all.by_bound >= 10
+                        && all.live_most >= 2
+                        && all.rows_done >= 100
+                        && all.legs >= 1000,
+                    "rule 18's bound was not reached"
+                );
+                assert!(
+                    all.refused.get("exit queue busy").copied().unwrap_or(0) >= 5,
+                    "`exit queue busy` was not reached"
+                );
             }
             _ => assert!(all.same_block >= 1000),
         }
-        for alarm in ["fault: margin", "fault: exit", "fault: paid", "fault: due", "fault: spot"] {
-            assert!(!all.refused.contains_key(alarm), "`{alarm}` on honest input");
+        for alarm in [
+            "fault: margin",
+            "fault: exit",
+            "fault: paid",
+            "fault: due",
+            "fault: spot",
+        ] {
+            assert!(
+                !all.refused.contains_key(alarm),
+                "`{alarm}` on honest input"
+            );
         }
     }
 }
@@ -699,11 +1122,19 @@ fn the_streams_are_deterministic() {
 /// first text, and a row paid twice: it is not the model checking itself.
 #[test]
 fn the_shadow_alone_sees_a_leaver_paid_short() {
-    for (fault, promise) in [(Fault::ExitAccNarrow, "rule 18 (a)"), (Fault::ClaimPaysAgain, "rule 18 (c)")] {
-        let found = SEEDS.iter().find_map(|seed| stream(*seed, 4, STEPS, Faults::one(fault), true).err());
+    for (fault, promise) in [
+        (Fault::ExitAccNarrow, "rule 18 (a)"),
+        (Fault::ClaimPaysAgain, "rule 18 (c)"),
+    ] {
+        let found = SEEDS
+            .iter()
+            .find_map(|seed| stream(*seed, 4, STEPS, Faults::one(fault), true).err());
         let text = found.unwrap_or_else(|| panic!("{fault:?}: the shadow saw nothing"));
         println!("{fault:?}: {}", &text[..text.len().min(200)]);
-        assert!(text.starts_with(promise), "{fault:?}: expected {promise}, got {text}");
+        assert!(
+            text.starts_with(promise),
+            "{fault:?}: expected {promise}, got {text}"
+        );
     }
 }
 
@@ -781,16 +1212,43 @@ fn the_streams_find_each_planted_fault() {
         let set = faults.iter().fold(Faults::NONE, |s, f| s.with(*f));
         // The faults of rule 18's bound and of several generations show in flavour 4, those of borrowing and
         // covering in flavour 5: it is asked first for them.
-        let first = if faults.iter().any(|f| matches!(f, Fault::ExitCapIgnored | Fault::ExitBusyIgnored | Fault::SliceOldestOnly | Fault::SliceLeftoverNewest | Fault::ExitMoveDoubles)) {
+        let first = if faults.iter().any(|f| {
+            matches!(
+                f,
+                Fault::ExitCapIgnored
+                    | Fault::ExitBusyIgnored
+                    | Fault::SliceOldestOnly
+                    | Fault::SliceLeftoverNewest
+                    | Fault::ExitMoveDoubles
+            )
+        }) {
             4
-        } else if faults.iter().any(|f| matches!(f, Fault::RepayLowersByAmount | Fault::CoverFromSpot | Fault::RewardFromPool | Fault::CoverWithoutCount | Fault::CoversAfterLegs | Fault::AverageNotCarried)) {
+        } else if faults.iter().any(|f| {
+            matches!(
+                f,
+                Fault::RepayLowersByAmount
+                    | Fault::CoverFromSpot
+                    | Fault::RewardFromPool
+                    | Fault::CoverWithoutCount
+                    | Fault::CoversAfterLegs
+                    | Fault::AverageNotCarried
+            )
+        }) {
             5
         } else {
             0
         };
-        let found = (0..6).map(|i| (first + i) % 6).find_map(|flavour| SEEDS.iter().find_map(|seed| fuzz(*seed, flavour, STEPS, set).err()));
-        let text = found.unwrap_or_else(|| panic!("{faults:?}: 27,000 actions and no invariant failed"));
+        let found = (0..6).map(|i| (first + i) % 6).find_map(|flavour| {
+            SEEDS
+                .iter()
+                .find_map(|seed| fuzz(*seed, flavour, STEPS, set).err())
+        });
+        let text =
+            found.unwrap_or_else(|| panic!("{faults:?}: 27,000 actions and no invariant failed"));
         println!("{faults:?}: {}", &text[..text.len().min(130)]);
-        assert!(expected.iter().any(|e| text.starts_with(e)), "{faults:?}: expected one of {expected:?}, got {text}");
+        assert!(
+            expected.iter().any(|e| text.starts_with(e)),
+            "{faults:?}: expected one of {expected:?}, got {text}"
+        );
     }
 }

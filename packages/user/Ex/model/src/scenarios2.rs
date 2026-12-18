@@ -50,13 +50,15 @@ impl V {
     }
     /// The queue's market: 100,000,000 shares, all alice's.
     fn queue_market(self) -> V {
-        self.people().step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1000))
+        self.people()
+            .step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1000))
     }
     /// The model after the steps so far (no fault, no invariant checked):
     /// for a script that needs a figure the model alone knows (a debt to
     /// repay down to a pinned amount).
     fn model(&self) -> crate::Model {
-        let mut m = crate::vector::setup(&self.v).unwrap_or_else(|t| panic!("{}: {t}", self.v["name"]));
+        let mut m =
+            crate::vector::setup(&self.v).unwrap_or_else(|t| panic!("{}: {t}", self.v["name"]));
         let (mut block, mut block_time) = (0u32, None);
         for step in self.v["steps"].as_array().expect("steps") {
             let time = step["time"].as_u64().expect("time") as u32;
@@ -65,7 +67,9 @@ impl V {
                 block_time = Some(time);
             }
             m.at_block(block);
-            let act = crate::vector::action(step["action"].as_str().expect("action"), &step["args"]).expect("an action");
+            let act =
+                crate::vector::action(step["action"].as_str().expect("action"), &step["args"])
+                    .expect("an action");
             if let Ok((next, _)) = m.step(time, step["sender"].as_str().expect("sender"), &act) {
                 m = next;
             }
@@ -74,9 +78,18 @@ impl V {
     }
     /// Whether the model accepts `s` from `sender` as the next step (asked of a copy).
     fn accepts(&self, sender: &str, s: &Step) -> bool {
-        let probe = V { v: self.v.clone(), clock: self.clock }.step(sender, s.clone());
-        let out = crate::vector::write_unchecked(&probe.v, crate::Faults::NONE).unwrap_or_else(|t| panic!("{}: {t:?}", self.v["name"]));
-        out["steps"].as_array().and_then(|s| s.last()).expect("a step")["expect"]["refused"].is_null()
+        let probe = V {
+            v: self.v.clone(),
+            clock: self.clock,
+        }
+        .step(sender, s.clone());
+        let out = crate::vector::write_unchecked(&probe.v, crate::Faults::NONE)
+            .unwrap_or_else(|t| panic!("{}: {t:?}", self.v["name"]));
+        out["steps"]
+            .as_array()
+            .and_then(|s| s.last())
+            .expect("a step")["expect"]["refused"]
+            .is_null()
     }
     /// A BOUNDARY, found by asking the model: the most `n` of `lo..=hi` for
     /// which `f(n)` from `sender` is accepted as the next step (accepted at
@@ -84,8 +97,16 @@ impl V {
     /// takes steps with `n` and `n + 1`: the file holds both sides, and a
     /// build or a planted fault that puts the line elsewhere fails it.
     fn most(&self, sender: &str, lo: u64, hi: u64, f: impl Fn(u64) -> Step) -> u64 {
-        assert!(self.accepts(sender, &f(lo)), "{}: refused at {lo}", self.v["name"]);
-        assert!(!self.accepts(sender, &f(hi)), "{}: accepted at {hi}", self.v["name"]);
+        assert!(
+            self.accepts(sender, &f(lo)),
+            "{}: refused at {lo}",
+            self.v["name"]
+        );
+        assert!(
+            !self.accepts(sender, &f(hi)),
+            "{}: accepted at {hi}",
+            self.v["name"]
+        );
         let (mut lo, mut hi) = (lo, hi);
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
@@ -99,8 +120,16 @@ impl V {
     }
     /// The least `n` of `lo..=hi` for which `f(n)` is accepted (refused at `lo`, accepted at `hi`).
     fn least(&self, sender: &str, lo: u64, hi: u64, f: impl Fn(u64) -> Step) -> u64 {
-        assert!(!self.accepts(sender, &f(lo)), "{}: accepted at {lo}", self.v["name"]);
-        assert!(self.accepts(sender, &f(hi)), "{}: refused at {hi}", self.v["name"]);
+        assert!(
+            !self.accepts(sender, &f(lo)),
+            "{}: accepted at {lo}",
+            self.v["name"]
+        );
+        assert!(
+            self.accepts(sender, &f(hi)),
+            "{}: refused at {hi}",
+            self.v["name"]
+        );
         let (mut lo, mut hi) = (lo, hi);
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
@@ -117,7 +146,9 @@ impl V {
     /// moved and the line with it).
     fn then(self, f: impl FnOnce(&V) -> Vec<(&'static str, Step)>) -> V {
         let steps = f(&self);
-        let mut v = steps.into_iter().fold(self, |v, (who, s)| v.step(who, s).same());
+        let mut v = steps
+            .into_iter()
+            .fold(self, |v, (who, s)| v.step(who, s).same());
         v.clock += 1;
         v
     }
@@ -150,16 +181,28 @@ fn set_params(market: u32, fields: &[(&str, u64)]) -> Step {
     for (name, v) in fields {
         assert!(p.set(name, *v), "no field {name}");
     }
-    ("setParams", json!({ "market": market, "params": params_json(&p) }))
+    (
+        "setParams",
+        json!({ "market": market, "params": params_json(&p) }),
+    )
 }
 fn to_margin(market: u32, token: u32, amount: u64) -> Step {
-    ("toMargin", json!({ "market": market, "token": token, "amount": n(amount) }))
+    (
+        "toMargin",
+        json!({ "market": market, "token": token, "amount": n(amount) }),
+    )
 }
 fn to_spot(market: u32, token: u32, amount: u64) -> Step {
-    ("toSpot", json!({ "market": market, "token": token, "amount": n(amount) }))
+    (
+        "toSpot",
+        json!({ "market": market, "token": token, "amount": n(amount) }),
+    )
 }
 fn withdraw(market: u32, token: u32, amount: u64) -> Step {
-    ("withdrawMargin", json!({ "market": market, "token": token, "amount": n(amount) }))
+    (
+        "withdrawMargin",
+        json!({ "market": market, "token": token, "amount": n(amount) }),
+    )
 }
 /// A take in margin mode.
 fn take_m(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Step {
@@ -171,7 +214,10 @@ fn cover(market: u32, max: u32) -> Step {
 }
 /// Rule 15.
 fn pay_back(market: u32, amount: u64, worst: (u64, u64)) -> Step {
-    ("payBack", json!({ "market": market, "amount": n(amount), "worstPrice": { "quote": n(worst.0), "base": n(worst.1) } }))
+    (
+        "payBack",
+        json!({ "market": market, "amount": n(amount), "worstPrice": { "quote": n(worst.0), "base": n(worst.1) } }),
+    )
 }
 /// 6L: a lendable order (kind 2).
 fn lend(market: u32, side: u8, amount: u64, at: (u64, u64)) -> Step {
@@ -287,7 +333,25 @@ fn bits_and_params() -> Vec<(String, Value)> {
     for part in [16, 64, 128, 256, 512, 1024, 1 | 16, 47 | 64] {
         v = v.step("ex", set_open(part));
     }
-    for bits in [1, 3, 35, 34, 33, 3, 0, 35, 4, 35 | 4, 2 | 4 | 8, 35 | 8, 47, 43, 35, 47, 47] {
+    for bits in [
+        1,
+        3,
+        35,
+        34,
+        33,
+        3,
+        0,
+        35,
+        4,
+        35 | 4,
+        2 | 4 | 8,
+        35 | 8,
+        47,
+        43,
+        35,
+        47,
+        47,
+    ] {
         v = v.step("ex", set_open(bits));
     }
     out.push(v.done());
@@ -300,7 +364,25 @@ fn bits_and_params() -> Vec<(String, Value)> {
     )
     .model_only("`config.built` is 1023: no build has these parts yet, and a build cannot be told it has them. A build that has them all plays it as it stands.");
     v.v["config"]["built"] = json!(1023);
-    for bits in [4, 4 | 2 | 8, 4 | 2 | 32, 4 | 8 | 32, 2 | 4 | 8 | 32, 16 | 2 | 8 | 32, 2 | 4 | 8 | 16 | 32, 128 | 2, 256 | 32, 512, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512, 1023, 1 | 2 | 8 | 32 | 64 | 128 | 256 | 512, 2 | 32 | 64, 1 | 2 | 32, 1 | 2 | 8 | 32, 1024] {
+    for bits in [
+        4,
+        4 | 2 | 8,
+        4 | 2 | 32,
+        4 | 8 | 32,
+        2 | 4 | 8 | 32,
+        16 | 2 | 8 | 32,
+        2 | 4 | 8 | 16 | 32,
+        128 | 2,
+        256 | 32,
+        512,
+        2 | 4 | 8 | 16 | 32 | 128 | 256 | 512,
+        1023,
+        1 | 2 | 8 | 32 | 64 | 128 | 256 | 512,
+        2 | 32 | 64,
+        1 | 2 | 32,
+        1 | 2 | 8 | 32,
+        1024,
+    ] {
         v = v.step("ex", set_open(bits));
     }
     out.push(v.done());
@@ -347,17 +429,64 @@ fn bits_and_params() -> Vec<(String, Value)> {
     // Rule 21's conditions, one step inside and one outside each.
     let ok: &[&[(&str, u64)]] = &[
         &[("creationMarginPpm", 1_055_000)],
-        &[("creationMarginPpm", 1_000_000), ("maintenanceMarginPpm", 1_000_000), ("speedPpm", 0)],
+        &[
+            ("creationMarginPpm", 1_000_000),
+            ("maintenanceMarginPpm", 1_000_000),
+            ("speedPpm", 0),
+        ],
         &[("maintenanceMarginPpm", 1_110_000), ("speedPpm", 100_000)],
-        &[("debtLimitPpm", 900_000), ("rateFloorPpm", 1), ("exitRatePpm", 1_000_000)],
+        &[
+            ("debtLimitPpm", 900_000),
+            ("rateFloorPpm", 1),
+            ("exitRatePpm", 1_000_000),
+        ],
         &[("rateFloorPpm", 50_000), ("rateCeilingPpm", 50_000)],
-        &[("rateCeilingPpm", 100_000_000), ("rateInitialPpm", 100_000_000)],
-        &[("ratePeriod", 1), ("slowWindow", 1), ("exitDay", 1), ("exitGenerationsMax", 1)],
+        &[
+            ("rateCeilingPpm", 100_000_000),
+            ("rateInitialPpm", 100_000_000),
+        ],
+        &[
+            ("ratePeriod", 1),
+            ("slowWindow", 1),
+            ("exitDay", 1),
+            ("exitGenerationsMax", 1),
+        ],
         &[("exitGenerationsMax", 32)],
-        &[("coverStepPpm", 1), ("coversPerAction", 8), ("coverMax", 32), ("coverLevelsMax", 32), ("edgeWalkMax", 256), ("earnStep", 32), ("rateStepsMax", 4_096)],
-        &[("coverStepPpm", 1_000_000), ("coversPerAction", 0), ("coverMax", 0), ("coverLevelsMax", 1), ("edgeWalkMax", 1), ("earnStep", 1), ("rateStepsMax", 0)],
+        &[
+            ("coverStepPpm", 1),
+            ("coversPerAction", 8),
+            ("coverMax", 32),
+            ("coverLevelsMax", 32),
+            ("edgeWalkMax", 256),
+            ("earnStep", 32),
+            ("rateStepsMax", 4_096),
+        ],
+        &[
+            ("coverStepPpm", 1_000_000),
+            ("coversPerAction", 0),
+            ("coverMax", 0),
+            ("coverLevelsMax", 1),
+            ("edgeWalkMax", 1),
+            ("earnStep", 1),
+            ("rateStepsMax", 0),
+        ],
         &[("utilTargetPpm", 1)],
-        &[("utilTargetPpm", 1_000_000), ("rateGainPpm", 1_000_000), ("rateMaxUpPpm", 1_000_000), ("rateMaxDownPpm", 1_000_000), ("equityCutPpm", 1_000_000), ("minDebtPpm", 1_000_000), ("minLendPpm", 1_000_000), ("positionCapPpm", 1_000_000), ("penaltyPpm", 1_000_000), ("coverRewardPpm", 1_000_000), ("surchargeCapPpm", 1_000_000), ("supportFactorPpm", 1_000_000), ("supportSharePpm", 1_000_000), ("protectWeakest", 1)],
+        &[
+            ("utilTargetPpm", 1_000_000),
+            ("rateGainPpm", 1_000_000),
+            ("rateMaxUpPpm", 1_000_000),
+            ("rateMaxDownPpm", 1_000_000),
+            ("equityCutPpm", 1_000_000),
+            ("minDebtPpm", 1_000_000),
+            ("minLendPpm", 1_000_000),
+            ("positionCapPpm", 1_000_000),
+            ("penaltyPpm", 1_000_000),
+            ("coverRewardPpm", 1_000_000),
+            ("surchargeCapPpm", 1_000_000),
+            ("supportFactorPpm", 1_000_000),
+            ("supportSharePpm", 1_000_000),
+            ("protectWeakest", 1),
+        ],
     ];
     let bad: &[(&str, u64)] = &[
         ("creationMarginPpm", 1_054_999),
@@ -411,7 +540,19 @@ fn bits_and_params() -> Vec<(String, Value)> {
         v = v.step("ex", set_params(0, &[*fields]));
     }
     // Two conditions that need a second field to be reached alone.
-    v = v.step("ex", set_params(0, &[("rateCeilingPpm", 49_999)])).step("ex", set_params(0, &[("creationMarginPpm", 999_999), ("maintenanceMarginPpm", 999_999), ("speedPpm", 0)]));
+    v = v
+        .step("ex", set_params(0, &[("rateCeilingPpm", 49_999)]))
+        .step(
+            "ex",
+            set_params(
+                0,
+                &[
+                    ("creationMarginPpm", 999_999),
+                    ("maintenanceMarginPpm", 999_999),
+                    ("speedPpm", 0),
+                ],
+            ),
+        );
     for fields in ok {
         v = v.step("ex", set_params(0, fields));
     }
@@ -450,9 +591,21 @@ fn margin_account() -> Vec<(String, Value)> {
     }
     v = v.step("ex", set_open(MARGIN));
     for make in moves {
-        v = v.step("bob", make(9, 1, 5)).step("bob", make(1, 3, 5)).step("bob", make(1, 1, 0));
+        v = v
+            .step("bob", make(9, 1, 5))
+            .step("bob", make(1, 3, 5))
+            .step("bob", make(1, 1, 0));
     }
-    out.push(v.step("erin", to_margin(1, 1, 5)).step("bob", to_spot(1, 1, 5)).step("bob", withdraw(1, 1, 5)).step("bob", to_margin(1, 2, 700)).step("bob", to_spot(1, 2, 701)).step("bob", withdraw(1, 2, 701)).step("bob", to_spot(1, 1, 1)).done());
+    out.push(
+        v.step("erin", to_margin(1, 1, 5))
+            .step("bob", to_spot(1, 1, 5))
+            .step("bob", withdraw(1, 1, 5))
+            .step("bob", to_margin(1, 2, 700))
+            .step("bob", to_spot(1, 2, 701))
+            .step("bob", withdraw(1, 2, 701))
+            .step("bob", to_spot(1, 1, 1))
+            .done(),
+    );
 
     out.push(
         s2("m-move-free", &["12", "M1", "I9", "C1"], "Rule 12 with no debt: free. `toMargin` moves SPOT -> MARGIN (`data.w` = `move`) and opens the row on 0x25; `toSpot` moves it back; `withdrawMargin` pays the person's own balance. Each sends event 10 with what is counted, and event 5 for the spot row it moved. After each, what is counted equals the row (I9). The first move of a block runs the clock step (event 8).", MARGIN)
@@ -594,10 +747,21 @@ fn clock_and_band() -> Vec<(String, Value)> {
         .step("alice", create(3, 2, 50_000, 7_000_000, 3000))
         .same()
         .step("alice", create(4, 1, 4_000_000_000, 90_000, 0));
-    for (i, gap) in [1u32, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3_600, 86_400, 1_000_000, 31_536_000].into_iter().enumerate() {
+    for (i, gap) in [
+        1u32, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3_600, 86_400, 1_000_000, 31_536_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let side = if i % 3 == 2 { SELL } else { BUY };
         let any = if side == BUY { ANY_BUY } else { ANY_SELL };
-        v = v.wait(gap).step("bob", take(1, side, 400_000_000, any, 0)).same().step("bob", take(2, side, 20_000, any, 0)).same().step("bob", take(3, side, 2_000_000_000, any, 0));
+        v = v
+            .wait(gap)
+            .step("bob", take(1, side, 400_000_000, any, 0))
+            .same()
+            .step("bob", take(2, side, 20_000, any, 0))
+            .same()
+            .step("bob", take(3, side, 2_000_000_000, any, 0));
     }
     out.push(v.done());
 
@@ -820,7 +984,15 @@ fn queue() -> Vec<(String, Value)> {
     for _ in 0..20 {
         v = v.wait(60).step("carol", poke(1));
     }
-    out.push(v.same().step("bob", claim_exit(1)).same().step("bob", cancel_exit(1)).same().step("alice", cancel_exit(1)).done());
+    out.push(
+        v.same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("bob", cancel_exit(1))
+            .same()
+            .step("alice", cancel_exit(1))
+            .done(),
+    );
 
     let mut v = s2(
         "exit-queue-last-joiner",
@@ -839,7 +1011,13 @@ fn queue() -> Vec<(String, Value)> {
     for _ in 0..20 {
         v = v.step("carol", poke(1));
     }
-    out.push(v.same().step("bob", claim_exit(1)).same().step("alice", claim_exit(1)).done());
+    out.push(
+        v.same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
 
     // Rule 18's bound, 2^112 stake units, needs a generation drained far: a
     // pool of 4 * 10^12 shares (one share an atom of each token) in which a
@@ -855,7 +1033,11 @@ fn queue() -> Vec<(String, Value)> {
         v
     };
     // Alice's request of 2^40 shares, netted to one: `QS` = 2^72 for `QR` = 1.
-    let drained = |v: V, market: u32| v.step("alice", exit(market, TWO40, (0, 0))).same().step("alice", enter(market, TWO40 - 1, TWO40 - 1, 0));
+    let drained = |v: V, market: u32| {
+        v.step("alice", exit(market, TWO40, (0, 0)))
+            .same()
+            .step("alice", enter(market, TWO40 - 1, TWO40 - 1, 0))
+    };
 
     let mut v = big(
         "exit-queue-bound",
@@ -900,7 +1082,15 @@ fn queue() -> Vec<(String, Value)> {
     .step("bob", enter(1, TWO40, TWO40, 0))
     .same()
     .step("carol", enter(1, 1000, 1000, 0));
-    out.push(drained(v.same(), 1).same().step("carol", exit(1, 1, (0, 0))).same().step("bob", exit(1, TWO40 - 1, (0, 0))).step("bob", exit(1, TWO40 - 1, (0, 0))).done());
+    out.push(
+        drained(v.same(), 1)
+            .same()
+            .step("carol", exit(1, 1, (0, 0)))
+            .same()
+            .step("bob", exit(1, TWO40 - 1, (0, 0)))
+            .step("bob", exit(1, TWO40 - 1, (0, 0)))
+            .done(),
+    );
 
     const TWO30: u64 = 1 << 30;
     const TWO20: u64 = 1 << 20;
@@ -1154,12 +1344,16 @@ fn margins(v: V, who: &str) -> V {
 /// `who` is long in market 1: `collateral` base in the margin account,
 /// `buy` base bought with borrowed quote.
 fn long(v: V, who: &str, collateral: u64, buy: u64) -> V {
-    margins(v, who).step(who, to_margin(1, 1, collateral)).step(who, take_m(1, BUY, buy, ANY_BUY, 0))
+    margins(v, who)
+        .step(who, to_margin(1, 1, collateral))
+        .step(who, take_m(1, BUY, buy, ANY_BUY, 0))
 }
 
 /// The mirror: `collateral` quote, `sell` borrowed base sold.
 fn short(v: V, who: &str, collateral: u64, sell: u64) -> V {
-    margins(v, who).step(who, to_margin(1, 2, collateral)).step(who, take_m(1, SELL, sell, ANY_SELL, 0))
+    margins(v, who)
+        .step(who, to_margin(1, 2, collateral))
+        .step(who, take_m(1, SELL, sell, ANY_SELL, 0))
 }
 
 fn debts() -> Vec<(String, Value)> {
@@ -1433,13 +1627,18 @@ fn pay_backs() -> Vec<(String, Value)> {
 /// line; carol then sells `push` base into the pool and `gap` seconds
 /// pass: the average has followed the pool down and bob is outside his line.
 fn outside(v: V, buy: u64, push: u64, gap: u32) -> V {
-    long(v.usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, buy)
-        .then(|v| {
-            let n = v.most("bob", 1, 10_000_000 + buy, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n))]
-        })
-        .step("carol", take(1, SELL, push, ANY_SELL, 0))
-        .wait(gap)
+    long(
+        v.usual().step("alice", post(1, SELL, 100_000_000, p(801))),
+        "bob",
+        10_000_000,
+        buy,
+    )
+    .then(|v| {
+        let n = v.most("bob", 1, 10_000_000 + buy, |n| to_spot(1, 1, n));
+        vec![("bob", to_spot(1, 1, n))]
+    })
+    .step("carol", take(1, SELL, push, ANY_SELL, 0))
+    .wait(gap)
 }
 
 fn covers() -> Vec<(String, Value)> {

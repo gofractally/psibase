@@ -40,7 +40,12 @@ fn no_vector_debits_a_spot_row_for_a_stranger() {
     for (name, _) in common::all() {
         let v = run(&name);
         for i in 0..steps(&v) {
-            if !v["steps"][i]["expect"]["refused"].is_null() || v["steps"][i]["action"].as_str().unwrap().starts_with("tokens.") {
+            if !v["steps"][i]["expect"]["refused"].is_null()
+                || v["steps"][i]["action"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("tokens.")
+            {
                 continue;
             }
             let sender = v["steps"][i]["sender"].as_str().unwrap();
@@ -48,7 +53,10 @@ fn no_vector_debits_a_spot_row_for_a_stranger() {
                 let a = Address::parse(&from).unwrap();
                 if a.is_spot() {
                     debits += 1;
-                    assert_eq!(a.beneficiary, sender, "{name} step {i}: {from} debited in an action of {sender}");
+                    assert_eq!(
+                        a.beneficiary, sender,
+                        "{name} step {i}: {from} debited in an action of {sender}"
+                    );
                 }
             }
         }
@@ -68,20 +76,38 @@ fn first_entrant_inflation() {
     // Without: he leaves at once and gets back what was paid in for him,
     // less the rounding of an entry and an exit (two atoms a token at most).
     let r = result(&v, 43);
-    let paid = [num(&r["paidIn"]["base"]) as i128, num(&r["paidIn"]["quote"]) as i128];
+    let paid = [
+        num(&r["paidIn"]["base"]) as i128,
+        num(&r["paidIn"]["quote"]) as i128,
+    ];
     let out = [net(&v, 44..=44, "victor", 1), net(&v, 44..=44, "victor", 2)];
     for i in 0..2 {
-        assert!(out[i] <= paid[i] && out[i] >= paid[i] - 2, "token {}: paid in {}, out {}", i + 1, paid[i], out[i]);
+        assert!(
+            out[i] <= paid[i] && out[i] >= paid[i] - 2,
+            "token {}: paid in {}, out {}",
+            i + 1,
+            paid[i],
+            out[i]
+        );
     }
     // All he lost is the conversion he asked for: its fee and the two atoms.
     let fee = num(&r["fee"]) as i128;
     let sold = num(&r["sold"]["quote"]) as i128;
     assert_eq!(net(&v, 43..=44, "victor", 2), -(sold + fee) - 2);
-    assert_eq!(net(&v, 43..=44, "victor", 1), num(&r["bought"]["base"]) as i128 - 2);
+    assert_eq!(
+        net(&v, 43..=44, "victor", 1),
+        num(&r["bought"]["base"]) as i128 - 2
+    );
     assert_eq!(row(&v, "ex.victor.16.0", 3), "0");
     // Mallory's shares did not grow, and nothing came to her in his actions.
     assert_eq!(row(&v, "ex.mallory.16.0", 3), "20000");
-    assert_eq!((net(&v, 42..=44, "mallory", 1), net(&v, 42..=44, "mallory", 2)), (0, 0));
+    assert_eq!(
+        (
+            net(&v, 42..=44, "mallory", 1),
+            net(&v, 42..=44, "mallory", 2)
+        ),
+        (0, 0)
+    );
 }
 
 /// adv-dust: minimum orders on every next grid position only shorten a
@@ -94,15 +120,27 @@ fn minimum_orders_on_every_position() {
     assert_eq!(num(&result(&v, 43)["levels"]), 8);
     // The first 32 levels are paid ceil(13 * m / 8) each, at their own prices.
     let paid: u128 = (801..833u128).map(|m| (13 * m + 7) / 8).sum();
-    let to_paid: Vec<_> = transfers(&v, 42).into_iter().filter(|t| t.1 == "ex.ex.22.1").collect();
+    let to_paid: Vec<_> = transfers(&v, 42)
+        .into_iter()
+        .filter(|t| t.1 == "ex.ex.22.1")
+        .collect();
     assert_eq!(to_paid.len(), 1);
     assert_eq!(to_paid[0].3, paid.to_string());
-    assert_eq!(transfers(&v, 42).iter().filter(|t| t.0.starts_with("ex.ex.19.") && t.3 == "13").count(), 32);
+    assert_eq!(
+        transfers(&v, 42)
+            .iter()
+            .filter(|t| t.0.starts_with("ex.ex.19.") && t.3 == "13")
+            .count(),
+        32
+    );
     assert_eq!(transfers(&v, 42).len(), 32 + 3);
     // The pool's part stopped at the price of the last level reached
     // (832/8 = 104), not at the taker's limit of 112.5.
     let (base, quote) = (num(&first["base"]), num(&first["quote"]));
-    assert!(quote * 8 <= base * 832 && quote * 8 > base * 801, "average {quote} / {base}");
+    assert!(
+        quote * 8 <= base * 832 && quote * 8 > base * 801,
+        "average {quote} / {base}"
+    );
     // The second take goes on from there and is never past its limit.
     let second = result(&v, 43);
     assert!(num(&second["quote"]) * 8 <= num(&second["base"]) * 900);
@@ -111,7 +149,12 @@ fn minimum_orders_on_every_position() {
     // (rounded up once a level); she has not been paid a thing yet.
     assert_eq!(net(&v, 42..=44, "mallory", 2), 0);
     let all: u128 = (801..841u128).map(|m| (13 * m + 7) / 8).sum();
-    let audit = &v["final"]["queries"].as_array().unwrap().iter().find(|q| q["query"].as_str().unwrap().contains("audit")).unwrap()["answer"]["public"]["audit"];
+    let audit = &v["final"]["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["query"].as_str().unwrap().contains("audit"))
+        .unwrap()["answer"]["public"]["audit"];
     assert_eq!(num(&audit["held"]["quote"]), all);
 }
 
@@ -124,7 +167,10 @@ fn rounding_extraction() {
         let (buy, sell) = (1 + 2 * pair, 2 + 2 * pair);
         let base = net(&v, buy..=sell, "mallory", 1);
         let quote = net(&v, buy..=sell, "mallory", 2);
-        assert!(base <= 0 && quote < 0, "round trip {pair}: base {base}, quote {quote}");
+        assert!(
+            base <= 0 && quote < 0,
+            "round trip {pair}: base {base}, quote {quote}"
+        );
     }
     // Entering and leaving with dust: never more out than in.
     for pair in 0..5 {
@@ -139,8 +185,14 @@ fn rounding_extraction() {
     assert!(n("ex.mallory.16.0", 1) + shares * n("ex.ex.18.1", 1) / total < 1_000_000);
     assert!(n("ex.mallory.16.0", 2) + shares * n("ex.ex.18.1", 2) / total < 100_000_000);
     // What she lost is in the pool: the rows grew by exactly that.
-    assert_eq!(n("ex.ex.18.1", 1) - 1_000_000_000, 1_000_000 - n("ex.mallory.16.0", 1));
-    assert_eq!(n("ex.ex.18.1", 2) - 100_000_000_000, 100_000_000 - n("ex.mallory.16.0", 2));
+    assert_eq!(
+        n("ex.ex.18.1", 1) - 1_000_000_000,
+        1_000_000 - n("ex.mallory.16.0", 1)
+    );
+    assert_eq!(
+        n("ex.ex.18.1", 2) - 100_000_000_000,
+        100_000_000 - n("ex.mallory.16.0", 2)
+    );
 }
 
 /// adv-sandwich: `atLeast` stops it; without it the loss is bounded by the
@@ -161,13 +213,25 @@ fn single_token_entry_sandwich() {
     assert_eq!((x, y), (1_050_000_000, 95_238_095_239));
     // Shares lost are fewer, in proportion, than the price moved.
     assert!(got * 100 * x >= clean * y, "{got} of {clean}");
-    println!("adv-sandwich: {got} shares instead of {clean} ({} ppm fewer); the price moved {} ppm", (clean - got) * 1_000_000 / clean, (100 * x - y) * 1_000_000 / (100 * x));
+    println!(
+        "adv-sandwich: {got} shares instead of {clean} ({} ppm fewer); the price moved {} ppm",
+        (clean - got) * 1_000_000 / clean,
+        (100 * x - y) * 1_000_000 / (100 * x)
+    );
     // And the victim never gets fewer than `atLeast` when it is set: a
     // bound just met is accepted.
     let m = state("adv-sandwich-entry", 4);
-    let enter = |at_least| ex_model::Action::EnterPool { market: 1, base: 10_000_000, quote: 0, at_least };
+    let enter = |at_least| ex_model::Action::EnterPool {
+        market: 1,
+        base: 10_000_000,
+        quote: 0,
+        at_least,
+    };
     assert!(m.step(2000, "victor", &enter(got as u64)).is_ok());
-    assert_eq!(m.step(2000, "victor", &enter(got as u64 + 1)).unwrap_err(), "too few shares");
+    assert_eq!(
+        m.step(2000, "victor", &enter(got as u64 + 1)).unwrap_err(),
+        "too few shares"
+    );
 }
 
 /// adv-fee: entering with one token and leaving at once is not a cheaper
@@ -224,7 +288,11 @@ fn claim_races() {
     // Every order: within the rounding of its claims (down) and of the
     // takes (up) of its base sold at 100.125.
     let mut out = 0u128;
-    for (who, sold, claims) in [("bob", 1013u128, 7u128), ("carol", 2027 - 1525, 3), ("dave", 3041, 1)] {
+    for (who, sold, claims) in [
+        ("bob", 1013u128, 7u128),
+        ("carol", 2027 - 1525, 3),
+        ("dave", 3041, 1),
+    ] {
         let got = net(&v, 0..=n - 1, who, 2) as u128;
         let exact8 = sold * 801; // eighths of an atom
         assert!(got * 8 <= exact8 + takes * 8, "{who}: {got}");
@@ -248,13 +316,25 @@ fn claim_races() {
 #[test]
 fn a_stranger_cannot_reach_a_spot_row() {
     let v = run("adv-spot-not-beneficiary");
-    assert_eq!([refused(&v, 4), refused(&v, 5), refused(&v, 6)], ["not owner", "not owner", "nothing done"]);
+    assert_eq!(
+        [refused(&v, 4), refused(&v, 5), refused(&v, 6)],
+        ["not owner", "not owner", "nothing done"]
+    );
     for i in 7..steps(&v) {
         assert_eq!(v["steps"][i]["action"], "tokens.transfer");
-        assert!(!v["steps"][i]["expect"]["refused"].is_null(), "step {i} was accepted");
+        assert!(
+            !v["steps"][i]["expect"]["refused"].is_null(),
+            "step {i} was accepted"
+        );
     }
-    let (before, after) = (state("adv-spot-not-beneficiary", 4), state("adv-spot-not-beneficiary", steps(&v)));
-    assert!(before == after, "mallory's fourteen attempts changed something");
+    let (before, after) = (
+        state("adv-spot-not-beneficiary", 4),
+        state("adv-spot-not-beneficiary", steps(&v)),
+    );
+    assert!(
+        before == after,
+        "mallory's fourteen attempts changed something"
+    );
     assert_eq!(after.ledger.balance(&Address::wallet("mallory"), 2), 1000);
 }
 
@@ -269,10 +349,17 @@ fn a_crowd_of_old_orders_costs_others_nothing() {
     for i in 4..8 {
         let (a, c) = (&alone["steps"][i], &crowd["steps"][i + shift]);
         assert_eq!((&a["sender"], &a["action"]), (&c["sender"], &c["action"]));
-        assert_eq!(transfers(&alone, i), transfers(&crowd, i + shift), "step {i}");
+        assert_eq!(
+            transfers(&alone, i),
+            transfers(&crowd, i + shift),
+            "step {i}"
+        );
         assert!(!transfers(&alone, i).is_empty());
         assert_eq!(a["expect"]["result"], c["expect"]["result"]);
-        assert_eq!(a["expect"]["events"].as_array().unwrap().len(), c["expect"]["events"].as_array().unwrap().len());
+        assert_eq!(
+            a["expect"]["events"].as_array().unwrap().len(),
+            c["expect"]["events"].as_array().unwrap().len()
+        );
     }
     // Twenty years lie between the placing and the take.
     let time = |i: usize| crowd["steps"][i]["time"].as_u64().unwrap();
@@ -286,7 +373,9 @@ fn a_crowd_of_old_orders_costs_others_nothing() {
         assert_eq!(result(&crowd, i), 2);
         let moved = transfers(&crowd, i);
         assert_eq!(moved.len(), 2);
-        assert!(moved.iter().all(|t| t.1 == format!("ex.{who}.16.0") && t.0.starts_with("ex.ex.19.")));
+        assert!(moved
+            .iter()
+            .all(|t| t.1 == format!("ex.{who}.16.0") && t.0.starts_with("ex.ex.19.")));
     }
     // The others' orders rest on, untouched.
     let m = state("adv-time-crowd", steps(&crowd));

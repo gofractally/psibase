@@ -19,7 +19,10 @@ fn s(v: impl ToString) -> Value {
 }
 
 fn small(v: &Value, name: &str) -> R<u32> {
-    v.get(name).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`{name}`: not a small number"))
+    v.get(name)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| format!("`{name}`: not a small number"))
 }
 
 pub fn is_stage2(v: &Value) -> bool {
@@ -30,7 +33,14 @@ pub fn is_stage2(v: &Value) -> bool {
 pub fn params_json(p: &MarginParams) -> Value {
     let mut o = Map::new();
     for (name, v) in p.fields() {
-        o.insert(name.into(), if name == "protectWeakest" { json!(v != 0) } else { json!(v) });
+        o.insert(
+            name.into(),
+            if name == "protectWeakest" {
+                json!(v != 0)
+            } else {
+                json!(v)
+            },
+        );
     }
     Value::Object(o)
 }
@@ -42,14 +52,22 @@ pub fn params(v: &Value, from: MarginParams, whole: bool) -> R<MarginParams> {
     for (name, x) in o {
         let n = match x {
             Value::Bool(b) => *b as u64,
-            other => other.as_u64().ok_or(format!("`params.{name}`: not a number"))?,
+            other => other
+                .as_u64()
+                .ok_or(format!("`params.{name}`: not a number"))?,
         };
         if !p.set(name, n) {
-            return Err(format!("`params.{name}`: no such field, or the value does not fit"));
+            return Err(format!(
+                "`params.{name}`: no such field, or the value does not fit"
+            ));
         }
     }
     if whole {
-        if let Some((name, _)) = from.fields().iter().find(|(name, _)| !o.contains_key(*name)) {
+        if let Some((name, _)) = from
+            .fields()
+            .iter()
+            .find(|(name, _)| !o.contains_key(*name))
+        {
             return Err(format!("`params`: `{name}` is missing"));
         }
     }
@@ -59,20 +77,37 @@ pub fn params(v: &Value, from: MarginParams, whole: bool) -> R<MarginParams> {
 /// `config.built` (model only), `config.params` and `config.open`: the
 /// driver sends `setParams(0, ..)` and `setOpen(..)` as `ex` before step 0.
 pub fn setup(v: &Value, m: &mut Model) -> R<()> {
-    let Some(c) = v.get("config") else { return Ok(()) };
+    let Some(c) = v.get("config") else {
+        return Ok(());
+    };
     if let Some(b) = c.get("built") {
         if v.get("modelOnly").is_none() {
-            return Err("`config.built` is for a vector marked `modelOnly`: a build has the parts it has".into());
+            return Err(
+                "`config.built` is for a vector marked `modelOnly`: a build has the parts it has"
+                    .into(),
+            );
         }
-        m.s2.built = b.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("`config.built`")?;
+        m.s2.built = b
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("`config.built`")?;
     }
     if let Some(p) = c.get("params") {
         let params = params(p, MarginParams::default(), false)?;
-        m.apply(0, EX, &Action::Two(Action2::SetParams { market: 0, params })).map_err(|t| format!("`config.params`: {t}"))?;
+        m.apply(
+            0,
+            EX,
+            &Action::Two(Action2::SetParams { market: 0, params }),
+        )
+        .map_err(|t| format!("`config.params`: {t}"))?;
     }
     if let Some(o) = c.get("open") {
-        let bits = o.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("`config.open`")?;
-        m.apply(0, EX, &Action::Two(Action2::SetOpen { bits })).map_err(|t| format!("`config.open`: {t}"))?;
+        let bits = o
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("`config.open`")?;
+        m.apply(0, EX, &Action::Two(Action2::SetOpen { bits }))
+            .map_err(|t| format!("`config.open`: {t}"))?;
     }
     Ok(())
 }
@@ -81,20 +116,52 @@ pub fn setup(v: &Value, m: &mut Model) -> R<()> {
 pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
     let market = || small(a, "market");
     Ok(Some(Action::Two(match name {
-        "openMargin" => Action2::OpenMargin { market: market()?, token: small(a, "token")? },
+        "openMargin" => Action2::OpenMargin {
+            market: market()?,
+            token: small(a, "token")?,
+        },
         "credit" => Action2::Credit { market: market()? },
         "claimExit" => Action2::ClaimExit { market: market()? },
         "cancelExit" => Action2::CancelExit { market: market()? },
         "poke" => Action2::Poke { market: market()? },
-        "setOpen" => Action2::SetOpen { bits: small(a, "bits")? },
-        "cover" => Action2::Cover { market: market()?, max: small(a, "max")? },
+        "setOpen" => Action2::SetOpen {
+            bits: small(a, "bits")?,
+        },
+        "cover" => Action2::Cover {
+            market: market()?,
+            max: small(a, "max")?,
+        },
         "payBack" => {
-            let amount = a.get("amount").and_then(Value::as_str).and_then(|t| t.parse().ok()).ok_or("`amount`: not an amount")?;
+            let amount = a
+                .get("amount")
+                .and_then(Value::as_str)
+                .and_then(|t| t.parse().ok())
+                .ok_or("`amount`: not an amount")?;
             let limit = a.get("worstPrice").ok_or("missing `worstPrice`")?;
-            let part = |name: &str| limit.get(name).and_then(Value::as_str).and_then(|t| t.parse().ok()).ok_or(format!("`worstPrice.{name}`: not an amount"));
-            Action2::PayBack { market: market()?, amount, worst_price: crate::Ratio { quote: part("quote")?, base: part("base")? } }
+            let part = |name: &str| {
+                limit
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .and_then(|t| t.parse().ok())
+                    .ok_or(format!("`worstPrice.{name}`: not an amount"))
+            };
+            Action2::PayBack {
+                market: market()?,
+                amount,
+                worst_price: crate::Ratio {
+                    quote: part("quote")?,
+                    base: part("base")?,
+                },
+            }
         }
-        "setParams" => Action2::SetParams { market: market()?, params: params(a.get("params").ok_or("missing `params`")?, MarginParams::default(), true)? },
+        "setParams" => Action2::SetParams {
+            market: market()?,
+            params: params(
+                a.get("params").ok_or("missing `params`")?,
+                MarginParams::default(),
+                true,
+            )?,
+        },
         _ => return Ok(None),
     })))
 }
@@ -102,31 +169,160 @@ pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
 pub fn action_json(a: &Action2) -> (&'static str, Value) {
     let args = match a {
         Action2::OpenMargin { market, token } => json!({ "market": market, "token": token }),
-        Action2::Credit { market } | Action2::ClaimExit { market } | Action2::CancelExit { market } | Action2::Poke { market } => json!({ "market": market }),
+        Action2::Credit { market }
+        | Action2::ClaimExit { market }
+        | Action2::CancelExit { market }
+        | Action2::Poke { market } => json!({ "market": market }),
         Action2::SetOpen { bits } => json!({ "bits": bits }),
-        Action2::SetParams { market, params } => json!({ "market": market, "params": params_json(params) }),
+        Action2::SetParams { market, params } => {
+            json!({ "market": market, "params": params_json(params) })
+        }
         Action2::Cover { market, max } => json!({ "market": market, "max": max }),
-        Action2::PayBack { market, amount, worst_price } => json!({ "market": market, "amount": s(amount), "worstPrice": { "quote": s(worst_price.quote), "base": s(worst_price.base) } }),
+        Action2::PayBack {
+            market,
+            amount,
+            worst_price,
+        } => {
+            json!({ "market": market, "amount": s(amount), "worstPrice": { "quote": s(worst_price.quote), "base": s(worst_price.base) } })
+        }
     };
     (a.name(), args)
 }
 
 pub fn event2(e: &Event2) -> Value {
     let (name, fields) = match e {
-        Event2::DebtChanged { market, token, debt, shares, rate_ppm, stepped, notice_until, acc, lend_in, owed, earn, weak, time } => {
-            ("debtChanged", json!([market, token, s(debt), s(shares), rate_ppm, stepped, notice_until, s(acc), s(lend_in), s(owed), earn.0, earn.1, s(weak.0), s(weak.1), time]))
+        Event2::DebtChanged {
+            market,
+            token,
+            debt,
+            shares,
+            rate_ppm,
+            stepped,
+            notice_until,
+            acc,
+            lend_in,
+            owed,
+            earn,
+            weak,
+            time,
+        } => (
+            "debtChanged",
+            json!([
+                market,
+                token,
+                s(debt),
+                s(shares),
+                rate_ppm,
+                stepped,
+                notice_until,
+                s(acc),
+                s(lend_in),
+                s(owed),
+                earn.0,
+                earn.1,
+                s(weak.0),
+                s(weak.1),
+                time
+            ]),
+        ),
+        Event2::ClockChanged { market, slow, time } => {
+            ("clockChanged", json!([market, s(slow), time]))
         }
-        Event2::ClockChanged { market, slow, time } => ("clockChanged", json!([market, s(slow), time])),
-        Event2::PositionChanged { account, market, held, shares, lend_orders } => ("positionChanged", json!([account, market, s(held[0]), s(held[1]), s(shares[0]), s(shares[1]), lend_orders])),
-        Event2::QueueChanged { market, generation, qr, qs, acc, retired, paid_at, open } => ("queueChanged", json!([market, generation, s(qr), s(qs), s(acc[0]), s(acc[1]), s(retired), paid_at, open])),
-        Event2::ExitChanged { account, market, generation, stake, acc0, taken, owed, shares_in, burnt } => {
-            ("exitChanged", json!([account, market, generation, s(stake), s(acc0[0]), s(acc0[1]), s(taken[0]), s(taken[1]), s(owed[0]), s(owed[1]), s(shares_in), s(burnt)]))
+        Event2::PositionChanged {
+            account,
+            market,
+            held,
+            shares,
+            lend_orders,
+        } => (
+            "positionChanged",
+            json!([
+                account,
+                market,
+                s(held[0]),
+                s(held[1]),
+                s(shares[0]),
+                s(shares[1]),
+                lend_orders
+            ]),
+        ),
+        Event2::QueueChanged {
+            market,
+            generation,
+            qr,
+            qs,
+            acc,
+            retired,
+            paid_at,
+            open,
+        } => (
+            "queueChanged",
+            json!([
+                market,
+                generation,
+                s(qr),
+                s(qs),
+                s(acc[0]),
+                s(acc[1]),
+                s(retired),
+                paid_at,
+                open
+            ]),
+        ),
+        Event2::ExitChanged {
+            account,
+            market,
+            generation,
+            stake,
+            acc0,
+            taken,
+            owed,
+            shares_in,
+            burnt,
+        } => (
+            "exitChanged",
+            json!([
+                account,
+                market,
+                generation,
+                s(stake),
+                s(acc0[0]),
+                s(acc0[1]),
+                s(taken[0]),
+                s(taken[1]),
+                s(owed[0]),
+                s(owed[1]),
+                s(shares_in),
+                s(burnt)
+            ]),
+        ),
+        Event2::ParamsChanged { market, params } => {
+            ("paramsChanged", json!([market, params_json(params)]))
         }
-        Event2::ParamsChanged { market, params } => ("paramsChanged", json!([market, params_json(params)])),
-        Event2::Covered { market, token, sold, raised, penalty, time } => ("covered", json!([market, token, s(sold), s(raised), s(penalty), time])),
-        Event2::LossBooked { market, token, amount } => ("lossBooked", json!([market, token, s(amount)])),
-        Event2::CoverTraded(_) => unreachable!("a cover's event 3 is written as stage 1's `traded`"),
-        Event2::OpenChanged { open, built, borrow_since } => ("openChanged", json!([open, built, borrow_since])),
+        Event2::Covered {
+            market,
+            token,
+            sold,
+            raised,
+            penalty,
+            time,
+        } => (
+            "covered",
+            json!([market, token, s(sold), s(raised), s(penalty), time]),
+        ),
+        Event2::LossBooked {
+            market,
+            token,
+            amount,
+        } => ("lossBooked", json!([market, token, s(amount)])),
+        Event2::CoverTraded(_) => {
+            unreachable!("a cover's event 3 is written as stage 1's `traded`")
+        }
+        Event2::OpenChanged {
+            open,
+            built,
+            borrow_since,
+        } => ("openChanged", json!([open, built, borrow_since])),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -146,7 +342,11 @@ fn number(e: &Event) -> u8 {
 /// The events of an action, 0 to 17, in the FIXED order of actions-2.md
 /// section 5. Events of one number keep the order they were made in.
 pub fn events(out: &Outcome, one: impl Fn(&Event) -> Value) -> Vec<Value> {
-    let mut all: Vec<(usize, Value)> = out.events.iter().map(|e| (event_place(number(e)), one(e))).collect();
+    let mut all: Vec<(usize, Value)> = out
+        .events
+        .iter()
+        .map(|e| (event_place(number(e)), one(e)))
+        .collect();
     all.extend(out.more.events.iter().map(|e| match e {
         Event2::CoverTraded(traded) => (e.place(), one(traded)),
         other => (other.place(), event2(other)),
@@ -168,7 +368,13 @@ pub fn take_more(out: &Outcome, result: &mut Value) {
 /// The stage 2 answers a driver compares at the end.
 pub fn finals(m: &Model, queries: &mut Vec<Value>) {
     let st = &m.s2;
-    let names = |p: &MarginParams| p.fields().iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ");
+    let names = |p: &MarginParams| {
+        p.fields()
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     queries.push(json!({ "query": "public { config { open built } }", "answer": { "public": { "config": { "open": st.open, "built": st.built } } } }));
     if st.borrow_since != 0 {
         queries.push(json!({ "query": "public { config { borrowSince } }", "answer": { "public": { "config": { "borrowSince": st.borrow_since } } } }));
@@ -187,7 +393,20 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
         }));
         // The figures of debt, once BORROW is open or anything of them has moved.
-        let moved = |d: &crate::stage2::Debt| (d.sd, d.ds, d.icarry, d.notice_until, d.owed, d.a, d.lin, d.earn_edge, d.lost) != (0, 0, 0, 0, 0, 0, 0, 0, 0) || d.rate != m2.params.rate_initial_ppm;
+        let moved = |d: &crate::stage2::Debt| {
+            (
+                d.sd,
+                d.ds,
+                d.icarry,
+                d.notice_until,
+                d.owed,
+                d.a,
+                d.lin,
+                d.earn_edge,
+                d.lost,
+            ) != (0, 0, 0, 0, 0, 0, 0, 0, 0)
+                || d.rate != m2.params.rate_initial_ppm
+        };
         if st.is_open(crate::params::bit::BORROW) || m2.debt.iter().any(moved) {
             let debts: Vec<Value> = [mk.base, mk.quote].into_iter().enumerate().map(|(t, token)| {
                 let d = &m2.debt[t];
@@ -218,10 +437,18 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }));
     }
     // The two MARGIN rows of everybody who has one, read from Tokens.
-    let mut owners: Vec<(String, u32)> = m.ledger.rows.keys().filter(|(a, _)| a.trustee == EX && a.kind == kind::MARGIN).map(|(a, _)| (a.beneficiary.clone(), a.tag as u32)).collect();
+    let mut owners: Vec<(String, u32)> = m
+        .ledger
+        .rows
+        .keys()
+        .filter(|(a, _)| a.trustee == EX && a.kind == kind::MARGIN)
+        .map(|(a, _)| (a.beneficiary.clone(), a.tag as u32))
+        .collect();
     owners.dedup();
     for (account, market) in owners {
-        let Some(mk) = m.markets.get(&market) else { continue };
+        let Some(mk) = m.markets.get(&market) else {
+            continue;
+        };
         let row = Address::margin(&account, market);
         queries.push(json!({
             "query": format!("me(user: \"{account}\") {{ margin(market: {market}) }}"),
@@ -229,7 +456,9 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }));
     }
     for ((account, market), e) in &st.exits {
-        let (waiting, claimable) = st.exit_figures(account, *market).unwrap_or((0, [u64::MAX, u64::MAX]));
+        let (waiting, claimable) = st
+            .exit_figures(account, *market)
+            .unwrap_or((0, [u64::MAX, u64::MAX]));
         queries.push(json!({
             "query": format!("me(user: \"{account}\") {{ exit(market: {market}) {{ generation stake acc0Base acc0Quote taken {{ base quote }} owed {{ base quote }} sharesIn burnt waiting claimable {{ base quote }} }} }}"),
             "answer": { "me": { "exit": { "generation": e.g, "stake": s(e.stake), "acc0Base": s(e.acc0[0]), "acc0Quote": s(e.acc0[1]), "taken": { "base": s(e.taken[0]), "quote": s(e.taken[1]) }, "owed": { "base": s(e.owed[0]), "quote": s(e.owed[1]) },
@@ -242,7 +471,11 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
 
 /// The rule names of actions-2.md that the sub-stages built (2a, 2b, 2c, 2f
 /// and rules 20, 21) hold: each must be in the `rules` of a stage 2 vector.
-pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2", "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14"];
+pub const RULES2: &[&str] = &[
+    "P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19",
+    "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2",
+    "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14",
+];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
 /// must be the refusal of a step of a stage 2 vector. `take(margin)`: a
@@ -323,8 +556,29 @@ pub const UNREACHABLE2: &[(&str, &str)] = &[
 /// The rule names and texts not looked for yet: 2d (built, its families
 /// are written next), 2e and 2g (not built).
 pub const LATER2: &[&str] = &[
-    "C6", "W", "L1", "L2", "6L", "7L", "16", "16b", "17", "29", "30", "31", "32", "I11", "I15",
-    "lender cannot borrow", "borrower cannot lend", "lend too small", "notice needed", "not needed", "notice given", "no notice", "not lendable",
+    "C6",
+    "W",
+    "L1",
+    "L2",
+    "6L",
+    "7L",
+    "16",
+    "16b",
+    "17",
+    "29",
+    "30",
+    "31",
+    "32",
+    "I11",
+    "I15",
+    "lender cannot borrow",
+    "borrower cannot lend",
+    "lend too small",
+    "notice needed",
+    "not needed",
+    "notice given",
+    "no notice",
+    "not lendable",
 ];
 
 fn name(v: &Value) -> String {
@@ -337,7 +591,11 @@ pub fn coverage(all: &[Value]) -> Vec<(String, Option<String>)> {
     let stage2: Vec<&Value> = all.iter().filter(|v| is_stage2(v)).collect();
     let mut out = vec![];
     for rule in RULES2 {
-        let by = stage2.iter().find(|v| v["rules"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some(rule))));
+        let by = stage2.iter().find(|v| {
+            v["rules"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x.as_str() == Some(rule)))
+        });
         out.push((format!("rule {rule}"), by.map(|v| name(v))));
     }
     for (action, text) in REFUSALS2 {
@@ -346,16 +604,32 @@ pub fn coverage(all: &[Value]) -> Vec<(String, Option<String>)> {
                 steps.iter().any(|x| {
                     let named = x["action"].as_str().unwrap_or("");
                     let is = match *action {
-                        "take(margin)" => named == "take" && x["args"]["mode"].as_u64().is_some_and(|m| m != 0),
-                        "exitPool" => named == "exitPool" && v["config"]["open"].as_u64().is_some_and(|o| o & 32 != 0),
+                        "take(margin)" => {
+                            named == "take" && x["args"]["mode"].as_u64().is_some_and(|m| m != 0)
+                        }
+                        "exitPool" => {
+                            named == "exitPool"
+                                && v["config"]["open"].as_u64().is_some_and(|o| o & 32 != 0)
+                        }
                         other => named == other,
                     };
                     let refused = x["expect"]["refused"].as_str();
-                    is && if *text == "*" { refused.is_some_and(|t| !REFUSALS2.iter().any(|(a, known)| a == action && known == &t)) } else { refused == Some(text) }
+                    is && if *text == "*" {
+                        refused.is_some_and(|t| {
+                            !REFUSALS2
+                                .iter()
+                                .any(|(a, known)| a == action && known == &t)
+                        })
+                    } else {
+                        refused == Some(text)
+                    }
                 })
             })
         };
-        out.push((format!("{action}: `{text}`"), stage2.iter().find(reaches).map(|v| name(v))));
+        out.push((
+            format!("{action}: `{text}`"),
+            stage2.iter().find(reaches).map(|v| name(v)),
+        ));
     }
     out
 }

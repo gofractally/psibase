@@ -169,7 +169,9 @@ impl MarginParams {
     /// Sets one field by its schema name. False: no such field, or the
     /// value does not fit it.
     pub fn set(&mut self, name: &str, v: u64) -> bool {
-        let Ok(n) = u32::try_from(v) else { return false };
+        let Ok(n) = u32::try_from(v) else {
+            return false;
+        };
         let slot = match name {
             "creationMarginPpm" => &mut self.creation_margin_ppm,
             "maintenanceMarginPpm" => &mut self.maintenance_margin_ppm,
@@ -223,7 +225,8 @@ impl MarginParams {
         let p = self;
         let million = PPM as u32;
         // The margin is tied to the speed limit: the cushion is at least 1.1 times it.
-        let tied = (p.maintenance_margin_ppm as u64).saturating_sub(PPM) * 10 >= p.speed_ppm as u64 * 11;
+        let tied =
+            (p.maintenance_margin_ppm as u64).saturating_sub(PPM) * 10 >= p.speed_ppm as u64 * 11;
         p.creation_margin_ppm >= p.maintenance_margin_ppm
             && p.maintenance_margin_ppm >= million
             && (tied || f.has(Fault::CushionNotTied))

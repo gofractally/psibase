@@ -23,17 +23,33 @@ use ex_model::{Address, Outcome, Pair, Ratio};
 const POOL: u64 = 100_000_000;
 const HOUR: u32 = 3_600;
 const DAY: u32 = 86_400;
-const ANY_BUY: Ratio = Ratio { quote: u64::MAX, base: 1 };
+const ANY_BUY: Ratio = Ratio {
+    quote: u64::MAX,
+    base: 1,
+};
 
 fn planted(f: Fault) -> Rules {
-    Rules { name: "planted        ", faults: Faults::one(f) }
+    Rules {
+        name: "planted        ",
+        faults: Faults::one(f),
+    }
 }
 
 /// A pool of 100,000,000 a side at 1,000 ppm, and `asks` base offered at 1 for the longs to buy.
 fn market(rules: Rules, asks: u64) -> World {
     let mut w = World::new(rules, POOL, POOL, 1000);
     if asks > 0 {
-        w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: asks, limit: px(1024), kind: 1 }));
+        w.ok(
+            "mm",
+            Action::PlaceLimit(OrderInput {
+                market: MK,
+                mode: 0,
+                side: SELL,
+                amount: asks,
+                limit: px(1024),
+                kind: 1,
+            }),
+        );
     }
     w
 }
@@ -45,7 +61,13 @@ fn params(w: &World) -> MarginParams {
 fn set(w: &mut World, f: &dyn Fn(&mut MarginParams)) {
     let mut p = params(w);
     f(&mut p);
-    w.ok("ex", Action::Two(Action2::SetParams { market: MK, params: p }));
+    w.ok(
+        "ex",
+        Action::Two(Action2::SetParams {
+            market: MK,
+            params: p,
+        }),
+    );
 }
 
 fn poke(w: &mut World) {
@@ -57,7 +79,10 @@ fn cover(w: &mut World, who: &str, max: u32) -> Result<Outcome, String> {
 }
 
 fn inside(w: &World, who: &str) -> bool {
-    w.m.s2.positions.get(&(who.to_string(), MK)).is_none_or(|p| w.m.inside_position(MK, p))
+    w.m.s2
+        .positions
+        .get(&(who.to_string(), MK))
+        .is_none_or(|p| w.m.inside_position(MK, p))
 }
 
 fn owes(w: &World, who: &str) -> u64 {
@@ -82,7 +107,17 @@ fn until_outside(w: &mut World, who: &str) {
 
 /// A margin buy of `buy` base at 1 (the asks), as `World::long` makes it, that may be refused.
 fn borrow(w: &mut World, who: &str, buy: u64) -> Result<Outcome, String> {
-    w.act(who, Action::Take { market: MK, mode: 1, side: BUY, amount: buy, worst_price: px(1025), at_least: buy })
+    w.act(
+        who,
+        Action::Take {
+            market: MK,
+            mode: 1,
+            side: BUY,
+            amount: buy,
+            worst_price: px(1025),
+            at_least: buy,
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -111,8 +146,15 @@ fn gap(rules: Rules, buy: u64) -> Gap {
     let (_, hourly) = run(HOUR, month);
     let (_, one_step) = run(HOUR, HOUR);
     // The promise: no step charges more than `accrue_max` (an hour), however long the gap.
-    assert_eq!(quiet, one_step, "a month's gap was charged more than one step of accrue_max");
-    Gap { owed, quiet, hourly }
+    assert_eq!(
+        quiet, one_step,
+        "a month's gap was charged more than one step of accrue_max"
+    );
+    Gap {
+        owed,
+        quiet,
+        hourly,
+    }
 }
 
 #[test]
@@ -146,39 +188,89 @@ fn deposit(rules: Rules) -> Deposit {
     w.withdraw_to_the_line("ann", 0);
     until_outside(&mut w, "ann");
     // What a keeper would be paid for covering her now (a copy answers).
-    let (_, would) = w.m.step(w.now, "kee", &Action::Two(Action2::Cover { market: MK, max: 1 })).expect("ann is outside");
+    let (_, would) =
+        w.m.step(
+            w.now,
+            "kee",
+            &Action::Two(Action2::Cover { market: MK, max: 1 }),
+        )
+        .expect("ann is outside");
     let reward_denied = would.more.covers[0].reward;
     // The stranger pays the token she owes into her margin row, from a balance of his own.
     let paid = 2_000_000u64;
     let wallet = Address::wallet("mal");
     w.m.ledger.fund(&wallet, QUOTE, paid + 100, terms::OWN);
     let owed = owes(&w, "ann");
-    w.ok("mal", Action::TokensTransfer { token: QUOTE, from: wallet.clone(), to: Address::margin("ann", MK), amount: paid });
+    w.ok(
+        "mal",
+        Action::TokensTransfer {
+            token: QUOTE,
+            from: wallet.clone(),
+            to: Address::margin("ann", MK),
+            amount: paid,
+        },
+    );
     // Just before a cover: the cover's look counts the row first (M1), the deposit repays (M2), she is inside.
     let refused = cover(&mut w, "kee", 1).err();
-    assert_eq!(refused.as_deref(), Some("nothing to cover"), "the cover did not count the row first");
+    assert_eq!(
+        refused.as_deref(),
+        Some("nothing to cover"),
+        "the cover did not count the row first"
+    );
     // Her own next action books it (a refused action changes nothing).
     w.ok("ann", Action::Two(Action2::Credit { market: MK }));
     let debt_fell = owed - owes(&w, "ann");
-    assert!(paid - debt_fell <= 2, "the deposit of {paid} lowered her debt by {debt_fell}");
-    assert_eq!(row(&w, &wallet, QUOTE), 100, "every atom of it was the depositor's");
+    assert!(
+        paid - debt_fell <= 2,
+        "the deposit of {paid} lowered her debt by {debt_fell}"
+    );
+    assert_eq!(
+        row(&w, &wallet, QUOTE),
+        100,
+        "every atom of it was the depositor's"
+    );
     // Dust: one atom of quote into every margin row of the market.
     let before: Vec<i128> = PEOPLE.iter().map(|who| w.worth(who)).collect();
     let mut dust_rows = 0;
     for who in PEOPLE {
-        w.ok("mal", Action::TokensTransfer { token: QUOTE, from: wallet.clone(), to: Address::margin(who, MK), amount: 1 });
+        w.ok(
+            "mal",
+            Action::TokensTransfer {
+                token: QUOTE,
+                from: wallet.clone(),
+                to: Address::margin(who, MK),
+                amount: 1,
+            },
+        );
         dust_rows += 1;
     }
     let mut dust_most_transfers = 0;
     for who in PEOPLE {
-        let out = w.ok(who, Action::ToMargin { market: MK, token: BASE, amount: 1 });
+        let out = w.ok(
+            who,
+            Action::ToMargin {
+                market: MK,
+                token: BASE,
+                amount: 1,
+            },
+        );
         dust_most_transfers = dust_most_transfers.max(out.transfers.len());
     }
     // Section 6: a `toMargin` sends at most 3 transfers, dust or no dust.
     assert!(dust_most_transfers <= 3, "{dust_most_transfers} transfers");
     let after: Vec<i128> = PEOPLE.iter().map(|who| w.worth(who)).collect();
-    assert!(before.iter().zip(&after).all(|(b, a)| a >= b), "somebody but the depositor paid for the dust");
-    Deposit { reward_denied, paid, debt_fell, dust_rows, dust_most_transfers, dust_gain: after.iter().sum::<i128>() - before.iter().sum::<i128>() }
+    assert!(
+        before.iter().zip(&after).all(|(b, a)| a >= b),
+        "somebody but the depositor paid for the dust"
+    );
+    Deposit {
+        reward_denied,
+        paid,
+        debt_fell,
+        dust_rows,
+        dust_most_transfers,
+        dust_gain: after.iter().sum::<i128>() - before.iter().sum::<i128>(),
+    }
 }
 
 #[test]
@@ -209,11 +301,20 @@ fn push(rules: Rules, spare_ppm: u64, arbitrageur: bool) -> Push {
     let mut w = market(rules, 30_000_000);
     w.long("ann", 40_000_000, 20_000_000);
     w.withdraw_to_the_line("ann", spare_ppm);
-    let (mal0, ann0, lp0, tak0) = (w.worth("mal"), w.worth("ann"), w.worth("lp"), w.worth("tak"));
+    let (mal0, ann0, lp0, tak0) = (
+        w.worth("mal"),
+        w.worth("ann"),
+        w.worth("lp"),
+        w.worth("tak"),
+    );
     // In ONE block: mal sells to the band's edge, a keeper's cover finds nobody, mal buys back.
     let (sold, _, stopped) = w.sell("mal", POOL);
     assert_eq!(stopped, 3, "the band did not end the push");
-    assert_eq!(cover(&mut w, "kee", 1).err().as_deref(), Some("nothing to cover"), "a push inside one block triggered a cover");
+    assert_eq!(
+        cover(&mut w, "kee", 1).err().as_deref(),
+        Some("nothing to cover"),
+        "a push inside one block triggered a cover"
+    );
     w.buy("mal", sold);
     let one_block_cost = mal0 - w.worth("mal");
     assert!(inside(&w, "ann"));
@@ -227,7 +328,17 @@ fn push(rules: Rules, spare_ppm: u64, arbitrageur: bool) -> Push {
         if arbitrageur {
             w.toward_outside("tak");
         }
-        if let Ok(out) = w.act("mal", Action::Take { market: MK, mode: 0, side: SELL, amount: POOL, worst_price: ANY_SELL, at_least: 0 }) {
+        if let Ok(out) = w.act(
+            "mal",
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: SELL,
+                amount: POOL,
+                worst_price: ANY_SELL,
+                at_least: 0,
+            },
+        ) {
             covers += out.more.covers.len() as u32;
             rewards += out.more.covers.iter().map(|c| c.reward).sum::<u64>();
         }
@@ -235,7 +346,16 @@ fn push(rules: Rules, spare_ppm: u64, arbitrageur: bool) -> Push {
     // Nobody else trades: he buys the pool back to the price outside (his best case). Or the arbitrageur does.
     w.wait(600);
     w.back_to_outside(if arbitrageur { "tak" } else { "mal" });
-    Push { one_block_cost, blocks_held, covers, rewards, ann_lost: ann0 - w.worth("ann"), mal: w.worth("mal") - mal0, pool: w.worth("lp") - lp0, arbitrageur: w.worth("tak") - tak0 }
+    Push {
+        one_block_cost,
+        blocks_held,
+        covers,
+        rewards,
+        ann_lost: ann0 - w.worth("ann"),
+        mal: w.worth("mal") - mal0,
+        pool: w.worth("lp") - lp0,
+        arbitrageur: w.worth("tak") - tak0,
+    }
 }
 
 #[derive(Debug)]
@@ -254,7 +374,10 @@ fn own_cover(rules: Rules) -> Own {
     w.long("mal", 40_000_000, 20_000_000);
     w.withdraw_to_the_line("mal", 0);
     until_outside(&mut w, "mal");
-    let base = |m: &ex_model::Model| (m.ledger.balance(&Address::spot("mal"), BASE) + m.ledger.balance(&Address::margin("mal", MK), BASE)) as i128;
+    let base = |m: &ex_model::Model| {
+        (m.ledger.balance(&Address::spot("mal"), BASE)
+            + m.ledger.balance(&Address::margin("mal", MK), BASE)) as i128
+    };
     let (base0, owed0) = (base(&w.m), owes(&w, "mal"));
     let start = w.m.clone();
     let out = cover(&mut w, "mal", 1).expect("his own cover");
@@ -262,12 +385,37 @@ fn own_cover(rules: Rules) -> Own {
     let spent = (base0 - base(&w.m)) as u64;
     // K5: a person who covers their own position still pays `pen - reward`.
     assert!(c.penalty > c.reward && c.reward > 0, "{c:?}");
-    assert_eq!(spent, c.sold + c.fee + c.penalty - c.reward, "what his own cover cost him in collateral: {c:?}");
+    assert_eq!(
+        spent,
+        c.sold + c.fee + c.penalty - c.reward,
+        "what his own cover cost him in collateral: {c:?}"
+    );
     // ... so being covered is never better than `payBack` of the same amount (a copy answers).
-    let (paid, _) = start.step(w.now, "mal", &Action::Two(Action2::PayBack { market: MK, amount: c.raised, worst_price: ANY_SELL })).expect("payBack");
+    let (paid, _) = start
+        .step(
+            w.now,
+            "mal",
+            &Action::Two(Action2::PayBack {
+                market: MK,
+                amount: c.raised,
+                worst_price: ANY_SELL,
+            }),
+        )
+        .expect("payBack");
     let pay_back_spent = (base0 - base(&paid)) as u64;
-    assert!(pay_back_spent < spent, "payBack spent {pay_back_spent}, his own cover {spent}");
-    Own { sold: c.sold, fee: c.fee, penalty: c.penalty, reward: c.reward, repaid: owed0 - owes(&w, "mal"), spent, pay_back_spent }
+    assert!(
+        pay_back_spent < spent,
+        "payBack spent {pay_back_spent}, his own cover {spent}"
+    );
+    Own {
+        sold: c.sold,
+        fee: c.fee,
+        penalty: c.penalty,
+        reward: c.reward,
+        repaid: owed0 - owes(&w, "mal"),
+        spent,
+        pay_back_spent,
+    }
 }
 
 #[derive(Debug)]
@@ -297,12 +445,27 @@ fn dust(rules: Rules) -> Dust {
     }
     let p = params(&w);
     let (k, lc) = (p.covers_per_action as usize, p.cover_levels_max as usize);
-    let worth = |w: &World| (GRIEFERS.iter().map(|g| w.worth(g)).sum::<i128>(), w.worth("tak"));
+    let worth = |w: &World| {
+        (
+            GRIEFERS.iter().map(|g| w.worth(g)).sum::<i128>(),
+            w.worth("tak"),
+        )
+    };
     let before = worth(&w);
     // A taker's ordinary trades: 1,000 base bought from the pool (2 transfers of his own).
     let (mut actions, mut most_covers, mut most_transfers, mut forced) = (0, 0, 0, 0);
     while GRIEFERS.iter().any(|g| !inside(&w, g)) {
-        let out = w.ok("tak", Action::Take { market: MK, mode: 0, side: BUY, amount: 1_000, worst_price: ANY_BUY, at_least: 0 });
+        let out = w.ok(
+            "tak",
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: BUY,
+                amount: 1_000,
+                worst_price: ANY_BUY,
+                at_least: 0,
+            },
+        );
         actions += 1;
         assert!(actions < 50, "the dust never cleared");
         most_covers = most_covers.max(out.more.covers.len());
@@ -310,11 +473,27 @@ fn dust(rules: Rules) -> Dust {
         forced += out.transfers.len() - 2;
         // K1's bound (section 6): at most `covers_per_action` steps, each at most `cover_levels_max + 4`
         // transfers, and a repayment for each position a round looks at.
-        assert!(out.more.covers.len() <= k, "K1 made {} cover steps in one action", out.more.covers.len());
-        assert!(out.transfers.len() <= 2 + k * (lc + 6) + 2, "{} transfers", out.transfers.len());
+        assert!(
+            out.more.covers.len() <= k,
+            "K1 made {} cover steps in one action",
+            out.more.covers.len()
+        );
+        assert!(
+            out.transfers.len() <= 2 + k * (lc + 6) + 2,
+            "{} transfers",
+            out.transfers.len()
+        );
     }
     let after = worth(&w);
-    Dust { positions: GRIEFERS.len(), actions, most_covers, most_transfers, forced, griefers: after.0 - before.0, taker: after.1 - before.1 }
+    Dust {
+        positions: GRIEFERS.len(),
+        actions,
+        most_covers,
+        most_transfers,
+        forced,
+        griefers: after.0 - before.0,
+        taker: after.1 - before.1,
+    }
 }
 
 #[test]
@@ -337,7 +516,11 @@ fn adv_cover_grief() {
             );
             assert!(p.one_block_cost > 0);
             // With an arbitrageur in every block the push does not pay.
-            assert!(!arbitrageur || p.mal < 0, "the push paid him {} against an arbitrageur", p.mal);
+            assert!(
+                !arbitrageur || p.mal < 0,
+                "the push paid him {} against an arbitrageur",
+                p.mal
+            );
         }
     }
     let o = own_cover(ADOPTED);
@@ -386,26 +569,54 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool) -> Weakest {
     w.withdraw_to_the_line("ann", 1_000);
     let worth = |w: &World| {
         let (mal, lp) = (w.worth("mal") + w.worth("mal2"), w.worth("lp"));
-        (w.worth("ann"), if holder { mal + lp } else { mal }, if holder { 0 } else { lp }, w.worth("tak"))
+        (
+            w.worth("ann"),
+            if holder { mal + lp } else { mal },
+            if holder { 0 } else { lp },
+            w.worth("tak"),
+        )
     };
     let before = worth(&w);
     // (b), the pool alone, asks much of him at this size: 100,000,000 base against 25,000,000 owed.
-    w.ok("mal", Action::ToMargin { market: MK, token: BASE, amount: 100_000_000 });
+    w.ok(
+        "mal",
+        Action::ToMargin {
+            market: MK,
+            token: BASE,
+            amount: 100_000_000,
+        },
+    );
     let refused = borrow(&mut w, "mal", 25_000_000).err();
     if protect {
         // (g): the weakest is another account's and was inside before the action.
-        assert_eq!(refused.as_deref(), Some("over the margin limit"), "the borrow that puts ann outside was not refused");
+        assert_eq!(
+            refused.as_deref(),
+            Some("over the margin limit"),
+            "the borrow that puts ann outside was not refused"
+        );
     } else {
         assert_eq!(refused, None);
         assert!(!inside(&w, "ann"), "the borrow did not reach her");
     }
-    let covers = if refused.is_none() { w.cover_all("mal2") } else { 0 };
+    let covers = if refused.is_none() {
+        w.cover_all("mal2")
+    } else {
+        0
+    };
     w.wait(600);
     w.back_to_outside(if alone { "mal" } else { "tak" });
     let after = worth(&w);
     // I8: with everybody inside, covering everything whole leaves nothing unpaid.
     assert_eq!(w.worst_inside, 0, "I8");
-    Weakest { refused, covers, ann: after.0 - before.0, attacker: after.1 - before.1, pool: after.2 - before.2, arbitrageur: after.3 - before.3, unpaid_inside: w.worst_inside }
+    Weakest {
+        refused,
+        covers,
+        ann: after.0 - before.0,
+        attacker: after.1 - before.1,
+        pool: after.2 - before.2,
+        arbitrageur: after.3 - before.3,
+        unpaid_inside: w.worst_inside,
+    }
 }
 
 #[derive(Debug)]
@@ -424,11 +635,25 @@ fn parked(rules: Rules) -> Parked {
     w.long("mal", 20_000, 12_000);
     w.withdraw_to_the_line("mal", 0);
     let mal0 = w.worth("mal");
-    w.ok("bea", Action::ToMargin { market: MK, token: BASE, amount: 40_000_000 });
+    w.ok(
+        "bea",
+        Action::ToMargin {
+            market: MK,
+            token: BASE,
+            amount: 40_000_000,
+        },
+    );
     let blocked = borrow(&mut w, "bea", 10_000_000).is_err();
     let mut hours = 0;
     // The least borrow there is (the least debt) is refused too.
-    w.ok("cyd", Action::ToMargin { market: MK, token: BASE, amount: 40_000_000 });
+    w.ok(
+        "cyd",
+        Action::ToMargin {
+            market: MK,
+            token: BASE,
+            amount: 40_000_000,
+        },
+    );
     let least_blocked = borrow(&mut w, "cyd", 12_000).is_err();
     while blocked {
         // A refused action changes nothing, the clock step included: somebody's poke books the hour's interest.
@@ -437,15 +662,31 @@ fn parked(rules: Rules) -> Parked {
         hours += 1;
         match borrow(&mut w, "bea", 10_000_000) {
             Ok(_) => break,
-            Err(text) => assert!(hours < 20_000, "bea never borrowed: {text}; mal inside {}, owes {}\n{}", inside(&w, "mal"), owes(&w, "mal"), lines(&w.m)),
+            Err(text) => assert!(
+                hours < 20_000,
+                "bea never borrowed: {text}; mal inside {}, owes {}\n{}",
+                inside(&w, "mal"),
+                owes(&w, "mal"),
+                lines(&w.m)
+            ),
         }
     }
-    Parked { blocked, least_blocked, hours, mal: w.worth("mal") - mal0 }
+    Parked {
+        blocked,
+        least_blocked,
+        hours,
+        mal: w.worth("mal") - mal0,
+    }
 }
 
 #[test]
 fn adv_weakest() {
-    for (protect, alone, holder) in [(false, true, false), (false, false, false), (false, true, true), (true, true, false)] {
+    for (protect, alone, holder) in [
+        (false, true, false),
+        (false, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
         let r = weakest(ADOPTED, protect, alone, holder);
         println!(
             "adv-weakest, protect_weakest {}, {}{}: the borrow of 25,000,000 above ann is {}; {} cover steps of her; ann {:+}, the attacker {:+}, the pool's other members {:+}, the arbitrageur {:+}; unpaid with everybody inside: {}.",
@@ -500,11 +741,32 @@ fn drain(rules: Rules, days: u32, arbitrageur: bool) -> Drain {
     // Ann: an honest long, a tenth of the reserve, with collateral twice her line.
     w.long("ann", 40_000_000, 10_000_000);
     // Mal borrows the most the rules let him (a copy answers each try).
-    w.ok("mal", Action::ToMargin { market: MK, token: BASE, amount: 400_000_000 });
+    w.ok(
+        "mal",
+        Action::ToMargin {
+            market: MK,
+            token: BASE,
+            amount: 400_000_000,
+        },
+    );
     let (mut lo, mut hi) = (0u64, 70_000_000u64);
     while lo < hi {
         let mid = lo + (hi - lo + 1) / 2;
-        if w.m.step(w.now, "mal", &Action::Take { market: MK, mode: 1, side: BUY, amount: mid, worst_price: px(1025), at_least: mid }).is_ok() {
+        if w.m
+            .step(
+                w.now,
+                "mal",
+                &Action::Take {
+                    market: MK,
+                    mode: 1,
+                    side: BUY,
+                    amount: mid,
+                    worst_price: px(1025),
+                    at_least: mid,
+                },
+            )
+            .is_ok()
+        {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -514,14 +776,31 @@ fn drain(rules: Rules, days: u32, arbitrageur: bool) -> Drain {
     let figures = |w: &World| (w.m.s2.markets[&MK].debt[1].sd, w.m.markets[&MK].y);
     let (sd, reserve) = figures(&w);
     // M4 (d): the debt limit, half the reserve.
-    assert!(sd as u128 * 2 <= reserve as u128, "SD {sd} is over half of R {reserve}");
-    let worth = |w: &World| (w.worth("lp") + w.worth("mal"), w.worth("ann"), w.worth("kee"), w.worth("tak"));
+    assert!(
+        sd as u128 * 2 <= reserve as u128,
+        "SD {sd} is over half of R {reserve}"
+    );
+    let worth = |w: &World| {
+        (
+            w.worth("lp") + w.worth("mal"),
+            w.worth("ann"),
+            w.worth("kee"),
+            w.worth("tak"),
+        )
+    };
     let before = worth(&w);
     // The pool's founder asks for all his shares and the queue pays him by its rate; a poke every
     // 600 s (the queue's gap cap) so that no slice is lost, a keeper's cover with each.
     let share = w.m.markets[&MK].share_token;
     let shares = w.m.ledger.balance(&Address::spot("lp"), share);
-    w.ok("lp", Action::ExitPool { market: MK, shares, at_least: Pair::default() });
+    w.ok(
+        "lp",
+        Action::ExitPool {
+            market: MK,
+            shares,
+            at_least: Pair::default(),
+        },
+    );
     let (mut least_room_ppm, mut covers) = (u64::MAX, 0);
     for _ in 0..days * (DAY / 600) {
         w.wait(600);
@@ -546,7 +825,23 @@ fn drain(rules: Rules, days: u32, arbitrageur: bool) -> Drain {
     let after = worth(&w);
     let (sd_after, reserve_after) = figures(&w);
     let unpaid = w.short();
-    Drain { most_borrow: lo, sd, reserve, days, reserve_after, sd_after, least_room_ppm, covers, lp_shares_left_ppm: left as u128 as u64 * 1_000_000 / shares, attackers: after.0 - before.0, ann: after.1 - before.1, keeper: after.2 - before.2, arbitrageur: after.3 - before.3, unpaid, booked: w.booked }
+    Drain {
+        most_borrow: lo,
+        sd,
+        reserve,
+        days,
+        reserve_after,
+        sd_after,
+        least_room_ppm,
+        covers,
+        lp_shares_left_ppm: left as u128 as u64 * 1_000_000 / shares,
+        attackers: after.0 - before.0,
+        ann: after.1 - before.1,
+        keeper: after.2 - before.2,
+        arbitrageur: after.3 - before.3,
+        unpaid,
+        booked: w.booked,
+    }
 }
 
 #[test]
@@ -619,7 +914,12 @@ fn clock(rules: Rules, gap: u32, blocks: u32, arbitrageur: bool) -> Clock {
     let dragged_ppm = ((average(&w) / start - 1.0) * 1e6) as i64;
     // He unwinds (nobody else trades), or the arbitrageur does.
     w.back_to_outside(if arbitrageur { "tak" } else { "mal" });
-    Clock { dragged_ppm, mal: w.worth("mal") - mal0, arbitrageur: w.worth("tak") - tak0, pool: w.worth("lp") - lp0 }
+    Clock {
+        dragged_ppm,
+        mal: w.worth("mal") - mal0,
+        arbitrageur: w.worth("tak") - tak0,
+        pool: w.worth("lp") - lp0,
+    }
 }
 
 #[test]
@@ -675,14 +975,23 @@ struct Backlog {
     arbitrageur: i128,
 }
 
-fn backlog(rules: Rules, tweak: &dyn Fn(&mut MarginParams), n: u32, total_owed: u64, driver: Driver, gap: u32, keeper: bool) -> Backlog {
+fn backlog(
+    rules: Rules,
+    tweak: &dyn Fn(&mut MarginParams),
+    n: u32,
+    total_owed: u64,
+    driver: Driver,
+    gap: u32,
+    keeper: bool,
+) -> Backlog {
     let mut w = market(rules, total_owed + 1_000_000);
     w.quick = true;
     set(&mut w, tweak);
     let names: Vec<String> = (0..n).map(|i| format!("b{i:03}")).collect();
     for who in &names {
         for token in [BASE, QUOTE] {
-            w.m.ledger.fund(&Address::spot(who), token, RICH, terms::SPOT);
+            w.m.ledger
+                .fund(&Address::spot(who), token, RICH, terms::SPOT);
             w.ok(who, Action::Two(Action2::OpenMargin { market: MK, token }));
         }
     }
@@ -695,18 +1004,34 @@ fn backlog(rules: Rules, tweak: &dyn Fn(&mut MarginParams), n: u32, total_owed: 
         w.withdraw_to_the_line(who, i as u64 * 150_000 / n as u64);
     }
     let all = |w: &World, who: &[String]| who.iter().map(|x| w.worth(x)).sum::<i128>();
-    let who_drives = if matches!(driver, Driver::Walk { .. }) { "mal" } else { "tak" };
+    let who_drives = if matches!(driver, Driver::Walk { .. }) {
+        "mal"
+    } else {
+        "tak"
+    };
     // Worth is counted at the price outside as it is in the END, before and after: what the fall
     // itself takes from a holder of base is in neither figure.
     let first = w.outside;
     if let Driver::Fall { ppm, .. } = driver {
-        w.outside = ((POOL as i128) * (1_000_000 - ppm as i128), (POOL as i128) * 1_000_000);
+        w.outside = (
+            (POOL as i128) * (1_000_000 - ppm as i128),
+            (POOL as i128) * 1_000_000,
+        );
     }
-    let before = (all(&w, &names), w.worth("lp"), w.worth(who_drives), w.worth("kee"));
+    let before = (
+        all(&w, &names),
+        w.worth("lp"),
+        w.worth(who_drives),
+        w.worth("kee"),
+    );
     w.outside = first;
     let start = w.now;
     let mut since: Vec<Option<u32>> = vec![None; names.len()];
-    let mut r = Backlog { borrowers: n, owed: w.m.s2.markets[&MK].debt[1].sd, ..Backlog::default() };
+    let mut r = Backlog {
+        borrowers: n,
+        owed: w.m.s2.markets[&MK].debt[1].sd,
+        ..Backlog::default()
+    };
     let blocks = match driver {
         Driver::Fall { over, .. } => 2 * over / gap,
         Driver::Walk { blocks, .. } => blocks,
@@ -717,7 +1042,10 @@ fn backlog(rules: Rules, tweak: &dyn Fn(&mut MarginParams), n: u32, total_owed: 
         match driver {
             Driver::Fall { ppm, over } => {
                 let t = (w.now - start).min(over) as i128;
-                w.outside = ((POOL as i128) * (1_000_000 * over as i128 - ppm as i128 * t), (POOL as i128) * 1_000_000 * over as i128);
+                w.outside = (
+                    (POOL as i128) * (1_000_000 * over as i128 - ppm as i128 * t),
+                    (POOL as i128) * 1_000_000 * over as i128,
+                );
                 w.toward_outside("tak");
             }
             Driver::Walk { arbitrageur, .. } => {
@@ -751,9 +1079,25 @@ fn backlog(rules: Rules, tweak: &dyn Fn(&mut MarginParams), n: u32, total_owed: 
     // After it: a keeper covers what is left, and the pool is traded to the price outside.
     w.cover_all("len1");
     w.wait(600);
-    w.back_to_outside(if matches!(driver, Driver::Walk { arbitrageur: true, .. }) { "tak" } else { who_drives });
+    w.back_to_outside(
+        if matches!(
+            driver,
+            Driver::Walk {
+                arbitrageur: true,
+                ..
+            }
+        ) {
+            "tak"
+        } else {
+            who_drives
+        },
+    );
     w.cover_all("len1");
-    r.arbitrageur = if who_drives == "tak" { 0 } else { w.worth("tak") - arb0 };
+    r.arbitrageur = if who_drives == "tak" {
+        0
+    } else {
+        w.worth("tak") - arb0
+    };
     r.covers = w.covers;
     r.booked = w.booked;
     r.lost = w.m.s2.markets[&MK].debt[1].lost;
@@ -788,17 +1132,34 @@ fn line_of(name: &str, r: &Backlog) -> String {
 
 #[test]
 fn adv_backlog() {
-    let fall = Driver::Fall { ppm: 300_000, over: 1_980 };
+    let fall = Driver::Fall {
+        ppm: 300_000,
+        over: 1_980,
+    };
     println!("adv-backlog: 60 longs owing 40,000,000 quote between them (40% of the reserve), each 0% to 15% over its line; the price outside falls 30% in 33 minutes; an arbitrageur trades in every block of 6 s.");
     let k1 = backlog(ADOPTED, &as_written, 60, 40_000_000, fall, 6, false);
     println!("{}", line_of("  covers by K1 alone (2 an action)", &k1));
     let kept = backlog(ADOPTED, &as_written, 60, 40_000_000, fall, 6, true);
     println!("{}", line_of("  with one keeper (8 more a block)", &kept));
-    for (name, gap) in [("  K1 alone, blocks of 60 s", 60u32), ("  K1 alone, blocks of 600 s", 600)] {
-        println!("{}", line_of(name, &backlog(ADOPTED, &as_written, 60, 40_000_000, fall, gap, false)));
+    for (name, gap) in [
+        ("  K1 alone, blocks of 60 s", 60u32),
+        ("  K1 alone, blocks of 600 s", 600),
+    ] {
+        println!(
+            "{}",
+            line_of(
+                name,
+                &backlog(ADOPTED, &as_written, 60, 40_000_000, fall, gap, false)
+            )
+        );
     }
     // The keeper never makes it worse.
-    assert!(kept.booked <= k1.booked, "the keeper raised the loss: {} against {}", kept.booked, k1.booked);
+    assert!(
+        kept.booked <= k1.booked,
+        "the keeper raised the loss: {} against {}",
+        kept.booked,
+        k1.booked
+    );
     assert!(kept.oldest <= k1.oldest);
 }
 
@@ -809,24 +1170,67 @@ fn adv_backlog() {
 fn adv_walk_residual() {
     type Tweak = (&'static str, fn(&mut MarginParams));
     let candidates: [Tweak; 6] = [
-        ("as written (2 covers an action, steps of 10%, band 5%)", as_written),
+        (
+            "as written (2 covers an action, steps of 10%, band 5%)",
+            as_written,
+        ),
         ("covers_per_action 8", |p| p.covers_per_action = 8),
         ("cover_step_ppm 250,000", |p| p.cover_step_ppm = 250_000),
-        ("cover_step_ppm 1,000,000 (whole)", |p| p.cover_step_ppm = 1_000_000),
+        ("cover_step_ppm 1,000,000 (whole)", |p| {
+            p.cover_step_ppm = 1_000_000
+        }),
         ("band 2.5% (speed_ppm 25,000)", |p| p.speed_ppm = 25_000),
-        ("maintenance margin 1.10", |p| p.maintenance_margin_ppm = 1_100_000),
+        ("maintenance margin 1.10", |p| {
+            p.maintenance_margin_ppm = 1_100_000
+        }),
     ];
     for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
         for gap in [6u32, 60, 600] {
             println!("adv-walk: {n} long(s) owing {owed} quote, at the line (spread to 15% over it when several); mal sells to the band's edge in each of 12 blocks {gap} s apart; nobody else trades until he buys the pool back.");
             for (name, tweak) in candidates {
-                let r = backlog(ADOPTED, &tweak, n, owed, Driver::Walk { blocks: 12, arbitrageur: false }, gap, false);
+                let r = backlog(
+                    ADOPTED,
+                    &tweak,
+                    n,
+                    owed,
+                    Driver::Walk {
+                        blocks: 12,
+                        arbitrageur: false,
+                    },
+                    gap,
+                    false,
+                );
                 println!("{}", line_of(&format!("  {name}"), &r));
             }
-            let kept = backlog(ADOPTED, &as_written, n, owed, Driver::Walk { blocks: 12, arbitrageur: false }, gap, true);
+            let kept = backlog(
+                ADOPTED,
+                &as_written,
+                n,
+                owed,
+                Driver::Walk {
+                    blocks: 12,
+                    arbitrageur: false,
+                },
+                gap,
+                true,
+            );
             println!("{}", line_of("  as written, with one keeper", &kept));
-            let arbed = backlog(ADOPTED, &as_written, n, owed, Driver::Walk { blocks: 12, arbitrageur: true }, gap, false);
-            println!("{}", line_of("  as written, an arbitrageur first in every block", &arbed));
+            let arbed = backlog(
+                ADOPTED,
+                &as_written,
+                n,
+                owed,
+                Driver::Walk {
+                    blocks: 12,
+                    arbitrageur: true,
+                },
+                gap,
+                false,
+            );
+            println!(
+                "{}",
+                line_of("  as written, an arbitrageur first in every block", &arbed)
+            );
             // Against an arbitrageur the walk does not pay, and the pool books no loss.
             assert!(arbed.driver < 0 && arbed.booked == 0, "{arbed:?}");
         }
@@ -837,19 +1241,49 @@ fn adv_walk_residual() {
 // No vanity.
 
 fn red(name: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
-    assert!(std::panic::catch_unwind(f).is_err(), "{name}: the promise held with its fault planted");
+    assert!(
+        std::panic::catch_unwind(f).is_err(),
+        "{name}: the promise held with its fault planted"
+    );
 }
 
 #[test]
 fn each_promise_fails_with_its_fault() {
-    red("adv-gap, interest for the whole gap", || drop(gap(planted(Fault::InterestWholeGap), 20_000_000)));
-    red("adv-deposit, a cover that does not count the rows first", || drop(deposit(planted(Fault::CoverWithoutCount))));
-    red("adv-cover-grief, the line read at the pool", || drop(push(planted(Fault::LineAtPool), 1_000, false)));
-    red("adv-cover-grief, the band from the pool's own price", || drop(push(planted(Fault::RefFromPool), 1_000, false)));
-    red("adv-cover-grief, the reward from the pool's row", || drop(own_cover(planted(Fault::RewardFromPool))));
-    red("adv-cover-grief, a penalty on payBack", || drop(own_cover(planted(Fault::PayBackPenalty))));
-    red("adv-cover-grief, K1 without its limit", || drop(dust(planted(Fault::K1Unbounded))));
-    red("adv-weakest, (g) not tested", || drop(weakest(planted(Fault::ProtectWeakestOff), true, true, false)));
-    red("adv-drain, (d) not tested", || drop(drain(planted(Fault::DebtLimitOff), 1, false)));
-    red("adv-clock, the band from the pool's own price", || drop(clock(planted(Fault::RefFromPool), 6, 5, false)));
+    red("adv-gap, interest for the whole gap", || {
+        drop(gap(planted(Fault::InterestWholeGap), 20_000_000))
+    });
+    red(
+        "adv-deposit, a cover that does not count the rows first",
+        || drop(deposit(planted(Fault::CoverWithoutCount))),
+    );
+    red("adv-cover-grief, the line read at the pool", || {
+        drop(push(planted(Fault::LineAtPool), 1_000, false))
+    });
+    red(
+        "adv-cover-grief, the band from the pool's own price",
+        || drop(push(planted(Fault::RefFromPool), 1_000, false)),
+    );
+    red("adv-cover-grief, the reward from the pool's row", || {
+        drop(own_cover(planted(Fault::RewardFromPool)))
+    });
+    red("adv-cover-grief, a penalty on payBack", || {
+        drop(own_cover(planted(Fault::PayBackPenalty)))
+    });
+    red("adv-cover-grief, K1 without its limit", || {
+        drop(dust(planted(Fault::K1Unbounded)))
+    });
+    red("adv-weakest, (g) not tested", || {
+        drop(weakest(
+            planted(Fault::ProtectWeakestOff),
+            true,
+            true,
+            false,
+        ))
+    });
+    red("adv-drain, (d) not tested", || {
+        drop(drain(planted(Fault::DebtLimitOff), 1, false))
+    });
+    red("adv-clock, the band from the pool's own price", || {
+        drop(clock(planted(Fault::RefFromPool), 6, 5, false))
+    });
 }

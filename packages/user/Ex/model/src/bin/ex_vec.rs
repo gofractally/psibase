@@ -19,8 +19,13 @@ fn files(paths: &[String]) -> Vec<PathBuf> {
         if p.is_dir() {
             // The folder's own files (stage 1's), then those of its `stage2`.
             for dir in [p.to_path_buf(), p.join("stage2")] {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-                let mut inside: Vec<PathBuf> = entries.map(|e| e.unwrap().path()).filter(|f| f.to_string_lossy().ends_with(".vec.json")).collect();
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                let mut inside: Vec<PathBuf> = entries
+                    .map(|e| e.unwrap().path())
+                    .filter(|f| f.to_string_lossy().ends_with(".vec.json"))
+                    .collect();
                 inside.sort();
                 out.extend(inside);
             }
@@ -32,7 +37,10 @@ fn files(paths: &[String]) -> Vec<PathBuf> {
 }
 
 fn read(p: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    serde_json::from_str(
+        &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn main() -> ExitCode {
@@ -70,9 +78,16 @@ fn main() -> ExitCode {
             for (name, input) in scenarios::all() {
                 // A stage 2 vector (it states `config.open`) goes to `stage2/`:
                 // a stage 1 driver plays every file of the folder itself.
-                let dir = if ex_model::vector2::is_stage2(&input) { dir.join("stage2") } else { dir.to_path_buf() };
+                let dir = if ex_model::vector2::is_stage2(&input) {
+                    dir.join("stage2")
+                } else {
+                    dir.to_path_buf()
+                };
                 match vector::write(&input, Faults::NONE) {
-                    Ok(v) => std::fs::write(dir.join(format!("{name}.vec.json")), vector::to_text(&v)).expect("write"),
+                    Ok(v) => {
+                        std::fs::write(dir.join(format!("{name}.vec.json")), vector::to_text(&v))
+                            .expect("write")
+                    }
                     Err(t) => {
                         println!("FAIL {name}: {t}");
                         bad += 1;
@@ -81,10 +96,25 @@ fn main() -> ExitCode {
             }
         }
         "faults" => {
-            let all: Vec<(PathBuf, Value)> = files(rest).into_iter().map(|p| (p.clone(), read(&p))).collect();
+            let all: Vec<(PathBuf, Value)> = files(rest)
+                .into_iter()
+                .map(|p| (p.clone(), read(&p)))
+                .collect();
             for f in Fault::ALL {
-                let caught: Vec<String> = all.iter().filter(|(_, v)| vector::check(v, Faults::one(*f)).is_err()).map(|(p, _)| p.file_name().unwrap().to_string_lossy().replace(".vec.json", "")).collect();
-                let in_family = caught.iter().filter(|n| f.has_family() && n.starts_with(&format!("{}-", f.family()))).count();
+                let caught: Vec<String> = all
+                    .iter()
+                    .filter(|(_, v)| vector::check(v, Faults::one(*f)).is_err())
+                    .map(|(p, _)| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace(".vec.json", "")
+                    })
+                    .collect();
+                let in_family = caught
+                    .iter()
+                    .filter(|n| f.has_family() && n.starts_with(&format!("{}-", f.family())))
+                    .count();
                 let verdict = if f.family().is_empty() {
                     "no family (held by the crate's tests)"
                 } else if !f.has_family() {
@@ -106,7 +136,13 @@ fn main() -> ExitCode {
             for m in &missing {
                 println!("NOT COVERED: {m}");
             }
-            println!("{} vectors, {} rules and {} refusal texts looked for, {} not covered", all.len(), vector::RULES.len(), vector::TEXTS.len(), missing.len());
+            println!(
+                "{} vectors, {} rules and {} refusal texts looked for, {} not covered",
+                all.len(),
+                vector::RULES.len(),
+                vector::TEXTS.len(),
+                missing.len()
+            );
             // Stage 2: every rule and refusal of the sub-stages built, with the
             // first vector that reaches it; then what cannot be reached yet.
             for (what, by) in ex_model::vector2::coverage(&all) {
@@ -115,7 +151,10 @@ fn main() -> ExitCode {
             for (text, why) in ex_model::vector2::UNREACHABLE2 {
                 println!("stage 2 `{text}`: NO VECTOR CAN REACH IT in this build: {why}");
             }
-            println!("stage 2, not looked for yet (2e, 2g: not built): {}", ex_model::vector2::LATER2.join(", "));
+            println!(
+                "stage 2, not looked for yet (2e, 2g: not built): {}",
+                ex_model::vector2::LATER2.join(", ")
+            );
             bad = missing.len();
         }
         _ => {

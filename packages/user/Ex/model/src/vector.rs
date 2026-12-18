@@ -29,16 +29,24 @@ fn big(v: &Value, name: &str) -> R<u64> {
 }
 
 fn small<T: TryFrom<u64>>(v: &Value, name: &str) -> R<T> {
-    field(v, name)?.as_u64().and_then(|n| T::try_from(n).ok()).ok_or_else(|| format!("`{name}`: not a small number"))
+    field(v, name)?
+        .as_u64()
+        .and_then(|n| T::try_from(n).ok())
+        .ok_or_else(|| format!("`{name}`: not a small number"))
 }
 
 fn text<'a>(v: &'a Value, name: &str) -> R<&'a str> {
-    field(v, name)?.as_str().ok_or_else(|| format!("`{name}`: not text"))
+    field(v, name)?
+        .as_str()
+        .ok_or_else(|| format!("`{name}`: not text"))
 }
 
 fn ratio(v: &Value, name: &str) -> R<Ratio> {
     let r = field(v, name)?;
-    Ok(Ratio { quote: big(r, "quote")?, base: big(r, "base")? })
+    Ok(Ratio {
+        quote: big(r, "quote")?,
+        base: big(r, "base")?,
+    })
 }
 
 fn address(v: &Value, name: &str) -> R<Address> {
@@ -52,7 +60,10 @@ pub fn setup(v: &Value) -> R<Model> {
         let listable = t.get("listable").and_then(Value::as_bool).unwrap_or(true);
         let token = Token {
             precision: small(t, "precision")?,
-            flags: t.get("flags").and_then(Value::as_u64).map_or(if listable { flags::LISTABLE } else { 0 }, |f| f as u8),
+            flags: t
+                .get("flags")
+                .and_then(Value::as_u64)
+                .map_or(if listable { flags::LISTABLE } else { 0 }, |f| f as u8),
             may_proxy: t.get("mayProxy").and_then(Value::as_u64).unwrap_or(0) as u8,
             issuer: "issuer".into(),
             supply: 0,
@@ -65,21 +76,39 @@ pub fn setup(v: &Value) -> R<Model> {
             ledger.create(small(t, "id")?, token)?;
         }
     }
-    for f in v.get("funds").and_then(Value::as_array).into_iter().flatten() {
+    for f in v
+        .get("funds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let (account, token) = (text(f, "account")?, small(f, "token")?);
         if f.get("spot").is_some() {
             ledger.accepted.insert(token);
             ledger.issue(&Address::spot(account), token, big(f, "spot")?, terms::SPOT)?;
             if f.get("frozen").and_then(Value::as_bool) == Some(true) {
-                ledger.rows.get_mut(&(Address::spot(account), token)).unwrap().frozen = true;
+                ledger
+                    .rows
+                    .get_mut(&(Address::spot(account), token))
+                    .unwrap()
+                    .frozen = true;
             }
         }
         if f.get("wallet").is_some() {
-            ledger.issue(&Address::wallet(account), token, big(f, "wallet")?, terms::OWN)?;
+            ledger.issue(
+                &Address::wallet(account),
+                token,
+                big(f, "wallet")?,
+                terms::OWN,
+            )?;
         }
     }
     let mut m = Model::new(ledger);
-    if let Some(n) = v.get("config").and_then(|c| c.get("max_levels")).and_then(Value::as_u64) {
+    if let Some(n) = v
+        .get("config")
+        .and_then(|c| c.get("max_levels"))
+        .and_then(Value::as_u64)
+    {
         m.max_levels = n as u32;
     }
     // Stage 2 (vectors-2.md): `config.open`, `config.params`.
@@ -89,29 +118,94 @@ pub fn setup(v: &Value) -> R<Model> {
 
 pub fn action(name: &str, a: &Value) -> R<Action> {
     Ok(match name {
-        "open" => Action::Open { token: small(a, "token")? },
-        "report" => Action::Report { token: small(a, "token")? },
-        "createMarket" => Action::CreateMarket { base: small(a, "base")?, quote: small(a, "quote")?, base_amount: big(a, "baseAmount")?, quote_amount: big(a, "quoteAmount")?, fee_ppm: small(a, "feePpm")? },
-        "enterPool" => Action::EnterPool { market: small(a, "market")?, base: big(a, "base")?, quote: big(a, "quote")?, at_least: big(a, "atLeast")? },
+        "open" => Action::Open {
+            token: small(a, "token")?,
+        },
+        "report" => Action::Report {
+            token: small(a, "token")?,
+        },
+        "createMarket" => Action::CreateMarket {
+            base: small(a, "base")?,
+            quote: small(a, "quote")?,
+            base_amount: big(a, "baseAmount")?,
+            quote_amount: big(a, "quoteAmount")?,
+            fee_ppm: small(a, "feePpm")?,
+        },
+        "enterPool" => Action::EnterPool {
+            market: small(a, "market")?,
+            base: big(a, "base")?,
+            quote: big(a, "quote")?,
+            at_least: big(a, "atLeast")?,
+        },
         "exitPool" => {
             let least = field(a, "atLeast")?;
-            Action::ExitPool { market: small(a, "market")?, shares: big(a, "shares")?, at_least: Pair { base: big(least, "base")?, quote: big(least, "quote")? } }
+            Action::ExitPool {
+                market: small(a, "market")?,
+                shares: big(a, "shares")?,
+                at_least: Pair {
+                    base: big(least, "base")?,
+                    quote: big(least, "quote")?,
+                },
+            }
         }
         "placeLimit" => {
             let o = field(a, "order")?;
-            Action::PlaceLimit(OrderInput { market: small(o, "market")?, mode: small(o, "mode")?, side: small(o, "side")?, amount: big(o, "amount")?, limit: ratio(o, "limit")?, kind: small(o, "kind")? })
+            Action::PlaceLimit(OrderInput {
+                market: small(o, "market")?,
+                mode: small(o, "mode")?,
+                side: small(o, "side")?,
+                amount: big(o, "amount")?,
+                limit: ratio(o, "limit")?,
+                kind: small(o, "kind")?,
+            })
         }
-        "cancel" => Action::Cancel { order: big(a, "order")? },
-        "cancelAll" => Action::CancelAll { market: small(a, "market")? },
-        "claim" => Action::Claim { order: big(a, "order")? },
-        "take" => Action::Take { market: small(a, "market")?, mode: small(a, "mode")?, side: small(a, "side")?, amount: big(a, "amount")?, worst_price: ratio(a, "worstPrice")?, at_least: big(a, "atLeast")? },
+        "cancel" => Action::Cancel {
+            order: big(a, "order")?,
+        },
+        "cancelAll" => Action::CancelAll {
+            market: small(a, "market")?,
+        },
+        "claim" => Action::Claim {
+            order: big(a, "order")?,
+        },
+        "take" => Action::Take {
+            market: small(a, "market")?,
+            mode: small(a, "mode")?,
+            side: small(a, "side")?,
+            amount: big(a, "amount")?,
+            worst_price: ratio(a, "worstPrice")?,
+            at_least: big(a, "atLeast")?,
+        },
         "setMaxLevels" => Action::SetMaxLevels { n: small(a, "n")? },
-        "toMargin" => Action::ToMargin { market: small(a, "market")?, token: small(a, "token")?, amount: big(a, "amount")? },
-        "toSpot" => Action::ToSpot { market: small(a, "market")?, token: small(a, "token")?, amount: big(a, "amount")? },
-        "withdrawMargin" => Action::WithdrawMargin { market: small(a, "market")?, token: small(a, "token")?, amount: big(a, "amount")? },
-        "tokens.transfer" => Action::TokensTransfer { token: small(a, "token")?, from: address(a, "from")?, to: address(a, "to")?, amount: big(a, "amount")? },
-        "tokens.setReject" => Action::TokensSetReject { token: small(a, "token")?, on: field(a, "on")?.as_bool().ok_or("`on`")? },
-        other => return crate::vector2::action(other, a)?.ok_or_else(|| format!("unknown action `{other}`")),
+        "toMargin" => Action::ToMargin {
+            market: small(a, "market")?,
+            token: small(a, "token")?,
+            amount: big(a, "amount")?,
+        },
+        "toSpot" => Action::ToSpot {
+            market: small(a, "market")?,
+            token: small(a, "token")?,
+            amount: big(a, "amount")?,
+        },
+        "withdrawMargin" => Action::WithdrawMargin {
+            market: small(a, "market")?,
+            token: small(a, "token")?,
+            amount: big(a, "amount")?,
+        },
+        "tokens.transfer" => Action::TokensTransfer {
+            token: small(a, "token")?,
+            from: address(a, "from")?,
+            to: address(a, "to")?,
+            amount: big(a, "amount")?,
+        },
+        "tokens.setReject" => Action::TokensSetReject {
+            token: small(a, "token")?,
+            on: field(a, "on")?.as_bool().ok_or("`on`")?,
+        },
+        other => {
+            return crate::vector2::action(other, a)?
+                .ok_or_else(|| format!("unknown action `{other}`"))
+        }
     })
 }
 
@@ -121,20 +215,88 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
     match a {
         Action::Open { token } => ("open", json!({ "token": token })),
         Action::Report { token } => ("report", json!({ "token": token })),
-        Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm })),
-        Action::EnterPool { market, base, quote, at_least } => ("enterPool", json!({ "market": market, "base": s(base), "quote": s(quote), "atLeast": s(at_least) })),
-        Action::ExitPool { market, shares, at_least } => ("exitPool", json!({ "market": market, "shares": s(shares), "atLeast": pair(*at_least) })),
-        Action::PlaceLimit(o) => ("placeLimit", json!({ "order": { "market": o.market, "mode": o.mode, "side": o.side, "amount": s(o.amount), "limit": ratio(&o.limit), "kind": o.kind } })),
+        Action::CreateMarket {
+            base,
+            quote,
+            base_amount,
+            quote_amount,
+            fee_ppm,
+        } => (
+            "createMarket",
+            json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm }),
+        ),
+        Action::EnterPool {
+            market,
+            base,
+            quote,
+            at_least,
+        } => (
+            "enterPool",
+            json!({ "market": market, "base": s(base), "quote": s(quote), "atLeast": s(at_least) }),
+        ),
+        Action::ExitPool {
+            market,
+            shares,
+            at_least,
+        } => (
+            "exitPool",
+            json!({ "market": market, "shares": s(shares), "atLeast": pair(*at_least) }),
+        ),
+        Action::PlaceLimit(o) => (
+            "placeLimit",
+            json!({ "order": { "market": o.market, "mode": o.mode, "side": o.side, "amount": s(o.amount), "limit": ratio(&o.limit), "kind": o.kind } }),
+        ),
         Action::Cancel { order } => ("cancel", json!({ "order": s(order) })),
         Action::CancelAll { market } => ("cancelAll", json!({ "market": market })),
         Action::Claim { order } => ("claim", json!({ "order": s(order) })),
-        Action::Take { market, mode, side, amount, worst_price, at_least } => ("take", json!({ "market": market, "mode": mode, "side": side, "amount": s(amount), "worstPrice": ratio(worst_price), "atLeast": s(at_least) })),
+        Action::Take {
+            market,
+            mode,
+            side,
+            amount,
+            worst_price,
+            at_least,
+        } => (
+            "take",
+            json!({ "market": market, "mode": mode, "side": side, "amount": s(amount), "worstPrice": ratio(worst_price), "atLeast": s(at_least) }),
+        ),
         Action::SetMaxLevels { n } => ("setMaxLevels", json!({ "n": n })),
-        Action::ToMargin { market, token, amount } => ("toMargin", json!({ "market": market, "token": token, "amount": s(amount) })),
-        Action::ToSpot { market, token, amount } => ("toSpot", json!({ "market": market, "token": token, "amount": s(amount) })),
-        Action::WithdrawMargin { market, token, amount } => ("withdrawMargin", json!({ "market": market, "token": token, "amount": s(amount) })),
-        Action::TokensTransfer { token, from, to, amount } => ("tokens.transfer", json!({ "token": token, "from": from.to_string(), "to": to.to_string(), "amount": s(amount) })),
-        Action::TokensSetReject { token, on } => ("tokens.setReject", json!({ "token": token, "on": on })),
+        Action::ToMargin {
+            market,
+            token,
+            amount,
+        } => (
+            "toMargin",
+            json!({ "market": market, "token": token, "amount": s(amount) }),
+        ),
+        Action::ToSpot {
+            market,
+            token,
+            amount,
+        } => (
+            "toSpot",
+            json!({ "market": market, "token": token, "amount": s(amount) }),
+        ),
+        Action::WithdrawMargin {
+            market,
+            token,
+            amount,
+        } => (
+            "withdrawMargin",
+            json!({ "market": market, "token": token, "amount": s(amount) }),
+        ),
+        Action::TokensTransfer {
+            token,
+            from,
+            to,
+            amount,
+        } => (
+            "tokens.transfer",
+            json!({ "token": token, "from": from.to_string(), "to": to.to_string(), "amount": s(amount) }),
+        ),
+        Action::TokensSetReject { token, on } => {
+            ("tokens.setReject", json!({ "token": token, "on": on }))
+        }
         Action::Two(a) => crate::vector2::action_json(a),
     }
 }
@@ -151,9 +313,15 @@ fn answer(a: &Answer) -> Value {
     match a {
         Answer::None => Value::Null,
         Answer::Number(n) => json!(n),
-        Answer::Take(t) => json!({ "base": s(t.base), "quote": s(t.quote), "fee": s(t.fee), "levels": t.levels }),
-        Answer::Place(p) => json!({ "order": s(p.order), "base": s(p.base), "quote": s(p.quote), "fee": s(p.fee), "restsAt": p.rests_at.map(price), "rested": s(p.rested), "returned": s(p.returned) }),
-        Answer::Enter(e) => json!({ "shares": s(e.shares), "sold": pair(e.sold), "bought": pair(e.bought), "fee": s(e.fee), "paidIn": pair(e.paid_in), "returned": pair(e.returned), "levels": e.levels }),
+        Answer::Take(t) => {
+            json!({ "base": s(t.base), "quote": s(t.quote), "fee": s(t.fee), "levels": t.levels })
+        }
+        Answer::Place(p) => {
+            json!({ "order": s(p.order), "base": s(p.base), "quote": s(p.quote), "fee": s(p.fee), "restsAt": p.rests_at.map(price), "rested": s(p.rested), "returned": s(p.returned) })
+        }
+        Answer::Enter(e) => {
+            json!({ "shares": s(e.shares), "sold": pair(e.sold), "bought": pair(e.bought), "fee": s(e.fee), "paidIn": pair(e.paid_in), "returned": pair(e.returned), "levels": e.levels })
+        }
     }
 }
 
@@ -183,13 +351,113 @@ fn transfer(t: &Transfer) -> Value {
 
 fn event(e: &Event) -> Value {
     let (name, fields) = match e {
-        Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => ("marketCreated", json!([market, base, quote, fee_ppm, share_token, base_precision, side_pool_of])),
-        Event::BalanceChanged { account, token, amount } => ("balanceChanged", json!([account, token, s(amount)])),
+        Event::MarketCreated {
+            market,
+            base,
+            quote,
+            fee_ppm,
+            share_token,
+            base_precision,
+            side_pool_of,
+        } => (
+            "marketCreated",
+            json!([
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of
+            ]),
+        ),
+        Event::BalanceChanged {
+            account,
+            token,
+            amount,
+        } => ("balanceChanged", json!([account, token, s(amount)])),
         Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
-        Event::PoolChanged { market, x, y, t, fx, fy, time } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy), time])),
-        Event::LevelChanged { market, side, m, x, generation, r, s: shares, acc, open } => ("levelChanged", json!([market, side, m, x, generation, s(r), s(shares), s(acc), open])),
-        Event::OrderChanged { account, order, market, side, m, x, generation, s: shares, acc0, taken, kind, open } => ("orderChanged", json!([account, s(order), market, side, m, x, generation, s(shares), s(acc0), s(taken), kind, open])),
-        Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, { "m": px.m, "x": px.x }, time, s(seq)])),
+        Event::PoolChanged {
+            market,
+            x,
+            y,
+            t,
+            fx,
+            fy,
+            time,
+        } => (
+            "poolChanged",
+            json!([market, s(x), s(y), s(t), s(fx), s(fy), time]),
+        ),
+        Event::LevelChanged {
+            market,
+            side,
+            m,
+            x,
+            generation,
+            r,
+            s: shares,
+            acc,
+            open,
+        } => (
+            "levelChanged",
+            json!([
+                market,
+                side,
+                m,
+                x,
+                generation,
+                s(r),
+                s(shares),
+                s(acc),
+                open
+            ]),
+        ),
+        Event::OrderChanged {
+            account,
+            order,
+            market,
+            side,
+            m,
+            x,
+            generation,
+            s: shares,
+            acc0,
+            taken,
+            kind,
+            open,
+        } => (
+            "orderChanged",
+            json!([
+                account,
+                s(order),
+                market,
+                side,
+                m,
+                x,
+                generation,
+                s(shares),
+                s(acc0),
+                s(taken),
+                kind,
+                open
+            ]),
+        ),
+        Event::Traded {
+            market,
+            side,
+            base,
+            quote,
+            fee,
+            pool_base,
+            levels,
+            px,
+            time,
+            seq,
+        } => (
+            "traded",
+            json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, { "m": px.m, "x": px.x }, time, s(seq)]),
+        ),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -267,7 +535,10 @@ pub fn finals(m: &Model) -> Value {
         for (key, level) in m.levels.range((*id, 0, 0)..=(*id, 1, u32::MAX)) {
             summed[key.1 as usize] += level.gens.values().map(|g| g.due as u128).sum::<u128>();
         }
-        let held = [m.ledger.balance(&Address::paid(*id), mk.base), m.ledger.balance(&Address::paid(*id), mk.quote)];
+        let held = [
+            m.ledger.balance(&Address::paid(*id), mk.base),
+            m.ledger.balance(&Address::paid(*id), mk.quote),
+        ];
         queries.push(json!({
             "query": format!("public {{ audit(market: {id}) {{ summed {{ base quote }} unclaimed {{ base quote }} held {{ base quote }} complete }} }}"),
             "answer": { "public": { "audit": {
@@ -344,7 +615,10 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     let mut clock = 0u32;
     let stage2 = crate::vector2::is_stage2(v);
     let (mut block, mut block_time) = (0u32, None);
-    let steps = field(v, "steps").map_err(fmt)?.as_array().ok_or(fmt("steps".into()))?;
+    let steps = field(v, "steps")
+        .map_err(fmt)?
+        .as_array()
+        .ok_or(fmt("steps".into()))?;
     for (i, step) in steps.iter().enumerate() {
         let at = |t: String| Trouble::Format(format!("step {i}: {t}"));
         let time: u32 = small(step, "time").map_err(at)?;
@@ -353,7 +627,11 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
         }
         clock = time;
         let sender = text(step, "sender").map_err(at)?;
-        let act = action(text(step, "action").map_err(at)?, field(step, "args").map_err(at)?).map_err(at)?;
+        let act = action(
+            text(step, "action").map_err(at)?,
+            field(step, "args").map_err(at)?,
+        )
+        .map_err(at)?;
         // One block a step: block numbers are the step's place, from 1. In a
         // stage 2 vector two steps with one `time` are one block.
         if block_time != Some(time) || !stage2 {
@@ -365,7 +643,8 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
         let r = match r {
             Ok((next, outcome)) => {
                 if checked {
-                    check_invariants(&m, sender, &act, &next, &outcome).map_err(|t| Trouble::Invariant(i, t))?;
+                    check_invariants(&m, sender, &act, &next, &outcome)
+                        .map_err(|t| Trouble::Invariant(i, t))?;
                 }
                 m = next;
                 Ok(outcome)
@@ -378,7 +657,10 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     if stage2 {
         let mut more = vec![];
         crate::vector2::finals(&m, &mut more);
-        out["final"]["queries"].as_array_mut().expect("queries").extend(more);
+        out["final"]["queries"]
+            .as_array_mut()
+            .expect("queries")
+            .extend(more);
     }
     Ok(out)
 }
@@ -397,7 +679,9 @@ pub fn difference(want: &Value, got: &Value, path: &str) -> Option<String> {
                     None => return Some(format!("{path}.{k}: expected {x}, the model has none")),
                 }
             }
-            b.keys().find(|k| !a.contains_key(*k)).map(|k| format!("{path}.{k}: not expected, the model has {}", b[k]))
+            b.keys()
+                .find(|k| !a.contains_key(*k))
+                .map(|k| format!("{path}.{k}: not expected, the model has {}", b[k]))
         }
         (Value::Array(a), Value::Array(b)) => {
             for (i, (x, y)) in a.iter().zip(b).enumerate() {
@@ -405,7 +689,13 @@ pub fn difference(want: &Value, got: &Value, path: &str) -> Option<String> {
                     return Some(d);
                 }
             }
-            (a.len() != b.len()).then(|| format!("{path}: expected {} entries, the model has {}", a.len(), b.len()))
+            (a.len() != b.len()).then(|| {
+                format!(
+                    "{path}: expected {} entries, the model has {}",
+                    a.len(),
+                    b.len()
+                )
+            })
         }
         _ => (want != got).then(|| format!("{path}: expected {want}, the model has {got}")),
     }
@@ -463,7 +753,16 @@ fn line(v: &Value, out: &mut String) {
 fn pretty(v: &Value, depth: usize, out: &mut String) {
     let flat = |v: &Value| match v {
         Value::Array(a) => a.iter().all(|x| !x.is_array() && !x.is_object()),
-        Value::Object(o) => o.values().all(|x| !x.is_array() && (!x.is_object() || x.as_object().unwrap().values().all(|y| !y.is_array() && !y.is_object()))) && v.to_string().len() < 400,
+        Value::Object(o) => {
+            o.values().all(|x| {
+                !x.is_array()
+                    && (!x.is_object()
+                        || x.as_object()
+                            .unwrap()
+                            .values()
+                            .all(|y| !y.is_array() && !y.is_object()))
+            }) && v.to_string().len() < 400
+        }
         _ => true,
     };
     if flat(v) {
@@ -500,29 +799,70 @@ fn pretty(v: &Value, depth: usize, out: &mut String) {
 
 /// Every refusal text of actions.md section 3.
 pub const TEXTS: &[&str] = &[
-    "no market", "no token", "no order", "not owner", "same token", "token not listable", "token frozen", "bad fee", "market exists", "pool too small", "margin not open", "bad side", "bad kind", "bad price", "bad number", "zero amount",
-    "order too small", "would cross", "insufficient funds", "insufficient shares", "too few shares", "too little", "filled too little", "nothing done", "overflow",
+    "no market",
+    "no token",
+    "no order",
+    "not owner",
+    "same token",
+    "token not listable",
+    "token frozen",
+    "bad fee",
+    "market exists",
+    "pool too small",
+    "margin not open",
+    "bad side",
+    "bad kind",
+    "bad price",
+    "bad number",
+    "zero amount",
+    "order too small",
+    "would cross",
+    "insufficient funds",
+    "insufficient shares",
+    "too few shares",
+    "too little",
+    "filled too little",
+    "nothing done",
+    "overflow",
 ];
 
 /// Every rule of actions.md a vector must name in its `rules`. (`fault: paid`
 /// and `fault: due` cannot be reached by actions: E4 and rule 8's test are
 /// held by tests of the crate that plant a fault.)
-pub const RULES: &[&str] = &["T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3", "I4", "I5", "I6", "E8", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "13"];
+pub const RULES: &[&str] = &[
+    "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
+    "I4", "I5", "I6", "E8", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12",
+    "13",
+];
 
 /// The rules and refusal texts no vector of the set covers.
 pub fn uncovered(all: &[Value]) -> Vec<String> {
     let mut missing = vec![];
     for rule in RULES {
-        if !all.iter().any(|v| v["rules"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some(rule)))) {
+        if !all.iter().any(|v| {
+            v["rules"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x.as_str() == Some(rule)))
+        }) {
             missing.push(format!("rule {rule}"));
         }
     }
     for text in TEXTS {
-        if !all.iter().any(|v| v["steps"].as_array().is_some_and(|s| s.iter().any(|x| x["expect"]["refused"].as_str() == Some(text)))) {
+        if !all.iter().any(|v| {
+            v["steps"].as_array().is_some_and(|s| {
+                s.iter()
+                    .any(|x| x["expect"]["refused"].as_str() == Some(text))
+            })
+        }) {
             missing.push(format!("text `{text}`"));
         }
     }
     // Stage 2: the rules and refusals of the sub-stages built.
-    missing.extend(crate::vector2::coverage(all).into_iter().filter(|(_, by)| by.is_none()).map(|(what, _)| format!("stage 2: {what}")));
+    missing.extend(
+        crate::vector2::coverage(all)
+            .into_iter()
+            .filter(|(_, by)| by.is_none())
+            .map(|(what, _)| format!("stage 2: {what}")),
+    );
     missing
 }

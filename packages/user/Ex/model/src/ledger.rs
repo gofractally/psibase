@@ -56,27 +56,62 @@ pub struct Address {
 
 impl Address {
     pub fn wallet(a: &str) -> Address {
-        Address { trustee: a.into(), beneficiary: a.into(), kind: kind::OWN, tag: 0 }
+        Address {
+            trustee: a.into(),
+            beneficiary: a.into(),
+            kind: kind::OWN,
+            tag: 0,
+        }
     }
     pub fn spot(a: &str) -> Address {
-        Address { trustee: EX.into(), beneficiary: a.into(), kind: kind::SPOT, tag: 0 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: a.into(),
+            kind: kind::SPOT,
+            tag: 0,
+        }
     }
     pub fn pool(market: u32) -> Address {
-        Address { trustee: EX.into(), beneficiary: EX.into(), kind: kind::POOL, tag: market as u64 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: EX.into(),
+            kind: kind::POOL,
+            tag: market as u64,
+        }
     }
     pub fn level(market: u32, side: u8, rank: u32) -> Address {
-        Address { trustee: EX.into(), beneficiary: EX.into(), kind: kind::LEVEL, tag: (market as u64) << 32 | (side as u64) << 24 | rank as u64 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: EX.into(),
+            kind: kind::LEVEL,
+            tag: (market as u64) << 32 | (side as u64) << 24 | rank as u64,
+        }
     }
     pub fn paid(market: u32) -> Address {
-        Address { trustee: EX.into(), beneficiary: EX.into(), kind: kind::PAID, tag: market as u64 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: EX.into(),
+            kind: kind::PAID,
+            tag: market as u64,
+        }
     }
     /// Stage 2: the person's margin account of a market, a row per token of the pair.
     pub fn margin(a: &str, market: u32) -> Address {
-        Address { trustee: EX.into(), beneficiary: a.into(), kind: kind::MARGIN, tag: market as u64 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: a.into(),
+            kind: kind::MARGIN,
+            tag: market as u64,
+        }
     }
     /// Stage 2: the exit queue of a market, in its share token.
     pub fn queue(market: u32) -> Address {
-        Address { trustee: EX.into(), beneficiary: EX.into(), kind: kind::QUEUE, tag: market as u64 }
+        Address {
+            trustee: EX.into(),
+            beneficiary: EX.into(),
+            kind: kind::QUEUE,
+            tag: market as u64,
+        }
     }
     pub fn is_margin(&self) -> bool {
         self.trustee == EX && self.kind == kind::MARGIN
@@ -97,7 +132,12 @@ impl Address {
     }
     pub fn parse(s: &str) -> Option<Address> {
         let mut it = s.split('.');
-        let a = Address { trustee: it.next()?.into(), beneficiary: it.next()?.into(), kind: it.next()?.parse().ok()?, tag: it.next()?.parse().ok()? };
+        let a = Address {
+            trustee: it.next()?.into(),
+            beneficiary: it.next()?.into(),
+            kind: it.next()?.parse().ok()?,
+            tag: it.next()?.parse().ok()?,
+        };
         if it.next().is_some() {
             return None;
         }
@@ -107,7 +147,11 @@ impl Address {
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}.{}.{}.{}", self.trustee, self.beneficiary, self.kind, self.tag)
+        write!(
+            f,
+            "{}.{}.{}.{}",
+            self.trustee, self.beneficiary, self.kind, self.tag
+        )
     }
 }
 
@@ -156,7 +200,10 @@ impl Ledger {
     /// settings).
     pub fn create(&mut self, id: u32, token: Token) -> Result<(), String> {
         if token.precision > MAX_PRECISION {
-            return Err(format!("token {id}: precision {} (Tokens allows at most {MAX_PRECISION})", token.precision));
+            return Err(format!(
+                "token {id}: precision {} (Tokens allows at most {MAX_PRECISION})",
+                token.precision
+            ));
         }
         if token.may_proxy != 0 && token.flags & flags::LISTABLE != 0 {
             return Err(format!("token {id}: a proxied token keeps take, freeze and cancel (flags {} with mayProxy {})", token.flags, token.may_proxy));
@@ -167,12 +214,19 @@ impl Ledger {
     /// Test set-up: an amount appears at an address (it is issued there).
     /// A token's whole supply fits a u64, as in Tokens.
     pub fn issue(&mut self, a: &Address, token: u32, amount: u64, terms: u8) -> Result<(), String> {
-        let t = self.tokens.get_mut(&token).ok_or(format!("fund: no token {token}"))?;
+        let t = self
+            .tokens
+            .get_mut(&token)
+            .ok_or(format!("fund: no token {token}"))?;
         if t.supply + amount as u128 > u64::MAX as u128 {
             return Err(format!("token {token}: max issued supply exceeded"));
         }
         t.supply += amount as u128;
-        let row = self.rows.entry((a.clone(), token)).or_insert(Row { amount: 0, terms, frozen: false });
+        let row = self.rows.entry((a.clone(), token)).or_insert(Row {
+            amount: 0,
+            terms,
+            frozen: false,
+        });
         row.amount += amount;
         Ok(())
     }
@@ -196,20 +250,36 @@ impl Ledger {
         if a.trustee == EX && !self.accepted.contains(&token) {
             return Err("NotAccepted".into());
         }
-        self.rows.entry((a.clone(), token)).or_insert(Row { amount: 0, terms, frozen: false });
+        self.rows.entry((a.clone(), token)).or_insert(Row {
+            amount: 0,
+            terms,
+            frozen: false,
+        });
         Ok(())
     }
     /// One transfer, called by `caller`. `terms` are those stated for the
     /// destination (used when the transfer opens it).
-    pub fn transfer(&mut self, caller: &str, token: u32, from: &Address, to: &Address, amount: u64, terms: u8) -> Result<(), String> {
+    pub fn transfer(
+        &mut self,
+        caller: &str,
+        token: u32,
+        from: &Address,
+        to: &Address,
+        amount: u64,
+        terms: u8,
+    ) -> Result<(), String> {
         if !self.tokens.contains_key(&token) {
             return Err("NoToken".into());
         }
-        let src = *self.rows.get(&(from.clone(), token)).ok_or("insufficient funds")?;
+        let src = *self
+            .rows
+            .get(&(from.clone(), token))
+            .ok_or("insufficient funds")?;
         let may = if from.kind == kind::OWN {
             caller == from.trustee
         } else {
-            (caller == from.trustee && src.terms & terms::TRUSTEE != 0) || (caller == from.beneficiary && src.terms & terms::BENEFICIARY != 0)
+            (caller == from.trustee && src.terms & terms::TRUSTEE != 0)
+                || (caller == from.beneficiary && src.terms & terms::BENEFICIARY != 0)
         };
         if !may {
             return Err("MayNotWithdraw".into());
@@ -230,7 +300,10 @@ impl Ledger {
                         return Err("Rejected".into());
                     }
                 } else {
-                    if caller != to.trustee && caller != to.beneficiary && dst.terms & terms::ANYONE == 0 {
+                    if caller != to.trustee
+                        && caller != to.beneficiary
+                        && dst.terms & terms::ANYONE == 0
+                    {
                         return Err("NoDeposits".into());
                     }
                     if caller == to.trustee && terms != dst.terms {
@@ -260,8 +333,19 @@ impl Ledger {
         } else {
             self.rows.get_mut(&key).unwrap().amount = left;
         }
-        let stated = if to.kind == kind::OWN { terms::OWN } else { terms };
-        self.rows.entry((to.clone(), token)).or_insert(Row { amount: 0, terms: stated, frozen: false }).amount += amount;
+        let stated = if to.kind == kind::OWN {
+            terms::OWN
+        } else {
+            terms
+        };
+        self.rows
+            .entry((to.clone(), token))
+            .or_insert(Row {
+                amount: 0,
+                terms: stated,
+                frozen: false,
+            })
+            .amount += amount;
         Ok(())
     }
     /// The issuer `ex` mints into its own balance.
@@ -270,13 +354,20 @@ impl Ledger {
     }
     /// The issuer `ex` burns from its own balance.
     pub fn burn(&mut self, token: u32, amount: u64) -> Result<(), String> {
-        let row = self.rows.get_mut(&(Address::issuer(), token)).ok_or("insufficient funds")?;
+        let row = self
+            .rows
+            .get_mut(&(Address::issuer(), token))
+            .ok_or("insufficient funds")?;
         row.amount = row.amount.checked_sub(amount).ok_or("insufficient funds")?;
         self.tokens.get_mut(&token).unwrap().supply -= amount as u128;
         Ok(())
     }
     /// Everything of a token, over all rows.
     pub fn total(&self, token: u32) -> u128 {
-        self.rows.iter().filter(|((_, t), _)| *t == token).map(|(_, r)| r.amount as u128).sum()
+        self.rows
+            .iter()
+            .filter(|((_, t), _)| *t == token)
+            .map(|(_, r)| r.amount as u128)
+            .sum()
     }
 }

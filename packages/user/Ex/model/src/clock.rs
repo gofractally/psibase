@@ -33,7 +33,11 @@ pub fn isqrt(n: u128) -> u128 {
 pub fn log2_q32(v: u128) -> i64 {
     assert!(v > 0);
     let n = 127 - v.leading_zeros();
-    let mut m: u128 = if n >= 63 { v >> (n - 63) } else { v << (63 - n) };
+    let mut m: u128 = if n >= 63 {
+        v >> (n - 63)
+    } else {
+        v << (63 - n)
+    };
     let mut frac: u64 = 0;
     for i in 0..32 {
         m = (m * m) >> 63;
@@ -80,7 +84,11 @@ pub fn exp2_int(e: i128, max: u128) -> u128 {
     }
     if whole >= 62 {
         let sh = (whole - 62).min(64) as u32;
-        return if sh >= 64 || (m << sh) > max { max } else { m << sh };
+        return if sh >= 64 || (m << sh) > max {
+            max
+        } else {
+            m << sh
+        };
     }
     (m >> (62 - whole) as u32).min(max)
 }
@@ -119,7 +127,12 @@ pub fn pow_q64(g: u128, mut n: u64) -> u128 {
 pub fn ema(avg: i64, to: i64, factor: u128) -> i64 {
     let diff = avg as i128 - to as i128;
     let mag = (diff.unsigned_abs() * factor) >> 64;
-    (to as i128 + if diff < 0 { -(mag as i128) } else { mag as i128 }) as i64
+    (to as i128
+        + if diff < 0 {
+            -(mag as i128)
+        } else {
+            mag as i128
+        }) as i64
 }
 
 // ---------------------------------------------------------------------
@@ -140,7 +153,11 @@ pub fn slow_at(x: u64, y: u64) -> i64 {
 /// C2: the average after a gap of `dt` seconds in which the pool stood at
 /// `(x, y)`.
 pub fn slow_after(slow: i64, x: u64, y: u64, window: u32, dt: u32) -> i64 {
-    ema(slow, lq(x, y) << 16, pow_q64(decay(window as u64), dt as u64))
+    ema(
+        slow,
+        lq(x, y) << 16,
+        pow_q64(decay(window as u64), dt as u64),
+    )
 }
 
 /// C2: THE REFERENCE RESERVES `[base, quote]` of a pool `(x, y)` whose
@@ -151,7 +168,10 @@ pub fn ref_reserves(x: u64, y: u64, slow: i64) -> [u64; 2] {
     let lk = log2_q32(x as u128 * y as u128) as i128;
     let s = (slow >> 16) as i128;
     let max = u64::MAX as u128;
-    [exp2_int((lk - s) >> 1, max) as u64, exp2_int((lk + s) >> 1, max) as u64]
+    [
+        exp2_int((lk - s) >> 1, max) as u64,
+        exp2_int((lk + s) >> 1, max) as u64,
+    ]
 }
 
 /// 9b: what bounds a pool leg beside rule 9's own bounds. `rr`: the
@@ -166,7 +186,11 @@ pub struct Band {
 }
 
 impl Band {
-    pub const NONE: Band = Band { rr: None, speed: 0, sd: [0, 0] };
+    pub const NONE: Band = Band {
+        rr: None,
+        speed: 0,
+        sd: [0, 0],
+    };
 
     /// Whether it can cut a leg at all.
     pub fn bounds(&self) -> bool {
@@ -181,7 +205,8 @@ impl Band {
             return false;
         }
         let Some([rb, rq]) = self.rr else { return true };
-        w(y as u128 + dy).mul(w(rb)).mul(w(PPM)) <= w(x - dx).mul(w(rq)).mul(w(PPM + self.speed as u64))
+        w(y as u128 + dy).mul(w(rb)).mul(w(PPM))
+            <= w(x - dx).mul(w(rq)).mul(w(PPM + self.speed as u64))
     }
 
     /// After a SELL leg of `dx` base for `dy` quote:
@@ -192,14 +217,19 @@ impl Band {
             return false;
         }
         let Some([rb, rq]) = self.rr else { return true };
-        w(y - dy).mul(w(rb)).mul(w(PPM)) >= w(x as u128 + dx as u128).mul(w(rq)).mul(w(PPM.saturating_sub(self.speed as u64)))
+        w(y - dy).mul(w(rb)).mul(w(PPM))
+            >= w(x as u128 + dx as u128)
+                .mul(w(rq))
+                .mul(w(PPM.saturating_sub(self.speed as u64)))
     }
 
     /// Whether a grid price `m * 2^x` lies beyond the band on the side a
     /// buy (an ask level) or a sell (a bid level) trades toward. Used only
     /// by a planted fault: level legs are NOT bounded by 9b.
     pub fn beyond(&self, buy: bool, scaled: crate::wide::W) -> bool {
-        let Some([rb, rq]) = self.rr else { return false };
+        let Some([rb, rq]) = self.rr else {
+            return false;
+        };
         let price = scaled.mul(w(rb)).mul(w(PPM));
         if buy {
             price > w(rq).shl(64).mul(w(PPM + self.speed as u64))

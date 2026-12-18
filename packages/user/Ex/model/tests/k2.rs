@@ -37,10 +37,10 @@
 
 #[path = "common/world.rs"]
 mod world;
-use world::*;
 use ex_model::model::{Action, Answer, OrderInput};
 use ex_model::stage2::Action2;
 use ex_model::{Outcome, Ratio};
+use world::*;
 
 // ---------------------------------------------------------------------------
 // 1. [model rep:L131]: a taker eats the committed depth, then the covers come.
@@ -79,10 +79,28 @@ struct Run {
 ///
 /// `shorts`: the mirror. Three shorts of `debt` base each, lendable asks
 /// of 44,000,000 base just over the price, a taker who BUYS.
-fn eats_the_depth(rules: Rules, shorts: bool, debt: u64, keep_ppm: u64, sale: u64, actions: u32, gap: u32) -> Run {
+fn eats_the_depth(
+    rules: Rules,
+    shorts: bool,
+    debt: u64,
+    keep_ppm: u64,
+    sale: u64,
+    actions: u32,
+    gap: u32,
+) -> Run {
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
     // Orders at 1 for the borrowers to trade with (the pool's price is not moved).
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: if shorts { BUY } else { SELL }, amount: 3 * debt, limit: px(1024), kind: 1 }));
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: if shorts { BUY } else { SELL },
+            amount: 3 * debt,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     for who in ["ann", "bea", "cyd"] {
         if shorts {
             w.short_of(who, 5 * debt, debt);
@@ -92,22 +110,43 @@ fn eats_the_depth(rules: Rules, shorts: bool, debt: u64, keep_ppm: u64, sale: u6
     }
     w.ok("mm", Action::CancelAll { market: MK });
     let bids = if shorts {
-        [w.lend_ask("len1", 517, 14_000_000), w.lend_ask("len2", 522, 15_000_000), w.lend_ask("len3", 528, 15_000_000)]
+        [
+            w.lend_ask("len1", 517, 14_000_000),
+            w.lend_ask("len2", 522, 15_000_000),
+            w.lend_ask("len3", 528, 15_000_000),
+        ]
     } else {
-        [w.lend_bid("len1", 1014, 14_000_000), w.lend_bid("len2", 1004, 15_000_000), w.lend_bid("len3", 993, 15_000_000)]
+        [
+            w.lend_bid("len1", 1014, 14_000_000),
+            w.lend_bid("len2", 1004, 15_000_000),
+            w.lend_bid("len3", 993, 15_000_000),
+        ]
     };
     for who in ["ann", "bea", "cyd"] {
         w.withdraw_to_the_line(who, keep_ppm);
     }
-    assert_eq!(w.short(), 0, "before the taker comes everything can be covered");
-    let people = ["tak", "ann", "bea", "cyd", "len1", "len2", "len3", "lp", "kee"];
+    assert_eq!(
+        w.short(),
+        0,
+        "before the taker comes everything can be covered"
+    );
+    let people = [
+        "tak", "ann", "bea", "cyd", "len1", "len2", "len3", "lp", "kee",
+    ];
     let start: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
     let mut r = Run::default();
     for _ in 0..actions {
         w.wait(gap);
-        r.sold += if shorts { w.buy("tak", sale / actions as u64).0 } else { w.sell("tak", sale / actions as u64).0 };
+        r.sold += if shorts {
+            w.buy("tak", sale / actions as u64).0
+        } else {
+            w.sell("tak", sale / actions as u64).0
+        };
     }
-    r.bids_left = bids.iter().map(|id| w.m.order_figures(*id).map_or(0, |f| f.0)).sum();
+    r.bids_left = bids
+        .iter()
+        .map(|id| w.m.order_figures(*id).map_or(0, |f| f.0))
+        .sum();
     r.after_sales = w.short();
     // The covers come.
     w.wait(gap.max(1));
@@ -116,7 +155,13 @@ fn eats_the_depth(rules: Rules, shorts: bool, debt: u64, keep_ppm: u64, sale: u6
     let end: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
     let gain = |i: usize| end[i] - start[i];
     (r.ended, r.covers, r.booked, r.worst) = (w.ended, w.covers, w.booked, w.worst.1);
-    (r.taker, r.borrowers, r.lenders, r.pool, r.keeper) = (gain(0), gain(1) + gain(2) + gain(3), gain(4) + gain(5) + gain(6), gain(7), gain(8));
+    (r.taker, r.borrowers, r.lenders, r.pool, r.keeper) = (
+        gain(0),
+        gain(1) + gain(2) + gain(3),
+        gain(4) + gain(5) + gain(6),
+        gain(7),
+        gain(8),
+    );
     // Nothing is made or lost by the exchange itself: beside rounding, the gains sum to nothing.
     let sum = r.taker + r.borrowers + r.lenders + r.pool + r.keeper;
     assert!(sum.abs() < 1_000, "the gains sum to {sum}: {r:?}");
@@ -126,7 +171,12 @@ fn eats_the_depth(rules: Rules, shorts: bool, debt: u64, keep_ppm: u64, sale: u6
 #[test]
 fn the_taker_eats_the_committed_depth() {
     println!("rules          | debt each  | sale       | actions x gap | sold       | bids left  | K2 ended | covers | K6 booked  | short after sales | taker      | borrowers  | lenders    | pool        | keeper");
-    for (debt, sale, actions, gap) in [(14_600_000u64, 94_800_000u64, 10u32, 3u32), (14_600_000, 94_800_000, 10, 600), (14_600_000, 47_000_000, 1, 3), (10_000_000, 94_800_000, 10, 3)] {
+    for (debt, sale, actions, gap) in [
+        (14_600_000u64, 94_800_000u64, 10u32, 3u32),
+        (14_600_000, 94_800_000, 10, 600),
+        (14_600_000, 47_000_000, 1, 3),
+        (10_000_000, 94_800_000, 10, 3),
+    ] {
         let mut runs = vec![];
         for rules in [ADOPTED, off()] {
             let r = eats_the_depth(rules, false, debt, 20_000, sale, actions, gap);
@@ -139,10 +189,22 @@ fn the_taker_eats_the_committed_depth() {
         let (on, without) = (&runs[0], &runs[1]);
         // K2 as written: the trade is ended, nothing is left unpaid at any step, no loss is booked.
         assert!(on.ended >= 1, "K2 ended no trade: {on:?}");
-        assert_eq!((on.worst, on.booked, on.covers), (0, 0, 0), "with K2: {on:?}");
+        assert_eq!(
+            (on.worst, on.booked, on.covers),
+            (0, 0, 0),
+            "with K2: {on:?}"
+        );
         // K2 off: the bids are eaten, and the covers against the pool alone leave millions unpaid.
-        assert!(without.bids_left < 1_000 && without.after_sales > 4_000_000 && without.booked > 4_000_000, "without K2: {without:?}");
-        assert!(without.pool < -5_000_000 && without.borrowers < -3_000_000, "who bears it without K2: {without:?}");
+        assert!(
+            without.bids_left < 1_000
+                && without.after_sales > 4_000_000
+                && without.booked > 4_000_000,
+            "without K2: {without:?}"
+        );
+        assert!(
+            without.pool < -5_000_000 && without.borrowers < -3_000_000,
+            "who bears it without K2: {without:?}"
+        );
     }
 }
 
@@ -150,7 +212,10 @@ fn the_taker_eats_the_committed_depth() {
 #[test]
 fn the_taker_eats_the_committed_asks() {
     println!("rules          | debt each  | buys       | actions x gap | bought     | asks left  | K2 ended | covers | K6 booked  | short after buys  | taker      | borrowers  | lenders    | pool        | keeper");
-    for (debt, sale, actions, gap) in [(14_600_000u64, 47_000_000u64, 10u32, 3u32), (14_600_000, 47_000_000, 1, 3)] {
+    for (debt, sale, actions, gap) in [
+        (14_600_000u64, 47_000_000u64, 10u32, 3u32),
+        (14_600_000, 47_000_000, 1, 3),
+    ] {
         let mut runs = vec![];
         for rules in [ADOPTED, off()] {
             let r = eats_the_depth(rules, true, debt, 20_000, sale, actions, gap);
@@ -162,8 +227,17 @@ fn the_taker_eats_the_committed_asks() {
         }
         let (on, without) = (&runs[0], &runs[1]);
         assert!(on.ended >= 1, "K2 ended no trade: {on:?}");
-        assert_eq!((on.worst, on.booked, on.covers), (0, 0, 0), "with K2: {on:?}");
-        assert!(without.bids_left < 1_000_000 && without.after_sales > 4_000_000 && without.booked > 4_000_000, "without K2: {without:?}");
+        assert_eq!(
+            (on.worst, on.booked, on.covers),
+            (0, 0, 0),
+            "with K2: {on:?}"
+        );
+        assert!(
+            without.bids_left < 1_000_000
+                && without.after_sales > 4_000_000
+                && without.booked > 4_000_000,
+            "without K2: {without:?}"
+        );
     }
 }
 
@@ -195,9 +269,26 @@ struct Own {
 /// down 5% a block), has the covers made, and the pool comes back to the
 /// price outside: by her own trades at the end (`arbitrageur = false`:
 /// nobody else trades), or by an arbitrageur after every action of hers.
-fn sells_into_its_own_bid(rules: Rules, m: u64, sale: u64, actions: u32, gap: u32, arbitrageur: bool) -> Own {
+fn sells_into_its_own_bid(
+    rules: Rules,
+    m: u64,
+    sale: u64,
+    actions: u32,
+    gap: u32,
+    arbitrageur: bool,
+) -> Own {
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 35_000_000, limit: px(1024), kind: 1 }));
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 35_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     w.long("ann", 14_000_000, 20_000_000);
     w.lend_bid("mal2", m, 30_000_000);
     w.long("mal", 40_000_000, 15_000_000);
@@ -221,7 +312,8 @@ fn sells_into_its_own_bid(rules: Rules, m: u64, sale: u64, actions: u32, gap: u3
     let end: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
     let gain = |i: usize| end[i] - start[i];
     (r.ended, r.covers, r.booked, r.worst) = (w.ended, w.covers, w.booked, w.worst.1);
-    (r.attacker, r.victim, r.pool, r.others) = (gain(0) + gain(1), gain(2), gain(3), gain(4) + gain(5));
+    (r.attacker, r.victim, r.pool, r.others) =
+        (gain(0) + gain(1), gain(2), gain(3), gain(4) + gain(5));
     let sum = r.attacker + r.victim + r.pool + r.others;
     assert!(sum.abs() < 1_000, "the gains sum to {sum}: {r:?}");
     r
@@ -230,13 +322,43 @@ fn sells_into_its_own_bid(rules: Rules, m: u64, sale: u64, actions: u32, gap: u3
 #[test]
 fn the_lender_sells_into_its_own_bid() {
     println!("rules          | bid under | who else trades | sale x actions  | sold       | K2 ended | covers | of 20,020,000 covered | K6 booked | attacker    | of 20,000,000 | victim      | pool        | others");
-    for (m, under) in [(1004u64, "2%"), (973, "5%"), (942, "8%"), (901, "12%"), (819, "20%")] {
+    for (m, under) in [
+        (1004u64, "2%"),
+        (973, "5%"),
+        (942, "8%"),
+        (901, "12%"),
+        (819, "20%"),
+    ] {
         for arbitrageur in [true, false] {
             let mut best = vec![];
             for rules in [ADOPTED, off()] {
                 // As the paper model's table: the sale that is best for the attacker.
-                let tries = [(2u64, 1u32), (5, 1), (10, 1), (20, 1), (30, 1), (40, 1), (60, 1), (10, 10), (20, 10), (30, 10), (40, 10), (60, 10), (90, 10)];
-                let (sale, actions, r) = tries.iter().map(|(s, n)| (s * 1_000_000, *n, sells_into_its_own_bid(rules, m, s * 1_000_000, *n, 600, arbitrageur))).max_by_key(|(_, _, r)| r.attacker).unwrap();
+                let tries = [
+                    (2u64, 1u32),
+                    (5, 1),
+                    (10, 1),
+                    (20, 1),
+                    (30, 1),
+                    (40, 1),
+                    (60, 1),
+                    (10, 10),
+                    (20, 10),
+                    (30, 10),
+                    (40, 10),
+                    (60, 10),
+                    (90, 10),
+                ];
+                let (sale, actions, r) = tries
+                    .iter()
+                    .map(|(s, n)| {
+                        (
+                            s * 1_000_000,
+                            *n,
+                            sells_into_its_own_bid(rules, m, s * 1_000_000, *n, 600, arbitrageur),
+                        )
+                    })
+                    .max_by_key(|(_, _, r)| r.attacker)
+                    .unwrap();
                 println!(
                     "{} | {under:>9} | {:>15} | {sale:>10} x {actions:>2} | {:>10} | {:>8} | {:>6} | {:>21} | {:>9} | {:>+11} | {:>+12.3}% | {:>+11} | {:>+11} | {:>+11}",
                     rules.name,
@@ -255,10 +377,19 @@ fn the_lender_sells_into_its_own_bid() {
                 best.push(r);
             }
             // Whatever she sells, nothing is left unpaid under K2.
-            assert_eq!((best[0].worst, best[0].booked), (0, 0), "with K2: {:?}", best[0]);
+            assert_eq!(
+                (best[0].worst, best[0].booked),
+                (0, 0),
+                "with K2: {:?}",
+                best[0]
+            );
             if arbitrageur {
                 // With one arbitrageur trading, the attack costs her under K2.
-                assert!(best[0].attacker < 0, "bid {under} under, an arbitrageur, with K2: {:?}", best[0]);
+                assert!(
+                    best[0].attacker < 0,
+                    "bid {under} under, an arbitrageur, with K2: {:?}",
+                    best[0]
+                );
             }
         }
     }
@@ -299,7 +430,17 @@ struct Route {
 /// price outside: by an arbitrageur, or by the seller when nobody else trades.
 fn own_weakest_out_of_reach(rules: Rules, seller: &str, sale: u64, arbitrageur: bool) -> Route {
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 20_000_000, limit: px(1024), kind: 1 }));
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 20_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     for (who, debt) in [("ann", 6_000_000), ("bea", 6_000_000), ("mal", 3_000_000)] {
         w.long(who, 6 * debt, debt);
     }
@@ -321,9 +462,24 @@ fn own_weakest_out_of_reach(rules: Rules, seller: &str, sale: u64, arbitrageur: 
         let (c, d) = (p.held[0], w.m.debt(MK, 1, p.ds[1]));
         r.weakest = who.clone();
         r.inside = w.m.inside_position(MK, p);
-        r.reached = w.m.walk_w(MK, 1).iter().filter(|(key, _, _)| line.reaches(c, d, ex_model::Price::from_rank(key.2))).map(|l| l.2 as u128).sum();
+        r.reached =
+            w.m.walk_w(MK, 1)
+                .iter()
+                .filter(|(key, _, _)| line.reaches(c, d, ex_model::Price::from_rank(key.2)))
+                .map(|l| l.2 as u128)
+                .sum();
     }
-    if let Ok(out) = w.act(seller, Action::Take { market: MK, mode: 0, side: SELL, amount: sale, worst_price: ANY_SELL, at_least: 0 }) {
+    if let Ok(out) = w.act(
+        seller,
+        Action::Take {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: sale,
+            worst_price: ANY_SELL,
+            at_least: 0,
+        },
+    ) {
         if let Answer::Take(t) = &out.result {
             r.sold = t.base;
         }
@@ -338,7 +494,13 @@ fn own_weakest_out_of_reach(rules: Rules, seller: &str, sale: u64, arbitrageur: 
     let end: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
     let gain = |i: usize| end[i] - start[i];
     r.booked = w.booked;
-    (r.attacker, r.victims, r.lender, r.pool, r.others) = (gain(0) + gain(1), gain(2) + gain(3), gain(4), gain(5), gain(6) + gain(7));
+    (r.attacker, r.victims, r.lender, r.pool, r.others) = (
+        gain(0) + gain(1),
+        gain(2) + gain(3),
+        gain(4),
+        gain(5),
+        gain(6) + gain(7),
+    );
     let sum = r.attacker + r.victims + r.lender + r.pool + r.others;
     assert!(sum.abs() < 1_000, "the gains sum to {sum}: {r:?}");
     r
@@ -371,13 +533,22 @@ fn the_weakest_is_the_takers_own_and_out_of_reach() {
         // K2a planted off (K2 alone, run 2's "as written").
         let alone = show(no_k2a(), "mal", 21_000_000, arbitrageur);
         // The state the sale was made in: she is the weakest, outside her line, W holds nothing she reaches.
-        assert_eq!((alone.weakest.as_str(), alone.inside, alone.reached), ("mal", false, 0));
+        assert_eq!(
+            (alone.weakest.as_str(), alone.inside, alone.reached),
+            ("mal", false, 0)
+        );
         // K1 covered nobody (her own position is passed over; Ann is inside), K2 said nothing,
         // the whole sale went through and ate the bid Ann and Bea stand on.
-        assert_eq!((alone.covers_first, alone.stopped, alone.sold), (0, 0, 21_000_000));
+        assert_eq!(
+            (alone.covers_first, alone.stopped, alone.sold),
+            (0, 0, 21_000_000)
+        );
         // What that leaves unpaid, and what K6 books when the covers come.
         assert_eq!((alone.short, alone.booked), (1_384_106, 1_364_259));
-        assert!(alone.pool < -1_000_000 && alone.victims < -500_000, "{alone:?}");
+        assert!(
+            alone.pool < -1_000_000 && alone.victims < -500_000,
+            "{alone:?}"
+        );
         // With K2 planted off as well: the same run to the atom. On this route K2 does nothing.
         let neither = show(off(), "mal", 21_000_000, arbitrageur);
         assert_eq!(alone, neither, "K2 alone against neither");
@@ -386,16 +557,40 @@ fn the_weakest_is_the_takers_own_and_out_of_reach() {
         // Under K2 alone the same sale by another account is safe: K1 covers her first,
         // she reaches the bid again, K2 ends the trade.
         let other = show(no_k2a(), "tak", 21_000_000, arbitrageur);
-        assert!(other.covers_first >= 1 && other.stopped == 2 && other.short == 0 && other.booked == 0, "{other:?}");
+        assert!(
+            other.covers_first >= 1 && other.stopped == 2 && other.short == 0 && other.booked == 0,
+            "{other:?}"
+        );
 
         // THE RULES AS ADOPTED: K2a ends her sale at the bid; nothing is unpaid, nothing booked, and it costs her.
         let adopted = show(ADOPTED, "mal", 21_000_000, arbitrageur);
-        assert_eq!((adopted.weakest.as_str(), adopted.inside, adopted.reached), ("mal", false, 0));
-        assert_eq!((adopted.covers_first, adopted.stopped, adopted.short, adopted.booked), (0, 2, 0, 0), "{adopted:?}");
-        assert!(adopted.sold < 1_000_000 && adopted.attacker < 0 && adopted.victims.abs() < 1_000 && adopted.pool >= 0, "{adopted:?}");
+        assert_eq!(
+            (adopted.weakest.as_str(), adopted.inside, adopted.reached),
+            ("mal", false, 0)
+        );
+        assert_eq!(
+            (
+                adopted.covers_first,
+                adopted.stopped,
+                adopted.short,
+                adopted.booked
+            ),
+            (0, 2, 0, 0),
+            "{adopted:?}"
+        );
+        assert!(
+            adopted.sold < 1_000_000
+                && adopted.attacker < 0
+                && adopted.victims.abs() < 1_000
+                && adopted.pool >= 0,
+            "{adopted:?}"
+        );
         // With K1 covering the sender's own position as well (not adopted): also nothing unpaid.
         let b = show(own(), "mal", 21_000_000, arbitrageur);
-        assert!(b.covers_first >= 1 && b.stopped == 2 && b.short == 0 && b.booked == 0, "{b:?}");
+        assert!(
+            b.covers_first >= 1 && b.stopped == 2 && b.short == 0 && b.booked == 0,
+            "{b:?}"
+        );
     }
 }
 
@@ -426,7 +621,17 @@ struct Walk {
 /// trades the pool back to the price outside.
 fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk {
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 10_000_000, limit: px(1024), kind: 1 }));
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 10_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     w.long("mal", 60_000_000, 10_000_000);
     w.withdraw_to_the_line("mal", 0);
     let people = ["mal", "lp", "kee", "mm"];
@@ -434,8 +639,23 @@ fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk 
     let mut r = Walk::default();
     for _ in 0..blocks {
         w.wait(600);
-        if let Ok(out) = w.act("mal", Action::Take { market: MK, mode: 0, side: SELL, amount: 50_000_000, worst_price: ANY_SELL, at_least: 0 }) {
-            r.own_covers += out.more.covers.iter().filter(|c| c.account == "mal").count() as u32;
+        if let Ok(out) = w.act(
+            "mal",
+            Action::Take {
+                market: MK,
+                mode: 0,
+                side: SELL,
+                amount: 50_000_000,
+                worst_price: ANY_SELL,
+                at_least: 0,
+            },
+        ) {
+            r.own_covers += out
+                .more
+                .covers
+                .iter()
+                .filter(|c| c.account == "mal")
+                .count() as u32;
         }
     }
     r.price_ppm = (w.m.markets[&MK].y as u128 * 1_000_000 / w.m.markets[&MK].x as u128) as u64;
@@ -446,7 +666,10 @@ fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk 
     let gain = |i: usize| end[i] - start[i];
     (r.worst, r.booked) = (w.worst.1, w.booked);
     (r.walker, r.pool, r.others) = (gain(0), gain(1), gain(2) + gain(3));
-    assert!((r.walker + r.pool + r.others).abs() < 1_000, "the gains do not sum to nothing: {r:?}");
+    assert!(
+        (r.walker + r.pool + r.others).abs() < 1_000,
+        "the gains do not sum to nothing: {r:?}"
+    );
     r
 }
 
@@ -528,8 +751,21 @@ fn stream(seed: u64, rules: Rules, steps: usize, borrows: bool) -> Stream {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
     let longs = &["ann", "bea", "cyd", "mal"][..rng.between(1, 4) as usize];
-    let debts: Vec<u64> = longs.iter().map(|_| rng.between(2_000_000, 11_000_000)).collect();
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 60_000_000, limit: px(1024), kind: 1 }));
+    let debts: Vec<u64> = longs
+        .iter()
+        .map(|_| rng.between(2_000_000, 11_000_000))
+        .collect();
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 60_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     for (who, debt) in longs.iter().zip(&debts) {
         w.long(who, 6 * debt, *debt);
     }
@@ -537,19 +773,34 @@ fn stream(seed: u64, rules: Rules, steps: usize, borrows: bool) -> Stream {
     let lenders = &["len1", "len2", "len3", "mal2"][..rng.between(1, 4) as usize];
     let mut orders = vec![];
     for who in lenders {
-        orders.push((*who, w.lend_bid(who, rng.between(850, 1018), rng.between(2_000_000, 20_000_000))));
+        orders.push((
+            *who,
+            w.lend_bid(
+                who,
+                rng.between(850, 1018),
+                rng.between(2_000_000, 20_000_000),
+            ),
+        ));
     }
     for who in longs {
         let keep = rng.between(0, 50_000);
         w.withdraw_to_the_line(who, keep);
     }
-    assert_eq!(w.short(), 0, "seed {seed}: before the stream everything can be covered");
+    assert_eq!(
+        w.short(),
+        0,
+        "seed {seed}: before the stream everything can be covered"
+    );
     let mut r = Stream::default();
     let mut trail: Vec<String> = vec![];
     for _ in 0..steps {
         let what = rng.below(if borrows { 12 } else { 9 });
         // The takers: three with no position, and the borrowers themselves.
-        let who = if rng.below(4) == 0 { longs[rng.below(longs.len() as u64) as usize] } else { ["tak", "kee", "mm"][rng.below(3) as usize] };
+        let who = if rng.below(4) == 0 {
+            longs[rng.below(longs.len() as u64) as usize]
+        } else {
+            ["tak", "kee", "mm"][rng.below(3) as usize]
+        };
         let size = match rng.below(4) {
             0 => rng.between(1_000, 200_000),
             1 => rng.between(200_000, 3_000_000),
@@ -558,52 +809,163 @@ fn stream(seed: u64, rules: Rules, steps: usize, borrows: bool) -> Stream {
         let (said, out): (String, Result<Outcome, String>) = match what {
             0..=3 => {
                 r.offered += size;
-                let out = w.act(who, Action::Take { market: MK, mode: 0, side: SELL, amount: size, worst_price: ANY_SELL, at_least: 0 });
-                let filled = out.as_ref().map_or(0, |o| if let Answer::Take(t) = &o.result { t.base } else { 0 });
+                let out = w.act(
+                    who,
+                    Action::Take {
+                        market: MK,
+                        mode: 0,
+                        side: SELL,
+                        amount: size,
+                        worst_price: ANY_SELL,
+                        at_least: 0,
+                    },
+                );
+                let filled = out.as_ref().map_or(0, |o| {
+                    if let Answer::Take(t) = &o.result {
+                        t.base
+                    } else {
+                        0
+                    }
+                });
                 r.unfilled += size - filled;
                 r.sells += 1;
                 (format!("{who} sells {size}: {filled}"), out)
             }
             4 => {
                 let size = size / 4;
-                (format!("{who} buys {size}"), w.act(who, Action::Take { market: MK, mode: 0, side: BUY, amount: size, worst_price: Ratio { quote: u64::MAX, base: 1 }, at_least: 0 }))
+                (
+                    format!("{who} buys {size}"),
+                    w.act(
+                        who,
+                        Action::Take {
+                            market: MK,
+                            mode: 0,
+                            side: BUY,
+                            amount: size,
+                            worst_price: Ratio {
+                                quote: u64::MAX,
+                                base: 1,
+                            },
+                            at_least: 0,
+                        },
+                    ),
+                )
             }
             5 => {
                 let secs = [0u32, 3, 60, 600, 3_600, 86_400][rng.below(6) as usize];
                 w.wait(secs);
                 (format!("{secs} s pass"), Err("a wait".into()))
             }
-            6 => ("kee covers".to_string(), w.act("kee", Action::Two(Action2::Cover { market: MK, max: 8 }))),
+            6 => (
+                "kee covers".to_string(),
+                w.act("kee", Action::Two(Action2::Cover { market: MK, max: 8 })),
+            ),
             7 => {
                 let (who, id) = orders[rng.below(orders.len() as u64) as usize];
-                (format!("{who} cancels its lendable bid"), w.act(who, Action::Cancel { order: id }))
+                (
+                    format!("{who} cancels its lendable bid"),
+                    w.act(who, Action::Cancel { order: id }),
+                )
             }
             8 => {
                 let who = longs[rng.below(longs.len() as u64) as usize];
                 let took = w.withdraw_to_the_line(who, 0);
-                (format!("{who} takes {took} collateral back"), Err("done".into()))
+                (
+                    format!("{who} takes {took} collateral back"),
+                    Err("done".into()),
+                )
             }
             9 | 10 => {
                 // A borrow above the weakest: collateral for it first.
                 let who = longs[rng.below(longs.len() as u64) as usize];
                 let buy = size / 8;
-                let _ = w.act(who, Action::ToMargin { market: MK, token: BASE, amount: buy * 3 });
-                (format!("{who} borrows to buy {buy}"), w.act(who, Action::Take { market: MK, mode: 1, side: BUY, amount: buy, worst_price: Ratio { quote: u64::MAX, base: 1 }, at_least: 0 }))
+                let _ = w.act(
+                    who,
+                    Action::ToMargin {
+                        market: MK,
+                        token: BASE,
+                        amount: buy * 3,
+                    },
+                );
+                (
+                    format!("{who} borrows to buy {buy}"),
+                    w.act(
+                        who,
+                        Action::Take {
+                            market: MK,
+                            mode: 1,
+                            side: BUY,
+                            amount: buy,
+                            worst_price: Ratio {
+                                quote: u64::MAX,
+                                base: 1,
+                            },
+                            at_least: 0,
+                        },
+                    ),
+                )
             }
             _ => {
                 let who = longs[rng.below(longs.len() as u64) as usize];
-                (format!("{who} pays back {}", size / 8), w.act(who, Action::Two(Action2::PayBack { market: MK, amount: size / 8, worst_price: ANY_SELL })))
+                (
+                    format!("{who} pays back {}", size / 8),
+                    w.act(
+                        who,
+                        Action::Two(Action2::PayBack {
+                            market: MK,
+                            amount: size / 8,
+                            worst_price: ANY_SELL,
+                        }),
+                    ),
+                )
             }
         };
-        trail.push(format!("{said} ({})", out.as_ref().map_or_else(|t| t.clone(), |o| format!("ok, {} covers, stopped {}", o.more.covers.len(), o.more.take.map_or(0, |t| t.stopped)))));
+        trail.push(format!(
+            "{said} ({})",
+            out.as_ref().map_or_else(
+                |t| t.clone(),
+                |o| format!(
+                    "ok, {} covers, stopped {}",
+                    o.more.covers.len(),
+                    o.more.take.map_or(0, |t| t.stopped)
+                )
+            )
+        ));
         if r.first.is_none() && w.worst.1 > 0 {
-            r.first = Some(format!("seed {seed}, step {}, {} unpaid: {}", trail.len(), w.worst.1, trail.join("; ")));
+            r.first = Some(format!(
+                "seed {seed}, step {}, {} unpaid: {}",
+                trail.len(),
+                w.worst.1,
+                trail.join("; ")
+            ));
             if std::env::var("K2_STATE").is_ok() {
-                println!("seed {seed} ({}), step {}: {} unpaid after: {}\n{}{:?}", rules.name, trail.len(), w.worst.1, trail.last().unwrap(), lines(&w.m), w.m.liquidate_all());
+                println!(
+                    "seed {seed} ({}), step {}: {} unpaid after: {}\n{}{:?}",
+                    rules.name,
+                    trail.len(),
+                    w.worst.1,
+                    trail.last().unwrap(),
+                    lines(&w.m),
+                    w.m.liquidate_all()
+                );
             }
         }
     }
-    (r.ended, r.covers, r.booked, r.worst, r.worst_inside, r.unprotected) = (w.ended, w.covers, w.booked, w.worst.1, w.worst_inside, w.unprotected);
+    (
+        r.ended,
+        r.covers,
+        r.booked,
+        r.worst,
+        r.worst_inside,
+        r.unprotected,
+    ) = (
+        w.ended,
+        w.covers,
+        w.booked,
+        w.worst.1,
+        w.worst_inside,
+        w.unprotected,
+    );
     r
 }
 
@@ -665,7 +1027,10 @@ fn streams(rules: Rules, seeds: u64, borrows: bool) -> Sums {
 /// `K2_STATE=1` the positions as M3 reads them at that step.
 #[test]
 fn streams_of_takers() {
-    let seeds = std::env::var("K2_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let seeds = std::env::var("K2_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(60);
     for borrows in [false, true] {
         let adopted = streams(ADOPTED, seeds, borrows);
         let alone = streams(no_k2a(), seeds, borrows);
@@ -673,15 +1038,42 @@ fn streams_of_takers() {
         let both = streams(own(), seeds, borrows);
         // The line (M3, I8): after a step that leaves the weakest inside it, nothing is unpaid,
         // whatever K2 is. (What K2 and K2a have to do is keep a trade from putting the weakest outside.)
-        assert_eq!((adopted.short_inside, alone.short_inside, neither.short_inside, both.short_inside), (0, 0, 0, 0));
+        assert_eq!(
+            (
+                adopted.short_inside,
+                alone.short_inside,
+                neither.short_inside,
+                both.short_inside
+            ),
+            (0, 0, 0, 0)
+        );
         // K2a: no take of a lendable level leaves the weakest outside. Planted off there are such
         // takes (the directed test pins one); with K2 off as well, many times more.
         assert_eq!((adopted.unprotected, both.unprotected), (0, 0));
-        assert!(alone.unprotected > 0 && neither.unprotected > 5 * alone.unprotected, "such takes: K2 alone {}, neither {}", alone.unprotected, neither.unprotected);
+        assert!(
+            alone.unprotected > 0 && neither.unprotected > 5 * alone.unprotected,
+            "such takes: K2 alone {}, neither {}",
+            alone.unprotected,
+            neither.unprotected
+        );
         // With neither, most streams end with something unpaid, and K6 books many times more.
-        assert!(neither.short * 2 > seeds as u32 && neither.short > 3 * adopted.short, "streams short: neither {}, adopted {}", neither.short, adopted.short);
-        assert!(neither.booked > 5 * adopted.booked.max(1), "booked: neither {}, adopted {}", neither.booked, adopted.booked);
-        assert!(adopted.short <= alone.short && adopted.booked <= alone.booked && adopted.worst <= alone.worst);
+        assert!(
+            neither.short * 2 > seeds as u32 && neither.short > 3 * adopted.short,
+            "streams short: neither {}, adopted {}",
+            neither.short,
+            adopted.short
+        );
+        assert!(
+            neither.booked > 5 * adopted.booked.max(1),
+            "booked: neither {}, adopted {}",
+            neither.booked,
+            adopted.booked
+        );
+        assert!(
+            adopted.short <= alone.short
+                && adopted.booked <= alone.booked
+                && adopted.worst <= alone.worst
+        );
     }
 }
 
@@ -726,25 +1118,52 @@ struct Cost {
 /// half of them an arbitrageur trading toward the price outside with at
 /// most 2% of the pool, half people with no view, selling or buying 0.001%
 /// to 2% of the pool (seven in ten under 0.1%, one in twenty over 0.5%).
-fn ordinary_market(seed: u64, rules: Rules, stand: bool, bids: (u64, u64), drop_ppm: u64, actions: u32) -> Cost {
+fn ordinary_market(
+    seed: u64,
+    rules: Rules,
+    stand: bool,
+    bids: (u64, u64),
+    drop_ppm: u64,
+    actions: u32,
+) -> Cost {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
     let longs = &["ann", "bea", "cyd", "mal"][..rng.between(2, 4) as usize];
-    let debts: Vec<u64> = longs.iter().map(|_| rng.between(2_000_000, 8_000_000)).collect();
-    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 40_000_000, limit: px(1024), kind: 1 }));
+    let debts: Vec<u64> = longs
+        .iter()
+        .map(|_| rng.between(2_000_000, 8_000_000))
+        .collect();
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 40_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
     for (who, debt) in longs.iter().zip(&debts) {
         w.long(who, 6 * debt, *debt);
     }
     w.ok("mm", Action::CancelAll { market: MK });
     for who in &["len1", "len2", "len3", "mal2"][..rng.between(2, 4) as usize] {
-        w.lend_bid(who, rng.between(bids.0, bids.1), rng.between(3_000_000, 15_000_000));
+        w.lend_bid(
+            who,
+            rng.between(bids.0, bids.1),
+            rng.between(3_000_000, 15_000_000),
+        );
     }
     for who in longs {
         let keep = rng.between(0, 50_000);
         w.withdraw_to_the_line(who, keep);
     }
     w.quick = true;
-    w.outside = (w.outside.0 * (1_000_000 - drop_ppm as i128) / 1_000_000, w.outside.1);
+    w.outside = (
+        w.outside.0 * (1_000_000 - drop_ppm as i128) / 1_000_000,
+        w.outside.1,
+    );
     let near = |w: &World| {
         let mk = &w.m.markets[&MK];
         let (pool, out) = (mk.y as i128 * w.outside.1, mk.x as i128 * w.outside.0);
@@ -753,23 +1172,51 @@ fn ordinary_market(seed: u64, rules: Rules, stand: bool, bids: (u64, u64), drop_
     let mut r = Cost::default();
     let (mut run, mut arrived) = (0u32, drop_ppm == 0);
     // `K2_TRAIL=<seed>` prints the market after every action of that seed.
-    let trail = std::env::var("K2_TRAIL").ok().and_then(|n| n.parse::<u64>().ok()) == Some(seed);
+    let trail = std::env::var("K2_TRAIL")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+        == Some(seed);
     if trail {
-        println!("{} | the price outside {drop_ppm} ppm lower\n{}", rules.name, lines(&w.m));
+        println!(
+            "{} | the price outside {drop_ppm} ppm lower\n{}",
+            rules.name,
+            lines(&w.m)
+        );
     }
     for i in 0..actions {
         w.wait([3u32, 3, 12, 12, 60][rng.below(5) as usize]);
         let before = w.m.clone();
         // Whether K1 has a cover to make before a trade now: rule 14 on the same state says.
         let now = w.now;
-        let due = |who: &str| before.step(now, who, &Action::Two(Action2::Cover { market: MK, max: 2 })).is_ok();
+        let due = |who: &str| {
+            before
+                .step(
+                    now,
+                    who,
+                    &Action::Two(Action2::Cover { market: MK, max: 2 }),
+                )
+                .is_ok()
+        };
         if rng.below(2) == 0 {
             // The arbitrageur: toward the price outside, at most 2% of the pool, never past it.
             let mk = &w.m.markets[&MK];
             let sell = (mk.y as i128) * w.outside.1 > (mk.x as i128) * w.outside.0;
-            let limit = Ratio { quote: w.outside.0 as u64, base: w.outside.1 as u64 };
+            let limit = Ratio {
+                quote: w.outside.0 as u64,
+                base: w.outside.1 as u64,
+            };
             let far = !near(&w);
-            let out = w.act("kee", Action::Take { market: MK, mode: 0, side: if sell { SELL } else { BUY }, amount: 2_000_000, worst_price: limit, at_least: 0 });
+            let out = w.act(
+                "kee",
+                Action::Take {
+                    market: MK,
+                    mode: 0,
+                    side: if sell { SELL } else { BUY },
+                    amount: 2_000_000,
+                    worst_price: limit,
+                    at_least: 0,
+                },
+            );
             if sell && far {
                 r.arb_sells += 1;
                 match &out {
@@ -791,11 +1238,34 @@ fn ordinary_market(seed: u64, rules: Rules, stand: bool, bids: (u64, u64), drop_
                 _ => rng.between(1_000, 100_000),
             };
             if rng.below(2) == 0 {
-                let _ = w.act("tak", Action::Take { market: MK, mode: 0, side: BUY, amount: size, worst_price: Ratio { quote: u64::MAX, base: 1 }, at_least: 0 });
+                let _ = w.act(
+                    "tak",
+                    Action::Take {
+                        market: MK,
+                        mode: 0,
+                        side: BUY,
+                        amount: size,
+                        worst_price: Ratio {
+                            quote: u64::MAX,
+                            base: 1,
+                        },
+                        at_least: 0,
+                    },
+                );
             } else {
                 r.sells += 1;
                 r.offered += size;
-                match w.act("tak", Action::Take { market: MK, mode: 0, side: SELL, amount: size, worst_price: ANY_SELL, at_least: 0 }) {
+                match w.act(
+                    "tak",
+                    Action::Take {
+                        market: MK,
+                        mode: 0,
+                        side: SELL,
+                        amount: size,
+                        worst_price: ANY_SELL,
+                        at_least: 0,
+                    },
+                ) {
                     Ok(out) => {
                         if let Answer::Take(t) = &out.result {
                             r.filled += t.base;
@@ -818,9 +1288,19 @@ fn ordinary_market(seed: u64, rules: Rules, stand: bool, bids: (u64, u64), drop_
             r.arrived += 1;
             r.arrival += i + 1;
         }
-        let inside = w.m.s2.weakest(MK, 1, None).is_none_or(|(_, p)| w.m.inside_position(MK, p));
+        let inside =
+            w.m.s2
+                .weakest(MK, 1, None)
+                .is_none_or(|(_, p)| w.m.inside_position(MK, p));
         if trail {
-            println!("action {i} at {}: covers so far {}, ended so far {}, refused {}\n{}", w.now, w.covers, w.ended, r.refused, lines(&w.m));
+            println!(
+                "action {i} at {}: covers so far {}, ended so far {}, refused {}\n{}",
+                w.now,
+                w.covers,
+                w.ended,
+                r.refused,
+                lines(&w.m)
+            );
         }
         if inside {
             run = 0;
@@ -872,17 +1352,32 @@ const DEEP: (u64, u64) = (850, 962);
 /// ends a take before its first leg).
 #[test]
 fn what_k2a_costs_a_taker() {
-    let seeds: u64 = std::env::var("K2_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+    let seeds: u64 = std::env::var("K2_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(3);
     println!("{seeds} markets x 250 actions each line");
     println!("price outside | rules           | sells | filled | ended in part | refused | arbitrageur's sells: ended, refused, of | refusals that undid K1's covers | actions with the weakest outside | such runs: count, mean, longest, not over at the end | reached the price: markets, mean actions | covers | K6 booked | unpaid at the end");
     let (mut k2a_same, mut k2a_idle, mut markets) = (0u64, 0u64, 0u64);
-    for (bids, drop) in [NEAR, DEEP].into_iter().flat_map(|b| [0u64, 20_000, 50_000, 100_000, 200_000].map(|d| (b, d))) {
+    for (bids, drop) in [NEAR, DEEP]
+        .into_iter()
+        .flat_map(|b| [0u64, 20_000, 50_000, 100_000, 200_000].map(|d| (b, d)))
+    {
         if drop == 0 {
-            println!("lendable bids from {:.1}% to {:.1}% under the price", (1024 - bids.1) as f64 / 10.24, (1024 - bids.0) as f64 / 10.24);
+            println!(
+                "lendable bids from {:.1}% to {:.1}% under the price",
+                (1024 - bids.1) as f64 / 10.24,
+                (1024 - bids.0) as f64 / 10.24
+            );
         }
         let mut sums = vec![];
         let mut alone_by_seed = vec![];
-        for (rules, stand) in [(off(), false), (no_k2a(), false), (ADOPTED, false), (ADOPTED, true)] {
+        for (rules, stand) in [
+            (off(), false),
+            (no_k2a(), false),
+            (ADOPTED, false),
+            (ADOPTED, true),
+        ] {
             let mut t = Cost::default();
             for seed in 1..=seeds {
                 let r = ordinary_market(seed, rules, stand, bids, drop, 250);
@@ -895,7 +1390,10 @@ fn what_k2a_costs_a_taker() {
                     markets += 1;
                     k2a_same += (&r == alone) as u64;
                     if alone.backlog == 0 {
-                        assert_eq!(&r, alone, "seed {seed}, the price outside {drop} ppm lower: nobody was outside");
+                        assert_eq!(
+                            &r, alone,
+                            "seed {seed}, the price outside {drop} ppm lower: nobody was outside"
+                        );
                         k2a_idle += 1;
                     }
                 }
@@ -928,17 +1426,33 @@ fn what_k2a_costs_a_taker() {
         }
         let (neither, alone, adopted) = (&sums[0], &sums[1], &sums[2]);
         // With neither rule no sell is ended at a level, and no person's sell of ordinary size is refused.
-        assert_eq!((neither.ended, neither.refused, neither.arb_stopped), (0, 0, 0), "{neither:?}");
+        assert_eq!(
+            (neither.ended, neither.refused, neither.arb_stopped),
+            (0, 0, 0),
+            "{neither:?}"
+        );
         // The rules cost fill: K2 some, K2a no less.
-        assert!(neither.filled >= alone.filled && alone.filled >= adopted.filled, "filled: {} / {} / {}", neither.filled, alone.filled, adopted.filled);
+        assert!(
+            neither.filled >= alone.filled && alone.filled >= adopted.filled,
+            "filled: {} / {} / {}",
+            neither.filled,
+            alone.filled,
+            adopted.filled
+        );
         // What they buy: nothing booked and nothing unpaid, at any fall.
-        assert_eq!((alone.booked, alone.unpaid, adopted.booked, adopted.unpaid), (0, 0, 0, 0), "{drop}");
+        assert_eq!(
+            (alone.booked, alone.unpaid, adopted.booked, adopted.unpaid),
+            (0, 0, 0, 0),
+            "{drop}"
+        );
         if bids == NEAR && drop >= 50_000 {
             // K2's price: a fall of 5% or more with lendable bids near the price ends or refuses sells,
             // and the people get back more than a quarter of what they offered.
-            assert!(alone.ended + alone.refused > 0 && alone.filled * 4 < alone.offered * 3, "{alone:?}");
+            assert!(
+                alone.ended + alone.refused > 0 && alone.filled * 4 < alone.offered * 3,
+                "{alone:?}"
+            );
         }
     }
     println!("markets where nobody was outside under K2 alone (K2a must change nothing, asserted): {k2a_idle} of {markets}; markets where K2 + K2a came to K2 alone to the atom: {k2a_same} of {markets}");
 }
-

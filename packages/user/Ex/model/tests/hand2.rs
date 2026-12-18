@@ -19,15 +19,25 @@ fn at(name: &str, steps: usize, faults: Faults) -> Model {
     m.faults = faults;
     for step in v["steps"].as_array().unwrap().iter().take(steps) {
         let act = vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
-        if let Ok((next, _)) = m.step(step["time"].as_u64().unwrap() as u32, step["sender"].as_str().unwrap(), &act) {
+        if let Ok((next, _)) = m.step(
+            step["time"].as_u64().unwrap() as u32,
+            step["sender"].as_str().unwrap(),
+            &act,
+        ) {
             m = next;
         }
     }
     m
 }
 
-const ANY_BUY: Ratio = Ratio { quote: u64::MAX, base: 1 };
-const ANY_SELL: Ratio = Ratio { quote: 1, base: u64::MAX };
+const ANY_BUY: Ratio = Ratio {
+    quote: u64::MAX,
+    base: 1,
+};
+const ANY_SELL: Ratio = Ratio {
+    quote: 1,
+    base: u64::MAX,
+};
 
 /// actions-2.md section 7, rule 18s: T = 100,000,000 shares, 600 s,
 /// qcarry = 0: num = 50,000 * 100,000,000 * 600 = 3 * 10^15;
@@ -35,38 +45,72 @@ const ANY_SELL: Ratio = Ratio { quote: 1, base: u64::MAX };
 #[test]
 fn the_pinned_exit_slice() {
     assert_eq!(50_000u128 * 100_000_000 * 600, 3_000_000_000_000_000);
-    assert_eq!(3_000_000_000_000_000u128 - 34_722 * 86_400_000_000, 19_200_000_000);
+    assert_eq!(
+        3_000_000_000_000_000u128 - 34_722 * 86_400_000_000,
+        19_200_000_000
+    );
     let pin = |faults| {
         let m = at("exit-queue-pin", 4, faults);
         let q = &m.s2.markets[&1].queue;
         (q.retired, q.qcarry, q.paid_at)
     };
     assert_eq!(pin(Faults::NONE), (34_722, 19_200_000_000, 1601));
-    assert_ne!(pin(Faults::one(Fault::ExitNoCarry)), (34_722, 19_200_000_000, 1601));
+    assert_ne!(
+        pin(Faults::one(Fault::ExitNoCarry)),
+        (34_722, 19_200_000_000, 1601)
+    );
 
     let m = state("exit-queue-pin", 4);
     let (pool, gen) = (&m.markets[&1], &m.s2.markets[&1].queue.gens[&1]);
     // Both reserves fall by 34,722 / 100,000,000: 34,722 base, 3,472,200 quote. The price stays 100.
-    assert_eq!((pool.x, pool.y, pool.t), (99_965_278, 9_996_527_800, 99_965_278));
+    assert_eq!(
+        (pool.x, pool.y, pool.t),
+        (99_965_278, 9_996_527_800, 99_965_278)
+    );
     // QS = 50,000,000 * 2^32 = 214,748,364,800,000,000 units. qacc counts 2^-160 of an atom a unit:
     // floor(34,722 * 2^160 / QS) = floor(34,722 * 2^128 / 50,000,000), and
     // 163,961,372,957,212,672 of the division is carried (`qrem`); for the quote,
     // floor(3,472,200 * 2^128 / 50,000,000) and 75,261,570,921,267,200.
-    assert_eq!((gen.qr, gen.qs, gen.due), (49_965_278, 50_000_000u128 << 32, [34_722, 3_472_200]));
-    assert_eq!(gen.acc.map(|a| a.to_string()), ["236305686884576506567505862384917116", "23630568688457650656750586238491711676"]);
-    assert_eq!(gen.rem.map(|r| r.to_string()), ["163961372957212672", "75261570921267200"]);
+    assert_eq!(
+        (gen.qr, gen.qs, gen.due),
+        (49_965_278, 50_000_000u128 << 32, [34_722, 3_472_200])
+    );
+    assert_eq!(
+        gen.acc.map(|a| a.to_string()),
+        [
+            "236305686884576506567505862384917116",
+            "23630568688457650656750586238491711676"
+        ]
+    );
+    assert_eq!(
+        gen.rem.map(|r| r.to_string()),
+        ["163961372957212672", "75261570921267200"]
+    );
     // Alice may claim floor(stake * qacc / 2^160): her stake is all of QS, so it is what was put
     // aside less the remainder, which is under 2^-48 of an atom: 34,721 and 3,472,199 for now.
-    assert_eq!(m.s2.exit_figures("alice", 1), Some((49_965_278, [34_721, 3_472_199])));
+    assert_eq!(
+        m.s2.exit_figures("alice", 1),
+        Some((49_965_278, [34_721, 3_472_199]))
+    );
     // The supply still counts the retired shares; the queue's row holds waiting + retired.
-    assert_eq!(m.ledger.balance(&ex_model::Address::queue(1), pool.share_token), 50_000_000);
+    assert_eq!(
+        m.ledger
+            .balance(&ex_model::Address::queue(1), pool.share_token),
+        50_000_000
+    );
 
     // One second later: 50,000 * 99,965,278 + 19,200,000,000 = 5,017,463,900,000:
     // 58 shares and 6,263,900,000 over.
-    assert_eq!(50_000u128 * 99_965_278 + 19_200_000_000 - 58 * 86_400_000_000, 6_263_900_000);
+    assert_eq!(
+        50_000u128 * 99_965_278 + 19_200_000_000 - 58 * 86_400_000_000,
+        6_263_900_000
+    );
     let m = state("exit-queue-pin", 5);
     let q = &m.s2.markets[&1].queue;
-    assert_eq!((q.retired, q.qcarry, q.paid_at), (34_780, 6_263_900_000, 1602));
+    assert_eq!(
+        (q.retired, q.qcarry, q.paid_at),
+        (34_780, 6_263_900_000, 1602)
+    );
     // A second action in that block: the clock step runs once.
     assert_eq!(state("exit-queue-pin", 6).s2.markets[&1].queue, *q);
 }
@@ -78,11 +122,24 @@ fn the_pinned_exit_slice() {
 /// 1.0439915e11 (1), 6.79989e10 (0), 1.1799865e11 (1), 8.159835e10 (0).
 #[test]
 fn a_small_pool_is_paid_by_the_carried_fraction() {
-    let retired = |faults| (0..12).map(|i| at("exit-queue-small-pool", 3 + i, faults).s2.markets[&1].queue.retired).collect::<Vec<u64>>();
+    let retired = |faults| {
+        (0..12)
+            .map(|i| {
+                at("exit-queue-small-pool", 3 + i, faults).s2.markets[&1]
+                    .queue
+                    .retired
+            })
+            .collect::<Vec<u64>>()
+    };
     assert_eq!(retired(Faults::NONE), [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6]);
     // Whole shares only: never paid.
     assert_eq!(retired(Faults::one(Fault::ExitNoCarry)), [0; 12]);
-    assert_eq!(state("exit-queue-small-pool", 14).s2.markets[&1].queue.qcarry, 81_598_350_000);
+    assert_eq!(
+        state("exit-queue-small-pool", 14).s2.markets[&1]
+            .queue
+            .qcarry,
+        81_598_350_000
+    );
 }
 
 /// 600 slices of 1 s against one of 600 s, each worked here by the rule
@@ -93,14 +150,28 @@ fn six_hundred_slices_of_a_second() {
     let (mut shares, mut carry, mut gone) = (100_000_000u128, 0u128, 0u128);
     for _ in 0..600 {
         let num = 50_000 * shares + carry;
-        (carry, shares, gone) = (num % 86_400_000_000, shares - num / 86_400_000_000, gone + num / 86_400_000_000);
+        (carry, shares, gone) = (
+            num % 86_400_000_000,
+            shares - num / 86_400_000_000,
+            gone + num / 86_400_000_000,
+        );
     }
     assert_eq!(gone, 34_716);
     let m = state("exit-queue-steps-equal", 605);
-    assert_eq!((m.s2.markets[&1].queue.retired, m.s2.markets[&2].queue.retired), (34_716, 34_722));
+    assert_eq!(
+        (
+            m.s2.markets[&1].queue.retired,
+            m.s2.markets[&2].queue.retired
+        ),
+        (34_716, 34_722)
+    );
     assert_eq!(m.s2.markets[&1].queue.qcarry as u128, carry);
     // A day's gap pays 600 seconds' worth, no more.
-    let gap = |faults| at("exit-queue-gap-cap", 3, faults).s2.markets[&1].queue.retired;
+    let gap = |faults| {
+        at("exit-queue-gap-cap", 3, faults).s2.markets[&1]
+            .queue
+            .retired
+    };
     assert_eq!(gap(Faults::NONE), 34_722);
     // 50,000 ppm of 100,000,000 shares for the whole day.
     assert_eq!(gap(Faults::one(Fault::SliceIgnoresGapCap)), 5_000_000);
@@ -127,11 +198,23 @@ fn a_pool_leg_ends_at_the_band_to_the_atom() {
 
     let v = run("band-edge");
     // Exactly to the band: the whole amount, nothing stopped.
-    assert_eq!([num(&result(&v, 4)["base"]), num(&result(&v, 4)["stopped"])], [24_099_927, 0]);
-    assert_eq!([num(&result(&v, 8)["base"]), num(&result(&v, 8)["stopped"])], [25_978_351, 0]);
+    assert_eq!(
+        [num(&result(&v, 4)["base"]), num(&result(&v, 4)["stopped"])],
+        [24_099_927, 0]
+    );
+    assert_eq!(
+        [num(&result(&v, 8)["base"]), num(&result(&v, 8)["stopped"])],
+        [25_978_351, 0]
+    );
     // One atom more: the atom stays with the taker and the result says why.
-    assert_eq!([num(&result(&v, 5)["base"]), num(&result(&v, 5)["stopped"])], [24_099_927, 3]);
-    assert_eq!([num(&result(&v, 9)["base"]), num(&result(&v, 9)["stopped"])], [25_978_351, 3]);
+    assert_eq!(
+        [num(&result(&v, 5)["base"]), num(&result(&v, 5)["stopped"])],
+        [24_099_927, 3]
+    );
+    assert_eq!(
+        [num(&result(&v, 9)["base"]), num(&result(&v, 9)["stopped"])],
+        [25_978_351, 3]
+    );
     // At the band the pool trades nothing more that way, and trades back.
     assert_eq!(refused(&v, 6), "nothing done");
     assert_eq!(refused(&v, 10), "nothing done");
@@ -142,7 +225,22 @@ fn a_pool_leg_ends_at_the_band_to_the_atom() {
     // Measured from the pool's own price instead of the average the same
     // take would go on: after it the pool IS the reference.
     let m = at("band-edge", 5, Faults::one(Fault::RefFromPool));
-    assert_ne!(m.step(1001, "bob", &Action::Take { market: 1, mode: 0, side: 0, amount: 1, worst_price: ANY_BUY, at_least: 0 }).map(|_| ()), Err("nothing done".into()));
+    assert_ne!(
+        m.step(
+            1001,
+            "bob",
+            &Action::Take {
+                market: 1,
+                mode: 0,
+                side: 0,
+                amount: 1,
+                worst_price: ANY_BUY,
+                at_least: 0
+            }
+        )
+        .map(|_| ()),
+        Err("nothing done".into())
+    );
 }
 
 /// 9b's second bound, `R[t] >= SD[t]`: nothing can be lent in this build,
@@ -155,14 +253,37 @@ fn a_pool_leg_never_pays_out_what_is_lent() {
     let mut m = state("clock-average", 1);
     m.s2.markets.get_mut(&1).unwrap().debt[0].sd = 999_000_000;
     m.s2.markets.get_mut(&1).unwrap().debt[1].sd = 99_990_000_000;
-    let buy = Action::Take { market: 1, mode: 0, side: 0, amount: 5_000_000, worst_price: ANY_BUY, at_least: 0 };
+    let buy = Action::Take {
+        market: 1,
+        mode: 0,
+        side: 0,
+        amount: 5_000_000,
+        worst_price: ANY_BUY,
+        at_least: 0,
+    };
     let (next, out) = m.step(1000, "bob", &buy).unwrap();
-    let Answer::Take(r) = &out.result else { panic!("a take") };
-    assert_eq!((r.base, next.markets[&1].x, out.more.take.map(|t| t.stopped)), (1_000_000, 999_000_000, Some(3)));
+    let Answer::Take(r) = &out.result else {
+        panic!("a take")
+    };
+    assert_eq!(
+        (r.base, next.markets[&1].x, out.more.take.map(|t| t.stopped)),
+        (1_000_000, 999_000_000, Some(3))
+    );
     // A sell pays out quote: 10,000,000 of it is not lent.
-    let sell = Action::Take { market: 1, mode: 0, side: 1, amount: 5_000_000, worst_price: ANY_SELL, at_least: 0 };
+    let sell = Action::Take {
+        market: 1,
+        mode: 0,
+        side: 1,
+        amount: 5_000_000,
+        worst_price: ANY_SELL,
+        at_least: 0,
+    };
     let (next, out) = m.step(1000, "bob", &sell).unwrap();
-    assert!(next.markets[&1].y >= 99_990_000_000 && next.markets[&1].y < 99_990_000_000 + 200, "{}", next.markets[&1].y);
+    assert!(
+        next.markets[&1].y >= 99_990_000_000 && next.markets[&1].y < 99_990_000_000 + 200,
+        "{}",
+        next.markets[&1].y
+    );
     assert_eq!(out.more.take.map(|t| t.stopped), Some(3));
     // Planted: the leg ignores what is lent; the step check reports it.
     m.faults = Faults::one(Fault::LegIgnoresLent);
@@ -178,7 +299,17 @@ fn a_pool_leg_never_pays_out_what_is_lent() {
 fn the_margin_guard_and_its_check() {
     // Bob and carol hold margin rows of market 1; bob takes in SPOT mode.
     let mut m = state("wall-every-action", 5);
-    let take = Action::Take { market: 1, mode: 0, side: 0, amount: 700_000, worst_price: Ratio { quote: 801, base: 8 }, at_least: 0 };
+    let take = Action::Take {
+        market: 1,
+        mode: 0,
+        side: 0,
+        amount: 700_000,
+        worst_price: Ratio {
+            quote: 801,
+            base: 8,
+        },
+        at_least: 0,
+    };
     let (next, out) = m.step(1005, "bob", &take).expect("the take");
     check_invariants(&m, "bob", &take, &next, &out).unwrap();
     m.faults = Faults::one(Fault::MakerMarginDebit);
@@ -195,17 +326,44 @@ fn the_margin_guard_and_its_check() {
 #[test]
 fn a_margin_take_stays_in_the_margin_account() {
     let v = run("m-take-from-margin");
-    assert_eq!(transfers(&v, 2), vec![t("ex.bob.17.1", "ex.ex.18.1", 2, "62542895"), t("ex.ex.18.1", "ex.bob.17.1", 1, "624414")]);
+    assert_eq!(
+        transfers(&v, 2),
+        vec![
+            t("ex.bob.17.1", "ex.ex.18.1", 2, "62542895"),
+            t("ex.ex.18.1", "ex.bob.17.1", 1, "624414")
+        ]
+    );
     let m = state("m-take-from-margin", 3);
-    assert_eq!(m.s2.positions[&("bob".to_string(), 1)].held, [624_414, 137_457_105]);
+    assert_eq!(
+        m.s2.positions[&("bob".to_string(), 1)].held,
+        [624_414, 137_457_105]
+    );
     // A level too: 1,000 at 100.25 costs 100,250, paid to the level's proceeds from MARGIN.
-    assert_eq!(transfers(&v, 4)[..2], [t("ex.ex.19.4315743010", "ex.bob.17.1", 1, "1000"), t("ex.bob.17.1", "ex.ex.22.1", 2, "100250")]);
+    assert_eq!(
+        transfers(&v, 4)[..2],
+        [
+            t("ex.ex.19.4315743010", "ex.bob.17.1", 1, "1000"),
+            t("ex.bob.17.1", "ex.ex.22.1", 2, "100250")
+        ]
+    );
     // Planted: the delivery goes to SPOT; the wall's check reports it.
     let mut m = state("m-take-from-margin", 2);
     m.faults = Faults::one(Fault::MarginDeliveryToSpot);
-    let take = Action::Take { market: 1, mode: 1, side: 0, amount: 1_000_000, worst_price: Ratio { quote: 801, base: 8 }, at_least: 0 };
+    let take = Action::Take {
+        market: 1,
+        mode: 1,
+        side: 0,
+        amount: 1_000_000,
+        worst_price: Ratio {
+            quote: 801,
+            base: 8,
+        },
+        at_least: 0,
+    };
     let (next, out) = m.step(1002, "bob", &take).unwrap();
-    assert!(check_invariants(&m, "bob", &take, &next, &out).unwrap_err().starts_with("I10"));
+    assert!(check_invariants(&m, "bob", &take, &next, &out)
+        .unwrap_err()
+        .starts_with("I10"));
 }
 
 /// M1 and rule 23, typed: 300 from the owner's wallet and 200 from a
@@ -214,19 +372,37 @@ fn a_margin_take_stays_in_the_margin_account() {
 /// bob's: 50 more wait until bob moves, then 550 can leave and 551 cannot.
 #[test]
 fn deposits_are_counted_by_reading_the_row() {
-    let held = |steps| state("m-credit-deposits", steps).s2.positions.get(&("bob".to_string(), 1)).map_or([0, 0], |p| p.held);
-    let row = |steps| state("m-credit-deposits", steps).ledger.balance(&ex_model::Address::margin("bob", 1), 1);
+    let held = |steps| {
+        state("m-credit-deposits", steps)
+            .s2
+            .positions
+            .get(&("bob".to_string(), 1))
+            .map_or([0, 0], |p| p.held)
+    };
+    let row = |steps| {
+        state("m-credit-deposits", steps)
+            .ledger
+            .balance(&ex_model::Address::margin("bob", 1), 1)
+    };
     assert_eq!((held(7), row(7)), ([0, 0], 500));
     assert_eq!((held(8), row(8)), ([500, 0], 500));
     assert_eq!((held(9), row(9)), ([500, 0], 500));
     assert_eq!((held(11), row(11)), ([500, 0], 550));
     let v = run("m-credit-deposits");
     assert_eq!(refused(&v, 11), "insufficient funds");
-    assert_eq!(transfers(&v, 12), vec![t("ex.bob.17.1", "ex.bob.16.0", 1, "550")]);
+    assert_eq!(
+        transfers(&v, 12),
+        vec![t("ex.bob.17.1", "ex.bob.16.0", 1, "550")]
+    );
     // Planted: `held` not lowered by the move out: it stays at what the row
     // no longer holds.
     let m = at("m-credit-deposits", 13, Faults::one(Fault::MoveKeepsHeld));
-    assert_ne!(m.s2.positions.get(&("bob".to_string(), 1)).map_or([0, 0], |p| p.held), [0, 0]);
+    assert_ne!(
+        m.s2.positions
+            .get(&("bob".to_string(), 1))
+            .map_or([0, 0], |p| p.held),
+        [0, 0]
+    );
 }
 
 /// 18b's rounding, typed. One slice retires 7 + 11 + 13 = 31 shares of
@@ -238,17 +414,36 @@ fn deposits_are_counted_by_reading_the_row() {
 #[test]
 fn the_dust_of_a_closed_queue_generation_goes_to_the_pot() {
     let v = run("exit-claim-dust");
-    let paid = |step| transfers(&v, step)[..2].iter().map(|x| x.3.parse::<u64>().unwrap()).collect::<Vec<u64>>();
-    assert_eq!([paid(8), paid(9), paid(10)], [vec![6, 706], vec![10, 1110], vec![12, 1312]]);
+    let paid = |step| {
+        transfers(&v, step)[..2]
+            .iter()
+            .map(|x| x.3.parse::<u64>().unwrap())
+            .collect::<Vec<u64>>()
+    };
+    assert_eq!(
+        [paid(8), paid(9), paid(10)],
+        [vec![6, 706], vec![10, 1110], vec![12, 1312]]
+    );
     let pot = |steps, faults| {
         let m = at("exit-claim-dust", steps, faults);
-        (m.markets[&1].fx, m.markets[&1].fy, m.s2.markets[&1].debt[0].exit_due, m.s2.markets[&1].debt[1].exit_due)
+        (
+            m.markets[&1].fx,
+            m.markets[&1].fy,
+            m.s2.markets[&1].debt[0].exit_due,
+            m.s2.markets[&1].debt[1].exit_due,
+        )
     };
     assert_eq!(pot(8, Faults::NONE), (0, 100_981, 0, 0));
-    assert_eq!(pot(10, Faults::NONE), (0, 100_981, 30 - 6 - 10, 3130 - 706 - 1110));
+    assert_eq!(
+        pot(10, Faults::NONE),
+        (0, 100_981, 30 - 6 - 10, 3130 - 706 - 1110)
+    );
     assert_eq!(pot(11, Faults::NONE), (2, 100_983, 0, 0));
     // Planted: the last row does not sweep: 2 and 2 stay owed to nobody.
-    assert_eq!(pot(11, Faults::one(Fault::ExitDustKept)), (0, 100_981, 2, 2));
+    assert_eq!(
+        pot(11, Faults::one(Fault::ExitDustKept)),
+        (0, 100_981, 2, 2)
+    );
 }
 
 /// 4n, typed: an entry of 1,000,000 shares' worth beside 50,000,000
@@ -260,22 +455,74 @@ fn an_entry_pays_those_waiting_first() {
     let figures = |steps, faults| {
         let m = at("exit-net-entry", steps, faults);
         let (p, m2) = (&m.markets[&1], &m.s2.markets[&1]);
-        (p.x, p.y, p.t, m2.queue.retired, m2.debt[0].exit_due, m.ledger.tokens[&p.share_token].supply)
+        (
+            p.x,
+            p.y,
+            p.t,
+            m2.queue.retired,
+            m2.debt[0].exit_due,
+            m.ledger.tokens[&p.share_token].supply,
+        )
     };
-    assert_eq!(figures(2, Faults::NONE), (100_000_000, 10_000_000_000, 100_000_000, 0, 0, 100_000_000));
-    assert_eq!(figures(3, Faults::NONE), (100_000_000, 10_000_000_000, 100_000_000, 1_000_000, 1_000_000, 101_000_000));
+    assert_eq!(
+        figures(2, Faults::NONE),
+        (100_000_000, 10_000_000_000, 100_000_000, 0, 0, 100_000_000)
+    );
+    assert_eq!(
+        figures(3, Faults::NONE),
+        (
+            100_000_000,
+            10_000_000_000,
+            100_000_000,
+            1_000_000,
+            1_000_000,
+            101_000_000
+        )
+    );
     // 60,000,000 more: 49,000,000 net, 11,000,000 are new shares of the pool.
-    assert_eq!(figures(4, Faults::NONE), (111_000_000, 11_100_000_000, 111_000_000, 50_000_000, 50_000_000, 161_000_000));
-    assert_ne!(figures(3, Faults::one(Fault::EntrantMintedTwice)), figures(3, Faults::NONE));
+    assert_eq!(
+        figures(4, Faults::NONE),
+        (
+            111_000_000,
+            11_100_000_000,
+            111_000_000,
+            50_000_000,
+            50_000_000,
+            161_000_000
+        )
+    );
+    assert_ne!(
+        figures(3, Faults::one(Fault::EntrantMintedTwice)),
+        figures(3, Faults::NONE)
+    );
     // Alice is paid 50,000,000 and 5,000,000,000 and her 50,000,000 shares are burnt. Her stake is
     // all 50,000,000 * 2^32 units: the first entry's 1,000,000 base are 2^128 / 50 steps of `qacc`
     // a unit, which is no whole number; what that division left is carried, and with the second
     // entry's 49,000,000 the two make 2^128 steps exactly. Nothing is left for the pot.
     let v = run("exit-net-entry");
-    assert_eq!(transfers(&v, 4), vec![t("ex.ex.18.1", "ex.alice.16.0", 1, "50000000"), t("ex.ex.18.1", "ex.alice.16.0", 2, "5000000000"), t("ex.ex.21.1", "ex.ex.0.0", 3, "50000000")]);
+    assert_eq!(
+        transfers(&v, 4),
+        vec![
+            t("ex.ex.18.1", "ex.alice.16.0", 1, "50000000"),
+            t("ex.ex.18.1", "ex.alice.16.0", 2, "5000000000"),
+            t("ex.ex.21.1", "ex.ex.0.0", 3, "50000000")
+        ]
+    );
     // Planted: what a slice's division leaves is dropped, and she is an atom short.
-    assert_eq!(at("exit-net-entry", 4, Faults::one(Fault::ExitRemainderDropped)).s2.exit_figures("alice", 1), Some((0, [49_999_999, 5_000_000_000])));
-    assert_eq!(figures(5, Faults::NONE), (111_000_000, 11_100_000_000, 111_000_000, 0, 0, 111_000_000));
+    assert_eq!(
+        at(
+            "exit-net-entry",
+            4,
+            Faults::one(Fault::ExitRemainderDropped)
+        )
+        .s2
+        .exit_figures("alice", 1),
+        Some((0, [49_999_999, 5_000_000_000]))
+    );
+    assert_eq!(
+        figures(5, Faults::NONE),
+        (111_000_000, 11_100_000_000, 111_000_000, 0, 0, 111_000_000)
+    );
 }
 
 /// Rule 18 as repaired (A2 2026-12-18, run 2). The set-up that package
@@ -293,19 +540,35 @@ fn a_late_joiner_is_paid_his_part() {
     assert_eq!(bob.stake, 2_000_000u128 * 10_000_000 * (1u128 << 32));
     let m = state("exit-queue-late-joiner", 26);
     assert_eq!(m.s2.markets[&1].queue.retired, 70_809);
-    assert_eq!(m.s2.exit_figures("bob", 1), Some((1_929_191, [70_808, 7_080_896])));
+    assert_eq!(
+        m.s2.exit_figures("bob", 1),
+        Some((1_929_191, [70_808, 7_080_896]))
+    );
     // Planted: the accumulator of the first text (64 fraction bits). One step of it is worth
     // stake / 2^64 = 4,656.6 atoms to bob; a slice's 3,541 base is no step, its 354,100 quote 76:
     // NO base at all, and 7,064,081 quote. That is the fault that was reported.
-    let narrow = at("exit-queue-late-joiner", 26, Faults::one(Fault::ExitAccNarrow));
-    assert_eq!(narrow.s2.exit_figures("bob", 1), Some((1_929_191, [0, 7_064_081])));
+    let narrow = at(
+        "exit-queue-late-joiner",
+        26,
+        Faults::one(Fault::ExitAccNarrow),
+    );
+    assert_eq!(
+        narrow.s2.exit_figures("bob", 1),
+        Some((1_929_191, [0, 7_064_081]))
+    );
     // What reaches the fee pot when the generation's last row goes is the atom each of the two
     // floors of alice's row left, per token: 10,070,808 base were put aside for the generation
     // (9,999,999 by her own entry, 70,809 by the slices) and 9,999,998 + 70,808 + 1 paid.
     let m = state("exit-queue-late-joiner", 29);
     assert_eq!((m.markets[&1].fx, m.markets[&1].fy), (1, 1));
     let v = run("exit-queue-late-joiner");
-    assert_eq!(transfers(&v, 26)[..2], [t("ex.ex.18.1", "ex.bob.16.0", 1, "70808"), t("ex.ex.18.1", "ex.bob.16.0", 2, "7080896")]);
+    assert_eq!(
+        transfers(&v, 26)[..2],
+        [
+            t("ex.ex.18.1", "ex.bob.16.0", 1, "70808"),
+            t("ex.ex.18.1", "ex.bob.16.0", 2, "7080896")
+        ]
+    );
 }
 
 /// The milder, honest form: a joiner in the last hundredth of a percent of
@@ -319,12 +582,23 @@ fn a_joiner_at_the_end_of_a_generation_is_paid_his_part() {
     let gen = &m.s2.markets[&1].queue.gens[&1];
     assert_eq!((gen.qr, gen.qs), (1_000, 10_201_000u128 << 32));
     let m = state("exit-queue-last-joiner", 25);
-    let (q, bob) = (&m.s2.markets[&1].queue, &m.s2.exits[&("bob".to_string(), 1)]);
+    let (q, bob) = (
+        &m.s2.markets[&1].queue,
+        &m.s2.exits[&("bob".to_string(), 1)],
+    );
     assert_eq!((q.retired - 10_200_000, q.qg, bob.g), (1_062, 1, 1));
     assert_eq!(bob.stake * 2_001, q.gens[&1].qs * 2_000);
     assert_eq!(m.s2.exit_figures("bob", 1).unwrap().1, [1_061, 106_146]);
     // Planted (the first text's accumulator): he is paid less than his part.
-    let narrow = at("exit-queue-last-joiner", 25, Faults::one(Fault::ExitAccNarrow)).s2.exit_figures("bob", 1).unwrap().1;
+    let narrow = at(
+        "exit-queue-last-joiner",
+        25,
+        Faults::one(Fault::ExitAccNarrow),
+    )
+    .s2
+    .exit_figures("bob", 1)
+    .unwrap()
+    .1;
     assert!(narrow[0] < 1_061 && narrow[1] < 106_146, "{narrow:?}");
 }
 
@@ -337,27 +611,61 @@ fn a_joiner_at_the_end_of_a_generation_is_paid_his_part() {
 fn a_generation_takes_joiners_under_its_bound_only() {
     let m = state("exit-queue-bound", 10);
     let (one, two) = (&m.s2.markets[&1].queue, &m.s2.markets[&2].queue);
-    assert_eq!((one.qg, one.gens[&1].qs, one.gens[&1].qr), (1, (1u128 << 112) - (1u128 << 72), (1u64 << 40) - 1));
-    assert_eq!((two.qg, two.gens[&1].qs, two.gens[&1].qr), (2, 1u128 << 72, 1));
-    assert_eq!((two.gens[&2].qs, two.gens[&2].qr), ((((1u128 << 40) - 1) << 32), (1 << 40) - 1));
+    assert_eq!(
+        (one.qg, one.gens[&1].qs, one.gens[&1].qr),
+        (1, (1u128 << 112) - (1u128 << 72), (1u64 << 40) - 1)
+    );
+    assert_eq!(
+        (two.qg, two.gens[&1].qs, two.gens[&1].qr),
+        (2, 1u128 << 72, 1)
+    );
+    assert_eq!(
+        (two.gens[&2].qs, two.gens[&2].qr),
+        ((((1u128 << 40) - 1) << 32), (1 << 40) - 1)
+    );
     // Planted: the bound is not looked at, and generation 1 of market 2 holds 2^112 units.
     let m = at("exit-queue-bound", 10, Faults::one(Fault::ExitCapIgnored));
-    assert_eq!((m.s2.markets[&2].queue.qg, m.s2.markets[&2].queue.gens[&1].qs), (1, 1u128 << 112));
+    assert_eq!(
+        (
+            m.s2.markets[&2].queue.qg,
+            m.s2.markets[&2].queue.gens[&1].qs
+        ),
+        (1, 1u128 << 112)
+    );
     assert!(check_invariants_of(&m).unwrap_err().starts_with("rule 18"));
     // One slice, split: T = 4 * 10^12 + 2^40 shares; 50,000 ppm a day over 60 s is
     // floor(50,000 * 5,099,511,627,776 * 60 / (86,400 * 10^6)) = 177,066,375 shares. In market 2
     // one of them is alice's last (generation 1, the older), 177,066,374 are of generation 2.
     let m = state("exit-queue-bound", 12);
     let two = &m.s2.markets[&2].queue;
-    assert_eq!((two.retired, two.gens[&1].qr, two.gens[&2].qr), ((1u64 << 40) - 1 + 177_066_375, 0, (1u64 << 40) - 1 - 177_066_374));
+    assert_eq!(
+        (two.retired, two.gens[&1].qr, two.gens[&2].qr),
+        (
+            (1u64 << 40) - 1 + 177_066_375,
+            0,
+            (1u64 << 40) - 1 - 177_066_374
+        )
+    );
     // Planted: the share that cannot be split goes to the newest.
-    let m = at("exit-queue-bound", 12, Faults::one(Fault::SliceLeftoverNewest));
+    let m = at(
+        "exit-queue-bound",
+        12,
+        Faults::one(Fault::SliceLeftoverNewest),
+    );
     assert_eq!(m.s2.markets[&2].queue.gens[&1].qr, 1);
     // `exit queue busy`, and the same request a second later.
     let v = run("exit-queue-busy");
     assert_eq!(refused(&v, 6), "exit queue busy");
     assert!(v["steps"][7]["expect"]["refused"].is_null());
-    assert!(at("exit-queue-busy", 7, Faults::one(Fault::ExitBusyIgnored)).s2.markets[&1].queue.live().len() == 2);
+    assert!(
+        at("exit-queue-busy", 7, Faults::one(Fault::ExitBusyIgnored))
+            .s2
+            .markets[&1]
+            .queue
+            .live()
+            .len()
+            == 2
+    );
 }
 
 /// Two generations with shares waiting share a slice pro rata. Before the
@@ -370,26 +678,52 @@ fn a_generation_takes_joiners_under_its_bound_only() {
 fn a_slice_is_shared_by_the_generations_pro_rata() {
     let before = state("exit-queue-generations", 10);
     let q = &before.s2.markets[&1].queue;
-    assert_eq!((q.gens[&1].qr, q.gens[&2].qr, before.markets[&1].t), (1_048_580, 1_073_741_824, 4_003_221_226_472));
+    assert_eq!(
+        (q.gens[&1].qr, q.gens[&2].qr, before.markets[&1].t),
+        (1_048_580, 1_073_741_824, 4_003_221_226_472)
+    );
     assert_eq!(135_610 + 138_865_126 + 1, 139_000_737);
     let m = state("exit-queue-generations", 11);
     let q = &m.s2.markets[&1].queue;
-    assert_eq!((1_048_580 - q.gens[&1].qr, 1_073_741_824 - q.gens[&2].qr), (135_611, 138_865_126));
+    assert_eq!(
+        (1_048_580 - q.gens[&1].qr, 1_073_741_824 - q.gens[&2].qr),
+        (135_611, 138_865_126)
+    );
     // Planted: the oldest generation is paid first, whole.
-    let m = at("exit-queue-generations", 11, Faults::one(Fault::SliceOldestOnly));
+    let m = at(
+        "exit-queue-generations",
+        11,
+        Faults::one(Fault::SliceOldestOnly),
+    );
     assert_eq!(m.s2.markets[&1].queue.gens[&1].qr, 0);
     // Alice's row moves from generation 1 to generation 2 with the shares of it that still
     // waited there; only her 1,000 new shares are sent. Generation 1 keeps dave's row: his
     // stake of 3 * 2^72 units is all of it now, and nothing of his row changed.
     let v = run("exit-queue-generations");
-    assert_eq!(transfers(&v, 12), vec![t("ex.alice.16.0", "ex.ex.21.1", 3, "1000")]);
-    let (was, is) = (state("exit-queue-generations", 12), state("exit-queue-generations", 13));
+    assert_eq!(
+        transfers(&v, 12),
+        vec![t("ex.alice.16.0", "ex.ex.21.1", 3, "1000")]
+    );
+    let (was, is) = (
+        state("exit-queue-generations", 12),
+        state("exit-queue-generations", 13),
+    );
     let dave = ("dave".to_string(), 1);
     assert_eq!(was.s2.exits[&dave], is.s2.exits[&dave]);
-    assert_eq!((is.s2.exits[&dave].stake, is.s2.markets[&1].queue.gens[&1].qs), (3u128 << 72, 3u128 << 72));
+    assert_eq!(
+        (
+            is.s2.exits[&dave].stake,
+            is.s2.markets[&1].queue.gens[&1].qs
+        ),
+        (3u128 << 72, 3u128 << 72)
+    );
     assert_eq!(is.s2.exits[&("alice".to_string(), 1)].g, 2);
     // Planted: the shares that moved with her wait in both generations.
-    let m = at("exit-queue-generations", 13, Faults::one(Fault::ExitMoveDoubles));
+    let m = at(
+        "exit-queue-generations",
+        13,
+        Faults::one(Fault::ExitMoveDoubles),
+    );
     assert!(check_invariants_of(&m).unwrap_err().starts_with("I5'"));
 }
 
@@ -402,26 +736,69 @@ fn a_slice_is_shared_by_the_generations_pro_rata() {
 /// 97,734,366,911: two shares over, one each to the oldest.
 #[test]
 fn what_a_slice_cannot_split_goes_one_share_each_to_the_oldest() {
-    assert_eq!(160_000u128 * 87_960_930_222_080 * 600 / 86_400_000_000, 97_734_366_913);
+    assert_eq!(
+        160_000u128 * 87_960_930_222_080 * 600 / 86_400_000_000,
+        97_734_366_913
+    );
     assert_eq!(97_734_366_913u128 * 128 / 17_592_186_044_672, 0);
-    assert_eq!(97_734_366_913u128 * (1 << 44) / 17_592_186_044_672, 97_734_366_911);
-    let waits = |m: &Model| m.s2.markets[&1].queue.gens.values().map(|g| g.qr).collect::<Vec<u64>>();
+    assert_eq!(
+        97_734_366_913u128 * (1 << 44) / 17_592_186_044_672,
+        97_734_366_911
+    );
+    let waits = |m: &Model| {
+        m.s2.markets[&1]
+            .queue
+            .gens
+            .values()
+            .map(|g| g.qr)
+            .collect::<Vec<u64>>()
+    };
     let before = state("exit-queue-three-generations", 10);
-    assert_eq!((waits(&before), before.markets[&1].t), (vec![128, 128, 1 << 44], 87_960_930_222_080));
+    assert_eq!(
+        (waits(&before), before.markets[&1].t),
+        (vec![128, 128, 1 << 44], 87_960_930_222_080)
+    );
     // Generation 2 holds 2^75 units for its 128 shares: dave's 2^44 shares would be 2^112 units.
     assert_eq!(before.s2.markets[&1].queue.gens[&2].qs, 1 << 75);
-    assert_eq!(waits(&state("exit-queue-three-generations", 11)), vec![127, 127, (1 << 44) - 97_734_366_911]);
+    assert_eq!(
+        waits(&state("exit-queue-three-generations", 11)),
+        vec![127, 127, (1 << 44) - 97_734_366_911]
+    );
     // Planted: both to the oldest.
-    assert_eq!(waits(&at("exit-queue-three-generations", 11, Faults::one(Fault::SliceLeftoverToOne))), vec![126, 128, (1 << 44) - 97_734_366_911]);
+    assert_eq!(
+        waits(&at(
+            "exit-queue-three-generations",
+            11,
+            Faults::one(Fault::SliceLeftoverToOne)
+        )),
+        vec![126, 128, (1 << 44) - 97_734_366_911]
+    );
     // Planted: one each beginning with the newest. (It had bent carol's entry too: the one share
     // her netting could not split stayed in generation 1, which held 129 to generation 2's 127.)
-    assert_eq!(waits(&at("exit-queue-three-generations", 10, Faults::one(Fault::SliceLeftoverNewest))), vec![129, 127, 1 << 44]);
-    assert_eq!(waits(&at("exit-queue-three-generations", 11, Faults::one(Fault::SliceLeftoverNewest))), vec![129, 126, (1 << 44) - 97_734_366_912]);
+    assert_eq!(
+        waits(&at(
+            "exit-queue-three-generations",
+            10,
+            Faults::one(Fault::SliceLeftoverNewest)
+        )),
+        vec![129, 127, 1 << 44]
+    );
+    assert_eq!(
+        waits(&at(
+            "exit-queue-three-generations",
+            11,
+            Faults::one(Fault::SliceLeftoverNewest)
+        )),
+        vec![129, 126, (1 << 44) - 97_734_366_912]
+    );
     // Every share retired is paid for at the pool's figures, an atom of each token a share:
     // dave, alone in generation 3 with 2^44 * 2^32 = 2^76 units, may claim 97,734,366,911 of each
     // (a power of two divides 2^160: nothing is left of the division).
     let m = state("exit-queue-three-generations", 11);
-    assert_eq!(m.s2.exit_figures("dave", 1).unwrap().1, [97_734_366_911, 97_734_366_911]);
+    assert_eq!(
+        m.s2.exit_figures("dave", 1).unwrap().1,
+        [97_734_366_911, 97_734_366_911]
+    );
 }
 
 fn check_invariants_of(m: &Model) -> Result<(), String> {
@@ -436,11 +813,17 @@ fn the_parts_this_build_has() {
     let open = |bits| Action::Two(ex_model::stage2::Action2::SetOpen { bits });
     assert_eq!(m.s2.built, 47);
     assert_eq!(m.step(2000, "ex", &open(16)).unwrap_err(), "not built");
-    assert_eq!(m.step(2000, "ex", &open(3 | 4)).unwrap_err(), "missing part");
+    assert_eq!(
+        m.step(2000, "ex", &open(3 | 4)).unwrap_err(),
+        "missing part"
+    );
     assert_eq!(m.step(2000, "bob", &open(1)).unwrap_err(), "not owner");
     // With every part built (a later build): BORROW without QUEUE is refused...
     m.s2.built = 1023;
-    assert_eq!(m.step(2000, "ex", &open(2 | 4 | 8)).unwrap_err(), "missing part");
+    assert_eq!(
+        m.step(2000, "ex", &open(2 | 4 | 8)).unwrap_err(),
+        "missing part"
+    );
     assert!(m.step(2000, "ex", &open(2 | 4 | 8 | 32)).is_ok());
     // ...unless the fault of the family is planted.
     m.faults = Faults::one(Fault::BorrowOpensWithoutQueue);
@@ -489,14 +872,26 @@ fn the_rate_starts_when_borrowing_opens() {
 /// vector's poke at 4600, with the 5,707 in the pot and nowhere else.
 #[test]
 fn the_pinned_interest() {
-    assert_eq!(ex_model::debt::interest(1_000_000_000, 50_000, 3_600, 3_600, 0), (5_707, 24_048_000_000_000));
+    assert_eq!(
+        ex_model::debt::interest(1_000_000_000, 50_000, 3_600, 3_600, 0),
+        (5_707, 24_048_000_000_000)
+    );
     // A gap over `accrue_max` charges `accrue_max`.
-    assert_eq!(ex_model::debt::interest(1_000_000_000, 50_000, 86_400, 3_600, 0), (5_707, 24_048_000_000_000));
+    assert_eq!(
+        ex_model::debt::interest(1_000_000_000, 50_000, 86_400, 3_600, 0),
+        (5_707, 24_048_000_000_000)
+    );
     let before = at("interest-pin", 6, Faults::NONE);
     let after = at("interest-pin", 7, Faults::NONE);
     let d = |m: &Model| m.s2.markets[&1].debt[1].clone();
-    assert_eq!((d(&before).sd, d(&before).icarry, d(&before).rate), (1_000_000_000, 0, 50_000));
-    assert_eq!((d(&after).sd, d(&after).icarry), (1_000_005_707, 24_048_000_000_000));
+    assert_eq!(
+        (d(&before).sd, d(&before).icarry, d(&before).rate),
+        (1_000_000_000, 0, 50_000)
+    );
+    assert_eq!(
+        (d(&after).sd, d(&after).icarry),
+        (1_000_005_707, 24_048_000_000_000)
+    );
     // The same clock step's C3 came after: u = 1% of the pool's quote, under the target: 5% down.
     assert_eq!(d(&after).rate, 47_500);
     assert_eq!(after.markets[&1].fy - before.markets[&1].fy, 5_707);
@@ -525,7 +920,10 @@ fn an_hour_of_seconds_is_an_hour() {
     let d = |m: &Model| (m.s2.markets[&1].debt[1].sd, m.markets[&1].fy);
     assert_eq!(d(&m), d(&once));
     assert_eq!(d(&m).0, 1_000_005_707);
-    let (seconds, hour) = (m.s2.markets[&1].debt[1].icarry, once.s2.markets[&1].debt[1].icarry);
+    let (seconds, hour) = (
+        m.s2.markets[&1].debt[1].icarry,
+        once.s2.markets[&1].debt[1].icarry,
+    );
     assert_eq!(hour, 24_048_000_000_000);
     // 0.0163 of an atom, in units of 1 / (YEAR * PPM) of an atom.
     assert_eq!(seconds - hour, 513_466_850_000);
@@ -541,17 +939,30 @@ fn an_hour_of_seconds_is_an_hour() {
 #[test]
 fn the_pinned_creation_margin() {
     let mut m = state("clock-average", 0);
-    let make = Action::CreateMarket { base: 1, quote: 2, base_amount: 1_000_000, quote_amount: 1_000_000, fee_ppm: 1000 };
+    let make = Action::CreateMarket {
+        base: 1,
+        quote: 2,
+        base_amount: 1_000_000,
+        quote_amount: 1_000_000,
+        fee_ppm: 1000,
+    };
     let mk = match m.apply(2_000, "alice", &make).expect("the market").result {
         Answer::Number(n) => n,
         other => panic!("{other:?}"),
     };
     let debt = &mut m.s2.markets.get_mut(&mk).expect("its stage 2 row").debt[1];
     (debt.sd, debt.ds) = (1_000, 1_000u128 << 32);
-    let position = |c: u64| ex_model::stage2::Position { held: [c, 0], ds: [0, 1_000u128 << 32], lend_orders: 0 };
+    let position = |c: u64| ex_model::stage2::Position {
+        held: [c, 0],
+        ds: [0, 1_000u128 << 32],
+        lend_orders: 0,
+    };
     assert_eq!(m.debt(mk, 1, 1_000u128 << 32), 1_000);
     assert_eq!(m.creation(mk, 1, &position(1_250), None), Ok(()));
-    assert_eq!(m.creation(mk, 1, &position(1_249), None), Err("over the margin limit"));
+    assert_eq!(
+        m.creation(mk, 1, &position(1_249), None),
+        Err("over the margin limit")
+    );
     // The line (M3) is far under it: `C * z^2 * PPM >= D * KR * FF` with
     // z = 999,000 and FF = 1,057,000: C >= 1,057 * 10^12 / 999,000^2 = 1,059.1.
     assert!(m.inside_position(mk, &position(1_060)));
@@ -592,7 +1003,11 @@ fn collateral_leaves_down_to_the_line_not_the_creation_margin() {
     let margin = c * y * 1_000_000 / (d * x);
     assert!((1_057_000..1_100_000).contains(&margin), "{margin}");
     let planted = at("m-move-line", 8, Faults::one(Fault::ToSpotByCreation));
-    assert_eq!(planted.s2.positions[&("bob".to_string(), 1)].held[0], 15_000_000, "with the fault nothing left the margin account");
+    assert_eq!(
+        planted.s2.positions[&("bob".to_string(), 1)].held[0],
+        15_000_000,
+        "with the fault nothing left the margin account"
+    );
 }
 
 /// K6's third stage, and its order. No vector reaches `LOST` (a script
@@ -613,7 +1028,11 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
     let owed_by_bob = m.debt(1, 1, m.s2.positions[&bob].ds[1]);
     assert!(owed_by_bob > 500_000_000, "{owed_by_bob}");
     m.s2.positions.get_mut(&bob).unwrap().held[0] = 0;
-    m.ledger.rows.get_mut(&(Address::margin("bob", 1), 1)).unwrap().amount = 0;
+    m.ledger
+        .rows
+        .get_mut(&(Address::margin("bob", 1), 1))
+        .unwrap()
+        .amount = 0;
     {
         let mk = m.markets.get_mut(&1).unwrap();
         mk.fy = 500;
@@ -621,22 +1040,50 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
     }
     m.s2.markets.get_mut(&1).unwrap().debt[1].owed = 700;
     // In the block of the vector's last step taken (1007): no interest is added to the pot.
-    let (next, out) = m.step(1_007, "dave", &Action::Two(Action2::Cover { market: 1, max: 1 })).expect("the cover");
+    let (next, out) = m
+        .step(
+            1_007,
+            "dave",
+            &Action::Two(Action2::Cover { market: 1, max: 1 }),
+        )
+        .expect("the cover");
     assert_eq!(out.more.losses.len(), 1);
-    assert_eq!(next.s2.positions.get(&bob).map_or(0, |p| p.ds[1]), 0, "his shares are gone");
+    assert_eq!(
+        next.s2.positions.get(&bob).map_or(0, |p| p.ds[1]),
+        0,
+        "his shares are gone"
+    );
     let d = &next.s2.markets[&1].debt[1];
     assert_eq!(d.sd, 0, "nobody else owed quote");
-    (next.markets[&1].fy, next.markets[&1].y - MIN_Y, d.lost, d.owed, out.more.losses[0].2)
+    (
+        next.markets[&1].fy,
+        next.markets[&1].y - MIN_Y,
+        d.lost,
+        d.owed,
+        out.more.losses[0].2,
+    )
 }
 
 #[test]
 fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
     let (pot, over_floor, lost, owed, loss) = a_loss_on_a_state_set_by_hand(Faults::NONE);
     assert_eq!((pot, over_floor, owed), (0, 0, 700));
-    assert_eq!(lost, loss - 1_500, "what the pot and the reserve could not pay");
+    assert_eq!(
+        lost,
+        loss - 1_500,
+        "what the pot and the reserve could not pay"
+    );
     // No vanity: the two planted faults of K6 change these figures.
     let from_owed = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossFromOwed));
-    assert_eq!((from_owed.3, from_owed.2), (0, loss - 2_200), "planted: OWED pays first");
+    assert_eq!(
+        (from_owed.3, from_owed.2),
+        (0, loss - 2_200),
+        "planted: OWED pays first"
+    );
     let reserve_first = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossReserveFirst));
-    assert_eq!((reserve_first.0, reserve_first.2), (500, loss - 1_000), "planted: the pot is passed over");
+    assert_eq!(
+        (reserve_first.0, reserve_first.2),
+        (500, loss - 1_000),
+        "planted: the pot is passed over"
+    );
 }

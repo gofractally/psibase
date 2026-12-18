@@ -20,8 +20,13 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         // I1, and what stage 2 makes of it (I1': less what is lent, plus what
         // is owed to lenders and leavers, less what was lost).
         let more = crate::check2::pool_more(m, *id);
-        if l.balance(&Address::pool(*id), mk.base) as i128 != mk.x as i128 + mk.fx as i128 + more[0] || l.balance(&Address::pool(*id), mk.quote) as i128 != mk.y as i128 + mk.fy as i128 + more[1] {
-            return fail(format!("I1: market {id}: pool rows differ from reserves plus pot"));
+        if l.balance(&Address::pool(*id), mk.base) as i128 != mk.x as i128 + mk.fx as i128 + more[0]
+            || l.balance(&Address::pool(*id), mk.quote) as i128
+                != mk.y as i128 + mk.fy as i128 + more[1]
+        {
+            return fail(format!(
+                "I1: market {id}: pool rows differ from reserves plus pot"
+            ));
         }
         // I6.
         if (mk.x as u128) < min_x(mk.bp) || mk.y < MIN_Y {
@@ -37,12 +42,18 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         for (i, token) in [mk.base, mk.quote].into_iter().enumerate() {
             let row = l.balance(&Address::paid(*id), token);
             if row != mk.unclaimed[i] || due[i] != row as u128 {
-                return fail(format!("I3: market {id}: PAID row {row}, unclaimed {}, sum of due {}", mk.unclaimed[i], due[i]));
+                return fail(format!(
+                    "I3: market {id}: PAID row {row}, unclaimed {}, sum of due {}",
+                    mk.unclaimed[i], due[i]
+                ));
             }
         }
         // I5 (I5': shares a slice retired are burnt at their owner's claim).
-        if l.tokens[&mk.share_token].supply != mk.t as u128 + crate::check2::retired(m, *id) as u128 {
-            return fail(format!("I5: market {id}: supply of the share token is not T"));
+        if l.tokens[&mk.share_token].supply != mk.t as u128 + crate::check2::retired(m, *id) as u128
+        {
+            return fail(format!(
+                "I5: market {id}: supply of the share token is not T"
+            ));
         }
     }
     // The book is never crossed: every resting order was tested against the other side (TS 6, H1).
@@ -65,13 +76,20 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             return fail(format!("level {key:?}: two open generations"));
         }
         for (g, gen) in &level.gens {
-            let mine: Vec<u64> = m.orders.iter().filter(|(_, o)| (o.market, o.side, o.price.rank()) == *key && o.g == *g).map(|(id, _)| *id).collect();
+            let mine: Vec<u64> = m
+                .orders
+                .iter()
+                .filter(|(_, o)| (o.market, o.side, o.price.rank()) == *key && o.g == *g)
+                .map(|(id, _)| *id)
+                .collect();
             if mine.len() != gen.n as usize {
                 return fail(format!("level {key:?} generation {g}: order count"));
             }
             if mine.is_empty() {
                 // E5 (list 12): the last order's leaving sweeps a generation, open or closed, and removes it.
-                return fail(format!("E5: level {key:?} generation {g}: without orders, and not swept"));
+                return fail(format!(
+                    "E5: level {key:?} generation {g}: without orders, and not swept"
+                ));
             }
             if gen.open && mine.iter().map(|id| m.orders[id].s).sum::<u128>() != gen.s {
                 return fail(format!("level {key:?} generation {g}: shares"));
@@ -83,10 +101,14 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 owed += c.ok_or("claimable does not fit")? as u128;
             }
             if left > gen.r as u128 {
-                return fail(format!("I2: level {key:?} generation {g}: orders are owed more than R"));
+                return fail(format!(
+                    "I2: level {key:?} generation {g}: orders are owed more than R"
+                ));
             }
             if owed > gen.due as u128 {
-                return fail(format!("I3: level {key:?} generation {g}: orders can claim more than its due"));
+                return fail(format!(
+                    "I3: level {key:?} generation {g}: orders can claim more than its due"
+                ));
             }
         }
     }
@@ -99,8 +121,15 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         if a.trustee == EX {
             let known = match a.kind {
                 kind::OWN | kind::SPOT => true,
-                kind::POOL | kind::PAID => m.markets.get(&(a.tag as u32)).is_some_and(|mk| *token == mk.base || *token == mk.quote),
-                kind::LEVEL => m.levels.contains_key(&((a.tag >> 32) as u32, (a.tag >> 24) as u8, a.tag as u32 & 0xff_ffff)),
+                kind::POOL | kind::PAID => m
+                    .markets
+                    .get(&(a.tag as u32))
+                    .is_some_and(|mk| *token == mk.base || *token == mk.quote),
+                kind::LEVEL => m.levels.contains_key(&(
+                    (a.tag >> 32) as u32,
+                    (a.tag >> 24) as u8,
+                    a.tag as u32 & 0xff_ffff,
+                )),
                 _ => crate::check2::known_row(m, a, *token),
             };
             if !known {
@@ -111,26 +140,41 @@ pub fn check_state(m: &Model) -> Result<(), String> {
     // Conservation: every atom issued is in exactly one row.
     for (id, t) in &l.tokens {
         if l.total(*id) != t.supply {
-            return fail(format!("conservation: token {id}: rows hold {}, issued {}", l.total(*id), t.supply));
+            return fail(format!(
+                "conservation: token {id}: rows hold {}, issued {}",
+                l.total(*id),
+                t.supply
+            ));
         }
     }
     crate::check2::check_state(m)
 }
 
 /// What must hold of one accepted step.
-pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, out: &Outcome) -> Result<(), String> {
+pub fn check_step(
+    before: &Model,
+    sender: &str,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
     // S1 (I4), by the transfers and by the rows.
     for t in &out.transfers {
         if t.amount == 0 {
             return fail("a transfer of nothing".into());
         }
         if t.from.is_spot() && t.from.beneficiary != sender {
-            return fail(format!("S1: {} was debited in an action of {sender}", t.from));
+            return fail(format!(
+                "S1: {} was debited in an action of {sender}",
+                t.from
+            ));
         }
     }
     for ((a, token), row) in &before.ledger.rows {
         if a.is_spot() && a.beneficiary != sender && after.ledger.balance(a, *token) < row.amount {
-            return fail(format!("S1: {a} token {token} fell in an action of {sender}"));
+            return fail(format!(
+                "S1: {a} token {token} fell in an action of {sender}"
+            ));
         }
     }
     // I6: no row of another market changes.
@@ -140,7 +184,12 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
             touched.insert(*id);
         }
     }
-    let keys: BTreeSet<_> = before.ledger.rows.keys().chain(after.ledger.rows.keys()).collect();
+    let keys: BTreeSet<_> = before
+        .ledger
+        .rows
+        .keys()
+        .chain(after.ledger.rows.keys())
+        .collect();
     for (a, token) in keys {
         if let Some(mk) = a.market() {
             if before.ledger.balance(a, *token) != after.ledger.balance(a, *token) {
@@ -154,25 +203,36 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
         }
     }
     let named = match action {
-        Action::EnterPool { market, .. } | Action::ExitPool { market, .. } | Action::CancelAll { market } | Action::Take { market, .. } => Some(*market),
+        Action::EnterPool { market, .. }
+        | Action::ExitPool { market, .. }
+        | Action::CancelAll { market }
+        | Action::Take { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
-        Action::Cancel { order } | Action::Claim { order } => before.orders.get(order).map(|o| o.market),
+        Action::Cancel { order } | Action::Claim { order } => {
+            before.orders.get(order).map(|o| o.market)
+        }
         Action::CreateMarket { .. } => Some(before.next_market),
         other => crate::check2::named(other),
     };
     if touched.iter().any(|mk| Some(*mk) != named) {
-        return fail(format!("I6: the action named market {named:?} and changed {touched:?}"));
+        return fail(format!(
+            "I6: the action named market {named:?} and changed {touched:?}"
+        ));
     }
     // Share value: the pool's size per share, and the pot per share, never fall.
     for (id, a) in &after.markets {
-        let Some(b) = before.markets.get(id) else { continue };
+        let Some(b) = before.markets.get(id) else {
+            continue;
+        };
         if out.more.losses.iter().any(|(mk, _, _)| mk == id) {
             // K6 (stage 2): a debt nobody's collateral paid is the pool's loss, its pot first.
             continue;
         }
         let (t0, t1) = (w(b.t), w(a.t));
         if w(a.x).mul(w(a.y)).mul(t0).mul(t0) < w(b.x).mul(w(b.y)).mul(t1).mul(t1) {
-            return fail(format!("share value: market {id}: sqrt(X*Y) per share fell"));
+            return fail(format!(
+                "share value: market {id}: sqrt(X*Y) per share fell"
+            ));
         }
         if w(a.fx).mul(t0) < w(b.fx).mul(t1) || w(a.fy).mul(t0) < w(b.fy).mul(t1) {
             return fail(format!("share value: market {id}: the pot per share fell"));
@@ -185,7 +245,13 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
 }
 
 /// Everything, after one accepted step.
-pub fn check_invariants(before: &Model, sender: &str, action: &Action, after: &Model, out: &Outcome) -> Result<(), String> {
+pub fn check_invariants(
+    before: &Model,
+    sender: &str,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
     check_step(before, sender, action, after, out)?;
     check_state(after)
 }

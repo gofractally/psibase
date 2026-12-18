@@ -149,15 +149,45 @@ impl Picture2 {
             let mk = &m.markets[id];
             for (t, token) in [mk.base, mk.quote].into_iter().enumerate() {
                 let d = &m2.debt[t];
-                let earn = if d.earn_edge == 0 { (0, 0) } else { (ex_model::Price::from_rank(d.earn_edge).m, ex_model::Price::from_rank(d.earn_edge).x) };
-                p.debts.insert((*id, token), DebtPic { debt: d.sd, shares: d.ds, rate_ppm: d.rate, stepped: d.stepped, notice_until: d.notice_until, acc: d.a, lend_in: d.lin, owed: d.owed, earn, weak: s.weak_figures(*id, t) });
+                let earn = if d.earn_edge == 0 {
+                    (0, 0)
+                } else {
+                    (
+                        ex_model::Price::from_rank(d.earn_edge).m,
+                        ex_model::Price::from_rank(d.earn_edge).x,
+                    )
+                };
+                p.debts.insert(
+                    (*id, token),
+                    DebtPic {
+                        debt: d.sd,
+                        shares: d.ds,
+                        rate_ppm: d.rate,
+                        stepped: d.stepped,
+                        notice_until: d.notice_until,
+                        acc: d.a,
+                        lend_in: d.lin,
+                        owed: d.owed,
+                        earn,
+                        weak: s.weak_figures(*id, t),
+                    },
+                );
             }
             // A market nobody ever asked to leave has no queue to picture.
             if (m2.queue.qg, m2.queue.retired, m2.queue.paid_at) != (0, 0, 0) {
-                p.queue.insert(*id, (m2.queue.qg, m2.queue.retired, m2.queue.paid_at));
+                p.queue
+                    .insert(*id, (m2.queue.qg, m2.queue.retired, m2.queue.paid_at));
             }
             for (g, gen) in &m2.queue.gens {
-                p.gens.insert((*id, *g), Gen { qr: gen.qr, qs: gen.qs, acc: gen.acc.map(limbs), open: gen.open });
+                p.gens.insert(
+                    (*id, *g),
+                    Gen {
+                        qr: gen.qr,
+                        qs: gen.qs,
+                        acc: gen.acc.map(limbs),
+                        open: gen.open,
+                    },
+                );
             }
         }
         p
@@ -176,40 +206,129 @@ impl Picture2 {
                 Event2::ClockChanged { market, slow, time } => {
                     self.clock.insert(market, (slow, time));
                 }
-                Event2::DebtChanged { market, token, debt, shares, rate_ppm, stepped, notice_until, acc, lend_in, owed, earn, weak, time: _ } => {
-                    self.debts.insert((market, token), DebtPic { debt, shares, rate_ppm, stepped, notice_until, acc, lend_in, owed, earn, weak });
+                Event2::DebtChanged {
+                    market,
+                    token,
+                    debt,
+                    shares,
+                    rate_ppm,
+                    stepped,
+                    notice_until,
+                    acc,
+                    lend_in,
+                    owed,
+                    earn,
+                    weak,
+                    time: _,
+                } => {
+                    self.debts.insert(
+                        (market, token),
+                        DebtPic {
+                            debt,
+                            shares,
+                            rate_ppm,
+                            stepped,
+                            notice_until,
+                            acc,
+                            lend_in,
+                            owed,
+                            earn,
+                            weak,
+                        },
+                    );
                 }
-                Event2::QueueChanged { market, generation, qr, qs, acc, retired, paid_at, open } => {
+                Event2::QueueChanged {
+                    market,
+                    generation,
+                    qr,
+                    qs,
+                    acc,
+                    retired,
+                    paid_at,
+                    open,
+                } => {
                     let newest = self.queue.get(&market).map_or(0, |q| q.0).max(generation);
                     self.queue.insert(market, (newest, retired, paid_at));
                     if qs == 0 {
                         // No units: its last row went.
                         self.gens.remove(&(market, generation));
                     } else {
-                        self.gens.insert((market, generation), Gen { qr, qs, acc: acc.map(limbs), open });
+                        self.gens.insert(
+                            (market, generation),
+                            Gen {
+                                qr,
+                                qs,
+                                acc: acc.map(limbs),
+                                open,
+                            },
+                        );
                     }
                 }
-                Event2::PositionChanged { account, market, held, shares, lend_orders } => {
-                    let p = Position { held, ds: shares, lend_orders };
+                Event2::PositionChanged {
+                    account,
+                    market,
+                    held,
+                    shares,
+                    lend_orders,
+                } => {
+                    let p = Position {
+                        held,
+                        ds: shares,
+                        lend_orders,
+                    };
                     if p == Position::default() {
                         self.positions.remove(&(account, market));
                     } else {
                         self.positions.insert((account, market), p);
                     }
                 }
-                Event2::ExitChanged { account, market, generation, stake, acc0, taken, owed, shares_in, burnt } => {
+                Event2::ExitChanged {
+                    account,
+                    market,
+                    generation,
+                    stake,
+                    acc0,
+                    taken,
+                    owed,
+                    shares_in,
+                    burnt,
+                } => {
                     if stake == 0 && owed == [0, 0] {
                         self.exits.remove(&(account, market));
                     } else {
-                        self.exits.insert((account, market), Exit { g: generation, stake, acc0, taken, owed, shares_in, burnt });
+                        self.exits.insert(
+                            (account, market),
+                            Exit {
+                                g: generation,
+                                stake,
+                                acc0,
+                                taken,
+                                owed,
+                                shares_in,
+                                burnt,
+                            },
+                        );
                     }
                 }
-                Event2::OpenChanged { open, built, borrow_since } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
+                Event2::OpenChanged {
+                    open,
+                    built,
+                    borrow_since,
+                } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
                 // 13 and 15 are a history, not a state: counted; a cover's
                 // trade is on the tape by its `seq` (a repeat is dropped).
                 Event2::Covered { .. } | Event2::LossBooked { .. } => {}
-                Event2::CoverTraded(ex_model::Event::Traded { market, side, base, quote, seq, .. }) => {
-                    self.cover_tape.entry(seq).or_insert((market, side, base, quote));
+                Event2::CoverTraded(ex_model::Event::Traded {
+                    market,
+                    side,
+                    base,
+                    quote,
+                    seq,
+                    ..
+                }) => {
+                    self.cover_tape
+                        .entry(seq)
+                        .or_insert((market, side, base, quote));
                 }
                 Event2::CoverTraded(_) => unreachable!("a cover's event 3 is a trade"),
             }
@@ -218,10 +337,24 @@ impl Picture2 {
         // is what its parameters start at (event 16) and `stepped` its
         // clock's time (event 8). No event 7 is sent for it.
         for e in &out.events {
-            if let ex_model::Event::MarketCreated { market, base, quote, .. } = e {
-                let (rate_ppm, stepped) = (self.params[market].rate_initial_ppm, self.clock[market].1);
+            if let ex_model::Event::MarketCreated {
+                market,
+                base,
+                quote,
+                ..
+            } = e
+            {
+                let (rate_ppm, stepped) =
+                    (self.params[market].rate_initial_ppm, self.clock[market].1);
                 for token in [*base, *quote] {
-                    self.debts.insert((*market, token), DebtPic { rate_ppm, stepped, ..DebtPic::default() });
+                    self.debts.insert(
+                        (*market, token),
+                        DebtPic {
+                            rate_ppm,
+                            stepped,
+                            ..DebtPic::default()
+                        },
+                    );
                 }
             }
         }
@@ -231,7 +364,11 @@ impl Picture2 {
     pub fn exit(&self, account: &str, market: u32) -> Option<(u64, [u64; 2])> {
         let e = self.exits.get(&(account.to_string(), market))?;
         let gen = self.gens.get(&(market, e.g))?;
-        let waiting = if gen.open { u64::try_from(muldiv(e.stake, gen.qr as u128, gen.qs)).ok()? } else { 0 };
+        let waiting = if gen.open {
+            u64::try_from(muldiv(e.stake, gen.qr as u128, gen.qs)).ok()?
+        } else {
+            0
+        };
         let mut claimable = [0u64; 2];
         for t in 0..2 {
             let earned = earned160(e.stake, gen.acc[t], limbs(e.acc0[t]))?;
@@ -243,37 +380,71 @@ impl Picture2 {
     /// The first thing in which the picture and a fresh read differ.
     pub fn agrees(&mut self, m: &Model) -> Result<(), String> {
         let fresh = Picture2::read(m);
-        if (self.open, self.built, self.borrow_since) != (fresh.open, fresh.built, fresh.borrow_since) {
-            return Err(format!("config: pictured {:?}, read {:?}", (self.open, self.built, self.borrow_since), (fresh.open, fresh.built, fresh.borrow_since)));
+        if (self.open, self.built, self.borrow_since)
+            != (fresh.open, fresh.built, fresh.borrow_since)
+        {
+            return Err(format!(
+                "config: pictured {:?}, read {:?}",
+                (self.open, self.built, self.borrow_since),
+                (fresh.open, fresh.built, fresh.borrow_since)
+            ));
         }
         if self.defaults != fresh.defaults || self.params != fresh.params {
             return Err("params: the picture and a read differ".into());
         }
         if self.clock != fresh.clock {
-            return Err(format!("clock: pictured {:?}, read {:?}", self.clock, fresh.clock));
+            return Err(format!(
+                "clock: pictured {:?}, read {:?}",
+                self.clock, fresh.clock
+            ));
         }
         if self.gens != fresh.gens {
-            return Err(format!("queue generations: pictured {:?}, read {:?}", self.gens, fresh.gens));
+            return Err(format!(
+                "queue generations: pictured {:?}, read {:?}",
+                self.gens, fresh.gens
+            ));
         }
         if self.queue != fresh.queue {
-            return Err(format!("queue (newest, retired, paidAt): pictured {:?}, read {:?}", self.queue, fresh.queue));
+            return Err(format!(
+                "queue (newest, retired, paidAt): pictured {:?}, read {:?}",
+                self.queue, fresh.queue
+            ));
         }
         if self.debts != fresh.debts {
-            let at = self.debts.iter().find(|(k, d)| fresh.debts.get(*k) != Some(*d)).map(|(k, d)| format!("{k:?}: pictured {d:?}, read {:?}", fresh.debts.get(k)));
-            return Err(format!("debt (event 7): {}", at.unwrap_or_else(|| "a market the picture does not hold".into())));
+            let at = self
+                .debts
+                .iter()
+                .find(|(k, d)| fresh.debts.get(*k) != Some(*d))
+                .map(|(k, d)| format!("{k:?}: pictured {d:?}, read {:?}", fresh.debts.get(k)));
+            return Err(format!(
+                "debt (event 7): {}",
+                at.unwrap_or_else(|| "a market the picture does not hold".into())
+            ));
         }
         if self.positions != fresh.positions {
-            return Err(format!("position: pictured {:?}, read {:?}", self.positions, fresh.positions));
+            return Err(format!(
+                "position: pictured {:?}, read {:?}",
+                self.positions, fresh.positions
+            ));
         }
         if self.exits != fresh.exits {
-            return Err(format!("exit: pictured {:?}, read {:?}", self.exits, fresh.exits));
+            return Err(format!(
+                "exit: pictured {:?}, read {:?}",
+                self.exits, fresh.exits
+            ));
         }
         for (account, market) in self.exits.keys() {
-            let (ours, theirs) = (self.exit(account, *market), m.s2.exit_figures(account, *market));
+            let (ours, theirs) = (
+                self.exit(account, *market),
+                m.s2.exit_figures(account, *market),
+            );
             if ours != theirs {
                 return Err(format!("derivation 7 for {account} in market {market}: derived {ours:?}, the service's {theirs:?}"));
             }
-            let open = self.gens.get(&(*market, self.exits[&(account.clone(), *market)].g)).is_some_and(|g| g.open);
+            let open = self
+                .gens
+                .get(&(*market, self.exits[&(account.clone(), *market)].g))
+                .is_some_and(|g| g.open);
             self.derived[if open { 0 } else { 1 }] += 1;
         }
         Ok(())
