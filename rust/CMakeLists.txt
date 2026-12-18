@@ -285,8 +285,15 @@ add_test(
     NAME Profiles-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p profiles-core -p profiles-client-plugin -p profiles-client-api -p profiles-cli-view
 )
-# The four build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests PROPERTIES
+# contacts' client plugin with a played host (packages/user/Contacts/client-plugin: its live queries over the
+# rows it holds, what it asks of Profiles' plugin, what other apps get) and its terminal view with a played
+# plugin (packages/user/Contacts/cli-view).
+add_test(
+    NAME Contacts-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
+)
+# The five build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
@@ -306,6 +313,14 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Profiles/ui
 )
 set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
+
+# The Contacts pages (packages/user/Contacts/ui): their unit tests, in the same form.
+add_test(
+    NAME Contacts-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Contacts/ui
+)
+set_tests_properties(Contacts-ui-tests PROPERTIES TIMEOUT 600)
 
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
