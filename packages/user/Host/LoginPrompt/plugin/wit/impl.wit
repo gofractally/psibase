@@ -7,7 +7,10 @@ world impl {
     include host:crypto/imports;
     include transact:plugin/imports;
     include permissions:plugin/imports;
+    include accounts:query/imports;
     include auth-sig:plugin/imports;
+    include auth-none:plugin/imports;
+    include auth-delegate:plugin/imports;
 
     import accounts:plugin/api;
     import invite:plugin/redemption;

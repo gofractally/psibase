@@ -50,6 +50,7 @@ import {
     setCurrent,
     signingKeyOffer,
 } from "./device";
+import type { ListedAccount } from "./account-list";
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
 import { pushSignedToBlock } from "./owner-tx";
 import { OutOfTime, sendPrepared } from "./prepared";
@@ -790,6 +791,15 @@ export const runAccountStep = async (ctx: PageContext) => {
     // Otherwise the key would have to be pasted a second time.
     let passkeyForConvert: Unlocked | undefined;
 
+    const imported = async (entry: ListedAccount, pem: string) => {
+        await adoptFor(net, ctx.app, entry.name, pem);
+        rememberOnDevice(entry, true, true, "imported");
+        $("done-detail").textContent = `${entry.name} is on this browser, using the key you imported`;
+        ctx.show("done");
+        await new Promise((r) => setTimeout(r, 1200));
+        await ctx.enterApp(entry.name, true);
+    };
+
     const importAccount = async (name: string, text: string, convert: boolean) => {
         notice();
         let unlocked: Unlocked | undefined;
@@ -800,9 +810,13 @@ export const runAccountStep = async (ctx: PageContext) => {
             ctx.working("Checking the key", `against ${name}`);
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
             if (!record) {
-                throw new Error(
-                    `${name} is not an account controlled by a key on this network.`,
-                );
+                if (convert) {
+                    throw new Error(
+                        `${name} is not an account controlled by a key on this network.`,
+                    );
+                }
+                ctx.working("Importing", name);
+                return await imported({ name, ownerSeq: "0", activeSeq: "0" }, pasted.pem);
             }
             const key = pasted;
             const isActive = sameKey(key.point, record.active.key);
@@ -817,22 +831,10 @@ export const runAccountStep = async (ctx: PageContext) => {
             if (isActive && !convert) {
                 // The key signs for the account as it is: keep it, change nothing.
                 ctx.working("Importing", `${name}, on its own key`);
-                await adoptFor(ctx.app, name, key.pem);
-                rememberOnDevice(
-                    {
-                        name,
-                        ownerSeq: record.owner.seq.toString(),
-                        activeSeq: record.active.seq.toString(),
-                    },
-                    true,
-                    true,
-                    "imported",
+                return await imported(
+                    { name, ownerSeq: record.owner.seq.toString(), activeSeq: record.active.seq.toString() },
+                    key.pem,
                 );
-                $("done-detail").textContent = `${name} is on this browser, using the key you imported`;
-                ctx.show("done");
-                await new Promise((r) => setTimeout(r, 1200));
-                await ctx.enterApp(name, true);
-                return;
             }
 
             if (!isOwner) {

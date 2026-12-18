@@ -1,3 +1,4 @@
+use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::errors::ErrorType::*;
 use psibase_plugin::host::{client, server};
 use psibase_plugin::types as CommonTypes;
@@ -45,4 +46,14 @@ pub fn to_claim(pubkey: Vec<u8>) -> Claim {
 
 pub fn from_transact() -> bool {
     client::get_sender() == psibase::services::transact::SERVICE.to_string()
+}
+
+pub fn from_host() -> bool {
+    matches!(client::get_sender().as_str(), "host" | "supervisor")
+}
+
+pub fn key_authorizes(private_key: &Pem, account_name: &str) -> Result<bool, CommonTypes::Error> {
+    let specified = HostCrypto::to_der(&HostCrypto::pub_from_priv(private_key)?)?;
+    let actual = HostCrypto::to_der(&get_pubkey(account_name)?)?;
+    Ok(specified == actual)
 }

@@ -7,4 +7,5 @@ plugin_error! {
     QueryError(msg: String) => "Graphql query error: {msg}",
     Unauthorized(msg: &'a str) => "Unauthorized: {msg}",
     NotThisService => "Not an action of auth-delg",
+    UsedThroughOwner(account: String) => "{account} is used through its owner and cannot be added to a device",
 }

@@ -417,6 +417,13 @@ export const claimByName = async (
  */
 export const recheckDevice = async (net: Network) => {
     for (const entry of loadDevice().accounts) {
+        if (entry.source === "imported") {
+            const exists = await accountExists(net.siblingOrigin("accounts"), entry.name, net.token).catch(
+                () => "unknown" as const,
+            );
+            if (exists === false) dropFromDevice(entry.name);
+            continue;
+        }
         const record = await fetchRecord(net.siblingOrigin("auth-sig"), entry.name, net.token).catch(
             () => "unknown" as const,
         );
@@ -425,7 +432,7 @@ export const recheckDevice = async (net: Network) => {
             dropFromDevice(entry.name);
             continue;
         }
-        if (entry.source === "imported" || entry.held === false) continue;
+        if (entry.held === false) continue;
         if (
             String(record.owner.seq) !== String(entry.ownerSeq) ||
             String(record.active.seq) !== String(entry.activeSeq)
@@ -486,11 +493,17 @@ const adopting = async (adopt: () => Promise<unknown>) => {
 /**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
- * `host:crypto` hands it to the vault, which keeps it from then on and
- * signs with it.
+ * the account's auth service checks it and hands it to the vault, which
+ * keeps it from then on and signs with it.
  */
-export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)));
+export const adoptFor = async (net: Network, app: string, account: string, pem: string) => {
+    const service = await authServiceOf(net.siblingOrigin("accounts"), account, net.token);
+    if (!service) throw new Error(`There is no account named ${account}.`);
+    await adopting(async () => {
+        await callPlugin({ service, plugin: "plugin", intf: "session", method: "importCredential", params: [account, pem] });
+        await callPlugin(loginAdmin("adoptVaultAccountFor", app, account));
+    });
+};
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
@@ -661,17 +674,24 @@ export const fetchRecord = async (
  * Whether `name` is an account at all, whatever controls it (`Accounts::getAccount`). An answer that is not the
  * accounts service's is an error: "no such account" is never said on a failed read.
  */
-export const accountExists = async (accountsOrigin: string, name: string, token?: string): Promise<boolean> => {
+export const accountExists = async (accountsOrigin: string, name: string, token?: string): Promise<boolean> =>
+    (await authServiceOf(accountsOrigin, name, token)) !== undefined;
+
+/** The auth service of `name`, or nothing if there is no such account. Errs as `accountExists`. */
+export const authServiceOf = async (accountsOrigin: string, name: string, token?: string): Promise<string | undefined> => {
     const res = await fetch(`${accountsOrigin}/graphql`, {
         method: "POST",
         headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: `query { getAccount(accountName: ${JSON.stringify(name)}) { accountNum } }`,
+        body: `query { getAccount(accountName: ${JSON.stringify(name)}) { authService } }`,
         cache: "no-store",
     });
     if (!res.ok) throw new Error("Could not read the account.");
-    const reply = (await res.json()) as { data?: { getAccount?: unknown }; errors?: { message: string }[] };
+    const reply = (await res.json()) as { data?: { getAccount?: { authService?: unknown } | null }; errors?: { message: string }[] };
     if (reply.errors?.length || !reply.data || !("getAccount" in reply.data)) throw new Error("Could not read the account.");
-    return reply.data.getAccount !== null && reply.data.getAccount !== undefined;
+    const account = reply.data.getAccount;
+    if (account === null || account === undefined) return undefined;
+    if (typeof account.authService !== "string") throw new Error("Could not read the account.");
+    return account.authService;
 };
 
 // ------------------------------------------------- passkey -> accounts
@@ -806,12 +826,10 @@ export const syncAccounts = async (
         if (entry.source === "imported") {
             // Its key is not the passkey's; it stays for as long as the
             // account exists.
-            const record = await fetchRecord(
-                net.siblingOrigin("auth-sig"),
-                entry.name,
-                net.token,
-            ).catch(() => "unknown" as const);
-            if (!record) dropFromDevice(entry.name);
+            const exists = await accountExists(net.siblingOrigin("accounts"), entry.name, net.token).catch(
+                () => "unknown" as const,
+            );
+            if (exists === false) dropFromDevice(entry.name);
             continue;
         }
         const still = await keysFor(net, unlocked, entry.name).catch(() => "unknown" as const);

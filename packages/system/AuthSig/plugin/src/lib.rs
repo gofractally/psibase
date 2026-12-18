@@ -23,6 +23,7 @@ use bindings::exports::auth_sig::plugin::{
     keyvault::Guest as KeyVault,
     partner::Guest as Partner,
     queries::{AccountStatus, Guest as Queries, KeyInfo, PendingChange, RecoveryRequest},
+    session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -105,6 +106,19 @@ impl HookUserAuth for AuthSig {
             signer::proof_key(&mut Chain, &account_name, claim.map(|claim| claim.raw_data))?;
         let signature = AuthSig::sign(transaction_hash, public_key)?;
         Ok(Some(Proof { signature }))
+    }
+}
+
+impl Session for AuthSig {
+    fn import_credential(account_name: String, private_key: Pem) -> Result<(), HostTypes::Error> {
+        if !from_host() {
+            return Err(Unauthorized("session::import_credential".to_string()).into());
+        }
+        if !key_authorizes(&private_key, &account_name)? {
+            return Err(AuthorizationFailed(account_name).into());
+        }
+        HostCrypto::import_key(&private_key)?;
+        Ok(())
     }
 }
 
@@ -314,17 +328,10 @@ impl Api for AuthSig {
             panic!("Auth failure: {}", e.message);
         }
 
-        let Ok(specified_pubkey) = Self::pub_from_priv(private_key) else {
-            println!("Failed to convert specified private key to public key.");
-            return false;
-        };
-        let Ok(actual_pubkey) = get_pubkey(&account_name) else {
-            println!("Failed to retrieve public key for specified account");
-            return false;
-        };
-
-        // The on-chain key may hold a compressed point; the derived one never does.
-        keys::same_key(&specified_pubkey, &actual_pubkey)
+        key_authorizes(&private_key, &account_name).unwrap_or_else(|e| {
+            println!("Failed to verify authorization: {}", e.message);
+            false
+        })
     }
 }
 

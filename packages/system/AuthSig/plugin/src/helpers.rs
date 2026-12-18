@@ -1,4 +1,5 @@
 use crate::bindings::host::client::api as Client;
+use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::http::api as Server;
 use crate::bindings::host::types::types as CommonTypes;
 use crate::bindings::host::types::types::Pem;
@@ -112,4 +113,15 @@ pub fn get_partner_list(query: &str, partner: &str) -> Result<Vec<Status>, Commo
 
 pub fn from_transact() -> bool {
     Client::get_sender() == psibase::services::transact::SERVICE.to_string()
+}
+
+pub fn from_host() -> bool {
+    matches!(Client::get_sender().as_str(), "host" | "supervisor")
+}
+
+pub fn key_authorizes(private_key: &Pem, account_name: &str) -> Result<bool, CommonTypes::Error> {
+    let specified = HostCrypto::pub_from_priv(private_key)?;
+    let actual = get_pubkey(account_name)?;
+    // The on-chain key may hold a compressed point; the derived one never does.
+    Ok(crate::keys::same_key(&specified, &actual))
 }

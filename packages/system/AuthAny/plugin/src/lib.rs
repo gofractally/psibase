@@ -1,8 +1,9 @@
 #[allow(warnings)]
 mod bindings;
 
+use bindings::exports::auth_any::plugin::session::Guest as Session;
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
-use bindings::host::types::types as CommonTypes;
+use bindings::host::types::types::{self as CommonTypes, Pem};
 
 struct AuthAny;
 
@@ -17,6 +18,12 @@ impl HookUserAuth for AuthAny {
         _: Option<Claim>,
     ) -> Result<Option<Proof>, CommonTypes::Error> {
         Ok(None)
+    }
+}
+
+impl Session for AuthAny {
+    fn import_credential(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
+        Ok(())
     }
 }
 

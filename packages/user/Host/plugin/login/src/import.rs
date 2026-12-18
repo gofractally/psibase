@@ -1,51 +1,14 @@
-use crate::bindings::accounts::query::api as AccountsQuery;
 use crate::bindings::auth_sig::plugin as AuthSig;
-use crate::bindings::exports::host::login::admin::Credential;
 use crate::bindings::host::accounts::admin as HostAccounts;
 use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::types::types::Error;
-use crate::errors::ErrorType::{
-    AccountNotFound, AuthorizationFailed, UnknownAccount, UnsupportedAuthService,
-};
+use crate::errors::ErrorType::UnknownAccount;
 use crate::helpers::HOST_APP;
 use crate::session;
-
-/// Checks that the account exists, uses auth-sig, and is authorized by the key.
-/// Stores nothing.
-fn check_auth_sig_credential(account: &String, key: &String) -> Result<(), Error> {
-    let Some(details) = AccountsQuery::get_account(account)? else {
-        return Err(AccountNotFound(account.clone()).into());
-    };
-    if details.auth_service != "auth-sig" {
-        return Err(UnsupportedAuthService(details.auth_service).into());
-    }
-    if !AuthSig::api::can_authorize(key, account) {
-        return Err(AuthorizationFailed(account.clone()).into());
-    }
-    Ok(())
-}
-
-pub fn adopt_account(account: String, private_key: String, app: &str) -> Result<(), Error> {
-    // Nothing is stored unless every check passes
-    check_auth_sig_credential(&account, &private_key)?;
-
-    // As import-existing does
-    AuthSig::keyvault::import_key(&private_key)?;
-    HostAccounts::connect(&account, HOST_APP);
-
-    // The login needs the key imported above. It changes nothing if it fails.
-    session::login(&account, app)
-}
 
 /// Adopts an account whose active key the key vault holds already. Nothing is
 /// stored unless the login, which that key signs, succeeds.
 pub fn adopt_vault_account(account: String, app: &str) -> Result<(), Error> {
-    let Some(details) = AccountsQuery::get_account(&account)? else {
-        return Err(AccountNotFound(account.clone()).into());
-    };
-    if details.auth_service != "auth-sig" {
-        return Err(UnsupportedAuthService(details.auth_service).into());
-    }
     session::login(&account, app)?;
     HostAccounts::connect(&account, HOST_APP);
     Ok(())
@@ -83,43 +46,5 @@ pub fn forget_account(account: &str) {
         if let Ok(der) = HostCrypto::to_der(&public_key) {
             let _ = HostCrypto::delete_key(&der);
         }
-    }
-}
-
-fn import_credential(credential: &Credential) -> Result<(), Error> {
-    let account = &credential.account;
-    let Some(details) = AccountsQuery::get_account(account)? else {
-        return Err(AccountNotFound(account.clone()).into());
-    };
-
-    match details.auth_service.as_str() {
-        "auth-any" => {}
-        "auth-sig" => {
-            if !AuthSig::api::can_authorize(&credential.key, account) {
-                return Err(AuthorizationFailed(account.clone()).into());
-            }
-            AuthSig::keyvault::import_key(&credential.key)?;
-        }
-        service => return Err(UnsupportedAuthService(service.to_string()).into()),
-    }
-
-    HostAccounts::connect(account, HOST_APP);
-    Ok(())
-}
-
-pub fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
-    let invalid_accounts: Vec<_> = credentials
-        .into_iter()
-        .filter_map(|credential| {
-            import_credential(&credential)
-                .err()
-                .map(|e| (credential.account, e))
-        })
-        .collect();
-
-    if invalid_accounts.is_empty() {
-        Ok(())
-    } else {
-        Err(invalid_accounts)
     }
 }

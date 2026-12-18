@@ -10,4 +10,5 @@ world impl {
 
     export api;
     export queries;
+    export session;
 }
