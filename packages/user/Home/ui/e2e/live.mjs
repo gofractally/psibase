@@ -30,7 +30,10 @@
 // something is drawn over, is a RED. WebKit is Playwright's WebKit with a software passkey: NOT Safari. Run on an
 // lvh.me-shaped name (figures.mjs says why).
 //
-// FAULTS IT IS KNOWN TO CATCH, each planted in the package installed on the chain: see the end of this file.
+// FAULTS IT IS KNOWN TO CATCH, each planted in the package installed on the chain (2026-12-18, Chromium):
+//   Home, the account's apps asked by the old call `my_apps` (hooks-live.ts `myApps`)                   -> 2
+//   Home, a store that failed leaves the stage plain (main.ts `draw`: `storeFailed`, `storeSilent` false) -> 1
+//   Home, the fuel bar keeps its green and its tip while the host is not connected (main.ts `fuelLine`)   -> 6
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
