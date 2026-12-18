@@ -2,8 +2,7 @@ package host:auth;
 
 interface api {
     /// Stores `token` as the one `app` holds for `user` and plants it as the
-    /// app's auth cookie, which expires with the token. The caller obtains the
-    /// token (cached or minted).
+    /// app's auth cookie. The caller obtains the token (cached or minted).
     set-session: func(user: string, app: string, token: string);
 
     /// Gives up the token `app` held for `user`: the node is asked to retire
@@ -15,9 +14,7 @@ interface api {
     /// Used when the app has just been signed in as another account.
     retire-user-token: func(user: string, app: string);
 
-    /// Privileged apps can get the query token to make calls on user's behalf.
-    /// Returns none when there is no token, or when it has expired (it is then
-    /// forgotten here).
+    /// Privileged apps can get the query token to make calls on user's behalf
     get-active-query-token: func(app: string, user: string) -> option<string>;
 }
 

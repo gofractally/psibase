@@ -19,17 +19,13 @@ use supervisor::bridge::types::{self as BridgeTypes, HttpRequest};
 
 struct HostHttp;
 
-fn get_auth_token() -> Result<Option<String>, Error> {
-    let Some(user) = host::accounts::api::get_current_user() else {
-        return Ok(None);
-    };
-    HostAuth::get_active_query_token(&CallContext::get_active_app(), &user)
-        .map(Some)
-        .ok_or_else(|| {
-            make_error(&format!(
-                "Session expired for {user}; reconnect with connect-account"
-            ))
-        })
+fn get_auth_token() -> Option<String> {
+    let current_user = host::accounts::api::get_current_user();
+    if current_user.is_some() {
+        HostAuth::get_active_query_token(&CallContext::get_active_app(), &current_user.unwrap())
+    } else {
+        None
+    }
 }
 
 fn do_post(
@@ -39,7 +35,7 @@ fn do_post(
 ) -> Result<BridgeTypes::HttpResponse, Error> {
     let (ty, content) = content.get_content();
 
-    let auth_token = get_auth_token()?;
+    let auth_token = get_auth_token();
     let headers = if auth_token.is_none() {
         make_headers(&[("Content-Type", &ty)])
     } else {
@@ -58,7 +54,7 @@ fn do_post(
 }
 
 fn do_get(app: String, endpoint: String) -> Result<BridgeTypes::HttpResponse, Error> {
-    let auth_token = get_auth_token()?;
+    let auth_token = get_auth_token();
     let headers = if auth_token.is_none() {
         make_headers(&[("Accept", "application/json")])
     } else {
@@ -150,7 +146,7 @@ impl Api for HostHttp {
             return Err(make_error("path must be a non-empty absolute path"));
         }
 
-        let Some(token) = get_auth_token()? else {
+        let Some(token) = get_auth_token() else {
             return Err(make_error("No authenticated user"));
         };
 

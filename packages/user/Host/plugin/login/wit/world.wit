@@ -14,13 +14,11 @@ interface api {
     /// Callable only by the top-level app (or its plugin) and the supervisor.
     logout: func() -> result<_, error>;
 
-    /// Disconnects a previously connected account from the active app, and gives
-    /// up the token the app held for it: the node is asked to retire it.
+    /// Disconnects a previously connected account from the active app
     /// Callable only by the top-level app (or its plugin) and host.
     disconnect: func(account: string) -> result<_, error>;
 
     /// Prompts the user to connect an account to the active app
-    /// If the current user's session has expired, they are logged out first.
     /// Callable only by the top-level app (or its plugin).
     connect-account: func() -> result<_, error>;
 }
@@ -136,8 +134,7 @@ interface admin {
     /// Callable only by host.
     connect: func(account: string, app: string);
 
-    /// Disconnects the account from the specified app, logging it out if logged in,
-    /// and gives up the token the app held for it: the node is asked to retire it.
+    /// Disconnects the account from the specified app, logging it out if logged in
     /// Callable by the accounts plugin and by host.
     disconnect: func(account: string, app: string);
 
@@ -145,6 +142,14 @@ interface admin {
     /// Callable by the accounts plugin, by host, and by the supervisor (whose sign-in
     /// page switches an app to one of these without asking again).
     get-connected-accounts: func(app: string) -> list<string>;
+
+    /// Adds the specified app to the user's connected apps
+    /// Callable only by host.
+    add-connected-app: func(user: string, app: string);
+
+    /// Removes the specified app from the user's connected apps
+    /// Callable only by host.
+    remove-connected-app: func(user: string, app: string);
 
     /// Gets the names of all apps to which the user has connected
     /// Callable only by host.

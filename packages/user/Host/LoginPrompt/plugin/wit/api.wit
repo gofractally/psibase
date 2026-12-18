@@ -29,7 +29,6 @@ interface api {
 
     /// Will connect the specified account with the active app, if not already
     ///   connected, and login.
-    /// If there is currently an active invite, calling this will automatically accept it
-    ///   once the login has succeeded.
-    connect-account: func(account: string) -> result<_, error>;
+    /// If there is currently an active invite, calling this will automatically accept it.
+    connect-account: func(account: string);
 }
