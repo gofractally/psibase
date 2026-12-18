@@ -25,9 +25,19 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 7. **`fault: spot`** is the refusal of S1's guard (model 9). No action asks for another
    account's spot row, so no chain test reaches it: `rules::tests` does, on the one function.
 8. **E5** (dust to the pool) when the last order leaves ANY generation, open or closed, and the
-   row is removed (list 12; before it, only a closed one). The emptied open generation's level
-   is marked closed, so the next order there starts generation g + 1; its one event says
-   R 0, S 0, closed, with the generation's `acc`.
+   row is removed (list 12). A swept generation always sends one `levelChanged` with R 0, S 0,
+   closed and its `acc` (list 13 iii). Generation numbers come from one counter a market
+   (list 13 ii), kept in the market's POOL row (`next_g`): that row is the one an action already
+   writes, where the market's own row has three secondary keys and is never written after
+   `createMarket`. A level's head row exists only while the level has an open generation.
+   `cancelAll`'s event bound is unchanged, 67: a generation sends one event an action whether
+   it stays or is swept.
+8a. **`px`** (lists 13, 14): the final fill's level (`math::px_of_grid`), or the pool after the
+   trade, taken down by the model's own function (`ex_model::math::Px`, through
+   `math::px_of_pool`; `ex` depends on `ex-model` without its default features, which has no
+   dependency). For `enterPool`: the pool after the conversion and before the entry's amounts.
+   Exponent range: a pool's `x` is from -84 to 21 and a grid price's from -86 to 42; i8 holds
+   both. Hand figures: `math::tests::a_price_reached_in_its_one_form`.
 9. **Check order**: `filled too little` before `nothing done` (model 13); `overflow` of a post
    only bid's quote before `insufficient funds` (model 14).
 10. **Events** (lists 8 and 10). Within an action: 0, 1, 2 (generations in the order first
@@ -121,10 +131,10 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 ## The index service (`ex+2`, crate `ex-index`)
 
 - `ex` hands ONE record per action that traded or changed a pool to `ex+2` with
-  `psibase::index_event` (index thread 2; `service/src/index.rs` has the record, 79 bytes):
-  the trade (event 3's figures and `seq`), the pool as the action left it (X + FX, Y + FY, T),
-  the block's time as events 1 and 3 say it (list 11), and whether the trade says a price
-  (list 12). `ex+2` reads no clock and no other service.
+  `psibase::index_event` (index thread 2; `service/src/index.rs` has the record, 86 bytes):
+  the trade (event 3's figures, `px` and `seq`), the pool as the action left it (X + FX, Y + FY,
+  T), and the block's time as events 1 and 3 say it (list 11). `ex+2` reads no clock and no
+  other service.
 - Its tables are in the index thread's own database. `ex+1` reads them through the `db`
   service, which opens that database read only for the accounts of the same app
   (`packages/system/Db/src/Db.cpp`, "AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD").
@@ -138,35 +148,63 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 
   | Query | Index (key) | Kept per market | Cost of a trade |
   |---|---|---|---|
-  | `trades`, `tradesAfter` | trades (market, seq) | newest 500 | 1 new row, 77 bytes; the oldest removed when full |
-  | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 120 bytes rewritten: 720 |
+  | `trades`, `tradesAfter` | trades (market, seq) | newest 500 | 1 new row, 84 bytes; the oldest removed when full |
+  | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 84 bytes rewritten: 504 |
   | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
-  | `Market.last`, `prevClose` | markets (market) | 1 row | 119 bytes rewritten |
+  | `Market.last`, `prevClose` | markets (market) | 1 row | 107 bytes rewritten |
   | `indexBlock` | head | 1 row for the service | 16 bytes rewritten |
 
-  A trade: 15 rows written, 1,388 bytes, of which at most 77 + 6 x 196 are new rows (a new
+  A trade: 15 rows written, 1,167 bytes, of which at most 84 + 6 x 160 are new rows (a new
   candle and point only when an interval starts) and none once the lists are full. A pool
-  change without a trade: 8 rows, 591 bytes. A market at its bounds holds 1.73 MB whatever is
-  traded. The service's own cost per trade besides: the 79 bytes of the record in the block and
+  change without a trade: 8 rows, 579 bytes. A market at its bounds holds 1.42 MB whatever is
+  traded. The service's own cost per trade besides: the 86 bytes of the record in the block and
   one row (the seq counter, list 8).
-- GAS. `ex` states 1,500,000 gas a record (`index::GAS`; the sender is billed the stated figure).
-  The first figure, 400,000, was too little for the worst record (a trade that starts all six
-  intervals with every list full): from the 1,441st trade on, records failed and trades were
-  missing from the tape. The test `only_the_newest_trades_candles_and_points_are_kept` runs that
-  worst record 5 times. NOT MEASURED: how much of 1,500,000 it uses; the figure can come down
-  once measured. A record that fails leaves no row and nothing tells `ex`.
+- `Px` packs to 6 bytes in pssz as a member struct (list 14 says 5: `m` 4 and `x` 1; the sixth
+  is the packing's, for a struct inside a struct).
+
+### Can a record be lost? (the hand-over to `ex+2`)
+
+- WHAT HAPPENS WHEN AN INDEX CALL FAILS, as the node is built (INDEX-THREADS.md, "How an event
+  fails"): the event's writes are undone, the node keeps a row in its table of failed events
+  for an hour (read by privileged services only), and THE BLOCK GOES ON: the trade stays done.
+  An index service on thread 2 cannot refuse the action that made the record; only the
+  hand-over call itself can (`indexEvent` is refused inside the transaction when the node will
+  not take the request, and then the whole action is refused).
+- So it is made impossible by construction, not caught afterwards:
+  1. The work of one record is FIXED: one market row read, at most 15 rows written and 13
+     removed, every key and value of a fixed size. Nothing a trader chooses adds work: not the
+     levels crossed (a number in the record), not amounts, not the market, not the time. A
+     record only selects among the branches (trade or pool change; candle and point of each
+     interval new or there; each list full or not).
+  2. The WORST record takes the dearest branch of each: a trade that starts a new candle and
+     a new point in all six intervals with all twelve lists and the tape full. MEASURED by
+     bisection on the stated gas (`build/runs/gas.py`, lists 13 and 14 in): recorded at 690,625
+     gas, lost at 688,750. (The first trade of a market and a pool change are cheaper: nothing
+     is removed.)
+  3. `ex` states 1,000,000 gas a record (`index::GAS`): the measured worst and 45%. The margin
+     is for the compiled code, the only thing the count depends on: another compiler or
+     library version moves it; no data does.
+  4. The test `only_the_newest_trades_candles_and_points_are_kept` runs that worst record five
+     times (1,445 trades a day apart) and fails if one is missing from the tape, the candles or
+     the points. Planted: the limit at 685,000 (0.8% under the measured figure): red. A rebuild
+     that passes the limit therefore fails the suite before it ships.
+  5. The other ways an event fails (no code, a trap, an abort, a refused host call) are in
+     `ex+2`'s own code and not reachable by a record `ex` makes: it aborts only for a record
+     that is not `ex`'s or does not unpack, sums saturate, and it calls nothing but its tables.
+- What grows with something an attacker controls: NOTHING in a record's work. What an attacker
+  does control is how many records there are (one per action that trades or changes a pool,
+  each billed its stated gas to the sender) and how many markets exist (1.42 MB each at most,
+  made by `createMarket`, which has no fee of its own in stage 1).
+- NOT BUILT: a count of records handed over (in `ex`) against records indexed (in `ex+2`) that
+  a query could compare. It would show a loss that the above says cannot happen; it costs 8
+  bytes in a row each trade already writes and one more row write for a pool change.
 - `tradesAfter.more` can never be true while the tape keeps 500 and a call gives 500; it is
   answered as the schema asks.
-- `prevClose`: the last priced trade before the day of the newest one, or, when nothing has
-  traded today, the newest one. `day`: the D1 candle of today, null without one.
-- List 12, the trade that says no price: the rule is `math::prints(base, quote, bp)`: the trade's
-  own price `quote / base` taken down to the grid (N3, as a buy's limit), and the trade is too
-  small when N5 says an order of `base` at that price is. MY READING of "under the N5 minimum of
-  its market" (N5's minimum depends on a price; the trade's own is the only one a trade has).
-  Such a trade is on the tape, counts in a candle's `base`, `quote` and `trades`, and sets no
-  `last`, `prevClose`, open, high, low or close. When it is the first trade of an interval the
-  candle is opened flat at the last price there is; with no priced trade yet, no candle is made
-  (its volume is then only on the tape).
+- `prevClose`: the `px` of the last trade before the day of the newest one, or, when nothing
+  has traded today, of the newest one. `day`: the D1 candle of today, null without one.
+- Lists 13 and 14: `last`, `prevClose` and a candle's open, high, low, close are the trade's
+  `px` (`Px { m, x }`, compared by `x` then `m`); every trade sets them. List 12's rule for
+  small trades is withdrawn and nothing of it is left.
 - An `index` call that is not from the node for `ex` (anybody may push the action in a
   transaction) writes to the service's chain rows, which no query reads; a request to the index
   thread by another service is refused ("not ex"). The second is not tested: it needs another

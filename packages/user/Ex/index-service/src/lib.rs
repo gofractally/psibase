@@ -14,24 +14,24 @@
 //!
 //! | Table | Key | Kept per market | A trade writes |
 //! |---|---|---|---|
-//! | trades | (market, seq) | the newest 500 | 1 new row, 77 bytes; the oldest is removed when full |
-//! | candles | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 120 bytes: 720, rewritten in place; a new row only when an interval starts |
+//! | trades | (market, seq) | the newest 500 | 1 new row, 84 bytes; the oldest is removed when full |
+//! | candles | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 84 bytes: 504, rewritten in place; a new row only when an interval starts |
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
-//! | markets | market | 1 | 1 row, 119 bytes, in place |
+//! | markets | market | 1 | 1 row, 107 bytes, in place |
 //! | head | (one row for the service) | 1 | 16 bytes, in place |
 //!
-//! A trade: 15 rows written, 1,388 bytes, of which 77 are new until the
+//! A trade: 15 rows written, 1,167 bytes, of which 84 are new until the
 //! tape is full and none after, but for the candle and the point of an
-//! interval that starts (196 bytes each interval, until its 1,440 are
-//! full). A pool change without a trade: 8 rows, 591 bytes (the points,
+//! interval that starts (160 bytes each interval, until its 1,440 are
+//! full). A pool change without a trade: 8 rows, 579 bytes (the points,
 //! the market, the head). A market at its bounds holds 500 trades, 8,640
-//! candles and 8,640 points: 1.73 MB, whatever is traded. The record `ex`
-//! hands over is 79 bytes in the block.
+//! candles and 8,640 points: 1.42 MB, whatever is traded. The record `ex`
+//! hands over is 86 bytes in the block.
 //!
-//! The gas of one record is `ex::index::GAS`. The worst record (a trade
-//! that starts all six intervals with every list full: 15 rows written,
-//! 13 removed) is run by the test
-//! `only_the_newest_trades_candles_and_points_are_kept`.
+//! THE WORK OF ONE RECORD IS FIXED: at most 15 rows written and 13 removed,
+//! each of a fixed size, whatever the record holds. Its gas limit,
+//! `ex::index::GAS`, is derived from the measured worst record, which the
+//! test `only_the_newest_trades_candles_and_points_are_kept` runs.
 
 /// The intervals of candles and points, in seconds.
 pub const INTERVALS: [u32; 6] = [60, 300, 900, 3600, 14400, 86400];
