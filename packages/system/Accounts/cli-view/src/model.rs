@@ -531,8 +531,8 @@ pub fn lines(model: &Model) -> Vec<String> {
     match model.tab {
         0 => {
             lines.push(format!("  @{user}"));
-            lines
-                .push("  You can act as this account because you are signed in as it.".to_string());
+            // (The page's own word for it: ui/src/page.ts `ACCESS_WORDS`, `self`.)
+            lines.push("  Signed in".to_string());
         }
         _ => {
             match &model.step {

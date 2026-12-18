@@ -176,11 +176,7 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
 
     assert!(open.press("1").text().contains("[Profile]"));
     let profile = open.text();
-    assert!(
-        profile
-            .contains("  @alice\n  You can act as this account because you are signed in as it."),
-        "{profile}"
-    );
+    assert!(profile.contains("  @alice\n  Signed in\n"), "{profile}");
     assert!(!profile.contains("Apps you always trust"));
     assert!(open.press("Right").text().contains("[Services]"));
     assert!(open.press("Right").text().contains("[Profile]"));
@@ -703,8 +699,12 @@ fn the_words_are_the_pages() {
     // The page explains nothing in sentences any more; the terminal's two explaining lines are its own.)
     let page =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
+    // (Why the person may act as the account: the page's word for "signed in as it", as its table has it.)
+    assert!(
+        page.contains("    self: \"Signed in\",\n"),
+        "the page's ACCESS_WORDS does not say: Signed in"
+    );
     for words in [
-        "You can act as this account because you are signed in as it.",
         "Apps you always trust",
         "No app is trusted.",
         "Don't allow",
@@ -727,8 +727,9 @@ fn the_words_are_the_pages() {
     for tab in ["1", "2"] {
         said += &open.press(tab).text();
     }
+    // (The whole line under the name is the page's word, and no more.)
+    assert!(said.contains("  @alice\n  Signed in\n"), "{said}");
     for words in [
-        "You can act as this account because you are signed in as it.",
         "The file was checked on this device and is a program. The one that runs now stops being used.",
         "These apps update a service of yours without asking you each time.",
         "No app is trusted.",
