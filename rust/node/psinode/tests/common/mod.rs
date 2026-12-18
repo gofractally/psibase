@@ -45,6 +45,18 @@ pub fn script_account(name: &str) -> psibase::AccountNumber {
     name.parse().unwrap()
 }
 
+/// The text of a producer set of script letters, as a node prints it:
+/// `script_producers("CFT", "abc")` is `CFT:[e,a,d]` where the roles a, b
+/// and c are the accounts e, a and d.
+#[allow(dead_code)]
+pub fn script_producers(kind: &str, letters: &str) -> String {
+    let names: Vec<String> = letters
+        .chars()
+        .map(|letter| script_account(&letter.to_string()).to_string())
+        .collect();
+    format!("{kind}:[{}]", names.join(","))
+}
+
 thread_local! {
     static LOG: RefCell<Vec<(log::Level, String, String)>> = const { RefCell::new(Vec::new()) };
 }
