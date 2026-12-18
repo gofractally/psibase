@@ -853,8 +853,8 @@ namespace
    PSIO_REFLECT(FrozenBefore, account, authService)
 }  // namespace
 
-TEST_CASE("owner-manager: a frozen account's row keeps its owner apart, and a row of the two "
-          "names it had before reads as no owner",
+TEST_CASE("owner-manager: a frozen account's row is the two names it always was; its owner is "
+          "kept in a row of its own",
           "[owner-manager][escalation]")
 {
    auto old = psio::to_pssz(FrozenBefore{AccountNumber{"alice"}, AuthAny::service});
@@ -862,8 +862,38 @@ TEST_CASE("owner-manager: a frozen account's row keeps its owner apart, and a ro
    auto row = psio::from_pssz<FrozenAccount>(psio::trusted{old});
    CHECK(row.account == AccountNumber{"alice"});
    CHECK(row.authService == AuthAny::service);
-   // No owner: unfreeze writes no owner row for it.
-   CHECK(row.ownerService == Accounts::nullAccount);
+   CHECK(psio::to_pssz(row) == old);
+
+   // The owner of a frozen account is in a row of its own, only where the
+   // account had one; unfreeze puts it back and removes that row.
+   Chain c;
+   auto  frozenOwner = [&](AccountNumber account)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, 4);
+      key.push_back(0);
+      psio::to_key(std::tuple{account}, key);
+      return c.t.kvGetRaw(DbId::service, key).has_value();
+   };
+   c.slots(c.alice, probeM, probeO);
+   auto carol  = c.t.addAccount("carol");
+   auto freeze = [&](bool on)
+   {
+      auto accounts = c.t.from(Accounts::service).to<Accounts>();
+      auto both     = std::vector{c.alice, carol};
+      if (on)
+         REQUIRE(accounts.freeze(both, std::optional<std::string>{}).succeeded());
+      else
+         REQUIRE(accounts.unfreeze(both, std::optional<std::string>{}).succeeded());
+   };
+   freeze(true);
+   CHECK(frozenOwner(c.alice));
+   CHECK(!frozenOwner(carol));
+   CHECK(!c.hasOwnerRow(c.alice));
+   freeze(false);
+   CHECK(!frozenOwner(c.alice));
+   CHECK(c.ownerOf(c.alice) == probeO);
+   CHECK(!c.hasOwnerRow(carol));
+   CHECK(c.row(carol).authService == AuthAny::service);
 }
 
 TEST_CASE("owner-manager: a staged transaction its sender's manager stands behind does not run "
