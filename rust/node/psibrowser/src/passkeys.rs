@@ -733,8 +733,10 @@ mod tests {
         }
     }
 
-    // The two inputs the vault's page asks in one use of a passkey
-    // (packages/user/Vault/ui/src/passkey/account-keys.ts `prfInputs`).
+    // The one input the vault's page asks of a passkey
+    // (packages/user/Vault/ui/src/passkey/account-keys.ts `prfInput`), and
+    // a second one: a device answers each input it is asked, and the
+    // vault's page reads the first answer only.
     const PRF_INPUT: &[u8] = b"psibase/prf/application-key/v1";
     const PRF_INPUT_2: &[u8] = b"psibase/prf/application-key/v1/2";
 
@@ -774,8 +776,7 @@ mod tests {
         let secret = un64(&made["extensions"]["prf"]["results"]["first"]);
         assert_eq!(secret.len(), 32);
         // BOTH inputs are answered in the one ceremony, each with its own
-        // 32 bytes. (The fault: a device that answers the first input only,
-        // which the vault's page refuses.)
+        // 32 bytes.
         let second = un64(&made["extensions"]["prf"]["results"]["second"]);
         assert_eq!(second.len(), 32);
         assert_ne!(second, secret);

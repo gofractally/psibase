@@ -1,6 +1,6 @@
 // SIGNING UP AND SIGNING IN WITH THE ACCOUNT'S SECRET KEY, typed in place of a passkey, as a person does it: the
-// steps, for any walk. (Vault ui/src/passkey/secret-key.ts: behind "Other options", the 128 hex characters that stand
-// where a passkey's secret (its two answers, 64 bytes) stands. A walk that uses these needs NO passkey device of any kind: no virtual
+// steps, for any walk. (Vault ui/src/passkey/secret-key.ts: behind "Other options", the 128 hex characters that are
+// the secret everything is made of (64 bytes; what a passkey's answer is made into). A walk that uses these needs NO passkey device of any kind: no virtual
 // authenticator, no stand-in for `navigator.credentials`.)
 //
 // Nothing here starts a browser or reads the command line. A step is given the page the person is on and presses

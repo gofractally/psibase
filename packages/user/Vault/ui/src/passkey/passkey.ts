@@ -7,14 +7,15 @@
 // says, under a key the browser will not export.
 import {
     guestSecret,
-    prfInputs,
+    prfInput,
     publicKeyHex,
     rootFrom,
     rootFromSecretKey,
+    widened,
 } from "./account-keys";
 
 import { chainId } from "../session";
-import type { Assertion, NoPrfEvidence } from "./fallback";
+import type { NoPrfEvidence } from "./fallback";
 import {
     type PasskeyLabel,
     type PasskeyNotes,
@@ -52,41 +53,23 @@ type ExtensionResults = {
     largeBlob?: { supported?: boolean; blob?: ArrayBuffer; written?: boolean };
 };
 
-/** What a passkey answered to the two inputs it was asked (`prfExtension`). */
+/** What a passkey answered to the input it was asked (`prfExtension`). */
 type PrfOutputs = { first?: BufferSource; second?: BufferSource };
-
-/** Thrown by `bothOutputs`: the passkey answered one of the two inputs it was asked and not the other. */
-export class OnlyOneOutput extends Unsupported {
-    constructor() {
-        super("This passkey gave only part of the secret your keys are made from, so it can't be used here. Use a passkey kept by another device or password manager.");
-    }
-}
 
 const bytesOf = (out: BufferSource): Uint8Array => (out instanceof ArrayBuffer ? new Uint8Array(out.slice(0)) : new Uint8Array(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)));
 
 /**
- * THE PASSKEY'S SECRET, of the two answers of one use of it: the first then the second, 64 bytes (account-keys.ts
- * `rootFrom`). Nothing, where the passkey answered neither (it gives no secret at all, or gives one only when it
- * is used and not when it is made: the callers' cases, as before).
- *
- * THIS IS THE ONE PLACE THAT SAYS WHAT A PASSKEY THAT ANSWERS ONLY THE FIRST INPUT MEANS, and today it means the
- * passkey is REFUSED (`OnlyOneOutput`), in a person's words. Nothing narrower is made of the one answer. (Were
- * such a passkey to be asked a second time for the other answer instead, that would be written here.)
+ * THE PASSKEY'S SECRET W: its answer to the one input it is asked (32 bytes), made 64 (account-keys.ts `widened`).
+ * Nothing, where the passkey gave no such answer (it gives no secret at all, or gives one only when it is used and
+ * not when it is made: the callers' cases). Only `first` is read: whatever else a device reports is not looked at.
  */
-export const bothOutputs = (results: PrfOutputs | undefined): Uint8Array | undefined => {
+export const passkeySecret = (results: PrfOutputs | undefined): Uint8Array | undefined => {
     if (!results?.first) return undefined;
-    if (!results.second) throw new OnlyOneOutput();
     const first = bytesOf(results.first);
-    const second = bytesOf(results.second);
     try {
-        if (first.length !== 32 || second.length !== 32) throw new OnlyOneOutput();
-        const secret = new Uint8Array(64);
-        secret.set(first, 0);
-        secret.set(second, 32);
-        return secret;
+        return first.length === 32 ? widened(first) : undefined;
     } finally {
         first.fill(0);
-        second.fill(0);
     }
 };
 
@@ -163,7 +146,7 @@ const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined =>
 
 export interface PrfResult {
     credentialId: Uint8Array;
-    /** The passkey's secret, 64 bytes: its two answers (`bothOutputs`), or what stands for them. */
+    /** W, 64 bytes: the passkey's secret (`passkeySecret`), or the password or key that is W itself. */
     secret: Uint8Array;
     /** The passkey's fixed user id, which the password manager knows it by. */
     userId?: Uint8Array;
@@ -173,8 +156,8 @@ export interface PrfResult {
     notesWritten?: boolean;
 }
 
-/** Both inputs in ONE use of the passkey. */
-const prfExtension = () => ({ prf: { eval: prfInputs() } });
+/** The one input asked of the passkey. */
+const prfExtension = () => ({ prf: { eval: { first: prfInput() } } });
 
 /**
  * Uses a passkey this visitor already has. With `write` (and a known
@@ -210,18 +193,13 @@ export const readPasskey = async (
         ).catch(asCancelled)) as PublicKeyCredential | null;
     if (!credential) throw new Cancelled();
     const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const both = bothOutputs(ext.prf?.results);
+    const own = passkeySecret(ext.prf?.results);
     const response = credential.response as AuthenticatorAssertionResponse;
     let secret: Uint8Array;
-    if (both) {
-        secret = both;
+    if (own) {
+        secret = own;
     } else if (noPrf) {
-        const id = new Uint8Array(credential.rawId);
-        secret = await noPrf({
-            credentialId: id,
-            assertion: assertionOf(response),
-            again: () => signOnce(id),
-        });
+        secret = await noPrf({ credentialId: new Uint8Array(credential.rawId) });
     } else {
         throw new Unsupported(
             "That passkey can't produce the secret this network derives your keys from.",
@@ -235,28 +213,6 @@ export const readPasskey = async (
         notes: writing ? undefined : decodeNotes(ext.largeBlob?.blob),
         notesWritten: writing ? ext.largeBlob?.written === true : undefined,
     };
-};
-
-const assertionOf = (r: AuthenticatorAssertionResponse): Assertion => ({
-    authenticatorData: new Uint8Array(r.authenticatorData),
-    clientDataJSON: new Uint8Array(r.clientDataJSON),
-    signature: new Uint8Array(r.signature),
-});
-
-/** One more signature from a known passkey, with nothing asked of it. */
-const signOnce = async (credentialId: Uint8Array): Promise<Assertion> => {
-    const credential = (await credentialRequest(() =>
-        navigator.credentials
-        .get({
-            publicKey: {
-                challenge: randomBytes(32),
-                userVerification: "required",
-                allowCredentials: [{ type: "public-key", id: credentialId }],
-            } as PublicKeyCredentialRequestOptions,
-        })
-        ).catch(asCancelled)) as PublicKeyCredential | null;
-    if (!credential) throw new Cancelled();
-    return assertionOf(credential.response as AuthenticatorAssertionResponse);
 };
 
 /** Creates a new passkey, then reads its secret. */
@@ -300,36 +256,19 @@ export const createPasskey = async (
 
     const ext = credential.getClientExtensionResults() as ExtensionResults;
     const credentialId = new Uint8Array(credential.rawId);
-    let both: Uint8Array | undefined;
-    try {
-        both = bothOutputs(ext.prf?.results);
-    } catch (e) {
-        // The passkey just made can never be used here: as below, it is not left in the password manager.
-        await discardPasskey(toB64Url(credentialId));
-        throw e;
-    }
-    if (both) return { credentialId, secret: both, userId };
+    const own = passkeySecret(ext.prf?.results);
+    if (own) return { credentialId, secret: own, userId };
     if (ext.prf?.enabled === false || !ext.prf) {
         if (!noPrf) {
             throw new Unsupported(
                 "This device made a passkey, but it can't produce the secret this network derives your keys from.",
             );
         }
-        const made = credential.response as AuthenticatorAttestationResponse;
-        const spki = made.getPublicKey?.();
         try {
-            const secret = await noPrf({
-                credentialId,
-                registration: {
-                    publicKey: spki ? new Uint8Array(spki) : undefined,
-                    algorithm: made.getPublicKeyAlgorithm?.(),
-                    label: label.name,
-                },
-                again: () => signOnce(credentialId),
-            });
+            const secret = await noPrf({ credentialId, made: { label: label.name } });
             return { credentialId, secret, userId };
         } catch (e) {
-            // No recovery key was kept for this passkey, so nothing could
+            // No password was kept for this passkey, so nothing could
             // ever be opened with it. Leaving it in the password manager
             // would have the next sign-in ask for a key that was never made.
             await discardPasskey(toB64Url(credentialId));

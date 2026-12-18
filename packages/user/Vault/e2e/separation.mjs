@@ -70,13 +70,9 @@ await context.addInitScript(() => {
             // it, where it must never be.
             return orig(o).then((made) => {
                 try {
-                    // (Its two answers, the first then the second: 64 bytes.)
-                    const { first, second } = made?.getClientExtensionResults?.().prf?.results ?? {};
-                    if (first && second)
-                        console.log(
-                            "PASSKEY_SECRET " +
-                                [first, second].map((out) => Array.from(new Uint8Array(out.slice(0)), (b) => b.toString(16).padStart(2, "0")).join("")).join(""),
-                        );
+                    // (Its answer to the one input it is asked: 32 bytes.)
+                    const { first } = made?.getClientExtensionResults?.().prf?.results ?? {};
+                    if (first) console.log("PASSKEY_SECRET " + Array.from(new Uint8Array(first.slice(0)), (b) => b.toString(16).padStart(2, "0")).join(""));
                 } catch {
                     // Not a passkey.
                 }
@@ -289,8 +285,10 @@ let firstSecret = "";
 const searchStorage = async () => {
     const chainId = Buffer.from(await (await context.request.get(`${SUPERVISOR}/common/chainid`)).json(), "hex");
     const account = u64le(accountNumber(A));
-    const secret = Buffer.from(firstSecret, "hex");
-    if (secret.length !== 64) throw new Error(`the passkey's secret is ${secret.length} bytes: its two answers are 64`);
+    const answer = Buffer.from(firstSecret, "hex");
+    if (answer.length !== 32) throw new Error(`the passkey's answer is ${answer.length} bytes: it is 32`);
+    // (The secret everything is made of: the answer made 64 bytes. Vault ui/src/passkey/account-keys.ts `widened`.)
+    const secret = sha512(Buffer.from("psibase/vault/passkey-secret/v1\n"), answer);
     const rootKey = H(chainId, 1, secret);
     const guestSeed = H(chainId, 2, rootKey);
     const ownerSeed = H(chainId, 3, rootKey, account, u64le(0n));
@@ -303,8 +301,9 @@ const searchStorage = async () => {
     const planted = `-----BEGIN PRIVATE KEY-----\n${Buffer.concat([Buffer.from("303e020100301006072a8648ce3d020106052b8104000a042730250201010420", "hex"), control]).toString("base64")}\n-----END PRIVATE KEY-----\n`;
     const needles = Object.entries({
         "passkey secret": secret,
-        "passkey's first answer": secret.subarray(0, 32),
-        "passkey's second answer": secret.subarray(32),
+        "passkey's answer": answer,
+        "passkey secret, first half": secret.subarray(0, 32),
+        "passkey secret, second half": secret.subarray(32),
         root: rootKey,
         "guest seed": guestSeed,
         "owner seed": ownerSeed,
