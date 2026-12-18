@@ -1125,7 +1125,7 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         round += 1;
         if wants.is_empty() || round > 12 {
             let w = w.borrow();
-            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, answer });
+            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed: w.picture.followed(), answer });
         }
         for want in wants {
             // What another query is having read now is waited for, not read twice.
