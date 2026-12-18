@@ -914,7 +914,7 @@ def c4_issuer(alice, bob):
     check(a.call('find_token', {'name': 'alice.gold'})['id'] == token and a.call('find_token', {'name': 'Alice.GOLD'})['id'] == token,
           'find_token by the issuer\'s name of it, typed in either case')
     refusal = a.fails('create_named', {'name': 'GOLD', 'precision': 0, 'max_issued': '1', 'issuer_sees_all': False, 'may_proxy': 0})
-    check(refusal is not None and 'has a token of this name' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
+    check(refusal is not None and 'has used this name before' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
     refusal = a.fails('set_issuer_name', {'token': token, 'name': 'silver'})
     check(refusal is not None and 'named already' in str(refusal), 'a name is given once and never changed: %s' % refusal)
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})

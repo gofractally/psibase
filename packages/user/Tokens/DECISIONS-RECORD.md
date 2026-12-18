@@ -698,6 +698,9 @@ icon as a content reference) are his and are not repeated.
     chain's. Alternative: the token service pins the file (a call to the store on the
     issuer's action). Replaces: a file in `sites` linked as `/icon/<token>` on the
     tokens site, at most 32 KiB, with an icon type. Reverse: medium.
+    CHANGED SINCE: the service does ask the store, for the file's size (`ipfs+1`:
+    `fileSize`): a file the store does not have, or one over 32 KiB, is refused. It still
+    pins nothing.
 100. **Three verbs for the issuer's record of a holder:** `allowHolder`, `denyHolder`,
     `forgetHolder`, in place of `setHolder(token, account, n)`. Why: an action whose
     argument is a bare number says nothing in a schema. The stored row, the event
@@ -770,6 +773,35 @@ icon as a content reference) are his and are not repeated.
     `tag: u64`; `Draft.tag` stays typed text, read by `typed_tag`, which takes a number
     anywhere and a word only at the user's own sub-account (a word typed anywhere else is
     refused, not turned into its number). Reverse: small.
+
+## After the review of step 2 (17 December)
+
+114. **A name, once given, is never given again** (the owner: "name is set and never
+    changed"). `sweep` with `record` leaves the name's row, so the issuer's later
+    `setName` and `createNamed` of that name are refused: "the issuer has used this
+    name before" (one sentence for a name of a token it has and of one since swept; it
+    replaced "the issuer has a token of this name"). The row is kept as it is, with its
+    second-key entry: 68 stored bytes (15 + 21, 27 + 5), paid for when the name was
+    given; a sweep frees none of it. No reader finds a token by a swept token's name:
+    `getName` reads the token's record, `getNamed` checks it, and the query
+    `tokenByName` reads the token. Alternative: a table of used names alone (about 44
+    bytes, one more table in the action service). Replaces: "swept, the name is the issuer's
+    to give again" (decision 7 of the names). Reverse: small in code; a name given
+    again cannot be taken back.
+115. **`issuer.#number` names the token of that number only where that account is its
+    issuer.** `tokens_core::name::typed` gives the issuer with the number, and every
+    reader checks it against the token's record (`logic::number_is_of`); another
+    account's is refused: "bob.#7 is not a token: token 7 is alice.gold." The number
+    alone (`7`, `#7`) names the token whoever issued it. Reverse: small.
+
+116. **The events are numbered 0 to 16 with none left out.** Number 8 was left unused
+    when the symbol's event went; with no chains to keep, the events after it each moved
+    down by one: `HolderSet` 9 to 8, `OrdersSet` 10 to 9, `Accepted` 11 to 10,
+    `ProxiesSet` 12 to 11, `Cancelled` 13 to 12, `Swept` 14 to 13, `TokenRemoved` 15 to
+    14, `NameSet` 16 to 15, `DayClosed` 17 to 16. `EVENT_COUNT` is 17 and `HISTORY` is
+    0, 1, 2, 11, 12, 16; a stored `tokenLog` row's `kind` is its event's number, so
+    proxies are kind 11 and a cancellation kind 12. (Earlier entries of this record
+    name the numbers of their day: 61 and 109.) Reverse: none wanted.
 
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 

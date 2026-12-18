@@ -954,6 +954,9 @@ psibase_package(
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/ui/dist/* /
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_csp /_csp
+        # The page's address names an account and a tab by its path (`/<account>/<tab>`, which Home shows at
+        # home.<network>/@accounts/<account>/<tab>): single-page (`_spa`), so that such a path is the page.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_spa /_spa
     DEPENDS ${Plugins_DEP} ${Accounts_js_DEP} ClientPlugins
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )

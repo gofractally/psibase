@@ -71,6 +71,11 @@ const digits = (what: string): psio.PsszCustomHandler => ({
         return BigInt(text);
     },
 });
+/** A token name's text: the name where the number is a name's code; else the number, `#<decimal digits>`. */
+const tokenNameText = (number: bigint): string => {
+    const text = psio.numberToName(number);
+    return number !== 0n && psio.nameToNumber(text) === number ? text : `#${number}`;
+};
 export const leafTypes: psio.PsszCustomHandlers = {
     AccountNumber: {
         toText: (value) => accountName(numberOf(value)),
@@ -85,8 +90,10 @@ export const leafTypes: psio.PsszCustomHandlers = {
         fromText: (text) => ({ value: methodNumber(text) }),
     },
     // A token's name (psio's coder of identifier names, NOT an account's): its text, read strictly.
+    // A NUMBER THAT IS NO NAME'S CODE (the text it decodes to does not encode back to it; 0) is written as
+    // its number, `#<decimal digits>`, never as that text, which is another name's; `#...` is not read.
     TokenName: {
-        toText: (value) => psio.numberToName(numberOf(value)),
+        toText: (value) => tokenNameText(numberOf(value)),
         fromText: (text) => {
             const number = psio.nameToNumber(text);
             if (number === 0n) throw new Error(`"${text}" is not a token's name`);

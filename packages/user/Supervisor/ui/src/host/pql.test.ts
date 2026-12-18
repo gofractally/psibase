@@ -593,6 +593,20 @@ describe("the chain's leaf types, by the schema: the same text as the node write
         // The record under the id is not the value either.
         expect(() => named.jsonToPssz(TEXT.replace('"usd-savings"', '{"value":"13531888208054955"}'))).toThrow();
     });
+    // A NUMBER THAT IS NO NAME'S CODE is written as its number, `#<decimal>`, and never as the text it would
+    // decode to, which is another name's: 1099522116011 decodes to "usd" and is not the code of "usd"
+    // (10488235). The same number and text as the Rust and C++ tests named above. `#<decimal>` is not read.
+    it("a number that is no name's code is written as #<its decimal digits>, which is no value when read", () => {
+        const STRAY = "ab09a00000010000";
+        const NAME = "ab0ac83d2e133000";
+        expect(psio.numberToName(1099522116011n)).toBe("usd");
+        expect(psio.nameToNumber("usd")).toBe(10488235n);
+        expect(named.psszToJson(fromHex(PSSZ.replace(NAME, STRAY)))).toBe(TEXT.replace("usd-savings", "#1099522116011"));
+        // (0 is no name: it is its number too.)
+        expect(named.psszToJson(fromHex(PSSZ.replace(NAME, "00".repeat(8))))).toBe(TEXT.replace("usd-savings", "#0"));
+        for (const bad of ["#1099522116011", "#0", "#10488235", "1099522116011"])
+            expect(() => named.jsonToPssz(TEXT.replace("usd-savings", bad)), bad).toThrow();
+    });
     it("text that is no content id is no value", () => {
         // (The last: another codec than raw and dag-pb, written as a content id is.)
         for (const bad of [HANDLE, "bafk", ICON.toUpperCase(), "", "bafyreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4", `${ICON.slice(0, -1)}5`])
