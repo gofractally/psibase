@@ -382,6 +382,19 @@ crate::interface! {
         fn key_answer(from: String, app: String, ask: Vec<u8>) -> Vec<u8>;
         /// What `from`'s answer says. Use [`key_answer_open`].
         fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
+        // ---- sending in the background (see [`background`]); a host
+        // without it answers "no such method" ----
+        /// Whether the person switched "May send in the background" on for
+        /// the asking plugin's app, for the account signed in now. Use
+        /// [`background`].
+        fn background() -> bool;
+        /// Has the person asked, once, whether the asking plugin's app may
+        /// send in the background; `reason` is the app's own words for
+        /// why. Use [`background_ask`].
+        fn background_ask(reason: String) -> bool;
+        /// Replies at `unix_seconds` by the host's clock, never before it.
+        /// Use [`wake_at`].
+        fn wake_at(unix_seconds: u64);
     }
 }
 
@@ -1218,6 +1231,68 @@ pub fn ask(question: Question) -> Call<u32> {
 /// A pause, before trying again what just failed.
 pub fn sleep(ms: u32) -> Call<()> {
     proxy().sleep(ms)
+}
+
+/// The most characters of the reason an app gives with [`background_ask`].
+/// Plain text on one line; a host refuses more, it does not cut.
+pub const BACKGROUND_REASON_MAX: usize = 160;
+/// The most characters of the words a transaction is sent under in the
+/// background (`permission` of [`Transaction::submit_under`]). Plain text
+/// on one line; a host refuses more, it does not cut.
+pub const BACKGROUND_WORDS_MAX: usize = 120;
+
+/// Whether this plugin's app may SEND IN THE BACKGROUND: the person
+/// switched "May send in the background" on for it, for the account signed
+/// in now, on this device. Nobody is asked. False also for nobody signed
+/// in and while a role is in use.
+///
+/// SENDING IN THE BACKGROUND is a transaction this plugin sends OF ITS OWN
+/// ACCORD (from an event, a wake: no page asked for it), signed with no
+/// question. A host signs one only if all of this holds, and refuses with
+/// a sentence that names what did not:
+/// - the switch is on (this call);
+/// - a page of the app is open in that client;
+/// - it was sent with [`Transaction::submit_under`], with words that say
+///   what it is (at most [`BACKGROUND_WORDS_MAX`] characters);
+/// - every action is this plugin's own service's (never an account-control
+///   service's), and nothing another app's plugin had it do;
+/// - no evidence, nothing joined.
+///
+/// A host without the call answers "no such method"
+/// (`Error::is_unknown_method`): nothing is sent in the background there.
+pub fn background() -> Call<bool> {
+    proxy().background()
+}
+
+/// Asks the person, ONCE, whether this plugin's app may send in the
+/// background; `reason` is the app's own words for why (plain text, at
+/// most [`BACKGROUND_REASON_MAX`] characters), shown with the question.
+///
+/// Only inside a call the app's OWN page made, while that call is open:
+/// anywhere else it is refused and nobody is asked. Already on: true.
+/// Already answered no, or switched off since: false, and nobody is asked
+/// again (the person turns it on in the client's settings). Never asked:
+/// the client asks; true if they allowed it. Closed with nothing pressed:
+/// false, and the next ask is put to them again.
+///
+/// A person takes as long as they take: the wait has no limit of the
+/// plugin's. It ends with the page's call it was asked in.
+pub fn background_ask(reason: impl Into<String>) -> Call<bool> {
+    api::Proxy(Remote::new(HOST).timeout(0)).background_ask(reason.into())
+}
+
+/// ONE wake: resolves at `unix_seconds` (seconds since 1970, the host's
+/// clock), never before it; a time that has passed, at once. There is no
+/// repeating form: a plugin that wants another asks for it when this one
+/// comes.
+///
+/// One is pending for an app in a host: a later `wake_at` replaces it, and
+/// the one replaced ends with an error that says so. It is kept while a
+/// page of the app is open: asked for with none it is refused, and it ends
+/// with an error when the last one closes. Nothing here says a transaction
+/// may be sent when it comes: see [`background`].
+pub fn wake_at(unix_seconds: u64) -> Call<()> {
+    api::Proxy(Remote::new(HOST).timeout(0)).wake_at(unix_seconds)
 }
 
 /// What stands between the service and the method in the name of an action
