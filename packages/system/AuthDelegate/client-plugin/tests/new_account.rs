@@ -191,8 +191,8 @@ fn each_bad_name_is_refused_in_its_words_and_nothing_is_sent() {
         ("shop", "must have at least 8 characters. \"shop\" has 4."),
         ("", "must have at least 8 characters. \"\" has 0."),
         (
-            "shop-2026-xy",
-            "must have at most 10 characters. \"shop-2026-xy\" has 12.",
+            "shop-2026-abcdefghijklmno",
+            "must have at most 24 characters. \"shop-2026-abcdefghijklmno\" has 25.",
         ),
         ("Shop-2026", "may not have the character \"S\""),
         ("shop 2026", "may not have the character \" \""),
@@ -481,7 +481,7 @@ fn the_facts_and_the_check_are_one_rule() {
     // One example of each refusal, by the facts and by the check alike; and of what is allowed.
     for name in [
         "shop",
-        "shop-2026-xy",
+        "shop-2026-abcdefghijklmno",
         "Shop-2026",
         "shop-2026-",
         "x-shop2026",
@@ -557,6 +557,6 @@ fn the_rule_is_answered_as_the_page_reads_it() {
     assert!(sent.is_empty());
     assert_eq!(
         psio::json::encode::<psio::json::Json, _>(&answered),
-        r#"{"min":8,"max":10,"allowed":"abcdefghijklmnopqrstuvwxyz0123456789-","firstLetter":false,"lastHyphen":false,"digit":false,"reserved":["x-","-"],"doubleHyphen":false}"#
+        r#"{"min":8,"max":24,"allowed":"abcdefghijklmnopqrstuvwxyz0123456789-","firstLetter":false,"lastHyphen":false,"digit":false,"reserved":["x-","-"],"doubleHyphen":false}"#
     );
 }

@@ -26,7 +26,8 @@ pub const REQUIRE_NEW: u8 = 2;
 /// auth-delg, and the name is not preapproved):
 ///
 /// - at least 8 characters (Accounts.cpp `MIN_ALLOWED_ACCOUNT_LENGTH`), at
-///   most 10 (the name's compression, AccountNumber.hpp);
+///   most 24 (the longest name an account can have, as Accounts and the
+///   broker have it);
 /// - `a-z`, `0-9` and `-` (AccountNumber.hpp);
 /// - the first character may be a letter OR A DIGIT: only a hyphen cannot
 ///   be first (the compression gives such a name no number), so it is
@@ -38,7 +39,7 @@ pub const REQUIRE_NEW: u8 = 2;
 pub fn name_rule() -> NameRule {
     NameRule {
         min: 8,
-        max: 10,
+        max: 24,
         allowed: "abcdefghijklmnopqrstuvwxyz0123456789-".to_string(),
         firstLetter: false,
         lastHyphen: false,
