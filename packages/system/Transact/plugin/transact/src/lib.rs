@@ -13,9 +13,9 @@ use transact::plugin::hook_handlers::*;
 
 use host::client::api as Client;
 use host::http::api as Server;
-use host::types::types::{self as HostTypes, PluginRef};
+use host::types::types::{self as HostTypes, Claim, PluginRef};
 
-use exports::transact::plugin::types::{Action, Claim};
+use exports::transact::plugin::types::Action;
 use exports::transact::plugin::{
     api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
     network::Guest as Network,
