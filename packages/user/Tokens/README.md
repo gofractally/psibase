@@ -155,18 +155,17 @@ Other services call this one through its declarations: `rust/psibase/src/service
 | 4, 5 | `IconSet` (the handle), `IconRemoved` | Everybody |
 | 6 | `OfferSet`: a trustee's offer set or withdrawn | Everybody |
 | 7 | `StateSet`: an account's state for a token | That account |
-| 8 | Unused (it was the symbol's event; there is no symbol) | |
-| 9 | `HolderSet`: what the issuer recorded for an account | That account and the token's issuer |
-| 10 | `OrdersSet`: an address's orders (frozen, a standing order), with its terms | The accounts of the address |
-| 11 | `Accepted`: an account accepted the token | That account, and the issuer of a token whose issuer sees all |
-| 12 | `ProxiesSet`: what the token routes to its issuer's service, and what it may still come to route | Everybody |
-| 13 | `Cancelled`: the issuance is cancelled, with the deadline | Everybody |
-| 14 | `Swept`: a row of a cancelled token was removed | The accounts of the address |
-| 15 | `TokenRemoved`: the record of a cancelled token was removed | Everybody |
-| 16 | `NameSet`: the issuer named the token | Everybody |
-| 17 | `DayClosed`: the token's totals at the close of a day on which it moved | Everybody |
+| 8 | `HolderSet`: what the issuer recorded for an account | That account and the token's issuer |
+| 9 | `OrdersSet`: an address's orders (frozen, a standing order), with its terms | The accounts of the address |
+| 10 | `Accepted`: an account accepted the token | That account, and the issuer of a token whose issuer sees all |
+| 11 | `ProxiesSet`: what the token routes to its issuer's service, and what it may still come to route | Everybody |
+| 12 | `Cancelled`: the issuance is cancelled, with the deadline | Everybody |
+| 13 | `Swept`: a row of a cancelled token was removed | The accounts of the address |
+| 14 | `TokenRemoved`: the record of a cancelled token was removed | Everybody |
+| 15 | `NameSet`: the issuer named the token | Everybody |
+| 16 | `DayClosed`: the token's totals at the close of a day on which it moved | Everybody |
 
-The numbers are part of the interface (`core/src/events.rs`, `Event::index`). Events 0, 1, 2, 12, 13 and 17 are history (`events::HISTORY`); the service also keeps them in the stored tables `transferred`, `tokenLog` and `dayclosed` (`service/src/lib.rs`), which the node's indexer thread stores and indexes and the wallet pages through with the query service. `Accepted` is streamed only: who accepted a token whose issuer sees all is the display index `Accepted`, read by the query `holders`. In the stored `transferred` the two tag columns are signed 64-bit numbers with the tag's bits (the store has no unsigned 64-bit number that reads back exactly); the query service gives the tag back unsigned. The rest only keep views current. Every movement of funds is one `Transferred`, whatever it was. The history query can leave out what one trustee did by itself with what it holds for the account under one kind (`withoutTrustee`, `withoutKind`), which is how a wallet hides the billing service's per-transaction charges.
+The numbers are part of the interface (`core/src/events.rs`, `Event::index`): 0 to 16, with none left out (a test holds each event to its number). Events 0, 1, 2, 11, 12 and 16 are history (`events::HISTORY`); the service also keeps them in the stored tables `transferred`, `tokenLog` and `dayclosed` (`service/src/lib.rs`), which the node's indexer thread stores and indexes and the wallet pages through with the query service. `Accepted` is streamed only: who accepted a token whose issuer sees all is the display index `Accepted`, read by the query `holders`. In the stored `transferred` the two tag columns are signed 64-bit numbers with the tag's bits (the store has no unsigned 64-bit number that reads back exactly); the query service gives the tag back unsigned. The rest only keep views current. Every movement of funds is one `Transferred`, whatever it was. The history query can leave out what one trustee did by itself with what it holds for the account under one kind (`withoutTrustee`, `withoutKind`), which is how a wallet hides the billing service's per-transaction charges.
 
 ## The live view
 

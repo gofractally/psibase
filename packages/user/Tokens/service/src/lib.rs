@@ -423,7 +423,7 @@ pub mod service {
     /// (`settings` without 1, 2 and 4) and let its issuer see all (16).
     ///
     /// Emits: as `create`, and `ProxiesSet` (public; stored as `tokenLog`
-    /// kind 12) between the two where `may_proxy` is not 0.
+    /// kind 11) between the two where `may_proxy` is not 0.
     ///
     /// Refused: as `create`; "no such setting" (a bit of `settings` other
     /// than 1, 2, 4, 16); "the token may not proxy this" (a bit of
@@ -817,7 +817,7 @@ pub mod service {
     /// (refused), answers "continue" (the built-in runs) or "handled"
     /// (it does not).
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// the value changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -843,7 +843,7 @@ pub mod service {
     ///   `setProxies(token_id, 0)`: `proxies` becomes 0 (all proxying
     ///   stops for now) and `may_proxy` is unchanged.
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// anything changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -872,7 +872,7 @@ pub mod service {
     /// every other action of the token says "this token is cancelled".
     ///
     /// Emits: `Cancelled` with the deadline (public; stored as `tokenLog`
-    /// kind 13).
+    /// kind 12).
     ///
     /// Refused: "token not found"; "this token is cancelled" (already);
     /// "only the token's owner may do this"; "token is uncancellable";
@@ -1566,8 +1566,8 @@ pub mod service {
     /// what `value` and `account` mean:
     /// - 0 created: `value` is `max_issued`, `account` the issuer;
     /// - 1 settings changed: `value` is the whole settings byte;
-    /// - 12 proxies changed: `value` is `proxies | may_proxy << 8`;
-    /// - 13 cancelled: `value` is the deadline, in seconds since 1970.
+    /// - 11 proxies changed: `value` is `proxies | may_proxy << 8`;
+    /// - 12 cancelled: `value` is the deadline, in seconds since 1970.
     /// `account` is the account number 0 for all but 0. Indexed by token.
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}

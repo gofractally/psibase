@@ -1891,7 +1891,7 @@ starts at 0. For a token whose issuer sees all, the sender is also entered in th
 its holders.
 
 **Emits.** `TokenCreated` (flags = `settings`); then, only where `may_proxy` is not 0,
-`ProxiesSet` (public; [history `tokenLog`](#tokenlog-history-event) kind 12; proxies 0, may_proxy);
+`ProxiesSet` (public; [history `tokenLog`](#tokenlog-history-event) kind 11; proxies 0, may_proxy);
 then `Accepted`.
 
 **Refused when.** As `create`, and:
@@ -2448,7 +2448,7 @@ add): any of 1 transfer and burn, 2 accept, 4 `setOrder` and `setOffer`, 8 `getB
 
 **Who may call.** The token's issuer. Never proxied itself.
 **Emits.** `ProxiesSet` (token, proxies, may_proxy), public, [history
-`tokenLog`](#tokenlog-history-event) kind 12,
+`tokenLog`](#tokenlog-history-event) kind 11,
 where the value changed.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
 do this"; "the token may not proxy this" (a bit above 8, or outside `may_proxy`).
@@ -2950,19 +2950,20 @@ is for whoever writes such a plugin, or a service's own page.
 | 5 | `IconRemoved` | Everybody | |
 | 6 | `OfferSet` | Everybody | |
 | 7 | `StateSet` | The account | |
-| 8 | (unused) | | |
-| 9 | `HolderSet` | The account and the issuer | |
-| 10 | `OrdersSet` | The accounts of the address | |
-| 11 | `Accepted` | The account (and an issuer that sees all) | |
-| 12 | `ProxiesSet` | Everybody | `tokenLog` kind 12 |
-| 13 | `Cancelled` | Everybody | `tokenLog` kind 13 |
-| 14 | `Swept` | The accounts of the address | |
-| 15 | `TokenRemoved` | Everybody | |
-| 16 | `NameSet` | Everybody | |
-| 17 | `DayClosed` | Everybody | `dayclosed` |
+| 8 | `HolderSet` | The account and the issuer | |
+| 9 | `OrdersSet` | The accounts of the address | |
+| 10 | `Accepted` | The account (and an issuer that sees all) | |
+| 11 | `ProxiesSet` | Everybody | `tokenLog` kind 11 |
+| 12 | `Cancelled` | Everybody | `tokenLog` kind 12 |
+| 13 | `Swept` | The accounts of the address | |
+| 14 | `TokenRemoved` | Everybody | |
+| 15 | `NameSet` | Everybody | |
+| 16 | `DayClosed` | Everybody | `dayclosed` |
 
-Number 8 is unused: it was the event of the removed symbol service (`SymbolSet`), and the
-numbers of the other events did not move. A subscription that selects bit 8 gets nothing.
+The numbers are 0 to 16 with none left out (`events::EVENT_COUNT` is 17); a test holds each
+event to its number (`the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out`).
+When the symbol's event (`SymbolSet`, 8) went with the symbol service, the events after it
+each moved down by one.
 
 Source: `core/src/events.rs:22`, `core/src/events.rs:283` (the numbers),
 `core/src/events.rs:270` (which are kept), `service/src/chain.rs:477` (the emit site)
@@ -10782,7 +10783,7 @@ that can be searched later, outside the service's own tables. Tokens feeds two.
 
 The first indexer keeps **history events** as SQL tables.
 
-**How Tokens feeds it.** Six of the service's events (numbers 0, 1, 2, 12, 13, 17) are
+**How Tokens feeds it.** Six of the service's events (numbers 0, 1, 2, 11, 12, 16) are
 "kept": besides being streamed as UI events, each is emitted a second time as a history
 event of the service (`stored::record`). A history event is its name and its packed
 arguments.
@@ -10857,8 +10858,8 @@ Source: `service/src/lib.rs:1474`, `service/src/lib.rs:1591` (`stored::record`),
 
 One row per change to a token itself.
 
-**Emitted by.** `create*` (kind 0, and kind 12 where `may_proxy` is not 0), `setTokenConf`
-(kind 1), `setProxies` and `giveUpProxy` (kind 12), `cancel` (kind 13).
+**Emitted by.** `create*` (kind 0, and kind 11 where `may_proxy` is not 0), `setTokenConf`
+(kind 1), `setProxies` and `giveUpProxy` (kind 11), `cancel` (kind 12).
 **Read by.** No query of this package reads it today (not established otherwise).
 **Indexes.** Column 0 (`token_id`).
 
@@ -10866,7 +10867,7 @@ One row per change to a token itself.
 |---|---|
 | `token_id` | The number of the token that changed |
 | `kind` | Which change: the number of the UI event of the same change |
-| `value` | Kind 0: `max_issued`. Kind 1: the whole settings byte. Kind 12: `proxies` + 256 × `may_proxy`. Kind 13: the sweep deadline, seconds since 1970 |
+| `value` | Kind 0: `max_issued`. Kind 1: the whole settings byte. Kind 11: `proxies` + 256 × `may_proxy`. Kind 12: the sweep deadline, seconds since 1970 |
 | `account` | Kind 0: the issuer. Otherwise account number 0 |
 
 Source: `service/src/lib.rs:1501`, `service/src/lib.rs:1591`

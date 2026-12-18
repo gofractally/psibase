@@ -375,6 +375,164 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
     l.check(t);
 }
 
+/// THE EVENTS' NUMBERS, which are part of the interface: 0 to one less
+/// than their count, each event its own, with none left out. (A number
+/// left unused in the middle would be a bit of every subscription's mask
+/// that selects nothing.) Each event reads back under its own number
+/// and under no other.
+#[test]
+fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
+    let addr = own(ALICE);
+    let numbered: [(u8, Event); 17] = [
+        (
+            0,
+            Event::TokenCreated {
+                token: 1,
+                precision: 4,
+                max_issued: 1000,
+                issuer: ALICE,
+                flags: 0,
+            },
+        ),
+        (1, Event::TokenFlagsSet { token: 1, flags: 1 }),
+        (
+            2,
+            Event::Transferred {
+                token: 1,
+                from: addr,
+                from_terms: 0,
+                to: own(BOB),
+                to_terms: 0,
+                amount: 5,
+                flags: 0,
+                memo: "m".to_string(),
+                data: vec![1, 2],
+                by: ALICE,
+            },
+        ),
+        (
+            3,
+            Event::Supply {
+                token: 1,
+                issued: 5,
+                retired: 0,
+            },
+        ),
+        (
+            4,
+            Event::IconSet {
+                token: 1,
+                handle: [7; 36],
+            },
+        ),
+        (5, Event::IconRemoved { token: 1 }),
+        (
+            6,
+            Event::OfferSet {
+                trustee: ALICE,
+                token: 1,
+                kind: 16,
+                terms: Some(1),
+            },
+        ),
+        (
+            7,
+            Event::StateSet {
+                account: ALICE,
+                token: 1,
+                state: State::Accept,
+            },
+        ),
+        (
+            8,
+            Event::HolderSet {
+                token: 1,
+                account: BOB,
+                issuer: ALICE,
+                holder: 1,
+            },
+        ),
+        (
+            9,
+            Event::OrdersSet {
+                token: 1,
+                addr,
+                terms: 0,
+                orders: 1,
+            },
+        ),
+        (
+            10,
+            Event::Accepted {
+                token: 1,
+                account: BOB,
+                issuer: ALICE,
+            },
+        ),
+        (
+            11,
+            Event::ProxiesSet {
+                token: 1,
+                proxies: 1,
+                may_proxy: 3,
+            },
+        ),
+        (
+            12,
+            Event::Cancelled {
+                token: 1,
+                deadline: 99,
+            },
+        ),
+        (13, Event::Swept { token: 1, addr }),
+        (14, Event::TokenRemoved { token: 1 }),
+        (
+            15,
+            Event::NameSet {
+                token: 1,
+                name: crate::name::TokenName::parse("gold").unwrap(),
+            },
+        ),
+        (
+            16,
+            Event::DayClosed {
+                token: 1,
+                day: 20_000,
+                transfers: 1,
+                volume: 2,
+                moves: 3,
+                moved: 4,
+                holders: 5,
+                issued: 6,
+                retired: 7,
+            },
+        ),
+    ];
+    // Every number from 0, once, and as many as there are kinds.
+    assert_eq!(numbered.len(), events::EVENT_COUNT as usize);
+    for (at, (number, event)) in numbered.iter().enumerate() {
+        assert_eq!(*number as usize, at);
+        assert_eq!(event.index(), *number, "{event:?}");
+        // It reads back under its own number, and is no event under the
+        // number after the last.
+        assert_eq!(
+            Event::from_data(*number, &event.data()).as_ref(),
+            Some(event)
+        );
+        assert_eq!(Event::from_data(events::EVENT_COUNT, &event.data()), None);
+    }
+    // Which of them are history: created, settings, transferred, proxies,
+    // cancelled, a day's close.
+    assert_eq!(events::HISTORY, [0, 1, 2, 11, 12, 16]);
+    for (number, event) in &numbered {
+        assert_eq!(
+            event.kind() == Kind::History,
+            events::HISTORY.contains(number),
+            "{event:?}"
+        );
+    }
+}
+
 #[test]
 fn packed_events_carry_their_readers_and_read_back() {
     let (mut l, t) = world();

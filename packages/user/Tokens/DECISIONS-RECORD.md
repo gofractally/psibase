@@ -791,6 +791,15 @@ icon as a content reference) are his and are not repeated.
     account's is refused: "bob.#7 is not a token: token 7 is alice.gold." The number
     alone (`7`, `#7`) names the token whoever issued it. Reverse: small.
 
+116. **The events are numbered 0 to 16 with none left out.** Number 8 was left unused
+    when the symbol's event went; with no chains to keep, the events after it each moved
+    down by one: `HolderSet` 9 to 8, `OrdersSet` 10 to 9, `Accepted` 11 to 10,
+    `ProxiesSet` 12 to 11, `Cancelled` 13 to 12, `Swept` 14 to 13, `TokenRemoved` 15 to
+    14, `NameSet` 16 to 15, `DayClosed` 17 to 16. `EVENT_COUNT` is 17 and `HISTORY` is
+    0, 1, 2, 11, 12, 16; a stored `tokenLog` row's `kind` is its event's number, so
+    proxies are kind 11 and a cancellation kind 12. (Earlier entries of this record
+    name the numbers of their day: 61 and 109.) Reverse: none wanted.
+
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 
 - A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads

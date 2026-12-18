@@ -24,7 +24,7 @@ Little. The action service calls `accounts` (does an account exist), `transact` 
 
 ## There is no symbol service
 
-The package `Symbol` is deleted. With it went `tokens.setSymbol`, the event `SymbolSet` (event number 8 is unused now), the `symbol` member of the token's record and its second index, the query `tokenBySymbol`, and the wallet's symbol methods and forms (`symbols`, `symbol_price`, `buy_symbol`, `name_token`, `unname_token`).
+The package `Symbol` is deleted. With it went `tokens.setSymbol`, the event `SymbolSet` (the events after it were renumbered, so that no number is left unused), the `symbol` member of the token's record and its second index, the query `tokenBySymbol`, and the wallet's symbol methods and forms (`symbols`, `symbol_price`, `buy_symbol`, `name_token`, `unname_token`).
 
 What a symbol did is done by the token's name, which costs nothing and needs no other service:
 
