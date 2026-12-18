@@ -914,7 +914,7 @@ def c4_issuer(alice, bob):
     check(a.call('find_token', {'name': 'alice.gold'})['id'] == token and a.call('find_token', {'name': 'Alice.GOLD'})['id'] == token,
           'find_token by the issuer\'s name of it, typed in either case')
     refusal = a.fails('create_named', {'name': 'GOLD', 'precision': 0, 'max_issued': '1', 'issuer_sees_all': False, 'may_proxy': 0})
-    check(refusal is not None and 'has a token of this name' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
+    check(refusal is not None and 'has used this name before' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
     refusal = a.fails('set_issuer_name', {'token': token, 'name': 'silver'})
     check(refusal is not None and 'named already' in str(refusal), 'a name is given once and never changed: %s' % refusal)
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
@@ -1197,6 +1197,41 @@ def show(title, text):
             out.write('=== %s ===\n%s\n' % (title, text.rstrip('\n')))
 
 
+def profiles_lists(screen):
+    """THE USER'S DECISIONS AS PROFILES' OWN VIEW LISTS THEM, read off a
+    screen of it: the apps let read profiles, the apps said no to, the apps
+    whose request waits. That view is how a client reads them: it keeps two
+    live queries open on Profiles' plugin and draws each answer, and the
+    plugin has no call that reads them once (nor can a driver open a live
+    query here: `clpsi call` and `clpsi session` carry one only as a
+    prepared request, in bytes).
+
+    The three lists are ONE answer of one query, so a screen that shows a
+    row of any of them shows all three as of that answer. A screen with no
+    row at all is also the view's before its first answer: a list is read
+    as empty only off a screen that shows another's row, or after one that
+    showed the row go (`gone:`, or a line only the empty list has)."""
+    heads = {'Apps you let read profiles': 'granted', 'Apps you said no to': 'declined', 'Waiting for your decision': 'waiting'}
+    lists = {'granted': [], 'declined': [], 'waiting': []}
+    at = None
+    for line in screen.splitlines():
+        text = line.strip()
+        head = [key for title, key in heads.items() if text.startswith(title)]
+        if head:
+            at = head[0]
+        elif not text:
+            at = None
+        elif at == 'waiting':
+            row = re.match(r'(\S+) asks to read profiles   \(r: decide\)$', text)
+            if row:
+                lists[at].append(row.group(1))
+        elif at:
+            row = re.match(r'(?:▸ )?(\S+) +since \d{4}-\d\d-\d\d', text)
+            if row:
+                lists[at].append(row.group(1))
+    return lists
+
+
 def c3b_profiles(alice, bob):
     print('C3b: one app asks another for the user\'s data, with permission')
     if SCREENS:
@@ -1207,9 +1242,15 @@ def c3b_profiles(alice, bob):
                             app='profiles')
     check('Display name   Alice Liddell' in screen and 'Saved' in screen, 'Profiles has a view of its own: alice sets her display name there')
     show('1. alice, in Profiles: her display name', screen.split('----\n')[0])
+    # bob has decided nothing about tokens, whatever was there (this run let
+    # it read; a run of this phase that stopped half way may have left a no,
+    # or a request that waits): `grant` ends a no and a request of the app,
+    # `revoke` takes the permission back. Neither needs anything read. The
+    # plugins of a session still running kept the old state in memory: the
+    # next terminal starts new ones.
+    bob.call('profiles', 'grant', {'app': 'tokens'})
     bob.call('profiles', 'revoke', {'app': 'tokens'})
-    for edge in bob.call('profiles', 'requests', PAGE)['edges']:
-        bob.call('profiles', 'answer_request', {'id': edge['node']['id'], 'allow': False})
+    bob.new_session()
     a = alice.session()
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '1', 'memo': 'hello', 'require_ack': True})
     a.close()
@@ -1232,7 +1273,7 @@ def c3b_profiles(alice, bob):
           'the request is explained by PROFILES\' OWN VIEW: what would be read, and that it is remembered')
     check('It asked while you were in the app tokens (it wanted the profile of alice)' in asked,
           'with what the plugin recorded when it was asked: the origin, and whose profile')
-    check('a   Allow tokens' in asked and 'd   Decline' in asked and 'clpsi asks' not in asked,
+    check('a   Allow tokens to read profiles' in asked and 'd   Don\'t allow' in asked and 'clpsi asks' not in asked,
           'the decision is taken in that view (clpsi asks nothing itself)')
     colours = parts[2].splitlines()
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]),
@@ -1241,10 +1282,11 @@ def c3b_profiles(alice, bob):
     show('4. bob allowed it: back in the wallet, the display name beside the account', named)
     check('alice (Alice Liddell)' in named and 'tokens │ bob' in named.splitlines()[0] and '⚠' not in named,
           'allowed: clpsi goes back to the wallet, and the name is there (the call was delivered again by the broker)')
-    granted = bob.call('profiles', 'permissions', PAGE)['edges']
-    check([e['node']['app'] for e in granted] == ['tokens'] and granted[0]['node']['what'] == 'profiles',
-          'the permission is a row of profiles\' own persistent table: tokens may read profiles')
-    check(bob.call('profiles', 'requests', PAGE)['edges'] == [], 'and the request is no longer waiting')
+    # What Profiles keeps of it, as its own view lists it (another run of the program).
+    lists = profiles_lists(bob.headless('until:Apps_you_let until:▸_tokens dump', app='profiles', size='110x30').split('----\n')[0])
+    check(lists['granted'] == ['tokens'] and lists['declined'] == [],
+          'the permission is kept by Profiles: its own view lists tokens among the apps let read profiles')
+    check(lists['waiting'] == [], 'and the request is no longer waiting')
 
     # Again: no redirect.
     screen = bob.headless(n('until:PSI 2 until:Alice_Liddell dump'), size='110x30')
@@ -1254,12 +1296,14 @@ def c3b_profiles(alice, bob):
     check('To alice: Alice Liddell' in screen, 'the send form says whose account the recipient\'s is')
 
     # bob sees what he granted, in Profiles, and takes it back.
-    screen = bob.headless('until:Apps_you_let until:tokens dump x until:may_no_longer_read dump', app='profiles', size='110x30')
+    # (The line the list has only when it is empty: the view's open query was answered anew.)
+    screen = bob.headless('until:Apps_you_let until:▸_tokens dump x until:may_no_longer_read until:None._An_app dump', app='profiles', size='110x30')
     parts = screen.split('----\n')
     show('6. bob, in Profiles: what was granted', parts[0])
     show('7. bob takes it back', parts[1])
     check('▸ tokens' in parts[0] and 'since 20' in parts[0], 'Profiles shows that tokens was given access')
-    check('tokens may no longer read profiles' in parts[1] and bob.call('profiles', 'permissions', PAGE)['edges'] == [], 'x takes it back')
+    check('tokens may no longer read profiles' in parts[1] and profiles_lists(parts[0])['granted'] == ['tokens']
+          and profiles_lists(parts[1])['granted'] == [], 'x takes it back: the list no longer has it')
 
     # The wallet's next visit is redirected again; this time bob declines.
     screen = bob.headless(n('until:PSI 2 until:asks_to_read_profiles dump d until:WAITS wait:1500 dump 3 until:WHEN wait:1500 dump'), size='110x30')
@@ -1270,44 +1314,75 @@ def c3b_profiles(alice, bob):
     check('Alice Liddell' not in parts[1] and 'Alice Liddell' not in parts[2], 'declined: the plain account names stay')
     check('asks to read profiles' not in parts[1] and 'asks to read profiles' not in parts[2] and 'tokens │ bob' in parts[2].splitlines()[0],
           'and Profiles is not presented again in this session')
-    check(bob.call('profiles', 'permissions', PAGE)['edges'] == [] and bob.call('profiles', 'requests', PAGE)['edges'] == [],
-          'a refusal grants nothing and leaves no request waiting')
+    lists = profiles_lists(bob.headless('until:Apps_you_said_no_to dump', app='profiles', size='110x30').split('----\n')[0])
+    check(lists['granted'] == [] and lists['waiting'] == [], 'a refusal grants nothing and leaves no request waiting')
     # THE NO IS KEPT, as a yes is (Profiles' persistent table `Declined`): a new
     # session of the plugins does not ask again, so that an app cannot ask
     # until it wears the user down.
-    refused = bob.call('profiles', 'declined', PAGE)['edges']
-    check([e['node']['app'] for e in refused] == ['tokens'], 'the no is kept: Profiles lists tokens among the apps refused')
+    check(lists['declined'] == ['tokens'], 'the no is kept: Profiles lists tokens among the apps refused')
     bob.new_session()
     screen = bob.headless(n('until:PSI 2 until:WAITS wait:2500 dump'), size='110x30')
     check('asks to read profiles' not in screen and 'Alice Liddell' not in screen and 'tokens │ bob' in screen.splitlines()[0],
           'and in a NEW session of the plugins the app is not asked about again')
 
     # Left undecided (F1): back in the wallet; the request stays on record.
-    # (The user takes the no back in Profiles, `ask_again`: the app is asked
-    # about the next time it wants a profile.)
-    bob.call('profiles', 'ask_again', {'app': 'tokens'})
-    check(bob.call('profiles', 'declined', PAGE)['edges'] == [], 'ask_again forgets the no')
+    # (The user takes the no back in Profiles, `g` on the app said no to,
+    # the plugin's `ask_again`: the app is asked about the next time it
+    # wants a profile.)
+    screen = bob.headless('until:Apps_you_said_no_to until:g:_ask_me_again dump g until:is_asked_about_again gone:Apps_you_said_no_to dump',
+                          app='profiles', size='110x30')
+    parts = screen.split('----\n')
+    check(profiles_lists(parts[0])['declined'] == ['tokens'] and 'tokens is asked about again the next time it wants to read profiles' in parts[1]
+          and profiles_lists(parts[1]) == {'granted': [], 'declined': [], 'waiting': []}, 'ask_again forgets the no')
     bob.new_session()
     screen = bob.headless(n('until:PSI 2 until:asks_to_read_profiles F1 until:WAITS wait:1000 dump'), size='110x30')
     check('tokens │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
-    waiting = bob.call('profiles', 'requests', PAGE)['edges']
-    check(len(waiting) == 1 and waiting[0]['node']['app'] == 'tokens' and waiting[0]['node']['origin'] == 'tokens'
-          and waiting[0]['node']['account'] == 'alice', 'the request is in profiles\' persistent table: who asked, from which view, for whose profile')
+    # (Profiles' own view in another run of the program: the list, and `r`,
+    # the request itself. The run ends there: nothing is decided.)
+    screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles dump', app='profiles', size='110x30')
+    parts = screen.split('----\n')
+    check(profiles_lists(parts[0]) == {'granted': [], 'declined': [], 'waiting': ['tokens']}
+          and 'It asked while you were in the app tokens (it wanted the profile of alice)' in parts[1],
+          'the request is on record in Profiles: who asked, from which view, for whose profile')
 
     # Where no view can be presented (and where presenting means leaving,
     # as in a browser): the caller is told needs-user at once; the user
     # decides in Profiles in ANOTHER run of the program; the caller asks
     # again and is answered. Nothing was kept in memory in between.
+    # (The request's id is on no screen: this refusal is where a client is
+    # told it.)
+    needs_user = r'clpsi: needs-user: profiles ([0-9a-f]{32}):'
     told = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
-    check(told.returncode != 0 and told.stderr.strip().startswith('clpsi: needs-user: profiles ' + waiting[0]['node']['id']),
-          'with no view to present, the caller is told at once: needs-user, the app and the request')
+    first = re.match(needs_user, told.stderr.strip())
+    check(told.returncode != 0 and first is not None,
+          'with no view to present, the caller is told at once: needs-user, the app and a request')
+    # (New plugins for the view: a session that was running holds the
+    # user's decisions as it read them, and would not list a request that
+    # another run of the program made since.)
+    bob.new_session()
     screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles a until:tokens_may_read_profiles dump',
                           app='profiles', size='110x30')
     show('10. the request decided later, in Profiles itself (another run of the program)', screen.split('----\n')[0])
-    check('tokens asks to read profiles   (r: decide)' in screen and 'tokens may read profiles' in screen,
-          'Profiles lists what waits for a decision; the user decides it there')
+    check(profiles_lists(screen.split('----\n')[0])['waiting'] == ['tokens'] and 'tokens may read profiles' in screen,
+          'Profiles lists what waits for a decision, the one request (the caller that asked again made no second); the user decides it there')
     again = bob.call('tokens', 'profile_of', {'account': 'alice'})
     check(again['display_name'] == 'Alice Liddell', 'and the caller, asking again, is answered: the permission is on record')
+    # A DECISION NAMES ITS REQUEST, by the id the caller was told (what
+    # Profiles' own page for one request sends, where no view is presented).
+    # Taken back, tokens asks anew and is told another request. The id of
+    # the request decided above decides nothing now; the id just told does.
+    bob.call('profiles', 'revoke', {'app': 'tokens'})
+    told = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
+    second = re.match(needs_user, told.stderr.strip())
+    check(told.returncode != 0 and second is not None and second.group(1) != first.group(1),
+          'taken back, the app asks anew: the caller is told another request')
+    over = bob.clpsi('call', 'profiles', 'answer_request', json.dumps({'id': first.group(1), 'allow': True}), ok=False)
+    still = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
+    check(over.returncode != 0 and 'not waiting any more' in over.stderr and still.returncode != 0 and re.match(needs_user, still.stderr.strip()),
+          'a decision that names the request decided before is refused, and decides nothing: the app is still not answered')
+    bob.call('profiles', 'answer_request', {'id': second.group(1), 'allow': True})
+    again = bob.call('tokens', 'profile_of', {'account': 'alice'})
+    check(again['display_name'] == 'Alice Liddell', 'the decision that names the request the caller was told is taken: asking again, it is answered')
 
     # Who may reach what.
     direct = bob.call('profiles', 'profile', {'account': 'alice'})
@@ -2263,12 +2338,12 @@ def c16_block_tags(alice):
     p = alice.session('profiles')
     for name in ('Alice One', 'Alice Two', 'Alice Three', 'Alice Liddell'):
         p.call('save', {'profile': {'display_name': name, 'bio': 'down the rabbit hole'}, 'provider': None})
-        got = p.call('my_profile')
+        got = p.call('profile', {'account': alice.name})
         check(got['display_name'] == name, 'set to %s, read at once: %s' % (name, got['display_name']))
         # The mirror goes stale after a minute; forced here by another
         # account's read in between, which changes nothing of alice's.
         p.call('profile', {'account': 'bob'})
-        check(p.call('my_profile')['display_name'] == name, 'and still so after another read')
+        check(p.call('profile', {'account': alice.name})['display_name'] == name, 'and still so after another read')
     p.close()
     # Another process reads this one's write: a token made by one call is
     # in the list the next call reads, no earlier than the block it is in.

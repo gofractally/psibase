@@ -239,9 +239,13 @@ fn names_a_token_by_its_issuers_name_and_knows_what_may_be_typed_for_one() {
         read("mybank.usd-savings"),
         Some(named("mybank", "usd-savings"))
     );
-    assert_eq!(read("alice.#3"), Some(Typed::Number(3)));
-    assert_eq!(read("3"), Some(Typed::Number(3)));
-    assert_eq!(read("#3"), Some(Typed::Number(3)));
+    let number = |id: u32, issuer: Option<&str>| Typed::Number {
+        id,
+        issuer: issuer.map(str::to_string),
+    };
+    assert_eq!(read("alice.#3"), Some(number(3, Some("alice"))));
+    assert_eq!(read("3"), Some(number(3, None)));
+    assert_eq!(read("#3"), Some(number(3, None)));
     assert_eq!(read("not a name"), None);
     assert!(
         show::is_account("alice")

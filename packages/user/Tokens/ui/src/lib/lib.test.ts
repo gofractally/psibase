@@ -36,10 +36,12 @@ import {
     PROXY,
     proxyWords,
 } from "./issuer";
-import { type Wallet, zWallet } from "./schemas";
+import type { Wallet } from "./schemas";
 import {
     acceptedIn,
+    MAX_TOKEN_LABEL_LENGTH,
     TOKEN_NAME_PATTERN,
+    notIssuersToken,
     followsToken,
     listedBalances,
     noteTokens,
@@ -613,7 +615,7 @@ describe("the wallet a plugin answers with", () => {
         moreHeld: false,
     });
     const parse = (balances: unknown[]): Wallet =>
-        zWallet.parse(answer(balances));
+        answer(balances) as Wallet;
 
     it("says what the user does with each token", () => {
         const wallet = parse([
@@ -624,12 +626,6 @@ describe("the wallet a plugin answers with", () => {
         expect(stateOf(wallet, 2)).toBe("reject");
         // No record of a token: its transfers wait to be accepted.
         expect(stateOf(wallet, 3)).toBe("ask");
-    });
-
-    it("is refused with a state the page does not know", () => {
-        expect(
-            zWallet.safeParse(answer([balance(1, "5.0000", "maybe")])).success,
-        ).toBe(false);
     });
 
     it("lists the tokens the user has or chose to accept, and sends only what they have", () => {
@@ -666,9 +662,6 @@ describe("the wallet a plugin answers with", () => {
         expect(acceptedIn(wallet, 3)).toBe(false);
         // No line of the token at all: not accepted.
         expect(acceptedIn(wallet, 9)).toBe(false);
-        // An answer that does not say is refused, not guessed.
-        const { accepted: _, ...old } = balance(1, "5.0000", "ask");
-        expect(zWallet.safeParse(answer([old])).success).toBe(false);
     });
 
     it("says each right of a token's issuer, held or given up, in the same six sentences", () => {
@@ -843,6 +836,11 @@ describe("the wallet a plugin answers with", () => {
             "alice.#7",
             // (The longest name: 18 characters.)
             "alice.abcdefghijklmnopqr",
+            // An issuer that is a sub-account, and THE LONGEST LABEL: an
+            // account of 10 characters, "+255", the dot, a name of 18.
+            "psi+1.gold",
+            "psi+1.#7",
+            "abcdefghij+255.abcdefghijklmnopqr",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
@@ -861,9 +859,30 @@ describe("the wallet a plugin answers with", () => {
             "a.b.c",
             // (19 characters.)
             "alice.abcdefghijklmnopqrs",
+            // (An account's name has at most 10 characters; a sub-account is 1 to 255.)
+            "abcdefghijk.gold",
+            "abcdefghijk.#7",
+            "psi+0.gold",
+            "psi+256.gold",
+            "psi+1000.gold",
+            "psi+.gold",
+            "psi+1+2.gold",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(bad), bad).toBe(false);
         }
+        // A NUMBER WRITTEN WITH AN ACCOUNT THAT IS NOT ITS ISSUER is the
+        // plugin's to refuse; its sentence is shown as it is, however the
+        // failure carries it, and no other failure is taken for it.
+        const said = "bob.#3 is not a token: token 3 is alice.gold.";
+        expect(notIssuersToken(new Error(said))).toBe(said);
+        expect(notIssuersToken(new Error(`refused: ${said}`))).toBe(said);
+        expect(notIssuersToken(new Error("psi+1.#12 is not a token: token 12 is psi."))).toBe("psi+1.#12 is not a token: token 12 is psi.");
+        for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
+            expect(notIssuersToken(other)).toBeNull();
+        }
+        // THE LONGEST LABEL is 33 characters: each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
+        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {
@@ -927,7 +946,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         accepted,
     });
     const wallet = (balances: unknown[], pending: unknown[]): Wallet =>
-        zWallet.parse({
+        ({
             user: "alice",
             block: 7,
             since: 5,
@@ -939,7 +958,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
             moreBalances: false,
             morePending: false,
             moreHeld: false,
-        });
+        }) as Wallet;
 
     it("says what waits, from whom, and what claims it", () => {
         noteTokens([psi]);
@@ -1334,7 +1353,7 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 // its fuel escrow (gofractally/psibase#2408). The live wallet knows the
 // escrow; the billing service says the credit.
 describe("the fuel the billing service holds", () => {
-    const base: Wallet = zWallet.parse({
+    const base: Wallet = {
         user: "alice",
         block: 7,
         since: 5,
@@ -1346,7 +1365,7 @@ describe("the fuel the billing service holds", () => {
         moreBalances: false,
         morePending: false,
         moreHeld: false,
-    });
+    };
     const escrow = (amount: string, tokenId = 1) => ({
         custodian: "vserver",
         account: "alice",

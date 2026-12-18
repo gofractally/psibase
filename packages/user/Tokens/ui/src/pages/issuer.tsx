@@ -1387,7 +1387,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     return (
         <Card data-testid="owned-token" data-token={token.id}>
             <CardHeader className="flex flex-row items-center gap-3">
-                <TokenIcon tokenId={token.id} icon={token.icon} />
+                <TokenIcon tokenId={token.id} icon={token.icon} accepted />
                 <CardTitle className="flex-1">
                     <Link to={`/token/${token.id}`} className="hover:underline">
                         <TokenName tokenId={token.id} />

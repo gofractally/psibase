@@ -29,7 +29,7 @@ import {
     openedByLink,
     parseCustody,
 } from "@/lib/request-link";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import { balanceOf, iconShownFor, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Avatar } from "@shared/components/avatar";
 import { useProfile } from "@shared/hooks/use-profile";
@@ -348,6 +348,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token?.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="size-10 text-sm"
                         />
                     )}

@@ -929,6 +929,14 @@ impl ForkDb {
         )
     }
 
+    /// The time of the block a snapshot being received lands on, as its
+    /// rows say so far (nothing of them is verified before
+    /// [`ForkDb::apply_snapshot`]). `None`: the rows do not say.
+    pub fn snapshot_head_time(&self, loader: &SnapshotLoader) -> Option<psibase::BlockTime> {
+        let status = self.get_status(Some(loader.revision.clone())).ok()?;
+        Some(status.head?.header.time)
+    }
+
     /// C++ `apply_snapshot`.
     ///
     /// \post fork switch needed to execute any post-snapshot blocks

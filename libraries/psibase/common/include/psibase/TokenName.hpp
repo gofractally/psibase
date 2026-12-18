@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace psibase
 {
@@ -63,20 +64,23 @@ namespace psibase
    };
 
    /// The text form of a TokenName: the name. Read strictly: any other text
-   /// is not a value. (A number that is no name's code is written as the
-   /// text it decodes to, which does not read back.)
+   /// is not a value. A NUMBER THAT IS NO NAME'S CODE (0 too) is written as
+   /// its number, `#<decimal digits>`: never as the text it decodes to,
+   /// which is another name's. `#<digits>` is not read back: a name is only
+   /// ever made from a name's text. The same in Rust (`TokenName`'s
+   /// `Display` and text form) and in the two pages' tables.
    struct TokenNameText
    {
       static constexpr std::string_view schema_id = "TokenName";
 
-      static std::size_t packsize(const TokenName& name)
+      static std::string written(const TokenName& name)
       {
-         return psio::number_to_name(name.value).size();
+         if (auto text = name.text())
+            return std::move(*text);
+         return "#" + std::to_string(name.value);
       }
-      static void encode(const TokenName& name, std::string& out)
-      {
-         out += psio::number_to_name(name.value);
-      }
+      static std::size_t packsize(const TokenName& name) { return written(name).size(); }
+      static void        encode(const TokenName& name, std::string& out) { out += written(name); }
       static TokenName decode(std::span<const char> text)
       {
          return TokenName{psio::name_to_number(std::string_view{text.data(), text.size()})};
