@@ -362,17 +362,34 @@ pub mod service {
         now: TimePointSec,
     }
 
+    // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another action
+    // (gofractally/psibase#2671): what was approved with the account's
+    // authority before does not carry over. Services that remember
+    // approvals (staged-tx) count one only while the account's authSequence
+    // is what it was. Accounts acts on this only for an account whose auth
+    // service this is; for any other it does nothing, and the change of the
+    // keys goes on.
+    fn keys_changed(account: AccountNumber) {
+        accounts::Wrapper::call().incAuthSeq(account);
+    }
+    fn same_keys(a: &AuthRecord, b: &AuthRecord) -> bool {
+        a.owner == b.owner && a.active == b.active
+    }
+
     fn load(account: AccountNumber) -> Loaded {
         let table = AuthTable::read_write();
         let Some(row) = table.get_index_pk().get(&account) else {
             abort_message("account has no keys")
         };
         let now = current_time();
-        Loaded {
-            table,
-            record: effective(row, now),
-            now,
+        let record = effective(row.clone(), now);
+        // An owner key change took effect by time, and this is the first
+        // action to see it: it is written here, and counted.
+        if !same_keys(&row, &record) {
+            table.put(&record).unwrap();
+            keys_changed(account);
         }
+        Loaded { table, record, now }
     }
 
     // The sender's record and the key the transaction was signed with
@@ -417,9 +434,15 @@ pub mod service {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
+        let new_keys = change.kind == ChangeKind::OwnerKeys;
         own.record.pending = Some(change);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        // The owner key decided the change now, and no action runs when it
+        // takes effect: what was approved before ends here.
+        if new_keys {
+            keys_changed(own.record.account);
+        }
     }
 
     fn change(kind: ChangeKind) -> PendingChange {
@@ -445,6 +468,7 @@ pub mod service {
         r.stateUntil = None;
         account.table.put(r).unwrap();
         erase_recovery_requests(r.account);
+        keys_changed(r.account);
     }
 
     #[action]
@@ -539,6 +563,7 @@ pub mod service {
         require_normal(&own.record);
         own.record.active = resolve(active);
         own.table.put(&own.record).unwrap();
+        keys_changed(own.record.account);
     }
 
     #[action]
@@ -680,9 +705,13 @@ pub mod service {
             a.record.state == AccountState::Paused && a.record.pending.is_some(),
             "account has no pending change",
         );
+        let before = a.record.clone();
         apply_pending(&mut a.record, a.now, true);
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        if !same_keys(&before, &a.record) {
+            keys_changed(account);
+        }
     }
 
     #[action]

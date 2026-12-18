@@ -193,13 +193,37 @@ namespace SystemService
             TimePointSec       now;
          };
 
+         // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another
+         // action (gofractally/psibase#2671): what was approved with the
+         // account's authority before does not carry over. Services that
+         // remember approvals (staged-tx) count one only while the
+         // account's authSequence is what it was. Accounts acts on this only
+         // for an account whose auth service this is; for any other it does
+         // nothing, and the change of the keys goes on.
+         void keysChanged(AccountNumber account)
+         {
+            to<Accounts>().incAuthSeq(account);
+         }
+         bool sameKeys(const AuthRecord& a, const AuthRecord& b)
+         {
+            return a.owner == b.owner && a.active == b.active;
+         }
+
          Loaded load(AccountNumber account, const char* missing = "account has no keys")
          {
             auto table = AuthSig{}.open<AuthSig::AuthTable>(KvMode::readWrite);
             auto row   = table.getIndex<0>().get(account);
             check(row.has_value(), missing);
-            auto now = currentTime();
-            return Loaded{std::move(table), effective(std::move(*row), now), now};
+            auto now    = currentTime();
+            auto record = effective(*row, now);
+            // An owner key change took effect by time, and this is the
+            // first action to see it: it is written here, and counted.
+            if (!sameKeys(*row, record))
+            {
+               table.put(record);
+               keysChanged(account);
+            }
+            return Loaded{std::move(table), std::move(record), now};
          }
 
          // The sender's record and the key the transaction was signed with
@@ -245,9 +269,14 @@ namespace SystemService
             requireOwner(own);
             requireNormal(own.record);
             change.requested   = own.now;
+            bool newKeys       = change.kind == ChangeKind::ownerKeys;
             own.record.pending = std::move(change);
             beginPause(own.record, own.now);
             own.table.put(own.record);
+            // The owner key decided the change now, and no action runs
+            // when it takes effect: what was approved before ends here.
+            if (newKeys)
+               keysChanged(own.record.account);
          }
 
          void install(Loaded& account, AuthKey owner, AuthKey active)
@@ -262,6 +291,7 @@ namespace SystemService
             r.stateUntil.reset();
             account.table.put(r);
             eraseRecoveryRequests(r.account);
+            keysChanged(r.account);
          }
       }  // namespace
 
@@ -355,6 +385,7 @@ namespace SystemService
          requireNormal(own.record);
          own.record.active = resolve(std::move(active));
          own.table.put(own.record);
+         keysChanged(own.record.account);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
@@ -472,9 +503,12 @@ namespace SystemService
          requirePartner(a.record);
          check(a.record.state == AccountState::paused && a.record.pending.has_value(),
                "account has no pending change");
+         const auto before = a.record;
          applyPending(a.record, a.now, true);
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         if (!sameKeys(before, a.record))
+            keysChanged(account);
       }
 
       void AuthSig::reject(psibase::AccountNumber account)
