@@ -446,7 +446,7 @@ pub mod service {
 
     /// `createWith` and `setName` as one action: a token that has its
     /// issuer's name of it from the start. Refused whole where the sender
-    /// has a token of that name.
+    /// has given that name before.
     ///
     /// - `precision`, `max_issued`, `settings`, `may_proxy`: as in
     ///   `createWith`.
@@ -454,8 +454,9 @@ pub mod service {
     ///
     /// Emits: the events of `createWith`, then `NameSet` (public).
     ///
-    /// Refused: as `createWith`; "not a token name"; "the issuer has a
-    /// token of this name".
+    /// Refused: as `createWith`; "not a token name"; "the issuer has used
+    /// this name before" (a name is given once: also the name of a token
+    /// that was cancelled and swept is not given again).
     #[action]
     fn createNamed(
         precision: Precision,
@@ -901,9 +902,11 @@ pub mod service {
     /// - `holders`: accounts whose record by the issuer (`allowHolder`,
     ///   `denyHolder`) is
     ///   removed.
-    /// - `record`: true removes the token's record, its totals, its icon
-    ///   and its name; taken only when `issued == retired`. It is done
-    ///   after the other items of the same call.
+    /// - `record`: true removes the token's record, its totals and its
+    ///   icon; taken only when `issued == retired`. It is done after the
+    ///   other items of the same call. THE NAME'S ROW STAYS: the issuer
+    ///   can give that name to no other token, and no reader finds a
+    ///   token by it.
     ///
     /// An item that is not stored is skipped without error.
     ///
@@ -1330,8 +1333,9 @@ pub mod service {
     ///
     /// Refused: "not a token name" (the number 0); "token not found";
     /// "this token is cancelled"; "only the token's owner may do this";
-    /// "the token is named already"; "the issuer has a token of this
-    /// name".
+    /// "the token is named already"; "the issuer has used this name
+    /// before" (a name is given once: also the name of a token that was
+    /// cancelled and swept is not given again).
     #[action]
     fn setName(token_id: u32, name: crate::TokenName) {
         let Some(name) = tokens_core::name::TokenName::from_number(name.value) else {
@@ -1360,8 +1364,10 @@ pub mod service {
     }
 
     /// The number of the token `issuer` gave this `name` to, or nothing
-    /// (also for the number 0, which is no name). Public: anyone may
-    /// ask. Changes nothing; never proxied.
+    /// (also for the number 0, which is no name, and for a name whose
+    /// token was cancelled and its record swept: there is no such token
+    /// any more, though the issuer cannot give the name again). Public:
+    /// anyone may ask. Changes nothing; never proxied.
     ///
     /// - `issuer`: the account that issues the token and gave it the name.
     /// - `name`: the name the issuer gave the token, as its 64-bit number
@@ -1369,7 +1375,10 @@ pub mod service {
     #[action]
     fn getNamed(issuer: AccountNumber, name: crate::TokenName) -> Option<u32> {
         let name = tokens_core::name::TokenName::from_number(name.value)?;
-        reading().named(issuer.value, &name)
+        let chain = reading();
+        let token = chain.named(issuer.value, &name)?;
+        // (The name's row outlives the token's record.)
+        chain.token(token).map(|_| token)
     }
 
     // What other services read. These open the tables for reading only:

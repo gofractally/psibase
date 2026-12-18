@@ -771,6 +771,26 @@ icon as a content reference) are his and are not repeated.
     anywhere and a word only at the user's own sub-account (a word typed anywhere else is
     refused, not turned into its number). Reverse: small.
 
+## After the review of step 2 (17 December)
+
+114. **A name, once given, is never given again** (the owner: "name is set and never
+    changed"). `sweep` with `record` leaves the name's row, so the issuer's later
+    `setName` and `createNamed` of that name are refused: "the issuer has used this
+    name before" (one sentence for a name of a token it has and of one since swept; it
+    replaced "the issuer has a token of this name"). The row is kept as it is, with its
+    second-key entry: 68 stored bytes (15 + 21, 27 + 5), paid for when the name was
+    given; a sweep frees none of it. No reader finds a token by a swept token's name:
+    `getName` reads the token's record, `getNamed` checks it, and the query
+    `tokenByName` reads the token. Alternative: a table of used names alone (about 44
+    bytes, one more table in the action service). Replaces: "swept, the name is the issuer's
+    to give again" (decision 7 of the names). Reverse: small in code; a name given
+    again cannot be taken back.
+115. **`issuer.#number` names the token of that number only where that account is its
+    issuer.** `tokens_core::name::typed` gives the issuer with the number, and every
+    reader checks it against the token's record (`logic::number_is_of`); another
+    account's is refused: "bob.#7 is not a token: token 7 is alice.gold." The number
+    alone (`7`, `#7`) names the token whoever issued it. Reverse: small.
+
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 
 - A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads

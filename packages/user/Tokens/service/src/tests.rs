@@ -4062,7 +4062,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     // Another name for another token; not the same name twice.
     refused(
         set(bridge, from_closed, name("open-psi")),
-        "has a token of this name",
+        "the issuer has used this name before",
     );
     set(bridge, from_closed, name("closed-psi")).get()?;
     // Another issuer's names are its own.
@@ -4082,7 +4082,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert!(born(alice, name("open-psi"))
         .trace
         .error_text()
-        .is_some_and(|e| e.contains("has a token of this name")));
+        .is_some_and(|e| e.contains("the issuer has used this name before")));
     assert!(born(alice, TokenName::new(0))
         .trace
         .error_text()
@@ -4198,6 +4198,57 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert!(found("bridge", "psi").is_null());
     // Text that is no name is not a `TokenName`: the query is refused.
     assert!(by_name("bridge", "Not A Name").get("errors").is_some());
+
+    // A NAME, ONCE GIVEN, IS NEVER GIVEN AGAIN: also after the token that
+    // had it is cancelled and its record swept. The token is gone for
+    // every reader, by its number and by its name; the name stays used.
+    b.cancel(from_closed, 0).get()?;
+    b.sweep(
+        from_closed,
+        vec![Address::own(bridge)],
+        vec![],
+        vec![],
+        true,
+    )
+    .get()?;
+    assert!(a.getToken(from_closed).get()?.is_none());
+    assert_eq!(a.getName(from_closed).get()?, None);
+    assert_eq!(a.getNamed(bridge, name("closed-psi")).get()?, None);
+    chain.finish_block();
+    assert!(found("bridge", "closed-psi").is_null());
+    refused(
+        set(bridge, unnamed, name("closed-psi")),
+        "the issuer has used this name before",
+    );
+    assert!(born(bridge, name("closed-psi"))
+        .trace
+        .error_text()
+        .is_some_and(|e| e.contains("the issuer has used this name before")));
+    assert_eq!(b.getName(unnamed).get()?, None);
+    // Another issuer's use of the same name is its own.
+    born(alice, name("closed-psi")).get()?;
+    // WHAT STAYS STORED OF A SWEPT TOKEN is its name's row and that row's
+    // second-key entry, as the node keeps them: a key of 15 bytes (the
+    // service and the table, 10; the index, 1; the token, 4) with the
+    // row's 21 bytes, and a key of 27 (the same 11; the issuer, 8; the
+    // name, 8) with the row's own key after the service and the table
+    // (the index and the token, 5 bytes) as its value: 68 bytes in all.
+    let prefix = psio::to_key(&(Wrapper::SERVICE, 10u16));
+    let key = |index: u8, rest: Vec<u8>| {
+        let mut key = prefix.clone();
+        key.extend_from_slice(&psio::to_key(&index));
+        key.extend_from_slice(&rest);
+        key
+    };
+    let row_key = key(0, psio::to_key(&from_closed));
+    let name_key = key(1, psio::to_key(&(bridge, name("closed-psi"))));
+    let row = chain.kv_get_bytes(DbId::Service, &row_key).unwrap();
+    let entry = chain.kv_get_bytes(DbId::Service, &name_key).unwrap();
+    assert_eq!(
+        (row_key.len(), row.len(), name_key.len(), entry.len()),
+        (15, 21, 27, 5)
+    );
+    assert_eq!(entry, row_key[10..]);
     Ok(())
 }
 

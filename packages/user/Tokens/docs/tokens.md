@@ -561,7 +561,9 @@ unnamed, no icon) was 170 bytes. The new record is not re-measured yet.
 4, `issuer` 8, `name` 8, and the one byte every row's value begins with, 21 bytes of value,
 which a chain test states (`service/src/tests.rs:3912`). Its second key is `issuer` 8,
 `name` 8. (Before, the name was two texts and the row and its second key were of any
-length.) As the node stores it, with the keys' prefixes: not re-measured yet.
+length.) As the node stores it, with the keys' prefixes: the row is 15 + 21 = 36 bytes and
+its second-key entry 27 + 5 = 32, 68 bytes in all, stated by the same test. These 68 bytes
+are never freed: a name's row outlives its token (see [NameTable](#nametable)).
 
 *A token's icon* (`IconTable`): one more row for a token with an icon: `token` 4, `handle`
 36, and the one byte, 41 bytes of value, which a chain test states
@@ -1923,7 +1925,7 @@ it from the start.
 | Condition | Words |
 |---|---|
 | `name` is the number 0 | "not a token name" |
-| The sender already has a token of this name | "the issuer has a token of this name" |
+| The sender has given this name before (to a token it has, or to one since cancelled and swept) | "the issuer has used this name before" |
 
 The name is checked to be free before anything is written. As in `setName`, the service
 does not check that the number is the code of a text.
@@ -2716,8 +2718,11 @@ Source: `service/src/lib.rs:1263`, `core/src/actions.rs:1650`; tests
 |---|---|
 | `name` | The name, one 64-bit number: the code of a text of at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first, no two hyphens together (`TokenName`; in JSON, the text). Unique for the issuer |
 
-**Details.** A name is never changed or removed (it goes only when a cancelled token's
-record is swept). The token is then called `issuer.name`, and by the name alone where that
+**Details.** A name is never changed or removed, and never given again: when a cancelled
+token's record is swept its name's row stays, so the issuer can give that name to no other
+token (a link or another service's record by `issuer.name` never comes to mean another
+token). No reader finds a token by the name of a swept one: `getName`, `getNamed` and the
+query `tokenByName` answer nothing. The token is called `issuer.name`, and by the name alone where that
 is its issuer's account name (the token `psi` of the account `psi` is `psi`); until named,
 `issuer.#number`. An issuer groups its tokens with a hyphen inside the name (`btc-main`,
 `usd-savings`). Never proxied.
@@ -2732,7 +2737,7 @@ coder (`TokenName::from_exact`), which gives only exact codes.
 **Emits.** `NameSet` (token, name), public.
 **Refused when.** "not a token name" (the number 0); "token not found"; "this token is
 cancelled"; "only the token's owner may do this"; "the token is named already"; "the issuer
-has a token of this name".
+has used this name before" (for one of its tokens, also one since cancelled and swept).
 
 Source: `service/src/lib.rs:1294`, `core/src/actions.rs:1659`, `core/src/name.rs:39`;
 tests `core/src/tests.rs:1243`, `service/src/tests.rs:3797`
@@ -6049,7 +6054,7 @@ capitals typed are read as small letters. It makes the name's 64-bit code itself
   of that form whose code does not fit 64 bits: `That name is too long to store: a name is kept
   in 64 bits, and this one needs more. Try a shorter one.`; more than 8 places; a bit of
   `may_proxy` above 8: `what a token may route to its issuer is some of: transfers, who may hold
-  it, set-up, balances`; the amount rule; the service's "the issuer has a token of this name".
+  it, set-up, balances`; the amount rule; the service's "the issuer has used this name before".
 - See also: `set_issuer_name`, `create_proxied`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2464`;
@@ -10692,7 +10697,11 @@ keys.
 
 **Keys.** Primary: `token`. Secondary 1: (`issuer`, `name`), which is what makes a
 name unique for its issuer, and is how `getNamed` and the query `tokenByName` find a token.
-**Written by.** `setName`, `createNamed`. **Removed by.** `sweep` with `record`.
+**Written by.** `setName`, `createNamed`. **Removed by.** nothing: the row outlives its
+token. When a cancelled token's record is swept the name's row stays, so that the name is
+never given again (`setName` and `createNamed` find it used: "the issuer has used this name
+before"), and every reader of a token by its name reads the token's record too and finds
+none (`getName`, `getNamed`, `tokenByName`).
 **Read by.** `setName`, `createNamed`, `getName`, `getNamed` and queries; no other action
 touches it.
 
@@ -10702,8 +10711,15 @@ touches it.
 | `issuer` | The token's issuer, repeated for the second key |
 | `name` | The name, a `TokenName`: the 64-bit code of its text. Never 0. Not checked to be a text's code |
 
-**Size.** The row's value is 21 bytes: one byte, `token` 4, `issuer` 8, `name` 8
-(`service/src/tests.rs:3912`). The second key's members are 16 bytes.
+**Size.** The row's value is 21 bytes: one byte, `token` 4, `issuer` 8, `name` 8. As the
+node stores it: the row is a key of 15 bytes (the service and the table, 10; the index, 1;
+`token` 4) and that value of 21, 36 bytes; its second-key entry is a key of 27 (the same
+11; `issuer` 8; `name` 8) and a value of 5 (the row's own key after the service and the
+table: the index and `token`), 32 bytes. A name is 68 stored bytes in two entries, measured by
+`an_issuer_names_its_token_and_a_page_reads_what_it_is_called`. THAT IS WHAT A SWEPT TOKEN
+LEAVES BEHIND, for good. It was paid for by whoever paid for the transaction that gave the
+name (the issuer's `setName` or `createNamed`); a sweep frees none of it, so nobody is
+charged for it again and nobody is credited.
 
 Source: `service/src/tables.rs:427`; test `service/src/tests.rs:3797`
 
@@ -11117,7 +11133,7 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:341`.
 | "no such escrow terms" | Terms that cannot be offered, or are not the row's or the offer's | `setOffer`, `setOrder`, `transfer` |
 | "no such state" | `state` above 2 | `setState` |
 | "not a token name" | The name's number is 0. (Nothing else is checked: a number that is no text's code is taken) | `setName`, `createNamed` |
-| "the issuer has a token of this name" | The issuer has given this name to another of its tokens | `setName`, `createNamed` |
+| "the issuer has used this name before" | The issuer has given this name to another of its tokens, which it may since have cancelled and swept: a name is never given again | `setName`, `createNamed` |
 | "the token is named already" | A second `setName` | `setName` |
 
 Words that come from elsewhere: a proxied action refused by the issuer's service carries

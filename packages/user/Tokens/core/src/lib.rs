@@ -391,7 +391,7 @@ errors! {
     BadSettings => "no such escrow terms",
     BadState => "no such state",
     BadName => "not a token name",
-    NameTaken => "the issuer has a token of this name",
+    NameTaken => "the issuer has used this name before",
     Named => "the token is named already",
 }
 

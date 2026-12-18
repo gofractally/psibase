@@ -3235,7 +3235,7 @@ impl Ledger for Counting<'_> {
         self.read(Key::Named(issuer, *name));
         self.l.named(issuer, name)
     }
-    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+    fn set_name(&mut self, token: Tid, issuer: Account, name: &TokenName) {
         self.writes.push(Key::Name(token));
         self.l.set_name(token, issuer, name)
     }
@@ -3769,8 +3769,8 @@ fn each_case_reads_and_writes_what_the_design_says() {
                     items: rest
                 }
             ),
-            (2 + n + 2, n + 2, 0),
-            "sweep: the rest and the record (its icon and its name are looked for)"
+            (2 + n + 1, n + 2, 0),
+            "sweep: the rest and the record (its icon is looked for; its name's row stays and is not read)"
         );
     }
     // The issuer records something for an account: the token row, the

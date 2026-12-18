@@ -1396,8 +1396,9 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         (Some(name("gold")), Some(gold))
     );
 
-    // A cancelled token is not named; swept, its name is the issuer's to
-    // give again.
+    // A cancelled token is not named. A NAME, ONCE GIVEN, IS NEVER GIVEN
+    // AGAIN: also after the token that had it is cancelled and its record
+    // swept, the issuer can give that name to no other token.
     let fourth = token(&mut l, BOB, 0);
     l.push(
         BOB,
@@ -1432,17 +1433,43 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         .chain([SweepItem::Record])
         .collect();
     l.push(BOB, &Action::Sweep { token: bobs, items }).unwrap();
-    assert_eq!((l.name(bobs), l.named(BOB, &psi)), (None, None));
+    // The token is gone, and the name stays used: by a later `setName`
+    // and by a token created with its name alike, with nothing written.
+    assert_eq!(l.token(bobs), None);
     let fifth = token(&mut l, BOB, 0);
+    assert_eq!(
+        l.push(
+            BOB,
+            &Action::SetName {
+                token: fifth,
+                name: psi,
+            },
+        ),
+        Err(Error::NameTaken)
+    );
+    assert_eq!(l.name(fifth), None);
+    let before = l.config().last_token;
+    assert_eq!(l.push(BOB, &born(psi)), Err(Error::NameTaken));
+    assert_eq!(l.config().last_token, before);
+    assert_eq!(
+        Error::NameTaken.message(),
+        "the issuer has used this name before"
+    );
+    // The swept token's own number is what the name was given to, for
+    // good; it names no other token.
+    assert_eq!(l.named(BOB, &psi), Some(bobs));
+    // Another name is the issuer's to give, and another issuer's use of
+    // the same name is its own.
     l.push(
         BOB,
         &Action::SetName {
             token: fifth,
-            name: psi,
+            name: name("silver"),
         },
     )
     .unwrap();
-    assert_eq!(l.named(BOB, &psi), Some(fifth));
+    assert_eq!(l.named(BOB, &name("silver")), Some(fifth));
+    assert_eq!(l.named(ALICE, &psi), Some(t));
     l.check(t);
 }
 

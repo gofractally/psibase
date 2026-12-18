@@ -438,15 +438,10 @@ impl Ledger for MemLedger {
     fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
         self.state.named.get(&(issuer, *name)).copied()
     }
-    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+    fn set_name(&mut self, token: Tid, issuer: Account, name: &TokenName) {
         self.writes += 1;
-        if let Some(old) = self.state.names.remove(&token) {
-            self.state.named.remove(&(issuer, old));
-        }
-        if let Some(name) = name {
-            self.state.names.insert(token, *name);
-            self.state.named.insert((issuer, *name), token);
-        }
+        self.state.names.insert(token, *name);
+        self.state.named.insert((issuer, *name), token);
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         assert!(!addr.is_of_token(), "{addr:?} is not a row");

@@ -366,7 +366,7 @@ pub fn execute<L: Ledger>(
             // (Before anything is written: the name must be free.)
             require(l.named(sender, name).is_none(), Error::NameTaken)?;
             let id = create(l, sender, *precision, *max_issued, *flags, *may_proxy)?;
-            l.set_name(id, sender, Some(name));
+            l.set_name(id, sender, name);
             l.emit(
                 Audience::Public,
                 Event::NameSet {
@@ -1638,7 +1638,7 @@ fn set_name<L: Ledger>(
     require_owner(&t, sender)?;
     require(l.name(token).is_none(), Error::Named)?;
     require(l.named(sender, name).is_none(), Error::NameTaken)?;
-    l.set_name(token, sender, Some(name));
+    l.set_name(token, sender, name);
     l.emit(Audience::Public, Event::NameSet { token, name: *name });
     Ok(None)
 }
@@ -1911,10 +1911,10 @@ fn sweep<L: Ledger>(
                 if l.icon(token).is_some() {
                     l.set_icon(token, None);
                 }
-                // (Its name is the issuer's to give again.)
-                if l.name(token).is_some() {
-                    l.set_name(token, t.issuer, None);
-                }
+                // (ITS NAME'S ROW STAYS: a name, once given, is never
+                // given again, so the issuer's later `SetName` and
+                // `CreateNamed` find the name used. Nothing reads the
+                // row as a token's: there is no token of this number.)
                 l.remove_token(token);
                 l.set_totals(token, None);
                 l.unlist_issued(t.issuer, token);
