@@ -437,3 +437,132 @@ fn a_restarted_producer_names_the_block_it_committed() {
     }
     assert_proven(&node, &sent);
 }
+
+fn producers_of(confirms: &[psinode_net::ProducerConfirm]) -> Vec<psibase::AccountNumber> {
+    confirms.iter().map(|confirm| confirm.producer).collect()
+}
+
+/// A producer's own certificate for a block of the joint phase, after a
+/// restart. `d` of `[a,c,d,e]` (next set `[a,b,c,d]`) sees the joint block
+/// prepared by `a`, `c` and itself, a quorum of both sets, records that
+/// and signs its commit. It is restarted, and a peer that holds the
+/// prepares of `a`, `c` and `e` sends it those: in memory `d` now has
+/// three of the first set and two of the next. Then the others go to
+/// view 4.
+///
+/// Fails if `d`'s view change does not name the block (a producer that
+/// has signed a commit for a block and names nothing lets a view start
+/// below it), if it does not carry the recorded prepares (the ones in
+/// memory do not prove the block to the next set), or if the record no
+/// longer holds the quorum afterwards (it must never be replaced by
+/// less).
+#[test]
+fn a_restarted_producer_keeps_its_proof_of_a_joint_block() {
+    let mut node = SingleNode::named("d", &BEFORE);
+    let boot = node.head_arg();
+    let enter = |node: &mut SingleNode, view| {
+        for producer in ["e", "a", "c"] {
+            node.send(make_view_change(producer, view));
+        }
+    };
+    enter(&mut node, 3);
+    let block1 = make_block(&boot, "e", 3);
+    let start = make_block_trx(&block1, "e", 3, set_producers_trx(&bft(&AFTER)));
+    let joint = make_block(&start, "e", 3);
+    node.send_block(&block1);
+    node.send_block(&start);
+    enter(&mut node, 3);
+    node.send_block(&joint);
+    enter(&mut node, 3);
+    for producer in ["a", "c"] {
+        node.send(make_prepare(&joint, producer));
+    }
+    assert_eq!(node.head_id(), joint.id(), "{}", node.sim.describe());
+    assert!(
+        node.node()
+            .chain
+            .get_state(&joint.id())
+            .expect("the joint block")
+            .next_producers
+            .is_some(),
+        "a block of the joint phase"
+    );
+    let signed_commit = node
+        .node()
+        .bft
+        .confirmations
+        .get(&joint.id())
+        .is_some_and(|info| {
+            info.commits
+                .iter()
+                .any(|commit| commit.unpack().is_ok_and(|c| c.producer == account("d")))
+        });
+    assert!(
+        signed_commit,
+        "d has not signed a commit for the joint block\n{}",
+        node.sim.describe()
+    );
+    assert!(
+        node.sim.nodes[0].commit_index() < joint.num(),
+        "d does not know the block irreversible"
+    );
+    let quorum = accounts(&["a", "c", "d"]);
+    assert_eq!(producers_of(&node.node().cft.record.proof_prepares), quorum);
+
+    node.sim.crash(0);
+    node.sim.restart(0, Record::Kept);
+    node.sim.settle();
+    for producer in ["a", "c", "e"] {
+        node.send(make_prepare(&joint, producer));
+    }
+    let held: BTreeSet<_> = node.node().bft.confirmations[&joint.id()]
+        .prepares
+        .iter()
+        .map(|prepare| prepare.unpack().expect("a prepare").producer)
+        .collect();
+    assert_eq!(held, accounts(&["a", "c", "e"]).into_iter().collect());
+
+    enter(&mut node, 4);
+    node.sim.run_for(secs(1));
+    let sent: Vec<_> = view_changes_of(&node, "d")
+        .into_iter()
+        .filter(|view_change| view_change.term == 4)
+        .collect();
+    assert!(
+        !sent.is_empty(),
+        "d did not announce view 4\n{}",
+        node.sim.describe()
+    );
+    for view_change in &sent {
+        assert_eq!(
+            view_change.best_prepared,
+            joint.id(),
+            "d signed a commit for block {} and names it afterwards: {view_change:?}",
+            joint.num()
+        );
+        assert_eq!(
+            (
+                producers_of(&view_change.prepares),
+                view_change.nextPrepares.as_deref().map(producers_of)
+            ),
+            (quorum.clone(), Some(quorum.clone())),
+            "the view change carries the recorded prepares"
+        );
+    }
+    assert_proven(&node, &sent);
+
+    // The record as it is on disk: read back by another restart.
+    node.sim.crash(0);
+    node.sim.restart(0, Record::Kept);
+    node.sim.settle();
+    let record = &node.node().cft.record;
+    assert_eq!(record.proof_id, joint.id());
+    assert_eq!(
+        (
+            producers_of(&record.proof_prepares),
+            record.proof_next_prepares.as_deref().map(producers_of)
+        ),
+        (quorum.clone(), Some(quorum)),
+        "the record still holds the quorum"
+    );
+}

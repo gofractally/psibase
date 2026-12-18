@@ -1103,6 +1103,103 @@ TEST_CASE("bft: an announced view is kept across a restart", "[bft][record]")
    CHECK(!node.prepared(block1.id()));
 }
 
+// gofractally/psibase#2679. A producer's own certificate for a block of
+// the joint phase, after a restart. a of [a,c,d,e] (next set [a,b,c,d])
+// sees the joint block prepared by c, d and itself, a quorum of both sets,
+// records that and signs its commit. It is restarted, and a peer that
+// holds the prepares of c, d and e sends it those: in memory a now has
+// three of the first set and two of the next. Then the others go to
+// view 5.
+//
+// Fails if a's view change does not name the block (a producer that has
+// signed a commit for a block and names nothing lets a view start below
+// it), if it does not carry the recorded prepares (the ones in memory do
+// not prove the block to the next set), or if the record no longer holds
+// the quorum afterwards (it must never be replaced by less).
+TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][record]")
+{
+   TEST_START(logger);
+   RestartNode<BftConsensus> node({"a", "c", "d", "e"});
+   auto                      enter = [&](TermNum view)
+   {
+      for (auto producer : {"e", "c", "d"})
+         node.send(makeViewChange(producer, view));
+   };
+   auto names = [](const auto& confirms)
+   {
+      std::vector<AccountNumber> result;
+      for (const auto& confirm : confirms)
+         result.push_back(confirm.producer);
+      return result;
+   };
+   const std::vector<AccountNumber> quorum = makeAccounts({"a", "c", "d"});
+
+   enter(3);
+   auto block1 = makeBlock(node.headState(), "e", 3);
+   auto start  = makeBlock(block1, "e", 3, setProducers(bft("a", "b", "c", "d")));
+   auto joint  = makeBlock(start, "e", 3);
+   node.send(block1);
+   node.send(start);
+   enter(3);
+   node.send(joint);
+   enter(3);
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   REQUIRE(node.head().blockId == joint.id());
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      REQUIRE(!!state->nextProducers);
+   }
+   REQUIRE(node.committed(joint.id()));
+   // a does not know the block irreversible
+   REQUIRE(node.a().chain().commit_index() < joint.info().header.blockNum);
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(AccountNumber{"a"}));
+      REQUIRE(names(store.find(AccountNumber{"a"})->prepares) == quorum);
+   }
+
+   node.restart();
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   node.send(makePrepare(joint, "e"));
+   {
+      auto pos = node.a().confirmations.find(joint.id());
+      REQUIRE(pos != node.a().confirmations.end());
+      REQUIRE(pos->second.prepares.size() == 3);
+      REQUIRE(!node.prepared(joint.id()));
+   }
+
+   enter(5);
+   REQUIRE(node.a().current_term == 5);
+   auto viewChange = node.a().make_view_change();
+   CHECK(viewChange.best_prepared == joint.id());
+   CHECK(viewChange.best_prepared_term == 3);
+   CHECK(names(viewChange.prepares) == quorum);
+   REQUIRE(!!viewChange.nextPrepares);
+   CHECK(names(*viewChange.nextPrepares) == quorum);
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->nextProducers->authState->revision, state->blockId(), *viewChange.nextPrepares,
+          *state->nextProducers));
+   }
+   // The record as it is on disk
+   {
+      auto  store  = peek(node.record);
+      auto* record = store.find(AccountNumber{"a"});
+      REQUIRE(record);
+      CHECK(record->bestPrepared.id == joint.id());
+      CHECK(names(record->prepares) == quorum);
+      REQUIRE(!!record->nextPrepares);
+      CHECK(names(*record->nextPrepares) == quorum);
+   }
+}
+
 // The database can be behind the record: a loss of power with a database
 // that does not sync, a restored backup. The node then has a record of
 // blocks it does not have.
