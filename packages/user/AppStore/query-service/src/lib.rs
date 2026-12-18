@@ -18,6 +18,9 @@
 //!   session at each app's own host. Only the fixed names of the
 //!   convention are read, each within its bound, each sent as a picture
 //!   and sandboxed: never as a page.
+//! - `GET /listing/<app>/signer` and `/signer-vectors`: the signer module
+//!   of a key type and its vectors (gofractally/psibase#2554), the two
+//!   fixed files at the top of the listed folder, by the same door.
 //! - Anything else is a file of the store's own site, which is kept in
 //!   Files (the folder `site` of this account's files).
 //!
