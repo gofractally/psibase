@@ -75,6 +75,51 @@ mod service {
         unimplemented!()
     }
 
+    /// Offers the ownership of `account` to `to`; nothing changes until
+    /// `to` accepts. The sender is the account's owner, or the account
+    /// itself while it has none (gofractally/psibase#2593).
+    #[action]
+    fn offerOwner(account: AccountNumber, to: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Takes the ownership of `account` that was offered to the sender.
+    #[action]
+    fn acceptOwner(account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Turns down the ownership of `account` that was offered to the sender.
+    #[action]
+    fn declineOwner(account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Takes back the offer of the ownership of `account`.
+    #[action]
+    fn withdrawOffer(account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Replaces the manager (the auth service) of `account`. The sender
+    /// holds the account's ownership.
+    #[action]
+    fn setManagerOf(account: AccountNumber, authService: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The account that holds the ownership of `account`, if it has an owner
+    #[action]
+    fn getOwner(account: AccountNumber) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// The account the ownership of `account` is on offer to, if any
+    #[action]
+    fn getOwnerOffer(account: AccountNumber) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
     /// Records `sequence` as the account's last and returns its auth
     /// service (gofractally/psibase#2512). Only `transact` may call it.
     #[action]
