@@ -465,7 +465,8 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
     // stopped is not one of them, and neither are producers of the set
     // that is pending on a's own fork only.
     // (The proof is not part of a block's id: each block here is another
-    // one, by its time.)
+    // one, by its time. No more than 30 s later, or the node would wait
+    // for the block's time before it takes it: gofractally/psibase#2591.)
     let later = |block: &TestBlock, by: u32| {
         let mut block = block.clone();
         block.block.block.header.time =
@@ -506,7 +507,7 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
     }
 
     // A proof of a quorum for a block that a does not have.
-    let unknown = later(&make_block(&other1, "c", 5), 100);
+    let unknown = later(&make_block(&other1, "c", 5), 10);
     let child = make_block_confirming(
         &unknown,
         "c",
@@ -525,7 +526,7 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
             5,
             make_block_confirm(&other1, &["b", "c", "e"], None),
         ),
-        200,
+        20,
     );
     node.send_block(&real);
     children.push(real.id());

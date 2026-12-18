@@ -163,7 +163,22 @@ namespace psibase::net
          try
          {
             // (exactly the packing of the message, or it is not one)
-            return derived().recv(peer, unpackMessage<T>(s));
+            auto msg = unpackMessage<T>(s);
+            // A message that is held to a block this node holds, because
+            // the block is dated ahead of the node's clock, waits behind
+            // it and is received here again when the block has been
+            // taken (blocknet, blockAheadBound). Before its signature is
+            // looked at: that needs the block. (A consensus that holds
+            // nothing, as the stand-ins of some tests, has no such
+            // question to ask.)
+            if constexpr (requires { consensus().waits_for_held_block(peer, msg); })
+            {
+               if (consensus().waits_for_held_block(peer, msg) &&
+                   consensus().hold_message(peer, msg, [this, peer, msg]() mutable
+                                            { derived().recv(peer, std::move(msg)); }))
+                  return;
+            }
+            return derived().recv(peer, std::move(msg));
          }
          catch (std::exception& e)
          {
