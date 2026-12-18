@@ -4,11 +4,13 @@
 #include <psio/reflect.hpp>
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace psibase
 {
@@ -18,7 +20,7 @@ namespace psibase
    /// ASCII case folds to lowercase. The PSIO model encodes common components
    /// and literal characters into 63 bits. If the name does not fit, bit 63
    /// marks a XXH64 of its canonical spelling. The diagnostic text of such
-   /// a value is # and 16 lowercase hexadecimal digits. The text round trips
+   /// a value is # and 13 lowercase base32 characters. The text round trips
    /// to the original ID. A schema can supply the full method spelling.
    ///
    /// The empty name `""` is value 0.
@@ -59,6 +61,56 @@ namespace psibase
       PSIO_REFLECT(MethodNumber, definitionWillNotChange(), value)
    };
 
+   /// Maps a method's name to its [MethodNumber]
+   ///
+   /// The hash `psio::reflect<T>::index_of_method_hash` looks a method up
+   /// by.
+   struct MethodNumberOf
+   {
+      constexpr std::uint64_t operator()(std::string_view name) const
+      {
+         return MethodNumber{name}.value;
+      }
+   };
+
+   namespace detail
+   {
+      template <typename T, std::size_t... I>
+      constexpr bool everyMethodHasNumber(std::index_sequence<I...>)
+      {
+         return ((MethodNumber{psio::reflect<T>::template method_name<I>}.value != 0) && ...);
+      }
+   }  // namespace detail
+
+   /// Whether every reflected method of `T` has a number
+   ///
+   /// A name the method codec refuses (one of more than 256 characters,
+   /// say) is the number 0, which is also the empty name and what any
+   /// text that names no method reads as. A method of that number would
+   /// be the one every such text finds.
+   template <typename T>
+   inline constexpr bool everyMethodHasNumber =
+       detail::everyMethodHasNumber<T>(std::make_index_sequence<psio::reflect<T>::method_count>{});
+
+   /// The methods of `T` are told apart by their numbers, or this does
+   /// not compile
+   ///
+   /// `T` is what a number is looked up in: a service (its actions) or
+   /// the events of one kind of a service. No method of it has the number
+   /// 0 ([everyMethodHasNumber]), and no two have one number: two names
+   /// that differ only in upper and lower case, or two names with one
+   /// hash. The second is the refusal of PSIO's table of the numbers
+   /// (`psio: two names of one type collide under the supplied hash`).
+   template <typename T>
+   constexpr void requireDistinctMethodNumbers()
+   {
+      static_assert(everyMethodHasNumber<T>,
+                    "psibase: a reflected method has no number (its name is the number 0): the "
+                    "method codec does not take the name");
+      static_cast<void>(
+          psio::reflect<T>::template index_of_method_hash<MethodNumberOf>(std::uint64_t{0}));
+   }
+
    /// The text form of a [MethodNumber]: its name.
    ///
    /// Writing produces [MethodNumber::str]. Reading accepts every spelling
@@ -66,7 +118,7 @@ namespace psibase
    /// in source (`setCode`), which compresses, or falls back to its hash,
    /// exactly as `MethodNumber{"setCode"}` does. It rejects text that names
    /// no method: a character outside the method alphabet, and a `#` form
-   /// that is not the 16 lowercase hex digits `str()` writes for a hashed name.
+   /// that is not the 13 base32 characters `str()` writes for a hashed name.
    struct MethodNumberText
    {
       static constexpr std::string_view schema_id = "MethodNumber";
