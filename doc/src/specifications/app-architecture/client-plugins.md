@@ -2122,11 +2122,22 @@ every legacy plugin call.
 - **First-time load latency for serial, on-demand plugin loading.** Because plugins are loaded
   strictly on demand and the next needed plugin is only discovered when the previous one
   reaches its call, the first call through a deep multi-plugin call path pays a serial
-  download latency at each hop. This first-time load cost has not been sufficiently measured
-  or benchmarked. **Question:** what is the actual first-time load latency for a realistic
-  multi-plugin call path under this serial download model, how does it compare to the legacy
-  upfront dependency-tree download, and should measurements be taken before committing to the
-  architecture?
+  download latency at each hop. In the legacy architecture, the component loader determined
+  the set of plugins to download ahead of time by parsing WIT import declarations baked into
+  each component binary: each plugin's `world.wit` and `impl.wit` files declared its imports
+  of other plugins' interfaces, which were compiled into the binary, and the loader
+  recursively walked that static import graph level by level before executing anything,
+  fetching every declared dependency including untaken branches. The new architecture has no
+  equivalent mechanism: `psio` schema exports only describe a plugin's own surface (methods,
+  types, events, tables) with no outbound callee references, and there are no manifests or
+  dependency lists, no broker-learned call history, and no pre-warming lists—the only
+  discovery path is at runtime when a running plugin emits a `psi.send` message. As a result,
+  there is no way to determine even a superset of plugins needed for a call before execution
+  begins, which is the root cause of this serial first-load latency. This first-time load
+  cost has not been sufficiently measured or benchmarked. **Question:** what is the actual
+  first-time load latency for a realistic multi-plugin call path under this serial download
+  model, how does it compare to the legacy upfront dependency-tree download, and should
+  measurements be taken before committing to the architecture?
 
 ## Open tasks
 
