@@ -1380,9 +1380,74 @@ TEST_CASE("auth-sig: the active key cannot change the auth service of an account
          CHECK(authOfApp() == AuthDelegate::service);
       }
    }
+   // An acceptance does not say which key gave it: the owner key stages
+   // no control action of the owned account either. (It is sent as the
+   // account with the owner key, the first section, or by auth-delg::actAs.)
+   SECTION("staged by the owning account with the owner key: not run either")
+   {
+      f.t.startBlock();
+      auto proposed = f.t.from(f.alice)
+                          .with({f.owner.pair()})
+                          .to<StagedTxService>()
+                          .propose(std::vector<Action>{leave}, true);
+      CHECK(proposed.succeeded());
+      CHECK(authOfApp() == AuthDelegate::service);
+   }
    SECTION("an ordinary action of the owned account, staged with the active key, runs")
    {
       REQUIRE(f.push(staged.propose(std::vector<Action>{f.nop(app)}, true), f.active).succeeded());
+   }
+}
+
+// An account that is owned through auth-delg accepts a staged transaction
+// itself (what it sends is its owner's: here alice's keys sign for it). Its
+// acceptance is its owner's acceptance: it counts for the accounts that
+// name it, for what alice's active key may do and for nothing else
+// (gofractally/psibase#2666).
+TEST_CASE("auth-sig: an acceptance by an account owned through auth-delg is its owner's")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   auto    sub = AccountNumber{"ownedsub"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(sub, app, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>        asSub{sub, Accounts::service};
+   // Sent as app, signed with a key of alice's
+   auto propose = [&](Action action, const Key& key)
+   {
+      f.t.startBlock();
+      return f.t.from(app)
+          .with({key.pair()})
+          .to<StagedTxService>()
+          .propose(std::vector<Action>{std::move(action)}, true);
+   };
+   auto authOfSub = [&]
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(sub).returnVal(); };
+   auto staged = [&](std::uint32_t id)
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+
+   SECTION("an ordinary action of an account it owns runs on its acceptance")
+   {
+      auto proposed = propose(f.nop(sub), f.active);
+      REQUIRE(proposed.succeeded());
+      // Run and gone
+      CHECK(!staged(proposed.returnVal()));
+   }
+   SECTION("a control action of an account it owns does not")
+   {
+      for (const Key* key : {&f.active, &f.owner})
+      {
+         auto proposed = propose(asSub.setAuthServ(AuthAny::service), *key);
+         CHECK(authOfSub() == AuthDelegate::service);
+         if (proposed.succeeded())
+            CHECK(staged(proposed.returnVal()));
+      }
    }
 }
 

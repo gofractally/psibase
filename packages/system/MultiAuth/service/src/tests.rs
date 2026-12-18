@@ -1293,6 +1293,54 @@ fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
     Ok(())
 }
 
+// FAULT: a shared account that accepted a staged transaction (with the
+// `needed` approvals: accepting is a routine action) stands for the
+// accounts it owns whatever the action staged: one member changes an owned
+// account's auth service by staging it. Or the opposite fault: its
+// acceptance counts for nothing, and a team stages no routine action of
+// an account it owns (gofractally/psibase#2666).
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_teams_acceptance_of_a_staged_transaction_is_worth_what_needed_may_do(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    let team = account!("stageteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("stagedapp");
+    owned_account(&chain, app, team);
+    let auth_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let stage = |action: Action| {
+        push(
+            &chain,
+            vec![staged_tx::Wrapper::pack_from(team).propose(vec![action], true)],
+            &[&a],
+        )
+    };
+
+    // A routine action of the owned account, staged by the team with one
+    // member's key: run.
+    ok(stage(mint(app, 702)));
+    assert_eq!(issuer_of(&chain, 702), Some(app));
+    // A change of the owned account's auth service, the same way: staged,
+    // perhaps, but not run.
+    let _ = stage(accounts::Wrapper::pack_from(app).setAuthServ(account!("auth-any")));
+    assert_eq!(auth_of_app(), auth_delegate::SERVICE);
+    Ok(())
+}
+
 // FAULT: a member that is an account under this service or auth-delg
 // is not asked (nesting does not work); or it is asked without bound: a
 // chain deeper than MAX_DEPTH, or a cycle, runs until the chain's limit
