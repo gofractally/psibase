@@ -12211,7 +12211,7 @@ const RAW_RUNTIME_STATE =
           ["entities", "npm:7.0.1"],\
           ["happy-dom", "npm:21.0.4"],\
           ["whatwg-mimetype", "npm:3.0.0"],\
-          ["ws", "virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.21.0"]\
+          ["ws", "virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.23.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -17836,21 +17836,21 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["ws", [\
-      ["npm:8.21.0", {\
-        "packageLocation": "../.caches/yarn/ws-npm-8.21.0-7629fe02dd-ef4a243476.zip/node_modules/ws/",\
+      ["npm:8.23.0", {\
+        "packageLocation": "../.caches/yarn/ws-npm-8.23.0-1574681027-1de9b70701.zip/node_modules/ws/",\
         "packageDependencies": [\
-          ["ws", "npm:8.21.0"]\
+          ["ws", "npm:8.23.0"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.21.0", {\
-        "packageLocation": "./.yarn/__virtual__/ws-virtual-abbcbd4868/2/.caches/yarn/ws-npm-8.21.0-7629fe02dd-ef4a243476.zip/node_modules/ws/",\
+      ["virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.23.0", {\
+        "packageLocation": "./.yarn/__virtual__/ws-virtual-640de6c52f/2/.caches/yarn/ws-npm-8.23.0-1574681027-1de9b70701.zip/node_modules/ws/",\
         "packageDependencies": [\
           ["@types/bufferutil", null],\
           ["@types/utf-8-validate", null],\
           ["bufferutil", null],\
           ["utf-8-validate", null],\
-          ["ws", "virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.21.0"]\
+          ["ws", "virtual:28d0d1d9df7a244310357c2b7552aae96cec41f9953bbfc03c465d4af6f0aadc94b1d65319785b6d63ddd9726bec8f66199c3e6a6bfa9f1a68b2367cda044ca8#npm:8.23.0"]\
         ],\
         "packagePeers": [\
           "@types/bufferutil",\
