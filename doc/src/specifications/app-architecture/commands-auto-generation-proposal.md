@@ -283,6 +283,36 @@ exit status, as today.
   line per node (or compact JSON per row). Passing `--json` always prints the
   raw `Connection` JSON.
 
+#### Optional ANSI color and table borders
+
+One-line CLI output can add optional color and bordered tables with **zero new
+dependencies**, because the `clpsi` binary already depends on `crossterm`
+(`0.28`) and `unicode-width` (`0.2`) and already uses `std::io::IsTerminal` for
+TTY checks:
+
+1. **Shared styling helper (`crossterm::style`):** Add a small styling helper
+   in `clpsi` that wraps `crossterm::style::Stylize` and disables all ANSI
+   escape codes whenever any of the following hold:
+   - `--no-color` is passed on the command line,
+   - the `NO_COLOR` environment variable is set and non-empty (neither
+     `--no-color` nor `NO_COLOR` is implemented yet),
+   - `--json` is passed, or
+   - the target stream (`stdout` for results, `stderr` for errors/warnings) is
+     not a TTY (`!stream.is_terminal()`).
+
+   When enabled, emit standard ANSI semantic colors so they adapt to the user's
+   terminal theme: red for errors (`clpsi: ...`), yellow for warnings, green
+   for success/receipt confirmations, and bold/dim accents for headers and
+   metadata. Avoid caution orange (`rgb(255, 135, 0)`), which `clpsi` reserves
+   for host approval chrome in full-screen TUI views.
+
+2. **Table borders for `Connection<T>` results:** In the schema-driven
+   `Connection` renderer, measure cell widths with `unicode-width` and draw
+   Unicode box-drawing borders (`┌ ┬ ┐ │ ├ ┼ ┤ └ ┴ ┘ ─`) with dim borders and
+   bold column headers when writing to an interactive TTY. When piped
+   (non-TTY) or when `--no-color` is set, drop ANSI codes and fall back to
+   plain space-aligned columns so output remains easy for scripts to parse.
+
 ### Help
 
 `clpsi <app> help` and `clpsi <app> <word> --help` are generated from the
