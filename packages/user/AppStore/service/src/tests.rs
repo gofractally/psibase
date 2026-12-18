@@ -2139,3 +2139,218 @@ fn list_if_ready_again_is_an_update_and_not_an_error(
     assert_eq!(listings(&chain), [app]);
     Ok(())
 }
+
+use crate::ui::AppStoreUi;
+
+/// The store's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, AppStoreUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == STORE && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                AppStoreUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+/// EVERY CHANGE A PAGE OF THE STORE SHOWS IS SAID ONCE, TO THE ACCOUNTS IT
+/// CONCERNS AND NO OTHERS (gofractally/psibase#2583): an account's own
+/// apps and its review to that account (a review also to the app), the
+/// catalogue to everybody. An action that is refused, and one that changes
+/// nothing, say nothing.
+///
+/// The faults this catches: an emit left out of an action (the open page
+/// never hears of it); an account's add said to everybody (who added what
+/// would be network-wide traffic, and nobody else's to be told); a `list`
+/// that changes nothing saying so (every reinstall of a package would tell
+/// every open store to read again).
+#[psibase::test_case(packages("AppStore"))]
+fn every_change_is_one_ui_event_to_whom_it_concerns(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "pre", "alice", "bob"]);
+    let (todo, pre, alice, bob) = (who[0], who[1], who[2], who[3]);
+    ui_events(&chain);
+
+    // Listed: to everybody, naming the app. The same words again: nothing.
+    listed(&chain, todo, "To do");
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            None,
+            AppStoreUi::Listing {
+                app: todo,
+                listed: true
+            }
+        )]
+    );
+    assert_eq!(list(&chain, todo, "/site", "To do", "tools"), "");
+    assert_eq!(ui_events(&chain), [], "a list that changes nothing");
+    assert_eq!(list(&chain, todo, "/site", "To do 2", "tools"), "");
+    assert_eq!(ui_events(&chain).len(), 1, "a listing brought up to date");
+
+    // Added, and removed: to the account alone, with the new count.
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    Wrapper::push_from(&chain, bob).add(todo).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [
+            (
+                Some(vec![alice]),
+                AppStoreUi::Mine {
+                    account: alice,
+                    app: todo,
+                    on: true,
+                    added: 1
+                }
+            ),
+            (
+                Some(vec![bob]),
+                AppStoreUi::Mine {
+                    account: bob,
+                    app: todo,
+                    on: true,
+                    added: 2
+                }
+            ),
+        ]
+    );
+    assert!(Wrapper::push_from(&chain, alice).add(todo).get().is_err());
+    assert_eq!(ui_events(&chain), [], "a refused add");
+    Wrapper::push_from(&chain, bob).remove(todo).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            Some(vec![bob]),
+            AppStoreUi::Mine {
+                account: bob,
+                app: todo,
+                on: false,
+                added: 1
+            }
+        )]
+    );
+
+    // The pre-added apps: to everybody; the same list again: nothing. One
+    // of them hidden and shown again: to the account alone, not counted.
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![pre])
+        .get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            None,
+            AppStoreUi::PreAddedSet {
+                apps: psio::pssz::BoundedList(vec![pre])
+            }
+        )]
+    );
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![pre])
+        .get()?;
+    assert_eq!(ui_events(&chain), [], "the same pre-added apps");
+    Wrapper::push_from(&chain, alice).remove(pre).get()?;
+    Wrapper::push_from(&chain, alice).add(pre).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [false, true].map(|on| (
+            Some(vec![alice]),
+            AppStoreUi::Mine {
+                account: alice,
+                app: pre,
+                on,
+                added: 0
+            }
+        ))
+    );
+
+    // Featured: to everybody.
+    Wrapper::push_from(&chain, STORE)
+        .setFeatured(vec![todo])
+        .get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            None,
+            AppStoreUi::FeaturedSet {
+                apps: psio::pssz::BoundedList(vec![todo])
+            }
+        )]
+    );
+
+    // A review, replaced, removed: to the reviewer and to the app; an
+    // app's review of itself to the one account once. Refused: nothing.
+    assert_eq!(review(&chain, alice, todo, 4, "Fine"), "");
+    assert_eq!(review(&chain, alice, todo, 2, "Less so"), "");
+    assert_eq!(remove_review(&chain, alice, todo), "");
+    let said = ui_events(&chain);
+    assert_eq!(said.len(), 3, "{said:?}");
+    for ((readers, event), (stars, bars)) in said.iter().zip([
+        (4, [0, 0, 0, 1, 0]),
+        (2, [0, 1, 0, 0, 0]),
+        (0, [0, 0, 0, 0, 0]),
+    ]) {
+        assert_eq!(readers.as_deref(), Some(&[alice, todo][..]));
+        let AppStoreUi::Reviewed {
+            account,
+            app,
+            stars: s,
+            time,
+            bars: b,
+        } = event
+        else {
+            panic!("{event:?}")
+        };
+        assert_eq!((*account, *app, *s, *b), (alice, todo, stars, bars));
+        assert_eq!(*time == 0, stars == 0, "a review says when; a removal does not");
+    }
+    assert_eq!(review(&chain, bob, todo, 5, ""), crate::ADD_TO_REVIEW);
+    assert_eq!(ui_events(&chain), [], "a refused review");
+    Wrapper::push_from(&chain, todo).add(todo).get()?;
+    assert_eq!(review(&chain, todo, todo, 5, ""), "");
+    let said = ui_events(&chain);
+    assert_eq!(said[1].0.as_deref(), Some(&[todo][..]), "{said:?}");
+
+    // Taken out of the store: to everybody.
+    Wrapper::push_from(&chain, todo).unlist().get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            None,
+            AppStoreUi::Listing {
+                app: todo,
+                listed: false
+            }
+        )]
+    );
+    Ok(())
+}
+
+/// The fault this catches: an event whose data has no declared bound (a
+/// list of any length), which the node would refuse to send when it runs.
+#[test]
+fn the_lists_in_the_events_are_within_what_they_declare() {
+    use psibase::UiEvents;
+    let full = |n: usize| -> Vec<AccountNumber> { (1..=n as u64).map(AccountNumber::new).collect() };
+    let featured = AppStoreUi::FeaturedSet {
+        apps: psio::pssz::BoundedList(full(crate::MAX_FEATURED)),
+    }
+    .into_data();
+    let pre = AppStoreUi::PreAddedSet {
+        apps: psio::pssz::BoundedList(full(crate::MAX_PRE_ADDED)),
+    }
+    .into_data();
+    assert!(featured.len() <= 4 + 8 * crate::MAX_FEATURED + 4);
+    assert!(pre.len() <= 4 + 8 * crate::MAX_PRE_ADDED + 4);
+    assert!(pre.len() <= psibase::MAX_UI_EVENT_DATA);
+    assert_eq!(AppStoreUi::MASK, 0b11111);
+}
