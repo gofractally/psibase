@@ -5,7 +5,7 @@
 // meanwhile is seen to be gone without asking again. Then it does nothing: the plugin tells the host the request is decided, and in
 // the dock the dock takes this frame away.
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Asking, Live } from "./hooks";
 import { plugin, watchRequest } from "./plugin-live";
