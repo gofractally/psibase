@@ -89,7 +89,6 @@ import {
     onPasskeyWithoutSecret,
     readPasskey,
     unlockWith,
-    unlockWithSecretKey,
 } from "./passkey";
 import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
 
@@ -366,13 +365,13 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
 //
 // THE ACCOUNT'S SECRET KEY, TYPED (secret-key.ts): behind a small "Other options" link wherever this page waits for
 // a passkey, and asked for at once where whoever sent the visitor says they chose it there (`other=1`). What is
-// typed takes the place of the passkey's secret and everything after is the same. A visitor who never presses the
+// typed is this network's root itself (account-keys.ts) and everything after is the same. A visitor who never presses the
 // link is asked for their passkey exactly as before.
 
 /** A secret key was typed in place of a passkey in this visit: no passkey was made, and none is spoken of. */
 let keyUsed = false;
 
-/** What a passkey, or the key typed in its place, gave: unlocked once, by the way that belongs to it. */
+/** What a passkey, or the key typed in its place, gave: unlocked once. */
 type Obtained = { unlock(): Promise<Unlocked> };
 
 /** The link, under whatever the screen shows. Only on the vault's own page (never in a frame). */
@@ -432,9 +431,8 @@ const obtain = async (label: string, draw: () => void, request: (signal: AbortSi
         askFirst,
         userId,
     });
-    if (got.by === "passkey") return { unlock: () => unlockWith(got.prf) };
-    keyUsed = true;
-    return { unlock: () => unlockWithSecretKey(got.prf) };
+    if (got.by === "key") keyUsed = true;
+    return { unlock: () => unlockWith(got.prf) };
 };
 
 // ----------------------------------------------------------------- flows
