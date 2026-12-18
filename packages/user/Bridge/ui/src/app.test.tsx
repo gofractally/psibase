@@ -679,7 +679,7 @@ describe("send to another chain", () => {
         expect(plugin.acts()).toEqual([
             { method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } },
             { method: "use_provider", args: { provider: PROVIDER, chain: THERE } },
-            { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } },
+            { method: "send", args: { token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } },
         ]);
         const said = notes(section("send"));
         expect(said).toHaveLength(2);
@@ -704,7 +704,7 @@ describe("send to another chain", () => {
         await fill();
         await type(one("send-days"), "");
         await sendThrough();
-        expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
+        expect(plugin.made("send")).toEqual([{ token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
         await type(one("send-days"), "a week");
         await submit(section("send"));
         expect(one("where")).toBeNull();
@@ -750,6 +750,56 @@ describe("send to another chain", () => {
         await type(one("send-to"), `carol@${PROVIDER}`);
         await sendThrough();
         expect(plugin.made("send")).toEqual([{ token: "12", amount: "1", to_chain: THERE, receiver: "carol", days: 7, from: OWN }]);
+    });
+});
+
+describe("which token a typed text names is the plugin's to say", () => {
+    // The plugin reads one word as the bridge's own token of that name: `open-gold` is `bridge.open-gold` (token 14),
+    // also where the person holds the token `open-gold` of an account `open-gold` (token 15).
+    const reading = () => {
+        const plugin = new FakePlugin("alice");
+        plugin.reads = { "open-gold": { token: 14, token_name: "bridge.open-gold" }, "open-gold.open-gold": { token: 15, token_name: "open-gold" } };
+        return plugin;
+    };
+    it("WHAT IS SHOWN TO CONFIRM is the token's own label, never the text typed; and what is sent is that token, by its number", async () => {
+        const plugin = reading();
+        await show(plugin);
+        await type(one("send-token"), " Open-Gold ");
+        await type(one("send-amount"), "10");
+        await type(one("send-to"), `bob@${PROVIDER}`);
+        await submit(section("send"));
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: " Open-Gold ", amount: "10", receiver: "bob" } }]);
+        expect(words(one("where-what"))).toBe("You are sending 10 bridge.open-gold to bob.");
+        await press(one("check-button"));
+        await answer(true, THERE);
+        await press(one("send-to-it"));
+        expect(plugin.made("send")).toEqual([{ token: "14", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
+        expect(notes(section("send"))[0][0]).toBe("Sent 10 bridge.open-gold to bob@chain-b.example.");
+    });
+    it("a NUMBER typed is shown by the label of the token of that number", async () => {
+        const plugin = reading();
+        plugin.reads["15"] = { token: 15, token_name: "open-gold" };
+        await show(plugin);
+        await type(one("send-token"), "15");
+        await type(one("send-amount"), "1");
+        await type(one("send-to"), `bob@${PROVIDER}`);
+        await submit(section("send"));
+        expect(words(one("where-what"))).toBe("You are sending 1 open-gold to bob.");
+    });
+    it("in the list of the person's tokens, a name handed over by a link chooses THE TOKEN THE PLUGIN READS IT AS, not the one whose label is that text", async () => {
+        const plugin = reading();
+        plugin.tokens = [
+            { token: 15, token_name: "open-gold", balance: "100.00", can_send: true, why: "", home_chain: "" },
+            { token: 14, token_name: "bridge.open-gold", balance: "3.00", can_send: true, why: "", home_chain: THERE },
+        ];
+        await show(plugin, "/?to=bob%40chain-b.example&token=open-gold&amount=2");
+        const chosenOnes = () => all("token-choice", section("send")).filter((row) => (row.querySelector("input") as HTMLInputElement).checked).map((row) => row.dataset.token);
+        expect(plugin.made("about")).toEqual([{ token: "open-gold" }]);
+        expect(chosenOnes()).toEqual(["14"]);
+        await submit(section("send"));
+        expect(words(one("where-what"))).toBe("You are sending 2 bridge.open-gold to bob.");
+        // (Of another chain: it goes only home, as the list says of the token that was read.)
+        expect(one("where")!.dataset.stage).toBe("confirm");
     });
 });
 
@@ -854,7 +904,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(words(where)).not.toContain(THERE.slice(0, 8));
         expect(notes(section("send"))).toEqual([]);
         await press(one("send-to-it"));
-        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }, { method: "use_provider", args: { provider: PROVIDER, chain: THERE } }, { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN } }]);
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }, { method: "use_provider", args: { provider: PROVIDER, chain: THERE } }, { method: "send", args: { token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN } }]);
         expect(one("where")).toBeNull();
     });
     it("YES FROM A PROVIDER USED BEFORE, naming the chain it was used for, sends with no further press", async () => {
@@ -880,7 +930,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(where.dataset.stage).toBe("asking");
         await answer();
         expect(one("send-to-it")).toBeNull();
-        expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
+        expect(plugin.made("send")).toEqual([{ token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
     });
     it("a provider used before that now names ANOTHER chain is refused, and nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
@@ -1665,7 +1715,7 @@ describe("a send the wallet has to ask the person about", () => {
     const WALLETS = "bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
     const APPROVAL = "https://tokens.chain-a.example/approve.html?request=Zq3_k-81AbCdEfGh&user=alice";
     const HOSTS = "declined: this needs your confirmation, which this client cannot ask for yet";
-    const SEND = { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } };
+    const SEND = { method: "send", args: { token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } };
     const DRAFT = "bridge:send-draft:alice";
     const fillSend = async () => {
         await type(one("send-token"), "cfe");
@@ -1708,7 +1758,7 @@ describe("a send the wallet has to ask the person about", () => {
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // (With when it was kept: one kept long ago is not sent by itself.)
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "cfe", again: false, at: expect.any(Number) });
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", id: 7, amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "cfe", again: false, at: expect.any(Number) });
         expect(one("send-receipt")).toBeNull();
     });
 

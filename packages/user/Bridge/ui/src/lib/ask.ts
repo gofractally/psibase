@@ -53,7 +53,7 @@ export const handedOver = (where: { pathname: string; search: string }): { to: s
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; /** The token as it was shown ("psi"), for what is said after the send. */ label: string; again?: boolean };
+export type Draft = { /** The token as it was typed or chosen: what the form is filled with again. */ token: string; /** THE TOKEN THE PERSON CONFIRMED, by its number (the plugin's reading of `token`, `Preview.token`): what is sent. */ id: number; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; /** That token's own label ("bridge.open-gold"), as it was shown to confirm and is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 const takeKey = (user: string) => `bridge:take:${user}`;
@@ -72,8 +72,9 @@ export const keepDraft = (user: string, draft: Draft, now: number = Date.now(), 
 
 /**
  * The form kept for this account, ONCE: it is removed as it is read, before
- * anything is done with it. `fresh`: it was kept within `KEPT_FOR_MS`, so
- * the send may be asked again by itself; otherwise it only fills the form.
+ * anything is done with it. `fresh`: it was kept within `KEPT_FOR_MS` and
+ * names the token that was confirmed by its number, so the send may be
+ * asked again by itself; otherwise it only fills the form.
  */
 export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = window.sessionStorage): { draft: Draft; fresh: boolean } | null => {
     try {
@@ -87,7 +88,9 @@ export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = w
         // (A tag that is no 64-bit number names no place: it is not read as another place with no tag.)
         const tag = tagOf(place.tag);
         const from: PaidFrom = tag === undefined ? OWN_BALANCE : { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag };
-        return { draft: { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: freshAt(read.at, now) };
+        // (The token confirmed: a token's number, or none. Without one nothing is sent by itself: the typed text is not read a second time as what was confirmed.)
+        const id = typeof read.id === "number" && Number.isSafeInteger(read.id) && read.id > 0 && read.id <= 0xffffffff ? read.id : 0;
+        return { draft: { token: of("token"), id, amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: id !== 0 && freshAt(read.at, now) };
     } catch {
         return null;
     }

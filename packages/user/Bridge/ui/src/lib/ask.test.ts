@@ -8,7 +8,7 @@ const store = () => {
     return { held, getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
 };
 const T0 = 1_800_000_000_000;
-const DRAFT: Draft = { token: "cfe", amount: "10", chain: "bb", provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "", kind: 0, tag: 0 }, label: "cfe" };
+const DRAFT: Draft = { token: "cfe", id: 7, amount: "10", chain: "bb", provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "", kind: 0, tag: 0 }, label: "cfe" };
 
 describe("a take the wallet asked about", () => {
     // THE FAULT: the token of a take was read from the address (`/?back=take-<token>`), so an address alone named a take.
@@ -59,6 +59,17 @@ describe("the send's draft", () => {
         keepDraft("alice", DRAFT, T0, kept);
         expect(takeDraft("alice", T0 + KEPT_FOR_MS + 1, kept)).toEqual({ draft: { ...DRAFT, again: false }, fresh: false });
         expect(kept.held.size).toBe(0);
+    });
+    // What is sent by itself on the return is THE TOKEN THAT WAS CONFIRMED, by its number: a draft that names none
+    // (or what is no token's number) only fills the form, and its typed text is not read again as what was confirmed.
+    it("one that does not name the confirmed token by its number is not fresh", () => {
+        const kept = store();
+        for (const id of [undefined, 0, -1, 1.5, "7", 2 ** 32]) {
+            kept.setItem("bridge:send-draft:alice", JSON.stringify({ ...DRAFT, id, at: T0 }));
+            expect(takeDraft("alice", T0 + 1000, kept), String(id)).toEqual({ draft: { ...DRAFT, id: 0, again: false }, fresh: false });
+        }
+        kept.setItem("bridge:send-draft:alice", JSON.stringify({ ...DRAFT, id: 2 ** 32 - 1, at: T0 }));
+        expect(takeDraft("alice", T0 + 1000, kept)?.fresh).toBe(true);
     });
     it("one that does not say when it was kept is not fresh", () => {
         const kept = store();

@@ -793,7 +793,8 @@ impl ViewHandler for View {
                             let sent_words = format!(
                                 "Sent {} {} to {}.",
                                 fields[AMOUNT].trim(),
-                                fields[TOKEN].trim().to_lowercase(),
+                                // (The token that was sent, by its own label: never the text typed for it.)
+                                receipt.token_name,
                                 fields[TO].trim()
                             );
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));
