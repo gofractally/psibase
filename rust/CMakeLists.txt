@@ -416,6 +416,34 @@ add_test(
 )
 set_tests_properties(VServer-ui-tests PROPERTIES TIMEOUT 600)
 
+# The App Store's and Contacts' client plugins (packages/user/AppStore/client-plugin,
+# packages/user/Contacts/client-plugin) with a played host: their live queries (what the service's UI event, or
+# a change of the device's list, says to an open query; what is read and what is not; who may open one), the
+# schema files they publish, and the answers their pages' own tests read (ui/src/fixtures). Contacts' with its
+# terminal view. In the cargo target directory of the other client plugins of the user workspace: one at a time.
+add_test(
+    NAME AppStore-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p appstore-client-plugin -p appstore-client-api
+)
+add_test(
+    NAME Contacts-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
+)
+set_tests_properties(AppStore-client-tests Contacts-client-tests PROPERTIES
+    RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
+
+# The App Store's page and the Contacts page (packages/user/AppStore/ui, packages/user/Contacts/ui): their unit
+# tests, with the project's installed packages (nothing is fetched). Their prepared queries (src/generated) are
+# made by each page's build.
+foreach(live-page AppStore Contacts)
+    add_test(
+        NAME ${live-page}-ui-tests
+        COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/${live-page}/ui
+    )
+    set_tests_properties(${live-page}-ui-tests PROPERTIES TIMEOUT 600)
+endforeach()
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)

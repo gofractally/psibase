@@ -457,9 +457,97 @@ pub fn has_app(
     }
 }
 
-#[psibase::service(name = "appstore", tables = "tables")]
+/// THE SERVICE'S UI EVENTS (gofractally/psibase#2583): what the store's
+/// client plugin is sent as it happens, so that an open page need not ask
+/// again. Declarations only: the service emits a value, the plugin decodes
+/// the same value, and what each does with it is its own code. The node
+/// keeps nothing of them. NONE IS EMITTED BY AN ORDINARY TRANSACTION:
+/// using an app never calls this service.
+///
+/// To whom: what is one account's (its own apps, its own review) goes to
+/// that account (and a review also to the app reviewed); what is the
+/// catalogue's, which anybody reads by the store's queries (`apps`,
+/// `app`, `featured`, `preAdded`), goes to everybody. How many accounts
+/// added an app is on every card, and is NOT said to everybody: an add is
+/// said to the account that added, with the new count, and other pages
+/// show the count as of when they read it.
+pub mod ui {
+    use psibase::AccountNumber;
+    use psio::pssz::BoundedList;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum AppStoreUi {
+        /// `account` ADDED `app` TO ITS OWN APPS (`on`), OR REMOVED IT:
+        /// `add` and `remove`, of a listed app and of a pre-added one
+        /// (which is hidden, and shown again). `added`: how many accounts
+        /// have added the app now (0 for a pre-added app, which is not
+        /// counted). To that account only. A reader that holds the app's
+        /// card sets whether the account has it and its count, and puts
+        /// the card at the end of the account's apps or takes it out,
+        /// asking nothing.
+        #[bit(0)]
+        Mine {
+            account: AccountNumber,
+            app: AccountNumber,
+            on: bool,
+            added: u64,
+        },
+        /// `account` REVIEWED `app` with `stars` (1 to 5), at `time`
+        /// (seconds), new or in place of its review before. `stars` 0:
+        /// the account REMOVED its review (`time` is 0). `bars`: how many
+        /// reviews give the app one, two, three, four and five stars NOW
+        /// (the whole counters, so that taking the event twice changes
+        /// nothing). To the account and to the app's own account. The
+        /// review's words are not here (up to 1,000 characters, which the
+        /// node would not send): a reader replaces the app's rating with
+        /// `bars`, asking nothing, and reads the words where it shows
+        /// them.
+        #[bit(1)]
+        Reviewed {
+            account: AccountNumber,
+            app: AccountNumber,
+            stars: u8,
+            time: u32,
+            bars: [u32; 5],
+        },
+        /// THE LISTING OF `app` CHANGED: it was listed, or its row was
+        /// brought up to date (`listed`), or it is no longer in the store
+        /// (`unlist`, `refresh`). To everybody: the catalogue is public.
+        /// One for each listing that changed, which is one for each deploy
+        /// of a listed app; a `list` that changes nothing says nothing.
+        /// The listing's files are read by the store's queries, not by
+        /// the chain, so the event names the app and no more: a reader
+        /// that shows the app or a list reads that again, any other drops
+        /// the event.
+        #[bit(2)]
+        Listing { app: AccountNumber, listed: bool },
+        /// THE FEATURED APPS ARE NOW THESE, in their order (at most 4):
+        /// `setFeatured`, by the store's own account. To everybody.
+        #[bit(3)]
+        FeaturedSet {
+            apps: BoundedList<AccountNumber, { crate::MAX_FEATURED }>,
+        },
+        /// THE APPS EVERYBODY HAS WITHOUT ADDING THEM ARE NOW THESE, in
+        /// their order (at most 24): `setPreAdded`, by the store's own
+        /// account. To everybody: every account's own apps begin with
+        /// them.
+        #[bit(4)]
+        PreAddedSet {
+            apps: BoundedList<AccountNumber, { crate::MAX_PRE_ADDED }>,
+        },
+    }
+}
+
+#[psibase::service(
+    name = "appstore",
+    tables = "tables",
+    ui_events = "crate::ui::AppStoreUi"
+)]
 pub mod service {
     use crate::tables::*;
+    use crate::ui::AppStoreUi;
+    use psio::pssz::BoundedList;
     use crate::{
         category_of, has_app, listing_true, name_key, pre_added, review_text_ok, stars_ok, text_ok,
         ADD_TO_REVIEW, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED, NO_REVIEW,
@@ -626,6 +714,7 @@ pub mod service {
             row.published,
             row.updated,
         );
+        AppStoreUi::Listing { app, listed: true }.emit_public();
         Ok(())
     }
 
@@ -636,6 +725,7 @@ pub mod service {
     fn drop_listing(app: AccountNumber) {
         ListingTable::new().erase(&app);
         Wrapper::emit().history().unlisted(Audience::public(), app);
+        AppStoreUi::Listing { app, listed: false }.emit_public();
     }
 
     /// The sender takes itself out of the store. What accounts added
@@ -684,6 +774,7 @@ pub mod service {
             Wrapper::emit()
                 .history()
                 .shown(Audience::of(&[account]), account, app, true);
+            mine(account, app, true, 0);
             return;
         }
         require(
@@ -700,6 +791,7 @@ pub mod service {
         Wrapper::emit()
             .history()
             .added(Audience::public(), account, app, true, added);
+        mine(account, app, true, added);
     }
 
     /// The sender removes `app`. An app it added: the row is deleted and
@@ -718,6 +810,7 @@ pub mod service {
             Wrapper::emit()
                 .history()
                 .shown(Audience::of(&[account]), account, app, false);
+            mine(account, app, false, 0);
             return;
         }
         let table = AddedTable::new();
@@ -730,6 +823,36 @@ pub mod service {
         Wrapper::emit()
             .history()
             .added(Audience::public(), account, app, false, added);
+        mine(account, app, false, added);
+    }
+
+    /// Says to `account`, and to nobody else, that it has `app` now
+    /// (`on`) or no longer, and how many accounts added the app.
+    fn mine(account: AccountNumber, app: AccountNumber, on: bool, added: u64) {
+        AppStoreUi::Mine {
+            account,
+            app,
+            on,
+            added,
+        }
+        .emit(&[account]);
+    }
+
+    /// Says a review of `app` by `account` (or, `stars` 0, its removal)
+    /// to the two accounts it concerns.
+    fn reviewed_ui(account: AccountNumber, app: AccountNumber, stars: u8, time: u32, now: &Rating) {
+        let event = AppStoreUi::Reviewed {
+            account,
+            app,
+            stars,
+            time,
+            bars: now.bars(),
+        };
+        if account == app {
+            event.emit(&[account]);
+        } else {
+            event.emit(&[account, app]);
+        }
     }
 
     fn set_pre_added(apps: Vec<AccountNumber>) {
@@ -757,7 +880,11 @@ pub mod service {
         table.put(&PreAdded { apps: apps.clone() }).unwrap();
         Wrapper::emit()
             .history()
-            .preAddedSet(Audience::public(), apps);
+            .preAddedSet(Audience::public(), apps.clone());
+        AppStoreUi::PreAddedSet {
+            apps: BoundedList(apps),
+        }
+        .emit_public();
     }
 
     /// Sets the apps everybody has without adding them: at most 24, each
@@ -847,6 +974,7 @@ pub mod service {
             rating.reviews(),
             rating.sum(),
         );
+        reviewed_ui(account, app, stars, time, &rating);
     }
 
     /// The sender removes its own review of `app`. There is no other way
@@ -869,6 +997,7 @@ pub mod service {
             rating.reviews(),
             rating.sum(),
         );
+        reviewed_ui(account, app, 0, 0, &rating);
     }
 
     /// `account` reviewed `app` with `stars`; `was`: the stars of the
@@ -923,7 +1052,11 @@ pub mod service {
             .unwrap();
         Wrapper::emit()
             .history()
-            .featuredSet(Audience::public(), apps);
+            .featuredSet(Audience::public(), apps.clone());
+        AppStoreUi::FeaturedSet {
+            apps: BoundedList(apps),
+        }
+        .emit_public();
     }
 
     /// The featured apps are now these.

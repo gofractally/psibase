@@ -1,7 +1,9 @@
 // The Contacts page (../MOCK.md, sections 1 to 4): the list, the empty
 // list, adding, changing and removing, saving the list and bringing it in.
-// Every action is a method of the client plugin; what is shown is read
-// again when the plugin says it changed, never from a command's own return.
+// Every action is a method of the client plugin; what is shown is the
+// answer of a live query of the plugin (gofractally/psibase#2583), which
+// comes again by itself when it changes: never a command's own return, and
+// never a read by a call.
 import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -10,14 +12,17 @@ import { AddContact, ChangeContact } from "@/components/contact-form";
 import { ContactList } from "@/components/contact-list";
 import { NoContacts, SignedOut } from "@/components/empty";
 import { BringIn, BroughtIn, SaveList } from "@/components/transfer";
+import { contactQuery } from "@/generated/contact.pql";
+import { permissionsQuery } from "@/generated/permissions.pql";
 import { useContacts } from "@/hooks/use-contacts";
+import { useLiveQuery } from "@/hooks/use-live-query";
+import { written } from "@/lib/live";
 import {
     type Contact,
     type ContactsPlugin,
     type Granted,
     type Imported,
     type Outcome,
-    pageOf,
 } from "@/lib/plugin";
 import { saveAs } from "@/lib/save";
 import { countLine, profilesUrl, why } from "@/lib/words";
@@ -48,10 +53,9 @@ type Open =
     | { kind: "apps" };
 
 export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) => {
-    const { user, status, rows, prefix, find, more, failure, changes } = useContacts(plugin);
+    const { user, status, rows, prefix, find, more, failure, retry } = useContacts(plugin);
     const { mutate: signIn } = useConnectAccount();
     const [open, setOpen] = useState<Open | null>(null);
-    const [apps, setApps] = useState<Granted[]>([]);
     const [fault, setFault] = useState<string | null>(null);
     /** At Contacts' own address (not in the dock's frame): known once the dock answered, or did not. Until then, no header. */
     const [standsAlone, setStandsAlone] = useState(!dock);
@@ -71,50 +75,58 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         setOpen(null);
     }, []);
 
-    /** A command of a form: closes it when done, else gives the plugin's sentence. */
+    /**
+     * A command of a form: closes THAT form when done, else gives the plugin's sentence. (What the command changed
+     * shows by the list's live answer, which can come before the command's own: a dialog the person opened meanwhile
+     * is not the one to close.)
+     */
     const command = useCallback(
         async (answer: Promise<Outcome>): Promise<string | null> => {
+            const mine = open;
             try {
                 const outcome = await answer;
                 if (outcome.problem) return outcome.text;
-                close();
+                leaveField();
+                setOpen((now) => (now === mine ? null : now));
                 return null;
             } catch (error) {
                 return why(error);
             }
         },
-        [close],
+        [open],
     );
 
-    /** A row was pressed: the form is filled from `contact(account)`. */
-    const change = async (account: string) => {
-        try {
-            const contact = await plugin.call("contact", { account });
-            if (contact) setOpen({ kind: "change", contact });
-            setFault(null);
-        } catch (error) {
-            setFault(why(error));
-        }
+    /** A row was pressed: the form is filled from the row, which is the plugin's answer. */
+    const change = (account: string) => {
+        const contact = rows.contacts.find((row) => row.account === account);
+        if (contact) setOpen({ kind: "change", contact });
+        setFault(null);
     };
 
     // AN ADDRESS THAT NAMES A CONTACT, `/?contact=<account>` (another app's "In contacts" link, opened by the dock):
     // that contact's sheet is opened, once the list is the account's, and the address is the list's again. An
     // account that is not a contact opens nothing: the address tells nobody whether it is one.
-    const named = useRef(new URLSearchParams(window.location.search).get("contact"));
+    const [named, setNamed] = useState(() => {
+        const account = new URLSearchParams(window.location.search).get("contact");
+        return account && /^[a-z][a-z0-9-]{0,17}$/.test(account) ? account : null;
+    });
+    // (Asked as a live query for as long as the address names it: one answer, and the address is the list's.)
+    const namedContact = useLiveQuery(plugin, "contact", contactQuery, named && user ? { account: named } : undefined, user ?? null, 0);
     useEffect(() => {
-        const account = named.current;
-        if (!account || !user) return;
-        named.current = null;
+        if (!named || !user) return;
+        if (namedContact.data === undefined && !namedContact.error) return;
         window.history.replaceState(null, "", window.location.pathname);
-        if (/^[a-z][a-z0-9-]{0,17}$/.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
-    }, [user, plugin]);
+        const contact = namedContact.data?.contact;
+        if (contact) setOpen({ kind: "change", contact: written(contact) as Contact });
+        setNamed(null);
+    }, [named, user, namedContact.data, namedContact.error]);
 
     const showProfiles = async (on: boolean) => {
         try {
             await plugin.call("show_profiles", { on });
         } catch {
-            // Profiles has not let Contacts read: `status()` says so, and
-            // the plugin's event has the line below the list drawn again.
+            // Profiles has not let Contacts read: the status says so, and
+            // its live answer has the line below the list drawn again.
         }
     };
 
@@ -159,24 +171,10 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         }
     };
 
-    // The apps that may look up names: read when asked for, and again at
-    // each of the plugin's events.
+    // The apps that may look up names: a live query for as long as they are shown.
     const showsApps = open?.kind === "apps";
-    useEffect(() => {
-        if (!showsApps) return;
-        let stale = false;
-        void plugin
-            .call("permissions", { page: pageOf(100) })
-            .then((got) => {
-                if (!stale) setApps(got.edges.map((edge) => edge.node));
-            })
-            .catch((error) => {
-                if (!stale) setFault(why(error));
-            });
-        return () => {
-            stale = true;
-        };
-    }, [plugin, showsApps, changes]);
+    const permissions = useLiveQuery(plugin, "permissions", permissionsQuery, showsApps && user ? {} : undefined, user ?? null, 0);
+    const apps = permissions.data?.permissions ? (written(permissions.data.permissions) as Granted[]) : [];
 
     const takeBack = async (app: string) => {
         try {
@@ -226,10 +224,10 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
-                <ContactList contacts={rows.contacts} onOpen={(account) => void change(account)} />
+                <ContactList contacts={rows.contacts} onOpen={change} />
                 {rows.more && (
                     <p className="text-center">
-                        <Button variant="outline" onClick={() => void more()} data-testid="show-more">Show more</Button>
+                        <Button variant="outline" onClick={more} data-testid="show-more">Show more</Button>
                     </p>
                 )}
                 <p className="flex flex-wrap items-center justify-between gap-3 text-sm" data-testid="profiles-line">
@@ -259,7 +257,7 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         );
     };
 
-    const said = fault ?? failure;
+    const said = fault ?? permissions.error ?? null;
     return (
         <div className="bg-background text-foreground flex min-h-svh flex-col">
             {/* NO HEADER IN THE DOCK ("one bar": Supervisor/DOCK-APPS.md, 3). What this strip holds is the app's name,
@@ -281,6 +279,14 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
                 ) : null}
             </header>}
             {said && user && <p role="alert" className="px-4 py-2 text-sm" data-testid="fault">{said}</p>}
+            {/* What the page shows could not be read (the plugin could not be started, or a read failed): the reason,
+                and the one press that opens the page's queries anew. Nothing tries by itself. */}
+            {failure && user !== "" && (
+                <p role="alert" className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm" data-testid="unread">
+                    <span>Your contacts could not be read: {why(failure)}</span>
+                    <Button variant="outline" size="sm" onClick={retry} data-testid="try-again">Try again</Button>
+                </p>
+            )}
             <main className="flex min-h-0 flex-1 flex-col">{body()}</main>
 
             <Dialog open={open !== null} onOpenChange={(to) => { if (!to) close(); }}>
