@@ -1808,9 +1808,29 @@ mod tests {
         );
     }
 
+    /// The folder a test reads its options in: one for each test (a test
+    /// runs on a thread of its own), so that a test removes only its own.
+    fn integ_dir() -> std::path::PathBuf {
+        let thread: String = format!("{:?}", std::thread::current().id())
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        std::env::temp_dir().join(format!(
+            "psinode-rs-integ-options-{}-{thread}",
+            std::process::id()
+        ))
+    }
+
+    /// Removes a test's folder when the test ends, passed or failed.
+    struct Removed(std::path::PathBuf);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn read(args: &[&str]) -> Result<Box<Options>, String> {
-        let dir =
-            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir = integ_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let env = Environment {
             current_dir: dir.clone(),
@@ -1818,7 +1838,11 @@ mod tests {
             passphrase: None,
         };
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        match parse(&argv, &env) {
+        let outcome = parse(&argv, &env);
+        // (removed here where it is empty; a test that wrote a config file
+        // into it removes it with the file: `Removed`)
+        let _ = std::fs::remove_dir(&dir);
+        match outcome {
             Outcome::Run(options) => Ok(options),
             Outcome::Error(message) => Err(message),
             Outcome::Help => Err("<help>".into()),
@@ -1875,8 +1899,8 @@ mod tests {
         );
 
         // The config file, and the command line over it
-        let dir =
-            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir = integ_dir();
+        let _removed = Removed(dir.clone());
         std::fs::create_dir_all(dir.join("db-wait-file")).unwrap();
         std::fs::write(
             dir.join("db-wait-file/config"),
@@ -1982,8 +2006,8 @@ mod tests {
         assert!(read(&["db-health", "--health-recorder", "perhaps"]).is_err());
 
         // The config file, and the command line over it
-        let dir =
-            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir = integ_dir();
+        let _removed = Removed(dir.clone());
         std::fs::create_dir_all(dir.join("db-health-file")).unwrap();
         std::fs::write(
             dir.join("db-health-file/config"),
@@ -2164,8 +2188,8 @@ mod tests {
             Timeout(9_000_000)
         );
         // The config file; the command line wins
-        let dir =
-            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir = integ_dir();
+        let _removed = Removed(dir.clone());
         std::fs::create_dir_all(dir.join("dbt")).unwrap();
         std::fs::write(
             dir.join("dbt").join("config"),
