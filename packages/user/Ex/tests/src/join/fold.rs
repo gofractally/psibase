@@ -51,7 +51,7 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     let queries: Vec<Query> = QUERIES.iter().map(|text| w.rig.open(text, "{}")).collect();
     let loaded = ex_client_plugin::held();
     assert!(loaded.base.as_ref().unwrap().behind && !loaded.open[&1].caught_up, "the load is behind the head by the service's own word");
-    // THE LOAD: one subscription a part, and nothing else.
+    // THE LOAD: the one subscription, opened anew as each of the three views brought its part; nothing else.
     let subscribed = w.rig.subscribed_taken();
     assert_eq!(subscribed.len(), 3, "the list, the open market, the person: {subscribed:?}");
     assert!(w.rig.reads_taken().is_empty(), "nothing but the subscriptions is read before a later block is heard");

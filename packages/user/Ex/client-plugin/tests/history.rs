@@ -362,6 +362,25 @@ fn a_match_whose_legs_came_in_two_pages_or_around_an_interrupted_walk_is_one_lin
     assert_eq!(shown.len(), 4);
 }
 
+/// ONLY `t` MAKES A TRADE'S LINE. A transfer's sender states its data, and a person may send their own row
+/// anything: a transfer whose data says "fill" and names no trade is a line alone, and it has NO average
+/// (the figures `b` and `q` of such data are nobody's deal).
+#[test]
+fn a_transfer_that_says_a_fill_and_names_no_trade_is_a_line_alone_without_an_average() {
+    let mut host = Host::with_market();
+    let orders = host.open("{ orders { id } }");
+    host.latest(&orders);
+    let (from, to, time) = (Address::wallet("alice"), Address::spot("alice"), host.chain.time);
+    for amount in [700u64, 900] {
+        host.chain.model.apply(time, "alice", &Action::TokensTransfer { token: BASE, from: from.clone(), to: to.clone(), amount }).unwrap();
+        host.chain.tokens.record(time, BASE, &from, &to, amount, "alice", "Order filled", r#"{"v":1,"w":"fill","mk":1,"s":0,"o":0,"b":"1000","q":"2000"}"#);
+    }
+    host.block();
+    let shown = lines(&mut host);
+    let brief = |l: &Value| (l["what"].as_str().unwrap().to_string(), n(&l["amount"]), n(&l["legs"]), l["avg"].clone());
+    assert_eq!(shown.iter().map(brief).collect::<Vec<_>>(), vec![("FILL".to_string(), 900, 1, Value::Null), ("FILL".to_string(), 700, 1, Value::Null)], "{shown:#?}");
+}
+
 #[test]
 fn a_transfer_that_names_no_trade_is_a_line_alone_and_a_trade_is_one_line_whatever_action_made_it() {
     let mut host = Host::with_market();

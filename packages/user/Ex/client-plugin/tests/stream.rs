@@ -98,6 +98,21 @@ fn parts_named(text: &str) -> Vec<&str> {
     found.into_iter().map(|(_, name)| name).collect()
 }
 
+/// The parts ONE query wants come into use together: one opening that names them all. (A view whose one query
+/// reads the list, a market and the person's orders costs one opening, not one a part.)
+#[test]
+fn the_parts_one_query_wants_come_into_use_in_one_opening() {
+    let mut host = Host::with_market();
+    let all = host.open("{ markets { id } market(id: 1) { pool { base quote } } orders { id } }");
+    let opened = host.subscribed_taken();
+    let mut named: Vec<Vec<&str>> = opened.iter().map(|text| parts_named(text)).collect();
+    named.iter_mut().for_each(|parts| parts.sort());
+    assert_eq!(named, [vec!["base", "m1", "mine"]], "{opened:?}");
+    assert_eq!(host.open_subscriptions(), opened, "and it stands");
+    let said = host.latest(&all);
+    assert!(host.followed(&all) && said["markets"].as_array().is_some_and(|m| m.len() == 1) && said["market"]["pool"]["base"].is_number() && said["orders"].is_array(), "{said}");
+}
+
 /// LIST (17)(ii). A host keeps ONE subscription a service: a second one ends the first (the played host does
 /// as both real ones, in their words). So the plugin holds one, whose text names every part in use, opened
 /// anew when a part comes into use; and every part goes on following by its events.
