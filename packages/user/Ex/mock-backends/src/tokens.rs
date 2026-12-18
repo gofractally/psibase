@@ -126,6 +126,82 @@ impl MockTokens {
     }
 }
 
+// ------------------------------------------------------------------
+// THE WALLET PLUGIN'S THREE LIVE FIELDS FOR ANOTHER APP (Tokens' draft
+// branch claude/tokens-wallet-live, its client plugin's schema): `heldBy`,
+// `userBalances`, `tokens`. Answered here as the JSON of what a query
+// selecting every field of them reads. A test answers them again after a
+// block, as the plugin does when a row changed.
+
+/// An amount as the token writes it: decimal text with the token's places.
+pub fn decimal(atoms: u64, precision: u8) -> String {
+    let unit = 10u64.pow(precision as u32);
+    match precision {
+        0 => atoms.to_string(),
+        _ => format!("{}.{:0width$}", atoms / unit, atoms % unit, width = precision as usize),
+    }
+}
+
+impl MockTokens {
+    /// `heldBy(tokens)`: the rows whose trustee is `app` (the broker's word
+    /// for who asks, never an argument) and whose beneficiary is `user`: in
+    /// the order of the tokens asked, each token's by kind and tag; a row
+    /// kept at zero is listed at "0", a removed row is not. `changed`: the
+    /// seq of the last transfer on the row among those made after
+    /// `known_since` (when the wallet's plugin started), else null.
+    pub fn held_by(&self, ledger: &Ledger, app: &str, user: Option<&str>, tokens: &[u32], known_since: u64) -> Result<serde_json::Value, String> {
+        let user = user.ok_or("not-signed-in")?;
+        if tokens.len() > 100 {
+            return Err("at most 100 tokens".into());
+        }
+        let mut rows = Vec::new();
+        for token in tokens {
+            let Some(facts) = ledger.tokens.get(token) else { continue };
+            let mut of_token: Vec<(&Address, &ex_model::ledger::Row)> =
+                ledger.rows.iter().filter(|((a, t), _)| t == token && a.trustee == app && a.beneficiary == user).map(|((a, _), row)| (a, row)).collect();
+            of_token.sort_by_key(|(a, _)| (a.kind, a.tag));
+            for (a, row) in of_token {
+                let changed = self.log.iter().rev().find(|r| r.token == *token && (r.from == *a || r.to == *a)).map(|r| r.seq).filter(|seq| *seq > known_since);
+                rows.push(serde_json::json!({
+                    "tokenId": token, "kind": a.kind, "tag": a.tag, "amount": decimal(row.amount, facts.precision),
+                    "terms": row.terms, "frozen": row.frozen, "changed": changed,
+                }));
+            }
+        }
+        Ok(serde_json::json!({ "rows": rows, "more": false }))
+    }
+
+    /// `userBalances(tokens)`: the person's OWN balance of each token, in
+    /// the order given, null for a number that is no token's; only with the
+    /// read grant (`not-granted` otherwise: a query asks the person nothing).
+    pub fn user_balances(&self, ledger: &Ledger, user: Option<&str>, granted: bool, tokens: &[u32]) -> Result<serde_json::Value, String> {
+        let user = user.ok_or("not-signed-in")?;
+        if !granted {
+            return Err("not-granted".into());
+        }
+        if tokens.len() > 100 {
+            return Err("at most 100 tokens".into());
+        }
+        Ok(tokens
+            .iter()
+            .map(|token| {
+                ledger.tokens.get(token).map(|facts| {
+                    let units = ledger.balance(&Address::wallet(user), *token);
+                    serde_json::json!({ "units": units, "text": decimal(units, facts.precision) })
+                })
+            })
+            .collect())
+    }
+
+    /// `tokens(ids)`: public; null at a miss; more than 100 is a failure.
+    pub fn tokens(&self, ledger: &Ledger, ids: &[u32]) -> Result<Vec<Option<TokenFacts>>, String> {
+        if ids.len() > 100 {
+            return Err("at most 100 tokens".into());
+        }
+        Ok(ids.iter().map(|id| self.token(ledger, *id)).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

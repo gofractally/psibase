@@ -27,6 +27,7 @@ pub mod picture;
 pub mod preview;
 pub mod query;
 pub mod seam_balance;
+pub mod seam_held;
 pub mod wire;
 
 use api::{ApiHandler, OrderInput, RatioInput, Receipt, StopInput};
