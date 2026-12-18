@@ -712,14 +712,15 @@ const SIGNER_B: &[u8] = b"\0asm\x01\0\0\0 the signer module of key type b, which
 const VECTORS_A: &[u8] = br#"{"verifier":"keya","version":1,"vectors":[]}"#;
 const VECTORS_B: &[u8] = br#"{"verifier":"keyb","version":1,"vectors":[{"name":"b"}]}"#;
 
-/// `/listing/<app>/signer` and `/listing/<app>/signer-vectors` are the
-/// files `signer.wasm` and `signer-vectors.json` at the TOP of the folder
-/// `<app>` listed, and of no other folder and no other account: served
-/// as the pictures are (to anybody, tagged with the file's id, `nosniff`),
-/// 404 where the folder has no such file, where the file is over its
-/// bound, and where the listing is not true.
+/// `/listing/<app>/signer` is the file `signer.wasm` at the TOP of the
+/// folder `<app>` listed, and of no other folder and no other account:
+/// served as the pictures are (to anybody, tagged with the file's id,
+/// `nosniff`), 404 where the folder has no such file and where the listing
+/// is not true. The module ONLY: `/listing/<app>/signer-vectors` is no
+/// address of the door, whether or not the folder has a
+/// `signer-vectors.json`.
 #[psibase::test_case(packages("AppStore"))]
-fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_from_no_other(
+fn a_key_types_signer_is_served_from_the_folder_it_listed_and_from_no_other_and_its_vectors_are_not(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let who = apps(&chain, &["keya", "keyb", "plain", "big"]);
@@ -736,8 +737,9 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
             .get()
             .unwrap();
     };
-    // keya: the two files as they are, and files of the same names deeper
-    // in the folder, which are not the listing's.
+    // keya: the module as it is, a vectors file beside it (which the store
+    // does not serve), and files of the same names deeper in the folder,
+    // which are not the listing's.
     release(
         keya,
         "/rel-1",
@@ -760,10 +762,9 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
             ("signer-vectors.json.br", &packed_vectors_b),
         ],
     );
-    // plain: a listing with neither. big: vectors over their bound, and no module.
+    // plain: a listing with neither. big: a vectors file, and no module.
     release(plain, "/rel-1", &[("appstore/img/icon.svg", ICON)]);
-    let too_many = vec![b' '; 64 * 1024 + 1];
-    release(big, "/rel-1", &[("signer-vectors.json", &too_many)]);
+    release(big, "/rel-1", &[("signer-vectors.json", VECTORS_A)]);
     for (app, name) in [
         (keya, "Key A"),
         (keyb, "Key B"),
@@ -801,17 +802,7 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
     // somebody with no session: as the icon is.
     for (target, kind, bytes) in [
         ("/listing/keya/signer", "application/wasm", SIGNER_A),
-        (
-            "/listing/keya/signer-vectors",
-            "application/json",
-            VECTORS_A,
-        ),
         ("/listing/keyb/signer", "application/wasm", SIGNER_B),
-        (
-            "/listing/keyb/signer-vectors",
-            "application/json",
-            VECTORS_B,
-        ),
     ] {
         let reply = get(target, &[]);
         assert_eq!(
@@ -843,13 +834,31 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
         header(&get("/listing/keyb/signer", &[]), "ETag")
     );
 
-    // No file, a file over its bound, a name that is not one of the two
-    // exactly, a path through another folder or another account: 404.
+    // The vectors are not served: not where the folder has the file at its
+    // top (as it is, or stored compressed), and not where it has none. The
+    // answer is the one any name that is no address of the door gets.
+    let nothing = get("/listing/keya/nothing", &[]);
+    assert_eq!(nothing.status, 404);
+    for target in [
+        "/listing/keya/signer-vectors",
+        "/listing/keyb/signer-vectors",
+        "/listing/big/signer-vectors",
+        "/listing/plain/signer-vectors",
+    ] {
+        let reply = get(target, &[]);
+        assert_eq!(
+            (reply.status, reply.contentType.as_str(), &reply.body[..]),
+            (404, nothing.contentType.as_str(), &nothing.body[..]),
+            "{target}"
+        );
+        assert_eq!(header(&reply, "ETag"), "", "{target}");
+    }
+
+    // No file, a name that is not the one exactly, a path through another
+    // folder or another account: 404.
     for target in [
         "/listing/plain/signer",
-        "/listing/plain/signer-vectors",
         "/listing/big/signer",
-        "/listing/big/signer-vectors",
         "/listing/nobody/signer",
         "/listing/keya/signer.wasm",
         "/listing/keya/signer-vectors.json",
