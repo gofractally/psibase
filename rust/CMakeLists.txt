@@ -394,10 +394,32 @@ if(RUST_HOST_TRIPLE)
     set(www_tests Www-client-tests)
 endif()
 
+# vserver's client plugin (packages/system/VirtualServer/client-plugin: a workspace of its own) with a played
+# host: its live queries (what an event says to an open query, what is read and what is not, who may open one),
+# the schema file it publishes, and the answers the Resources page's own tests read (ui/src/fixtures).
+set(vserver_tests)
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME VServer-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/client-plugin/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-tests --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(VServer-client-tests PROPERTIES TIMEOUT 1800)
+    set(vserver_tests VServer-client-tests)
+endif()
+
+# The Resources page (packages/system/VirtualServer/ui): its unit tests, with the project's installed packages
+# (nothing is fetched). Its prepared queries (src/generated) are made by the page's build.
+add_test(
+    NAME VServer-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/ui
+)
+set_tests_properties(VServer-ui-tests PROPERTIES TIMEOUT 600)
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} ${vserver_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # ---------------------------------------------------------------------------
