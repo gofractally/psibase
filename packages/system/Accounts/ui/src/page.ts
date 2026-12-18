@@ -105,14 +105,14 @@ export const PANEL_SANDBOX = "allow-scripts allow-same-origin";
 export const PANEL_ALLOW = "publickey-credentials-get 'none'; publickey-credentials-create 'none'; camera 'none'; microphone 'none'; geolocation 'none'";
 
 const ACCESS_WORDS: Record<Access, string> = {
-    self: "You can act as this account because you are signed in as it.",
-    passkey: "You can act as this account because your passkey signs in to it.",
-    "owner-manager": "You can act as this account because you own and manage it.",
-    owner: "You can act as this account because you own it.",
-    manager: "You can act as this account because you manage it.",
-    "owner-team": "You can act as this account because you are one of its owners.",
-    "manager-team": "You can act as this account because you are one of its managers.",
-    none: "You cannot act as this account.",
+    self: "Signed in",
+    passkey: "Your passkey",
+    "owner-manager": "Owner · Manager",
+    owner: "Owner",
+    manager: "Manager",
+    "owner-team": "One of its owners",
+    "manager-team": "One of its managers",
+    none: "View only",
 };
 const RELATION_WORDS: Record<Related["relation"], string> = {
     "owner-manager": "Owns and manages it",
@@ -525,10 +525,9 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             const list = el("div", undefined, "facts");
             if (known.created !== undefined) list.append(spec(sentence(`Created ${dateWords(known.created)}${known.createdBy ? ` by @${known.createdBy}` : ""}.`, undefined, "profile-created"), "profile.created"));
             if (known.invitedBy) list.append(spec(sentence(`Invited by @${known.invitedBy}.`, undefined, "profile-invited"), "profile.invited"));
-            if (known.kind === "person") list.append(spec(el("p", "A person's account.", undefined, "profile-kind"), "profile.kind"));
             if (known.kind === "service") {
-                const kind = el("p", "This account runs a service: it is an app. ", undefined, "profile-kind");
-                const to = button("See its services", "profile-to-services", () => openTab("services"));
+                const kind = el("p", undefined, undefined, "profile-kind");
+                const to = button("Services", "profile-to-services", () => openTab("services"));
                 to.className = "inline";
                 kind.append(to);
                 list.append(spec(kind, "profile.kind"));

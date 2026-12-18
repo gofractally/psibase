@@ -327,7 +327,7 @@ await step(`3. the page draws ${NAME}'s account: where the person is, the name, 
 // ------------------------------------------------------------------ 4: why
 await step(`4. Profile says why ${NAME} may act as the account`, async () => {
     const d = await openTab("profile");
-    check(d.access === "You can act as this account because you are signed in as it.", `Profile says: "${d.access}"`);
+    check(d.access === "Signed in", `Profile says: "${d.access}"`);
     return `"${d.access}"`;
 });
 

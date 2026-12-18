@@ -262,8 +262,8 @@ describe("the Profile tab", () => {
         expect(words("profile-bio")).toBe("Curiouser and curiouser.");
         expect(words("profile-created")).toBe(`Created ${day(sampleWorld().alice1.created)}.`);
         expect(words("profile-invited")).toBe("Invited by @bob42.");
-        expect(words("profile-kind")).toBe("A person's account.");
-        expect(words("profile-access")).toBe("You can act as this account because you are signed in as it.");
+        expect(at("profile-kind")).toBeNull();
+        expect(words("profile-access")).toBe("Signed in");
         // Nothing here is the page's primary action, and nothing leads out of the page.
         expect(primaries()).toEqual([]);
         expect(document.querySelector("#page a")).toBeNull();
@@ -275,8 +275,8 @@ describe("the Profile tab", () => {
         expect(words("profile-display-name")).toBe("Acme Inc.");
         expect(words("profile-created")).toBe(`Created ${day(sampleWorld().acme24.created)} by @alice1.`);
         expect(at("profile-invited")).toBeNull();
-        expect(words("profile-kind")).toContain("This account runs a service");
-        expect(words("profile-access")).toBe("You can act as this account because you are one of its owners.");
+        expect(words("profile-kind")).toBe("Services");
+        expect(words("profile-access")).toBe("One of its owners");
         await press("profile-to-services");
         expect(at("tab-services")!.getAttribute("aria-selected")).toBe("true");
         expect(words("services-status")).toContain("@acme24 runs a service, since ");
@@ -284,7 +284,7 @@ describe("the Profile tab", () => {
 
     it("an account its creator still holds says: you own and manage it", async () => {
         await open({}, "profile", "teaparty3");
-        expect(words("profile-access")).toBe("You can act as this account because you own and manage it.");
+        expect(words("profile-access")).toBe("Owner · Manager");
         // No name and no words yet: the one action offers to add them.
         expect(at("profile-display-name")).toBeNull();
         expect(words("about-edit")).toBe("Add a name and a few words");
@@ -366,7 +366,7 @@ describe("going from one account to another", () => {
         await page.idle();
         expect(words("profile-name")).toBe("@alice1");
         expect(words("profile-display-name")).toBe("Alice Liddell");
-        expect(words("profile-access")).toBe("You can act as this account because you are signed in as it.");
+        expect(words("profile-access")).toBe("Signed in");
     });
 
     it("a change half made for one account is not carried to the next", async () => {
@@ -902,7 +902,7 @@ describe("the live page", () => {
         // The address named a tab that is not there: the first one is shown.
         expect(at("tab-profile")!.getAttribute("aria-selected")).toBe("true");
         expect(words("profile-name")).toBe("@alice1");
-        expect(words("profile-access")).toBe("You can act as this account because you are signed in as it.");
+        expect(words("profile-access")).toBe("Signed in");
         for (const absent of ["profile-display-name", "profile-bio", "about-edit", "profile-created", "profile-invited", "profile-kind", "related", "slot-owner", "slot-manager", "waiting", "panel-frame"]) expect(at(absent)).toBeNull();
         expect(document.querySelector("#page a")).toBeNull();
         expect(document.querySelector("#page button:disabled")).toBeNull();
