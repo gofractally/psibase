@@ -1256,7 +1256,11 @@ pub const BACKGROUND_WORDS_MAX: usize = 120;
 ///   what it is (at most [`BACKGROUND_WORDS_MAX`] characters);
 /// - every action is this plugin's own service's (never an account-control
 ///   service's), and nothing another app's plugin had it do;
-/// - no evidence, nothing joined.
+/// - no evidence, nothing joined;
+/// - it buys no fuel: it runs on the fuel the account has. Where a refill
+///   would be needed it is refused ("... it needs fuel: a refill is not
+///   bought in the background"), and the app says so at the person's next
+///   look.
 ///
 /// A host without the call answers "no such method"
 /// (`Error::is_unknown_method`): nothing is sent in the background there.
