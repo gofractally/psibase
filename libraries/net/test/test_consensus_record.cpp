@@ -1108,8 +1108,8 @@ TEST_CASE("bft: an announced view is kept across a restart", "[bft][record]")
 // sees the joint block prepared by c, d and itself, a quorum of both sets,
 // records that and signs its commit. It is restarted, and a peer that
 // holds the prepares of c, d and e sends it those: in memory a now has
-// three of the first set and two of the next. Then the others go to
-// view 5.
+// three of the first set and two of the next. Then a announces a new
+// view.
 //
 // Fails if a's view change does not name the block (a producer that has
 // signed a commit for a block and names nothing lets a view start below
@@ -1164,30 +1164,44 @@ TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][r
    node.send(makePrepare(joint, "c"));
    node.send(makePrepare(joint, "d"));
    node.send(makePrepare(joint, "e"));
+   // What the case rests on: in memory a holds the prepares of c, d and
+   // e and no other, its own neither
    {
       auto pos = node.a().confirmations.find(joint.id());
       REQUIRE(pos != node.a().confirmations.end());
-      REQUIRE(pos->second.prepares.size() == 3);
-      REQUIRE(!node.prepared(joint.id()));
+      std::vector<AccountNumber> held;
+      for (const auto& msg : pos->second.prepares)
+         held.push_back(msg.data->producer().unpack());
+      std::ranges::sort(held);
+      REQUIRE(held == makeAccounts({"c", "d", "e"}));
    }
 
-   enter(5);
-   REQUIRE(node.a().current_term == 5);
-   auto viewChange = node.a().make_view_change();
-   CHECK(viewChange.best_prepared == joint.id());
-   CHECK(viewChange.best_prepared_term == 3);
-   // (the recorded prepares, and e's if a holds its own again by now:
-   // lists that prove the block to both sets, verified below)
-   CHECK(std::ranges::includes(names(viewChange.prepares), quorum));
-   REQUIRE(!!viewChange.nextPrepares);
-   CHECK(names(*viewChange.nextPrepares) == quorum);
+   // One producer goes on to view 5, and a announces the next view. That
+   // is the first view change a signs after the restart, and it is read
+   // as its peer holds it. (Not what make_view_change() says later: a
+   // leads view 4, a peer sends a producer its own view change back, and
+   // a leader takes the prepares of a view change that proves its block,
+   // its own among them.)
+   node.send(makeViewChange("e", 5));
+   REQUIRE(node.a().current_term > 3);
+   auto& main = node.nodes[1];
+   auto  idx  = main.active_producers[0]->getIndex(AccountNumber{"a"});
+   REQUIRE(idx);
+   REQUIRE(main.producer_views[0][*idx].best_message);
+   ViewChangeMessage sent = main.producer_views[0][*idx].best_message->data->unpack();
+   REQUIRE(sent.term == node.a().current_term);
+   CHECK(sent.best_prepared == joint.id());
+   CHECK(sent.best_prepared_term == 3);
+   CHECK(names(sent.prepares) == quorum);
+   REQUIRE(!!sent.nextPrepares);
+   CHECK(names(*sent.nextPrepares) == quorum);
    {
       auto* state = node.a().chain().get_state(joint.id());
       REQUIRE(state != nullptr);
       CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
-          state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+          state->getProdsAuthRevision(), state->blockId(), sent.prepares, *state->producers));
       CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
-          state->nextProducers->authState->revision, state->blockId(), *viewChange.nextPrepares,
+          state->nextProducers->authState->revision, state->blockId(), *sent.nextPrepares,
           *state->nextProducers));
    }
    // The record as it is on disk
@@ -1196,6 +1210,8 @@ TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][r
       auto* record = store.find(AccountNumber{"a"});
       REQUIRE(record);
       CHECK(record->bestPrepared.id == joint.id());
+      // (the recorded three, and e's once a has taken its own view
+      // change back: never less than the proof it had)
       CHECK(std::ranges::includes(names(record->prepares), quorum));
       REQUIRE(!!record->nextPrepares);
       CHECK(names(*record->nextPrepares) == quorum);
