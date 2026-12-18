@@ -258,6 +258,14 @@
         }
       },
       {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "100100101", "base": "1000000" } }
+          }
+        }
+      },
+      {
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
@@ -274,6 +282,14 @@
         }
       },
       {
+        "query": "public { market(id: 2) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "100100000", "base": "999999" } }
+          }
+        }
+      },
+      {
         "query": "public { audit(market: 2) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
@@ -286,6 +302,14 @@
         "answer": {
           "public": {
             "market": { "pool": { "base": "999000000", "quote": "100100100101", "feeBase": "0", "feeQuote": "300301", "shares": "1000000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 3) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "100100101", "base": "1000000" } }
           }
         }
       },

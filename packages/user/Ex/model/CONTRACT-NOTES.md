@@ -203,3 +203,39 @@ value as `traded.time` of that block. In the model it is the step's `time`; a dr
 as it compares `traded.time` (the time of the block the step was in). Planted fault
 `PoolEventNoTime` (family `events`): 71 of the 73 vectors fail with it. The contract's own example
 in `vectors/README.md` ("Format") still shows six fields.
+
+## Contract list (12): E5 for any generation, dust trades and `last`
+
+**(a) E5.** When the last order leaves a generation, OPEN or CLOSED, what is left of `R` and of
+`due` is swept to the fee pot and the generation is removed. Readings the text did not decide:
+
+- The generation NUMBER is not used again: the level keeps its counter, and the next order at
+  that level starts generation n + 1 (`claim-open-generation-swept`: 0, then 1). A build that
+  keeps the counter in a row it removes with the generation would start again at 0, and an event
+  of the old generation 0 applied late (R-A, "apply blind") would then overwrite the new one. The
+  contract should say where the counter lives; it is one small row a price level ever used.
+- The event of an emptied OPEN generation is `levelChanged(..., R = 0, S = 0, acc, open = false)`
+  with the generation's `acc` as it was. It takes the place of the generation's event in the
+  order first touched; no second event is sent for it. A CLOSED generation swept still sends none
+  (list 10), so a picture learns that an open generation is gone and does not learn it of a
+  closed one.
+- TS 7's "an open generation left with no share and something in R is closed" can no longer
+  happen: such a generation has no order and is swept.
+- A cancel that empties a generation now makes up to four transfers (the order's funds, its
+  proceeds, and the two sweeps), a `cancelAll` up to 128; its events are unchanged.
+- A claim cannot race the sweep: a generation is swept only when it has NO order, a claim of an
+  open generation never removes the order, and `claimable <= due` is tested before anything is
+  paid. Planted fault `OpenDustKept` (the rule before list 12; family `claim`).
+
+**(b) Dust trades.** `Market.last` is in the model (it is the index service's on a chain) and in
+`final.queries`. Reading of "under the N5 minimum": with `P` the grid price at or under
+`quote / base` of the trade, the trade is too small an order at `P` (`base < MINB(P)` or
+`quote_floor(base, P) = 0`); `math::trade_counts`. The candles are not in the model. Planted
+fault `DustSetsLast` (family `events`). What this does NOT close is in `stress/FINDINGS.md`: N5
+is a minimum in BASE units, so a trade of exactly the minimum still counts where the minimum is
+worth few quote atoms (20 base atoms at 1.0000 with base precision 4; ONE atom with base
+precision 0), and its rounding of up to 2 quote atoms still prints.
+
+**List (10) faults planted:** `ClosedEventNotFrozen` (a closed generation's event carrying what is
+left; `events-closed-generation` fails with it) and `EventsOutOfOrder` (`traded` before the
+levels and orders; 37 vectors fail with it).

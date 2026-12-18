@@ -1,0 +1,190 @@
+{
+  "v": 1,
+  "name": "events-dust-trade-not-last",
+  "rules": ["9", "N5"],
+  "note": "List 12 (the stress driver's finding F2, once `found/found-tape-1`): a pool at 1.0000, base precision 4, so the N5 minimum at that price is 20 base atoms. A take of 1 base atom pays 2 quote and a fee of 1: it is on the tape (`traded` with base 1, quote 2) and in the volume, but it does not set `last` (`events-dust-trade-alone` holds that it is null after it). A take of 100,000 sets `last` to its own (quote, base). A second take of 1 atom leaves it there. `final.queries` holds `market.last`.",
+  "config": { "max_levels": 32 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 8, "listable": true }
+  ],
+  "accounts": ["alice", "mallory"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "mallory", "token": 1, "spot": "10000000000000" },
+    { "account": "mallory", "token": 2, "spot": "10000000000000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "713000000", "quoteAmount": "713000000", "feePpm": 3000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "713000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "713000000", "q": "713000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "713000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "713000000", "q": "713000000" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "713000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "713000000", "q": "713000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 3000, 3, 4, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "713000000", "713000000", "713000000", "0", "0", 1000]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999287000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9999287000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 3, "713000000"]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1001,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "1", "quote": "2", "fee": "1", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "3", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "2", "f": "1" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "1", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "2" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "712999999", "713000002", "713000000", "0", "1", 1001]
+          },
+          {
+            "name": "traded",
+            "fields": [1, 0, "1", "2", "1", "1", 0, 1001, "8589934592"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "10000000000001"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "9999999999997"]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1002,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "100000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "100000", "quote": "100015", "fee": "301", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "100316", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "100015", "f": "301" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "100000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "100015" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "712899999", "713100017", "713000000", "0", "302", 1002]
+          },
+          {
+            "name": "traded",
+            "fields": [1, 0, "100000", "100015", "301", "100000", 0, 1002, "12884901888"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "10000000100001"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "9999999899681"]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1003,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "1", "quote": "2", "fee": "1", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "3", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "2", "f": "1" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "1", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "2" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "712899998", "713100019", "713000000", "0", "303", 1003]
+          },
+          {
+            "name": "traded",
+            "fields": [1, 0, "1", "2", "1", "1", 0, 1003, "17179869184"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "10000000100002"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "9999999899678"]
+          }
+        ]
+      }
+    }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999287000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9999287000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "713000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "712899998", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "713100322", "terms": 33 },
+      { "address": "ex.mallory.16.0", "token": 1, "amount": "10000000100002", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 2, "amount": "9999999899678", "terms": 35 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "712899998", "quote": "713100019", "feeBase": "0", "feeQuote": "303", "shares": "713000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "100015", "base": "100000" } }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
+          }
+        }
+      }
+    ]
+  }
+}

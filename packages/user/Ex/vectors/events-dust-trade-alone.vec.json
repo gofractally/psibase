@@ -1,27 +1,19 @@
 {
   "v": 1,
-  "name": "found-tape-1",
-  "rules": ["stress"],
-  "note": "FOUND by the stress driver, strategy `tape`, seed 1: a take of 1 base atoms prints a last price of 2.0000 with the pool at 1.0000 (+100.0%) for 5.0 quote atoms; walking the pool there costs 209130, and the fee on that volume is 101857. Shrunk from 2 steps to 2.",
+  "name": "events-dust-trade-alone",
+  "rules": ["9", "N5"],
+  "note": "List 12: the same market with the dust take alone. `market.last` is null: no trade has set it.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
   ],
-  "accounts": ["alice", "bob", "carol", "victor", "mallory", "mallet"],
+  "accounts": ["alice", "mallory"],
   "funds": [
-    { "account": "alice", "token": 1, "spot": "1000000000000000" },
-    { "account": "alice", "token": 2, "spot": "1000000000000000" },
-    { "account": "bob", "token": 1, "spot": "1000000000000000" },
-    { "account": "bob", "token": 2, "spot": "1000000000000000" },
-    { "account": "carol", "token": 1, "spot": "1000000000000000" },
-    { "account": "carol", "token": 2, "spot": "1000000000000000" },
-    { "account": "victor", "token": 1, "spot": "1000000000000000" },
-    { "account": "victor", "token": 2, "spot": "1000000000000000" },
-    { "account": "mallory", "token": 1, "spot": "1000000000000000" },
-    { "account": "mallory", "token": 2, "spot": "1000000000000000" },
-    { "account": "mallet", "token": 1, "spot": "1000000000000000" },
-    { "account": "mallet", "token": 2, "spot": "1000000000000000" }
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "mallory", "token": 1, "spot": "10000000000000" },
+    { "account": "mallory", "token": 2, "spot": "10000000000000" }
   ],
   "steps": [
     {
@@ -48,11 +40,11 @@
           },
           {
             "name": "balanceChanged",
-            "fields": ["alice", 1, "999999287000000"]
+            "fields": ["alice", 1, "9999287000000"]
           },
           {
             "name": "balanceChanged",
-            "fields": ["alice", 2, "999999287000000"]
+            "fields": ["alice", 2, "9999287000000"]
           },
           {
             "name": "balanceChanged",
@@ -84,34 +76,25 @@
           },
           {
             "name": "balanceChanged",
-            "fields": ["mallory", 1, "1000000000000001"]
+            "fields": ["mallory", 1, "10000000000001"]
           },
           {
             "name": "balanceChanged",
-            "fields": ["mallory", 2, "999999999999997"]
+            "fields": ["mallory", 2, "9999999999997"]
           }
         ]
       }
     }
   ],
-  "found": { "strategy": "tape", "seed": "1", "what": "a take of 1 base atoms prints a last price of 2.0000 with the pool at 1.0000 (+100.0%) for 5.0 quote atoms; walking the pool there costs 209130, and the fee on that volume is 101857", "onTheCorrectModel": true },
   "final": {
     "rows": [
-      { "address": "ex.alice.16.0", "token": 1, "amount": "999999287000000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 2, "amount": "999999287000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999287000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9999287000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "713000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "712999999", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "713000003", "terms": 33 },
-      { "address": "ex.mallet.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.mallet.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.mallory.16.0", "token": 1, "amount": "1000000000000001", "terms": 35 },
-      { "address": "ex.mallory.16.0", "token": 2, "amount": "999999999999997", "terms": 35 },
-      { "address": "ex.victor.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
-      { "address": "ex.victor.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 }
+      { "address": "ex.mallory.16.0", "token": 1, "amount": "10000000000001", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 2, "amount": "9999999999997", "terms": 35 }
     ],
     "queries": [
       {
@@ -120,6 +103,12 @@
           "public": {
             "market": { "pool": { "base": "712999999", "quote": "713000002", "feeBase": "0", "feeQuote": "1", "shares": "713000000" } }
           }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": { "market": { "last": null } }
         }
       },
       {

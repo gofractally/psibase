@@ -209,6 +209,13 @@ pub fn too_small(b: u64, p: Price, bp: u8, f: Faults) -> bool {
     (b as u128) < min_base(p, bp) || quote_floor_wide(b, p).is_zero()
 }
 
+/// List 12: whether a trade of `base` for `quote` sets the last price and a
+/// candle's prices: not when it is under the N5 minimum at its own price,
+/// the grid price at or under `quote / base`.
+pub fn trade_counts(base: u64, quote: u64, bp: u8) -> bool {
+    base > 0 && quote > 0 && back(BUY, Ratio { quote, base }, Faults::NONE).is_some_and(|p| !too_small(base, p, bp, Faults::NONE))
+}
+
 /// N6.
 pub fn min_x(bp: u8) -> u128 {
     pow10(bp).max(MIN_ATOMS as u128)

@@ -227,6 +227,14 @@
         }
       },
       {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "500573", "base": "5012" } }
+          }
+        }
+      },
+      {
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {

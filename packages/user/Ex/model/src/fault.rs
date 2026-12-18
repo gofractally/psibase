@@ -78,9 +78,14 @@ faults! {
     BalanceEventDifference = "events", "balanceChanged carrying a difference instead of the balance";
     EnterNoTraded = "events", "enterPool's conversion not on the tape";
     PoolEventNoTime = "events", "poolChanged without the block's time";
+    ClosedEventNotFrozen = "events", "a closed generation's event carrying what is left instead of the frozen figures";
+    EventsOutOfOrder = "events", "traded sent before the levels and orders";
+    OpenDustKept = "claim", "E5 not done when the last order leaves an OPEN generation (the rule before list 12)";
+    DustSetsLast = "events", "a trade under the N5 minimum sets the last price (the rule before list 12)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
+    SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
 }
 
 /// A set of planted faults.

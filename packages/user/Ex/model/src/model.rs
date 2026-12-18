@@ -25,6 +25,9 @@ pub struct Market {
     pub t: u64,
     /// Base, quote: the sum of every generation's `due` in that token.
     pub unclaimed: [u64; 2],
+    /// The (quote, base) of the last trade that was not under the N5
+    /// minimum (list 12): what the index service `ex+2` answers as `last`.
+    pub last: Option<Ratio>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -293,6 +296,8 @@ struct Run {
     touched: Vec<(LevelKey, u32)>,
     /// Closed generations an order of which went, and which remain.
     left_closed: Vec<(LevelKey, u32)>,
+    /// OPEN generations whose last order went (E5, list 12), with their `acc`.
+    emptied: Vec<(LevelKey, u32, u128)>,
     /// Events 5 (rules 0 and 13) and 6: after everything else.
     extra: Vec<Event>,
 }
@@ -313,7 +318,7 @@ impl Model {
     /// One action: the refusal's text (nothing changed), or the state after
     /// it and what it did.
     pub fn step(&self, time: u32, sender: &str, action: &Action) -> Result<(Model, Outcome), String> {
-        let mut run = Run { m: self.clone(), sender: sender.to_string(), time, transfers: vec![], paid: BTreeSet::new(), closed: vec![], gone: vec![], traded: None, created: None, touched: vec![], left_closed: vec![], extra: vec![] };
+        let mut run = Run { m: self.clone(), sender: sender.to_string(), time, transfers: vec![], paid: BTreeSet::new(), closed: vec![], gone: vec![], traded: None, created: None, touched: vec![], left_closed: vec![], emptied: vec![], extra: vec![] };
         let result = run.act(action)?;
         // E4: the PAID check.
         for mk in &run.paid {
@@ -564,7 +569,7 @@ impl Run {
         self.m.ledger.tokens.insert(share_token, Token { precision: bp, flags: flags::LISTABLE, may_proxy: 0, issuer: EX.into(), supply: 0, denies_ex: false });
         self.m.ledger.accepted.insert(share_token);
         let t = if f.has(Fault::SharesFromQuote) { y0 } else { x0 };
-        self.m.markets.insert(id, Market { base, quote, bp, fee_ppm, share_token, x: x0, y: y0, fx: 0, fy: 0, t, unclaimed: [0, 0] });
+        self.m.markets.insert(id, Market { base, quote, bp, fee_ppm, share_token, x: x0, y: y0, fx: 0, fy: 0, t, unclaimed: [0, 0], last: None });
         let data = Data::new("enter", id).deal(x0, y0);
         let me = Address::spot(&self.sender);
         self.send(base, me.clone(), Address::pool(id), x0, data.clone())?;
@@ -574,6 +579,16 @@ impl Run {
         let side_pool_of = self.m.share_of(base).or(self.m.share_of(quote)).unwrap_or(0);
         self.created = Some(Event::MarketCreated { market: id, base, quote, fee_ppm, share_token, base_precision: bp, side_pool_of });
         Ok(id)
+    }
+
+    /// List 12: a trade sets the market's last price unless it is under the
+    /// N5 minimum at its own price (the grid price at or under quote / base).
+    fn print(&mut self, mk: u32, base: u64, quote: u64) {
+        let bp = self.m.markets[&mk].bp;
+        let counts = self.f().has(Fault::DustSetsLast) || trade_counts(base, quote, bp);
+        if counts {
+            self.mk(mk).last = Some(Ratio { quote, base });
+        }
     }
 
     /// A generation stops being offered: frozen as it is (TS A5).
@@ -587,11 +602,12 @@ impl Run {
         self.sweep(key, g)
     }
 
-    /// E5: when the last order of a closed generation is gone, what is left
-    /// of its `R` and of its `due` goes to the pool's fee pot.
+    /// E5: when the last order of a generation is gone, open or closed
+    /// (list 12), what is left of its `R` and of its `due` goes to the
+    /// pool's fee pot and the generation's row is removed.
     fn sweep(&mut self, key: LevelKey, g: u32) -> R<()> {
         let gen = self.gen(key, g).clone();
-        if gen.open || gen.n > 0 {
+        if gen.n > 0 || (gen.open && self.f().has(Fault::OpenDustKept)) {
             return Ok(());
         }
         let (mk, side, rank) = key;
@@ -606,19 +622,18 @@ impl Run {
         self.send(offered, Address::level(mk, side, rank), Address::pool(mk), gen.r, data.clone())?;
         self.send(proceeds, Address::paid(mk), Address::pool(mk), gen.due, data)?;
         let lower = !self.f().has(Fault::UnclaimedNotLoweredAtE5);
-        let m = self.mk(mk);
+        // PLANTED (SweepToFirstMarket): the figures of market 1 take it.
+        let pot = if self.f().has(Fault::SweepToFirstMarket) { 1 } else { mk };
+        if lower {
+            self.mk(mk).unclaimed[if side == BID { 0 } else { 1 }] -= gen.due;
+        }
+        let m = self.mk(pot);
         if side == BID {
             m.fy = add(m.fy, gen.r)?;
             m.fx = add(m.fx, gen.due)?;
-            if lower {
-                m.unclaimed[0] -= gen.due;
-            }
         } else {
             m.fx = add(m.fx, gen.r)?;
             m.fy = add(m.fy, gen.due)?;
-            if lower {
-                m.unclaimed[1] -= gen.due;
-            }
         }
         Ok(())
     }
@@ -871,6 +886,7 @@ impl Run {
         self.send(gets, Address::pool(mk), me, from_pool, fill)?;
         if l.base > 0 {
             let said = if self.f().has(Fault::TradedQuoteWithFee) { l.quote + l.fee } else { l.quote };
+            self.print(mk, l.base, l.quote);
             self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: said, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time, seq: self.seq() });
         }
         Ok(())
@@ -1052,6 +1068,9 @@ impl Run {
                 gen.s -= o.s;
             }
             gen.n -= 1;
+            // List 12: the last order of an OPEN generation went: it is swept and removed.
+            let emptied = gen.open && gen.n == 0 && !f.has(Fault::OpenDustKept);
+            let acc = gen.acc;
             let leftover = gen.open && gen.s == 0 && gen.r > 0;
             let stays_closed = !gen.open && gen.n > 0;
             let mut last = o.clone();
@@ -1061,8 +1080,11 @@ impl Run {
             if stays_closed {
                 self.left_closed.push((key, o.g));
             }
-            if leftover {
-                // TS 7: an open generation left with no share and something in R is closed.
+            if emptied {
+                self.emptied.push((key, o.g, acc));
+                self.sweep(key, o.g)?;
+            } else if leftover {
+                // TS 7 (before list 12): an open generation left with no share and something in R is closed.
                 self.close(key, o.g)?;
             } else {
                 self.sweep(key, o.g)?;
@@ -1285,6 +1307,7 @@ impl Run {
         let (cb, cq) = (out.sold.base + out.bought.base, out.sold.quote + out.bought.quote);
         if cb > 0 && !f.has(Fault::EnterNoTraded) {
             let side = if out.bought.base > 0 { BUY } else { SELL };
+            self.print(mk, cb, cq);
             self.traded = Some(Event::Traded { market: mk, side, base: cb, quote: cq, fee: out.fee, pool_base, levels: out.levels, time: self.time, seq: self.seq() });
         }
         // Minting: the most shares the holding pays for, pot included.
@@ -1383,7 +1406,7 @@ impl Run {
         }
         let level = |key: &LevelKey, g: u32, gen: &Gen, open: bool| {
             let p = Price::from_rank(key.2);
-            let (r, s) = if open { (gen.r, gen.s) } else { (gen.final_r, gen.final_s) };
+            let (r, s) = if open || self.m.faults.has(Fault::ClosedEventNotFrozen) { (gen.r, gen.s) } else { (gen.final_r, gen.final_s) };
             Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: g, r, s, acc: gen.acc, open }
         };
         // One per generation, in the order first touched (R-B). A generation
@@ -1391,6 +1414,12 @@ impl Run {
         // left says them again (they are frozen: live.md section 3 holds).
         let quiet = self.m.faults.has(Fault::ClosedLevelEventMissing);
         for (key, g) in &self.touched {
+            if let Some((_, _, acc)) = self.emptied.iter().find(|(k, e, _)| k == key && e == g) {
+                // E5 (list 12): an emptied open generation is gone; one event says so.
+                let p = Price::from_rank(key.2);
+                out.push(Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: *g, r: 0, s: 0, acc: *acc, open: false });
+                continue;
+            }
             if let Some((_, _, last)) = self.closed.iter().find(|(k, c, _)| k == key && c == g) {
                 if !quiet {
                     out.push(level(key, *g, last, false));
@@ -1416,7 +1445,13 @@ impl Run {
         for (id, o) in &self.gone {
             out.push(order(*id, o, false));
         }
-        out.extend(self.traded.clone());
+        if self.m.faults.has(Fault::EventsOutOfOrder) {
+            // PLANTED: the trade first.
+            let at = out.iter().position(|e| matches!(e, Event::LevelChanged { .. } | Event::OrderChanged { .. })).unwrap_or(out.len());
+            out.splice(at..at, self.traded.clone());
+        } else {
+            out.extend(self.traded.clone());
+        }
         out
     }
 }

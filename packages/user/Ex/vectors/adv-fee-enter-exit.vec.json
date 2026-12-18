@@ -228,6 +228,14 @@
         }
       },
       {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "496034135", "base": "4985069" } }
+          }
+        }
+      },
+      {
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
@@ -240,6 +248,14 @@
         "answer": {
           "public": {
             "market": { "pool": { "base": "1004985069", "quote": "99503965865", "feeBase": "4991", "feeQuote": "0", "shares": "1000000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 2) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "496034135", "base": "4985069" } }
           }
         }
       },

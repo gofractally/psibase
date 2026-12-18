@@ -153,6 +153,14 @@
         }
       },
       {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "62480413", "base": "624414" } }
+          }
+        }
+      },
+      {
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {

@@ -155,6 +155,14 @@
         }
       },
       {
+        "query": "public { market(id: 1) { last { quote base } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "quote": "62480414", "base": "624414" } }
+          }
+        }
+      },
+      {
         "query": "public { book(market: 1, side: BUY) { edges { node { side price { m x } generation remaining shares acc } } } }",
         "answer": {
           "public": {

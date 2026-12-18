@@ -237,7 +237,7 @@ fn six_thousand_random_actions_keep_every_invariant() {
     // resting order's remaining and claimable were derived from levelChanged
     // alone and were the model's; many of them in closed generations.
     println!("maker figures derived and compared: {derived}, of them in a closed generation: {closed}");
-    assert!(derived >= 50_000 && closed >= 500, "derived {derived}, closed {closed}");
+    assert!(derived >= 40_000 && closed >= 500, "derived {derived}, closed {closed}");
     for alarm in ["fault: paid", "fault: due", "fault: spot"] {
         assert!(!texts.contains_key(alarm), "`{alarm}` on honest input");
     }

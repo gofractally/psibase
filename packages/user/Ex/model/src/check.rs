@@ -67,9 +67,9 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             if mine.len() != gen.n as usize {
                 return fail(format!("level {key:?} generation {g}: order count"));
             }
-            if !gen.open && mine.is_empty() {
-                // E5: the last order's leaving sweeps a closed generation to the pot.
-                return fail(format!("E5: level {key:?} generation {g}: closed, without orders, and not swept"));
+            if mine.is_empty() {
+                // E5 (list 12): the last order's leaving sweeps a generation, open or closed, and removes it.
+                return fail(format!("E5: level {key:?} generation {g}: without orders, and not swept"));
             }
             if gen.open && mine.iter().map(|id| m.orders[id].s).sum::<u128>() != gen.s {
                 return fail(format!("level {key:?} generation {g}: shares"));

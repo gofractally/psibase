@@ -48,7 +48,7 @@ kind, m, x, market, counts) are numbers.
             "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481" } },
           ...
         ],
-        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481"] }, ... ]
+        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481", 1001] }, ... ]
       } },
     ...
   ],
@@ -125,7 +125,7 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (11) of `actions.md`, copied. The 73 files beside
+This file is the contract's `vectors/README.md` as of change list (12) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks). The 76 files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -172,15 +172,26 @@ The `events` family's property ("a picture built from one read and then ONLY the
 fresh read after every step") is a property of a driver, not of a file: the model's is
 `model/tests/common/picture.rs`, run over every vector here and over the random stream.
 
-### `found/`: traces the stress driver found (package G)
+### `found/`: traces the stress driver finds (package G)
 
 `packages/user/Ex/stress` plays seeded adversaries against the model (`ex-stress list`). When one
-breaks its bound on the CORRECT model, the trace is shrunk and written here as
+breaks its bound on the CORRECT model, the trace is shrunk and written into `found/` as
 `found-<strategy>-<seed>.vec.json`, in the format above, with one more key that is not compared:
 `found { strategy, seed, what, onTheCorrectModel }`. `expect` and `final` are what the model
-answers, so every engine must answer the same: the file pins the behaviour that was found until
-the rules change, and then it is regenerated or removed. What each one shows is in
-`stress/FINDINGS.md`. `ex-vec check vectors/found` checks them like any other vector.
+answers, so the file pins the behaviour that was found until the rules change.
+
+The two of the first run became contract list (12) and are now ordinary vectors of the fixed
+behaviour: `claim-open-generation-swept` (was `found-dust-4`) and
+`events-dust-trade-not-last` with `events-dust-trade-alone` (was `found-tape-1`). What each
+showed, and what a file in `found/` shows now, is in `stress/FINDINGS.md`.
 
 The same driver exports any run as vectors for a chain driver to replay
 (`ex-stress export <strategy> <seed> <steps> <dir>`): one file a world, rule `stress`.
+
+### List (12): `market.last` in `final.queries`
+
+`final.queries` has, for every market, `public { market(id: N) { last { quote base } } }`: the
+(quote, base) of the last trade that was not under the N5 minimum at its own price, or null. The
+model's reading of "under the N5 minimum": with `P` the grid price at or under `quote / base`,
+the trade is too small an order at `P` (N5: `base < MINB(P)` or `quote_floor(base, P) = 0`). On a
+chain the index service answers it one block late: a driver sends a block before it reads.
