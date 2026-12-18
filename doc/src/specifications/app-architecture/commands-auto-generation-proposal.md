@@ -369,6 +369,81 @@ them, but the `interface!` macro does not put doc comments or custom
 command attributes there today. Adding them would be a change to `psio` or
 to the plugin macros.
 
+### Proposed mechanism for marking internal methods
+
+To exclude host lifecycle hooks, internal helpers, and cross-plugin plumbing
+from command generation without giving up opt-out ergonomics, a plugin author
+can place a custom attribute such as `#[psio(internal)]` directly above
+non-user-facing method definitions inside the `psibase_client_plugin::interface!`
+macro block.
+
+How the pipeline works end to end:
+
+1. **Macro capture and schema support already exist.** The `interface!`
+   declarative macro already captures arbitrary method-level attributes
+   (`$(#[$fmeta:meta])*`) and emits a trait decorated with `#[::psio::interface]`.
+   Because Rust proc macros run on the host at compile time before Wasm code
+   generation, Wasm compilation adds no constraints. The `psio` schema IR also
+   already defines an `attributes` list of `{ "name", "value" }` entries on
+   each method (`Func.attributes`).
+2. **Proc-macro handling.** `#[::psio::interface]` recognizes
+   `#[psio(internal)]` (and strips it from the generated `ApiHandler` trait so
+   Rust compiles cleanly without unknown-attribute errors), emitting an
+   `internal` entry into the method's schema attributes during
+   `SchemaBuilder::insert_interface`.
+3. **Schema export.** `export!` packs the schema IR—including each method's
+   `attributes` list—into the core Wasm module's `schema` export with no
+   changes to the Wasm boundary.
+4. **Load-time filtering.** When `clpsi` loads a plugin, its `Reflect` layer
+   reads `func.attributes` from the exported schema and skips any method
+   marked `internal` when generating CLI commands.
+
+Using the `todo` client plugin (`examples/todo/client-plugin/api/src/lib.rs`)
+as a concrete example:
+
+Before:
+
+```rust
+interface! {
+    pub trait Api = "todo" {
+        fn login(user: String, service: String, chain: String);
+
+        fn items(page: Page) -> Connection<Item>;
+        fn add(text: String) -> String;
+        fn done(id: u32) -> String;
+        fn remove(id: u32) -> String;
+
+        fn add_to(tx: u64, text: String) -> String;
+    }
+}
+```
+
+After (opt-out with `#[psio(internal)]`):
+
+```rust
+interface! {
+    pub trait Api = "todo" {
+        #[psio(internal)]
+        fn login(user: String, service: String, chain: String);
+
+        fn items(page: Page) -> Connection<Item>;
+        fn add(text: String) -> String;
+        fn done(id: u32) -> String;
+        fn remove(id: u32) -> String;
+
+        #[psio(internal)]
+        fn add_to(tx: u64, text: String) -> String;
+    }
+}
+```
+
+In the exported `psio` schema IR (`schema.interfaces[0].funcs`), user-facing
+methods such as `add` keep `"attributes": []`, while marked methods such as
+`add_to` and `login` carry `"attributes": [{ "name": "internal", "value": "" }]`.
+This resolves open question 11 with an opt-out approach: user-facing methods
+require no boilerplate, while non-user-facing methods declare their visibility
+right beside their signatures.
+
 ## 5. Open questions
 
 1. **Default set.** Should every method be a command by default, or only
@@ -399,7 +474,9 @@ to the plugin macros.
 11. **Opt-in vs. opt-out markers for non-user-facing methods.** Some exported
     methods—such as internal helpers, cross-plugin plumbing, and lifecycle
     hooks—should not be exposed as CLI commands, while user-facing methods
-    should be. Should command exposure use an explicit opt-in or opt-out
-    marker—for example, a `psio` schema attribute or Rust macro annotation
-    marking methods as internal or excluded, or an explicit allowlist or
-    denylist convention?
+    should be. The leading proposed solution is the opt-out
+    `#[psio(internal)]` attribute mechanism described in Section 4 above
+    (captured by `interface!`, emitted into `Func.attributes` in the `psio`
+    schema export, and filtered by `clpsi`'s `Reflect` layer at load time).
+    Confirm whether this opt-out attribute should be adopted over an explicit
+    opt-in marker or allowlist convention.
