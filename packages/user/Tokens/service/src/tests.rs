@@ -2434,16 +2434,11 @@ mod footprint {
     /// Places in the code that can grow the memory (`memory.grow`). To
     /// become 0: then the module cannot grow, by construction.
     pub const GROW_SITES: usize = 1;
-    /// Bytes of data, which is copied into memory at every start (22,513
-    /// on arm64 and 22,635 on x86 when the limit was set).
-    ///
-    /// THE WASM'S SIZE IS NOT LIMITED (the owner, 2026-12-06: "size guard
-    /// can be removed for .wasm size"): code may grow, memory may not. The
-    /// test still prints the bytes of code and of the whole module, so
-    /// that the numbers stay in sight. (They were limited to 220,000 and
-    /// 244,000 until issuer overrides and cancelling took the code to
-    /// 248,774 and the module to 272,721.)
-    pub const DATA: usize = 23_000;
+    // THE BYTES OF DATA ARE NOT LIMITED (the owner removed the limit of
+    // 23,000 bytes, 2026-12-18), NOR IS THE WASM'S SIZE (the owner,
+    // 2026-12-06: "size guard can be removed for .wasm size"). The test
+    // prints the bytes of data, of code and of the whole module, so that
+    // the numbers stay in sight.
 }
 
 /// The wasm of this service as it is installed on the chain: the bytes that
@@ -2546,11 +2541,6 @@ fn the_action_service_uses_no_more_memory_than_it_did(
         grow_sites <= footprint::GROW_SITES,
         "{grow_sites} places in the service can grow its memory; there were {}",
         footprint::GROW_SITES
-    );
-    assert!(
-        data <= footprint::DATA,
-        "the service's data is {data} bytes; the limit is {}",
-        footprint::DATA
     );
     Ok(())
 }
