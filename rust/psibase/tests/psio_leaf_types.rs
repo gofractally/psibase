@@ -320,7 +320,7 @@ fn method_number_ijson_is_the_name() {
     // A name that does not compress is written as its hash...
     assert_eq!(
         psio::to_ijson(&method("someVeryLongMethodNameThatHashes")),
-        r##""#d1a24054a986cd32""##
+        r##""#ndisaksuyntjs""##
     );
     // ...and read from either spelling.
     assert_eq!(
@@ -328,7 +328,7 @@ fn method_number_ijson_is_the_name() {
         method("someVeryLongMethodNameThatHashes")
     );
     assert_eq!(
-        psio::from_ijson::<MethodNumber>(r##""#d1a24054a986cd32""##).unwrap(),
+        psio::from_ijson::<MethodNumber>(r##""#ndisaksuyntjs""##).unwrap(),
         method("someVeryLongMethodNameThatHashes")
     );
     // An identifier as written in source names the same method.
@@ -391,7 +391,12 @@ fn method_numbers_are_psios() {
             let text = number_to_method(ID);
             assert_eq!(METHOD.to_string(), text);
             if METHOD.is_hashed() {
-                assert_eq!(text, format!("#{ID:016x}"));
+                // "#" and 13 base32 characters: the number big-endian, the
+                // first character its top 4 bits. Written apart from PSIO's.
+                let own: String = (0..13)
+                    .map(|i| b"abcdefghijklmnopqrstuvwxyz234567"[((ID >> (60 - 5 * i)) & 31) as usize] as char)
+                    .collect();
+                assert_eq!(text, format!("#{own}"));
             } else {
                 assert_eq!(text, $name.to_ascii_lowercase());
             }
@@ -420,7 +425,7 @@ fn method_numbers_are_psios() {
     check_method!("setCode");
     check_method!("a1");
     check_method!("someVeryLongMethodNameThatHashes");
-    check_method!("#d1a24054a986cd32");
+    check_method!("#ndisaksuyntjs");
 }
 
 // ── The serde forms ─────────────────────────────────────────────────────────

@@ -161,12 +161,13 @@ mod tests {
         const HASHED: bool = ID.is_hashed();
         assert!(HASHED);
         assert_eq!(ID.value, 0xd1a24054a986cd32);
-        assert_eq!(ID.to_string(), "#d1a24054a986cd32");
+        assert_eq!(ID.to_string(), "#ndisaksuyntjs");
         assert_eq!(ID, MethodNumber::from("SOMEVERYLONGMETHODNAMETHATHASHES"));
         let longest = "x".repeat(256);
         assert_eq!(MethodNumber::from_name(&longest).value, 0x9211fa51b4e6693a);
         for value in [1 << 63, ID.value, u64::MAX] {
-            let text = format!("#{value:016x}");
+            let text = MethodNumber { value }.to_string();
+            assert!(text.starts_with('#') && text.len() == 14, "{text}");
             let parsed: MethodNumber = text.parse().unwrap();
             assert_eq!(parsed.value, value);
             assert_eq!(parsed.to_string(), text);
