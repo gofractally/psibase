@@ -11,6 +11,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/Producers.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Nop.hpp>
@@ -927,22 +928,28 @@ TEST_CASE("owner-manager: the producers stand behind an owner-level action as ow
           "[owner-manager][escalation]")
 {
    Chain c;
-   const auto root = AccountNumber{"root"};
-   const auto prod = AccountNumber{"firstprod"};
-   // root's authority is the producers'. The one producer's manager says
-   // yes to anything (auth-any, as the test chain boots it); its owner
-   // says no.
+   // The account the producers' quorum speaks for: its auth service is
+   // the producers service, which asks each producer.
+   const auto prods = Producers::producerAccountWeak;
+   const auto prod  = AccountNumber{"firstprod"};
+   REQUIRE(c.row(prods).authService == Producers::service);
+   // The one producer's manager says yes to anything (auth-any, as the
+   // test chain boots it); its owner says no.
    REQUIRE(c.row(prod).authService == AuthAny::service);
    REQUIRE(c.ok(c.push(transactor<Accounts>{prod, Accounts::service}.setOwner(probeO))));
-   auto setOwner = transactor<Accounts>{root, Accounts::service}.setOwner(AuthAny::service);
+   auto setOwner = transactor<Accounts>{prods, Accounts::service}.setOwner(AuthAny::service);
 
-   // A routine action of root: the producer's manager is enough.
-   CHECK(c.ok(c.push(c.nop(root))));
-   // An owner-level action of root: the producer's owner is asked.
-   auto trace = c.push(setOwner);
-   CHECK(c.refused(trace, noAuth + "root -> accounts::setowner failed"));
-   CHECK(!c.hasOwnerRow(root));
+   // A routine action of the quorum's account: the producer's manager is
+   // enough.
+   auto trace = c.push(c.nop(prods));
+   CHECK(c.ok(trace));
+   CHECK(askedByAnyone(trace) == Order{{Producers::service, false}, {AuthAny::service, false}});
+   // An owner-level action of it: the producer's owner is asked.
+   trace = c.push(setOwner);
+   CHECK(c.refused(trace, noAuth));
+   CHECK(askedByAnyone(trace) == Order{{Producers::service, true}, {probeO, true}});
+   CHECK(!c.hasOwnerRow(prods));
    c.answer(probeO, prod, false, true);
    CHECK(c.ok(c.push(setOwner)));
-   CHECK(c.ownerOf(root) == AuthAny::service);
+   CHECK(c.ownerOf(prods) == AuthAny::service);
 }
