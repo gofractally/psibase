@@ -45,7 +45,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -203,7 +203,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,

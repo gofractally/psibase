@@ -1434,6 +1434,7 @@ impl Run {
         }
         // 1. M1 (and M2). K1 comes with the first leg (model.rs `legs`).
         let mut p = self.count(mk)?;
+        // Step 5's "before the action": the debt shares as they stood before K1.
         let had = p.ds;
         // M4 (g) asks how the weakest of others stood before the action.
         let weak_before = [0, 1].map(|t| self.m.weakest_other_inside(mk, t, &self.sender));
@@ -1441,6 +1442,15 @@ impl Run {
         self.x2.margin = true;
         let buy = side == BUY;
         let l = self.legs(mk, buy, amount, limit)?;
+        // Run 4: K1 comes with the first leg and no longer passes over the
+        // sender's own position. The position is read again as K1's covers
+        // left it. ("New debt" in step 5 stays what the text says: more debt
+        // shares than BEFORE THE ACTION; CONTRACT-NOTES, run 4.)
+        // PLANTED (OwnCoverOverwritten): the position read before K1 is kept.
+        if !self.f().has(Fault::OwnCoverOverwritten) {
+            let who = self.sender.clone();
+            p = self.position_of(&who, mk);
+        }
         if l.base < at_least {
             return no("filled too little");
         }

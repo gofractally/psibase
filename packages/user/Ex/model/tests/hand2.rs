@@ -180,40 +180,40 @@ fn six_hundred_slices_of_a_second() {
 /// 9b at the atom, the arithmetic done here on the pool's own figures. The
 /// usual pool (10^9, 10^11) at its average has the reference reserves
 /// (999,999,999, 99,999,999,995) (tests/clock.rs). A buy leaves
-/// Y' = ceil(10^20 / X'); the largest buy inside 5% is 24,099,927 base.
+/// Y' = ceil(10^20 / X'); the largest buy inside 2.5% (the default band) is 12,270,403 base.
 #[test]
 fn a_pool_leg_ends_at_the_band_to_the_atom() {
     const RB: u128 = 999_999_999;
     const RQ: u128 = 99_999_999_995;
     let k = 100_000_000_000_000_000_000u128;
-    let buy_inside = |x: u128, y: u128| y * RB * 1_000_000 <= x * RQ * 1_050_000;
-    let sell_inside = |x: u128, y: u128| y * RB * 1_000_000 >= x * RQ * 950_000;
+    let buy_inside = |x: u128, y: u128| y * RB * 1_000_000 <= x * RQ * 1_025_000;
+    let sell_inside = |x: u128, y: u128| y * RB * 1_000_000 >= x * RQ * 975_000;
     let after = |x: u128| (x, k.div_ceil(x));
-    let (x, y) = after(1_000_000_000 - 24_099_927);
-    assert_eq!((x, y), (975_900_073, 102_469_507_655));
+    let (x, y) = after(1_000_000_000 - 12_270_403);
+    assert_eq!((x, y), (987_729_597, 101_242_283_621));
     assert!(buy_inside(x, y) && !buy_inside(after(x - 1).0, after(x - 1).1));
-    let (sx, sy) = after(1_000_000_000 + 25_978_351);
-    assert_eq!((sx, sy), (1_025_978_351, 97_467_943_552));
+    let (sx, sy) = after(1_000_000_000 + 12_739_366);
+    assert_eq!((sx, sy), (1_012_739_366, 98_742_088_397));
     assert!(sell_inside(sx, sy) && !sell_inside(after(sx + 1).0, after(sx + 1).1));
 
     let v = run("band-edge");
     // Exactly to the band: the whole amount, nothing stopped.
     assert_eq!(
         [num(&result(&v, 4)["base"]), num(&result(&v, 4)["stopped"])],
-        [24_099_927, 0]
+        [12_270_403, 0]
     );
     assert_eq!(
         [num(&result(&v, 8)["base"]), num(&result(&v, 8)["stopped"])],
-        [25_978_351, 0]
+        [12_739_366, 0]
     );
     // One atom more: the atom stays with the taker and the result says why.
     assert_eq!(
         [num(&result(&v, 5)["base"]), num(&result(&v, 5)["stopped"])],
-        [24_099_927, 3]
+        [12_270_403, 3]
     );
     assert_eq!(
         [num(&result(&v, 9)["base"]), num(&result(&v, 9)["stopped"])],
-        [25_978_351, 3]
+        [12_739_366, 3]
     );
     // At the band the pool trades nothing more that way, and trades back.
     assert_eq!(refused(&v, 6), "nothing done");

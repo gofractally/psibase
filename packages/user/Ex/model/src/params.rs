@@ -80,7 +80,8 @@ impl Default for MarginParams {
         MarginParams {
             creation_margin_ppm: 1_250_000,
             maintenance_margin_ppm: 1_055_000,
-            speed_ppm: 50_000,
+            // Run 4 (the coordinator's (ii)): 2.5% a block. It was 50,000.
+            speed_ppm: 25_000,
             slow_window: 600,
             util_target_ppm: 105_573,
             debt_limit_ppm: 500_000,

@@ -2,7 +2,7 @@
   "v": 1,
   "name": "params-bad-each",
   "rules": ["21", "P"],
-  "note": "Rule 21's `bad params`, each condition of actions-2.md section 1 one step outside (refused) and at its edge (accepted), on the defaults (market 0). The defaults themselves stand exactly on the tie of the margin to the speed limit: (1,055,000 - 1,000,000) * 10 = 50,000 * 11; a speed of 50,001 or a maintenance margin of 1,054,999 is refused. `cover_levels_max` is tested against `max_levels` (32 here).",
+  "note": "Rule 21's `bad params`, each condition of actions-2.md section 1 one step outside (refused) and at its edge (accepted), on the defaults (market 0). The tie of the margin to the speed limit on the defaults (maintenance margin 1,055,000; speed 25,000 since run 4, so the defaults no longer stand on the tie): with the default margin a speed of 50,001 is refused ((1,055,000 - 1,000,000) * 10 = 50,000 * 11); with the default speed a maintenance margin of 1,027,499 is refused (27,500 * 10 = 25,000 * 11). `cover_levels_max` is tested against `max_levels` (32 here).",
   "config": { "max_levels": 32, "open": 0 },
   "tokens": [],
   "accounts": [],
@@ -17,7 +17,7 @@
         "params": {
           "creationMarginPpm": 1054999,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -65,7 +65,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 999999,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -160,8 +160,8 @@
         "market": 0,
         "params": {
           "creationMarginPpm": 1250000,
-          "maintenanceMarginPpm": 1054999,
-          "speedPpm": 50000,
+          "maintenanceMarginPpm": 1027499,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -209,7 +209,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 900001,
@@ -257,7 +257,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -305,7 +305,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -353,7 +353,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -401,7 +401,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -449,7 +449,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -497,7 +497,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 0,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -545,7 +545,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -593,7 +593,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -641,7 +641,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -689,7 +689,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -737,7 +737,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -785,7 +785,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -833,7 +833,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -881,7 +881,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -929,7 +929,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -977,7 +977,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1025,7 +1025,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1073,7 +1073,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1121,7 +1121,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1169,7 +1169,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1217,7 +1217,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1265,7 +1265,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 1000001,
           "debtLimitPpm": 500000,
@@ -1313,7 +1313,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1361,7 +1361,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1409,7 +1409,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1457,7 +1457,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1505,7 +1505,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1553,7 +1553,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1601,7 +1601,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1649,7 +1649,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1697,7 +1697,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1745,7 +1745,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1793,7 +1793,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1841,7 +1841,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -1889,7 +1889,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 0,
           "debtLimitPpm": 500000,
@@ -1937,7 +1937,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2033,7 +2033,7 @@
         "params": {
           "creationMarginPpm": 1055000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2082,7 +2082,7 @@
               {
                 "creationMarginPpm": 1055000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2330,7 +2330,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 900000,
@@ -2379,7 +2379,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 900000,
@@ -2429,7 +2429,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2478,7 +2478,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2528,7 +2528,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2577,7 +2577,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2627,7 +2627,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 1,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2676,7 +2676,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 1,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2726,7 +2726,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2775,7 +2775,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2825,7 +2825,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2874,7 +2874,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -2924,7 +2924,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
@@ -2973,7 +2973,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
                 "debtLimitPpm": 500000,
@@ -3023,7 +3023,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 1,
           "debtLimitPpm": 500000,
@@ -3072,7 +3072,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 1,
                 "debtLimitPpm": 500000,
@@ -3122,7 +3122,7 @@
         "params": {
           "creationMarginPpm": 1250000,
           "maintenanceMarginPpm": 1055000,
-          "speedPpm": 50000,
+          "speedPpm": 25000,
           "slowWindow": 600,
           "utilTargetPpm": 1000000,
           "debtLimitPpm": 500000,
@@ -3171,7 +3171,7 @@
               {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 1000000,
                 "debtLimitPpm": 500000,
@@ -3230,7 +3230,7 @@
               "defaults": {
                 "creationMarginPpm": 1250000,
                 "maintenanceMarginPpm": 1055000,
-                "speedPpm": 50000,
+                "speedPpm": 25000,
                 "slowWindow": 600,
                 "utilTargetPpm": 1000000,
                 "debtLimitPpm": 500000,

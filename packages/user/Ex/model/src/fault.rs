@@ -151,6 +151,7 @@ faults! {
     K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
     K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
     PayBackCoversOwn = "payback", "payBack's K1 covers the sender's own position too";
+    OwnCoverOverwritten = "cover-before", "a margin take writes back the position it read before K1 covered it (the cover of the sender's own position is lost)";
     LineAtPool = "", "M3 read at the pool as it stands instead of the reference reserves (a push inside one block moves the line)";
     DepthNotReached = "line", "depth counted from a level the position does not reach";
     CreationAtReference = "creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";

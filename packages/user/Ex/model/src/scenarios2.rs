@@ -495,7 +495,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("creationMarginPpm", 1_054_999),
         ("maintenanceMarginPpm", 999_999),
         ("speedPpm", 50_001),
-        ("maintenanceMarginPpm", 1_054_999),
+        ("maintenanceMarginPpm", 1_027_499),
         ("debtLimitPpm", 900_001),
         ("rateFloorPpm", 0),
         ("rateFloorPpm", 50_001),
@@ -536,7 +536,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
     let mut v = s2(
         "params-bad-each",
         &["21", "P"],
-        "Rule 21's `bad params`, each condition of actions-2.md section 1 one step outside (refused) and at its edge (accepted), on the defaults (market 0). The defaults themselves stand exactly on the tie of the margin to the speed limit: (1,055,000 - 1,000,000) * 10 = 50,000 * 11; a speed of 50,001 or a maintenance margin of 1,054,999 is refused. `cover_levels_max` is tested against `max_levels` (32 here).",
+        "Rule 21's `bad params`, each condition of actions-2.md section 1 one step outside (refused) and at its edge (accepted), on the defaults (market 0). The tie of the margin to the speed limit on the defaults (maintenance margin 1,055,000; speed 25,000 since run 4, so the defaults no longer stand on the tie): with the default margin a speed of 50,001 is refused ((1,055,000 - 1,000,000) * 10 = 50,000 * 11); with the default speed a maintenance margin of 1,027,499 is refused (27,500 * 10 = 25,000 * 11). `cover_levels_max` is tested against `max_levels` (32 here).",
         0,
     );
     for fields in bad {
@@ -769,7 +769,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     out.push(v.done());
 
     out.push(
-        s2("band-edge", &["9b", "I14", "9"], "9b, one atom either side. Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy that leaves the pool's price within 5% above the reference price is 24,099,927 base. In market 1 a take of exactly that fills whole (`stopped` 0); in market 2 a take of one atom more fills 24,099,927 and returns the atom (`stopped` 3: the band left pool trade undone). A second buy in the same block finds the pool at its band: `nothing done`. Markets 3 and 4 the same for a sell, 5% below: 25,978,351 base. A sell from the upper band, toward the average, trades.", BAND)
+        s2("band-edge", &["9b", "I14", "9"], "9b, one atom either side. Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy that leaves the pool's price within 2.5% above the reference price (the default band since run 4) is 12,270,403 base. In market 1 a take of exactly that fills whole (`stopped` 0); in market 2 a take of one atom more fills 12,270,403 and returns the atom (`stopped` 3: the band left pool trade undone). A second buy in the same block finds the pool at its band: `nothing done`. Markets 3 and 4 the same for a sell, 2.5% below: 12,739,366 base. A sell from the upper band, toward the average, trades.", BAND)
             .people()
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
             .same()
@@ -797,7 +797,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-level-beyond", &["9b", "I14", "9", "6"], "9b bounds the pool leg ONLY. Carol's ask at 106 and dave's bid at 94 lie beyond the band of 5%. Bob's buy takes the pool to its band and then fills carol's ask at 106 whole; what is left cannot trade with the pool and is returned (`stopped` 3). In market 2 the same on the sell side through dave's bid. A margin take is bounded alike (market 1, erin sells from her margin account into the band).", MARGIN | BAND)
+        s2("band-level-beyond", &["9b", "I14", "9", "6"], "9b bounds the pool leg ONLY. Carol's ask at 106 and dave's bid at 94 lie beyond the band of 2.5%. Bob's buy takes the pool to its band and then fills carol's ask at 106 whole; what is left cannot trade with the pool and is returned (`stopped` 3). In market 2 the same on the sell side through dave's bid. A margin take is bounded alike (market 1, erin sells from her margin account into the band).", MARGIN | BAND)
             .people()
             .fund("erin", 1, 1_000_000_000_000)
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
@@ -813,7 +813,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-beyond-toward", &["9b", "I14", "21", "C2"], "A pool beyond its band trades only toward the average. Bob takes the pool to 5% above the reference; `ex` then narrows the band to 1% (`speed_ppm` 10,000), which leaves the pool beyond it. A buy does nothing (`nothing done`). A sell trades, toward the average, and is itself bounded 1% below the reference: `stopped` 3. Ten minutes later the average has moved toward the pool and the same sell trades again.", BAND)
+        s2("band-beyond-toward", &["9b", "I14", "21", "C2"], "A pool beyond its band trades only toward the average. Bob takes the pool to 2.5% above the reference; `ex` then narrows the band to 1% (`speed_ppm` 10,000), which leaves the pool beyond it. A buy does nothing (`nothing done`). A sell trades, toward the average, and is itself bounded 1% below the reference: `stopped` 3. Ten minutes later the average has moved toward the pool and the same sell trades again.", BAND)
             .usual()
             .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
             .same()
@@ -863,8 +863,8 @@ fn clock_and_band() -> Vec<(String, Value)> {
 
 /// 9b's edge on the usual pool at its starting price (tests/hand2.rs works
 /// both out again with its own arithmetic).
-const BAND_BUY: u64 = 24_099_927;
-const BAND_SELL: u64 = 25_978_351;
+const BAND_BUY: u64 = 12_270_403;
+const BAND_SELL: u64 = 12_739_366;
 
 // ----- 2f: the exit queue -------------------------------------------------------------
 
@@ -1391,7 +1391,7 @@ fn debts() -> Vec<(String, Value)> {
         .done(),
     );
     out.push(
-        long(s2("borrow-flip", &["9m", "M2", "M4"], "A long turned short in one trade, and back. Bob holds 15,000,000 base against borrowed quote. He sells 20,000,000: the 5,000,000 he does not hold are borrowed, the quote delivered repays his whole quote debt (M2) and the rest stays as collateral: he owes base now, and the new debt meets the creation test with the pool as the trade left it. Buying 20,000,000 turns him back: the base delivered repays the base debt, the quote he lacks is borrowed.", DEBT).usual(), "bob", 10_000_000, 5_000_000)
+        long(wide(s2("borrow-flip", &["9m", "M2", "M4"], "A long turned short in one trade, and back. Bob holds 15,000,000 base against borrowed quote. He sells 20,000,000: the 5,000,000 he does not hold are borrowed, the quote delivered repays his whole quote debt (M2) and the rest stays as collateral: he owes base now, and the new debt meets the creation test with the pool as the trade left it. Buying 20,000,000 turns him back: the base delivered repays the base debt, the quote he lacks is borrowed.", DEBT)).usual(), "bob", 10_000_000, 5_000_000)
             .step("bob", take_m(1, SELL, 20_000_000, ANY_SELL, 0))
             .step("bob", take_m(1, BUY, 20_000_000, ANY_BUY, 0))
             .done(),
@@ -1417,14 +1417,14 @@ fn debts() -> Vec<(String, Value)> {
     out.push(
         margins(
             long(
-                s2("creation-pool-alone", &["M4", "9m", "M3"], "M4 (b): the pool ALONE, AS IT STANDS after the trade, must hold the new position. Carol owes 9% of the pool's quote (bought from alice's ask, so the pool did not move); dave then sells 20,000,000 base into the pool: its price is 4% under the average, and its quote reserve as it stands is smaller than the reference reserve. With that much owed, (b) asks more than the creation margin (a) and more than the line (c), which reads the reference: the most bob can borrow is (b)'s, one atom either side.", DEBT)
+                s2("creation-pool-alone", &["M4", "9m", "M3"], "M4 (b): the pool ALONE, AS IT STANDS after the trade, must hold the new position. Carol owes 9% of the pool's quote (bought from alice's ask, so the pool did not move); dave then sells 10,000,000 base into the pool: its price is 2% under the average, and its quote reserve as it stands is smaller than the reference reserve. With that much owed, (b) asks more than the creation margin (a) and more than the line (c), which reads the reference: the most bob can borrow is (b)'s, one atom either side.", DEBT)
                     .usual()
                     .step("alice", post(1, SELL, 100_000_000, p(801))),
                 "carol",
                 500_000_000,
                 90_000_000,
             )
-            .step("dave", take(1, SELL, 20_000_000, ANY_SELL, 0)),
+            .step("dave", take(1, SELL, 10_000_000, ANY_SELL, 0)),
             "bob",
         )
         .step("bob", to_margin(1, 1, 1_000_000))
@@ -1625,11 +1625,25 @@ fn pay_backs() -> Vec<(String, Value)> {
 
 // ----- 2d: K1 to K6, rule 14 ---------------------------------------------------------------
 
+/// A market whose band is 5% a block (the default until run 4), for a
+/// script whose single trade is larger than the default band of 2.5% lets
+/// the pool take. The note says so.
+fn wide(mut v: V) -> V {
+    let note = format!(
+        "{} (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000.)",
+        v.v["note"].as_str().expect("a note")
+    );
+    v.v["note"] = json!(note);
+    v.defaults(&[("speedPpm", 50_000)])
+}
+
 /// Bob is long on borrowed quote (`buy` base bought from alice's ask at
 /// 100.125, so the pool did not move), his collateral taken back to his
 /// line; carol then sells `push` base into the pool and `gap` seconds
 /// pass: the average has followed the pool down and bob is outside his line.
 fn outside(v: V, buy: u64, push: u64, gap: u32) -> V {
+    // A push the default band (2.5% a block) would cut short.
+    let v = if push > 10_000_000 { wide(v) } else { v };
     long(
         v.usual().step("alice", post(1, SELL, 100_000_000, p(801))),
         "bob",
@@ -1691,6 +1705,12 @@ fn covers() -> Vec<(String, Value)> {
             .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
             .step("dave", post(1, BUY, 1_000_000, p(700)))
             .step("dave", take_m(1, BUY, 1_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-before-own-margin", &["K1", "9m", "M2", "I9", "K3"], "K1 before the sender's OWN margin take (run 4: K1 does not pass over the sender's own position). Bob is outside his line (the pool was sold 0.4% down and a day passed). He sells 100,000 base from his margin account: K1 covers his own position one step first (`covers` 1 in the result; the reward comes to his SPOT row), and the take's own legs then work on the position AS THE COVER LEFT IT: after the action the position holds and owes the cover's figures less the sale and what the sale repaid (event 10), and the margin rows hold exactly `held`. He is inside again: a second margin sale covers nobody.", DEBT), 5_000_000, 2_000_000, 86_400)
+            .step("bob", take_m(1, SELL, 100_000, ANY_SELL, 0))
+            .step("bob", take_m(1, SELL, 100_000, ANY_SELL, 0))
             .done(),
     );
     out.push(

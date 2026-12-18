@@ -195,14 +195,16 @@ fn the_taker_eats_the_committed_depth() {
             "with K2: {on:?}"
         );
         // K2 off: the bids are eaten, and the covers against the pool alone leave millions unpaid.
+        // (Thresholds at the default band of 2.5%: the least of the four cases leaves 3,776,369
+        // unpaid and costs the pool 4,656,670. At the band of 5% they were over 4 and 5 million.)
         assert!(
             without.bids_left < 1_000
-                && without.after_sales > 4_000_000
-                && without.booked > 4_000_000,
+                && without.after_sales > 3_500_000
+                && without.booked > 3_500_000,
             "without K2: {without:?}"
         );
         assert!(
-            without.pool < -5_000_000 && without.borrowers < -3_000_000,
+            without.pool < -4_500_000 && without.borrowers < -3_000_000,
             "who bears it without K2: {without:?}"
         );
     }
@@ -690,7 +692,10 @@ fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk 
 #[test]
 fn the_walkers_own_position() {
     println!("rules           | blocks | who else trades | her own covers | covers after | price when she stopped | worst unpaid | K6 booked | walker     | pool       | others");
-    for blocks in [3u32, 6, 10] {
+    // (blocks, an arbitrageur) -> (her own covers, the keeper's covers after, worst unpaid, K6 booked),
+    // with B planted off and under the rules. The band is the default, 2.5% a block.
+    let mut got = vec![];
+    for blocks in [3u32, 6, 10, 20] {
         for arbitrageur in [false, true] {
             let mut runs = vec![];
             for rules in [a_alone(), ADOPTED] {
@@ -710,31 +715,94 @@ fn the_walkers_own_position() {
                 );
                 runs.push(r);
             }
+            let figures = |r: &Walk| (r.own_covers, r.late_covers, r.worst, r.booked);
+            if !arbitrageur {
+                got.push((blocks, figures(&runs[0]), figures(&runs[1])));
+            }
             // The rule (run 4): her own sales cover her own position. With `K1PassesOwn`
             // planted (the rule before) they never do.
             assert_eq!(runs[0].own_covers, 0, "{:?}", runs[0]);
             assert!(runs[1].own_covers > 0, "{:?}", runs[1]);
-            // What each leaves unpaid at its worst moment, and what K6 books when the covers
-            // come: (her own covers, the keeper's covers after, worst unpaid, K6 booked).
-            let (before, rule) = match blocks {
-                3 => ((0, 6, 0, 0), (4, 0, 0, 0)),
-                6 => ((0, 27, 582_122, 582_276), (10, 3, 0, 0)),
-                _ => ((0, 17, 1_674_537, 1_674_538), (18, 21, 179_653, 179_755)),
-            };
-            let got = |r: &Walk| (r.own_covers, r.late_covers, r.worst, r.booked);
-            assert_eq!(got(&runs[0]), before, "B planted off, {blocks} blocks");
-            assert_eq!(got(&runs[1]), rule, "the rules, {blocks} blocks");
-            // Who pays what is left: the pool, and it is the walker's gain only while nobody
-            // else trades the pool back.
-            assert_eq!(runs[1].pool < 0, blocks == 10, "{:?}", runs[1]);
-            assert_eq!(
-                runs[1].walker > 0,
-                blocks == 10 && !arbitrageur,
-                "{:?}",
-                runs[1]
-            );
         }
     }
+    // What each leaves unpaid at its worst moment, and what K6 books when the covers come.
+    assert_eq!(got, WALKS, "the walker's figures");
+}
+
+/// `the_walkers_own_position`, pinned: (blocks, B planted off, the rules); each
+/// (her own covers, the keeper's covers after, worst unpaid, K6 booked).
+type WalkFigures = (u32, u32, u64, u64);
+const WALKS: [(u32, WalkFigures, WalkFigures); 4] = [
+    (3, (0, 2, 0, 0), (2, 0, 0, 0)),
+    (6, (0, 7, 0, 0), (5, 0, 0, 0)),
+    (10, (0, 39, 180_460, 180_630), (9, 0, 0, 0)),
+    (20, (0, 18, 1_565_227, 1_565_415), (26, 4, 0, 0)),
+];
+
+// ---------------------------------------------------------------------------
+// 3c. What the rule brings to "sell all I hold" from a position outside its line.
+
+/// Mallory, a long of 1,000,000 quote at her line in a pool of 1,000,000,000, a day's interest
+/// later (outside her line): she sells from her margin account ALL the base it holds.
+/// (covers of her own position, base borrowed, quote repaid, base and quote held after, base
+/// and quote owed after), or the refusal.
+type SellAll = Result<(u32, u64, u64, [u64; 2], [u64; 2]), String>;
+
+fn sells_all_she_holds(rules: Rules) -> SellAll {
+    let mut w = World::new(rules, 1_000_000_000, 1_000_000_000, 1000);
+    w.ok(
+        "mm",
+        Action::PlaceLimit(OrderInput {
+            market: MK,
+            mode: 0,
+            side: SELL,
+            amount: 10_000_000,
+            limit: px(1024),
+            kind: 1,
+        }),
+    );
+    w.long("mal", 6_000_000, 1_000_000);
+    w.withdraw_to_the_line("mal", 0);
+    w.wait(86_400);
+    // All of it: the most whose fee (0.1%, paid in base on top) the account still holds.
+    let held = w.position("mal").0;
+    let all = held * 1_000 / 1_001;
+    let out = w.act(
+        "mal",
+        Action::Take {
+            market: MK,
+            mode: 1,
+            side: SELL,
+            amount: all,
+            worst_price: ANY_SELL,
+            at_least: 0,
+        },
+    )?;
+    let own = out
+        .more
+        .covers
+        .iter()
+        .filter(|c| c.account == "mal")
+        .count() as u32;
+    let t = out.more.take.expect("a margin take");
+    let p = w.m.s2.positions[&("mal".to_string(), MK)].clone();
+    let owed = [0, 1].map(|t| w.m.debt(MK, t, p.ds[t]));
+    Ok((own, t.borrowed, t.repaid, p.held, owed))
+}
+
+#[test]
+fn selling_all_she_holds_from_outside_her_line() {
+    let before = sells_all_she_holds(a_alone());
+    let rules = sells_all_she_holds(ADOPTED);
+    println!("B planted off: {before:?}\nthe rules:     {rules:?}");
+    // The rule before run 4 (`K1PassesOwn` planted): her sale is her sale. It repays all she
+    // owes and she is left with 56,993 quote.
+    assert_eq!(before, Ok((0, 0, 1_001_005, [0, 56_993], [0, 0])));
+    // The rule: K1 sells a tenth of her base first, so her own sale of the same amount pays
+    // more than the account holds and the rest is a BORROW of base (9m step 3; the creation
+    // test holds for it). She ends owing 100,313 base she did not ask for, against 156,881
+    // quote. Not decided by the text; measured (CONTRACT-NOTES, run 4).
+    assert_eq!(rules, Ok((1, 100_313, 900_905, [0, 156_881], [100_313, 0])));
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,9 +1159,11 @@ fn streams_of_takers() {
             alone.unprotected,
             neither.unprotected
         );
-        // With neither, most streams end with something unpaid, and K6 books many times more.
+        // With neither, a large part of the streams end with something unpaid, and K6 books many
+        // times more. (Run 4: over a third. At the band of 2.5% it is 42 and 29 of 60; "over half"
+        // was the level at 5%, where each sale moved the pool twice as far.)
         assert!(
-            neither.short * 2 > seeds as u32 && neither.short > 3 * adopted.short,
+            neither.short * 3 > seeds as u32 && neither.short > 3 * adopted.short,
             "streams short: neither {}, adopted {}",
             neither.short,
             adopted.short

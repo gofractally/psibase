@@ -371,7 +371,9 @@ struct Own {
 
 fn own_cover(rules: Rules) -> Own {
     let mut w = market(rules, 30_000_000);
-    w.long("mal", 40_000_000, 20_000_000);
+    // A debt of 10% of the reserve: one cover step (a tenth of it) is a sale the band of
+    // 2.5% lets `payBack` make whole, so the two are compared on the same amount.
+    w.long("mal", 20_000_000, 10_000_000);
     w.withdraw_to_the_line("mal", 0);
     until_outside(&mut w, "mal");
     let base = |m: &ex_model::Model| {
@@ -391,7 +393,7 @@ fn own_cover(rules: Rules) -> Own {
         "what his own cover cost him in collateral: {c:?}"
     );
     // ... so being covered is never better than `payBack` of the same amount (a copy answers).
-    let (paid, _) = start
+    let (paid, paid_out) = start
         .step(
             w.now,
             "mal",
@@ -402,6 +404,12 @@ fn own_cover(rules: Rules) -> Own {
             }),
         )
         .expect("payBack");
+    // The same amount: the band did not cut the `payBack` short.
+    assert_eq!(
+        paid_out.more.take.map(|t| (t.repaid, t.stopped)),
+        Some((c.raised, 0)),
+        "payBack of what the cover raised"
+    );
     let pay_back_spent = (base0 - base(&paid)) as u64;
     assert!(
         pay_back_spent < spent,
@@ -1163,6 +1171,26 @@ fn adv_backlog() {
     assert!(kept.oldest <= k1.oldest);
 }
 
+/// The walk under the rules as they are: `n` longs owing `owed` between them,
+/// mal at the band's edge in each of 12 blocks `gap` seconds apart, nobody
+/// else trading. With the default band (2.5% a block) K6 books nothing.
+fn walk_as_written(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
+    let r = backlog(
+        rules,
+        &as_written,
+        n,
+        owed,
+        Driver::Walk {
+            blocks: 12,
+            arbitrageur: false,
+        },
+        gap,
+        false,
+    );
+    assert_eq!(r.booked, 0, "the walk left a loss: {r:?}");
+    r
+}
+
 /// The residual of run 3's K2a tables, measured: positions with no lend
 /// level in reach while a seller walks the pool to the band's edge in
 /// every block. As written, and under each candidate.
@@ -1171,7 +1199,7 @@ fn adv_walk_residual() {
     type Tweak = (&'static str, fn(&mut MarginParams));
     let candidates: [Tweak; 6] = [
         (
-            "as written (2 covers an action, steps of 10%, band 5%)",
+            "as written (2 covers an action, steps of 10%, band 2.5%)",
             as_written,
         ),
         ("covers_per_action 8", |p| p.covers_per_action = 8),
@@ -1179,7 +1207,10 @@ fn adv_walk_residual() {
         ("cover_step_ppm 1,000,000 (whole)", |p| {
             p.cover_step_ppm = 1_000_000
         }),
-        ("band 2.5% (speed_ppm 25,000)", |p| p.speed_ppm = 25_000),
+        (
+            "band 5% (speed_ppm 50,000, the default before run 4)",
+            |p| p.speed_ppm = 50_000,
+        ),
         ("maintenance margin 1.10", |p| {
             p.maintenance_margin_ppm = 1_100_000
         }),
@@ -1187,19 +1218,24 @@ fn adv_walk_residual() {
     for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
         for gap in [6u32, 60, 600] {
             println!("adv-walk: {n} long(s) owing {owed} quote, at the line (spread to 15% over it when several); mal sells to the band's edge in each of 12 blocks {gap} s apart; nobody else trades until he buys the pool back.");
-            for (name, tweak) in candidates {
-                let r = backlog(
-                    ADOPTED,
-                    &tweak,
-                    n,
-                    owed,
-                    Driver::Walk {
-                        blocks: 12,
-                        arbitrageur: false,
-                    },
-                    gap,
-                    false,
-                );
+            for (i, (name, tweak)) in candidates.into_iter().enumerate() {
+                let r = if i == 0 {
+                    // The rules as they are: K6 books nothing in the end (asserted).
+                    walk_as_written(ADOPTED, n, owed, gap)
+                } else {
+                    backlog(
+                        ADOPTED,
+                        &tweak,
+                        n,
+                        owed,
+                        Driver::Walk {
+                            blocks: 12,
+                            arbitrageur: false,
+                        },
+                        gap,
+                        false,
+                    )
+                };
                 println!("{}", line_of(&format!("  {name}"), &r));
             }
             let kept = backlog(
@@ -1269,6 +1305,17 @@ fn each_promise_fails_with_its_fault() {
     red("adv-cover-grief, a penalty on payBack", || {
         drop(own_cover(planted(Fault::PayBackPenalty)))
     });
+    red(
+        "adv-walk, the band measured from the pool's own price",
+        || {
+            drop(walk_as_written(
+                planted(Fault::RefFromPool),
+                1,
+                10_000_000,
+                600,
+            ))
+        },
+    );
     red("adv-cover-grief, K1 without its limit", || {
         drop(dust(planted(Fault::K1Unbounded)))
     });

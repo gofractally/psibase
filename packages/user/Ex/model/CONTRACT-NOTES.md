@@ -1178,3 +1178,129 @@ another machine: `K2_SEEDS=300`). They do not separate A alone from A and B, as 
 |---|---|
 | `K1PassesOwn` (the rule before run 4) | vectors `cover-before-take`, `cover-before-k2`; `tests/k2.rs` `the_walkers_own_position` (her own covers 4 / 10 / 18 become 0, worst unpaid 0 / 0 / 179,653 becomes 0 / 582,122 / 1,674,537: the test runs the engine both ways and pins both) and `the_weakest_is_the_takers_own_and_out_of_reach` (covers first 1 becomes 0, sold 190,680 becomes 491,887) |
 | `PayBackCoversOwn` | vector `payback-outside-and-band` (a cover step of bob comes before his own `payBack`) |
+
+### A defect of (i) as first committed, found by the streams, fixed
+
+Commit f6e65a21d8 made K1 cover the sender's own position, and a margin take (rule 9m) still
+wrote back the position it had read BEFORE its legs (K1 runs with the first leg): the cover's
+change of the sender's own position was overwritten, and `held` no longer agreed with the
+margin rows. The suite passed on that commit; `tests/fuzz2.rs` found it once the band's
+default changed the streams (seed 11, flavour 5, step 1317: "I9: after a cover looked at alice
+in market 2 its margin row holds 117 of token 3, counted 155"). Fixed in `stage2.rs`
+`take_margin`: after the legs the position is read again as K1's covers left it. Planted fault
+`OwnCoverOverwritten` (family `cover-before`), vector `cover-before-own-margin` (bob, outside
+his line, sells from his margin account: one cover step of his own position first, then his
+own legs on the position as the cover left it).
+
+Two things B brings to a margin take, as the text stands (neither is changed here):
+
+- 9m's step 5 says new debt is "`ds[t]` higher than BEFORE THE ACTION". Built to the letter:
+  the debt shares before K1. So a position K1 covered a tenth of in this action may borrow
+  that tenth back in the same take under the LINE (M3: it must end inside) and not under the
+  creation test (M4). It can never end owing more than before the action, nor outside its
+  line. The other shape, "higher than after K1's covers", puts every such borrow under M4;
+  it is one line in `take_margin` (`had` read after the legs). Not decided by the text,
+  because the text was written when K1 passed over the sender.
+- A holder outside his line who sells ALL he holds from the margin account: K1 sells a part
+  of it first (the cover step), so his own sale of the full amount now pays more than he
+  holds, and the rest is a BORROW of the token he sells (step 3): refused unless borrowing is
+  open and the creation test holds for it, and a small debt in the other token if it does.
+  MEASURED (`tests/k2.rs` `selling_all_she_holds_from_outside_her_line`; a long owing
+  1,001,005 quote, a day's interest outside her line, pool of 1,000,000,000 a side; she sells
+  all the base her account holds less its fee): before B the sale repaid all she owed and
+  left her 56,993 quote. With B: one cover step of her own position, then her sale borrows
+  100,313 BASE; she ends owing 100,313 base against 156,881 quote, a short she did not ask
+  for (worth about 425 less, the penalty and the fees, and a buy-back to come). Nothing built
+  for it; the page would have to size "sell all" after the cover, or the rule would have to
+  cut the take to what is held. Said to the owner in the run's report.
+
+### (ii) The band's default is 2.5% a block (`speed_ppm` 25,000)
+
+`src/params.rs`. **A reading:** "a market where borrowing is open has `speed_ppm` 25,000 as
+its default" is built as ONE default for every market (the defaults a new market copies), not
+a second default that applies when BORROW is open: a market's parameters are fixed at its
+creation and BORROW is a switch of the whole service that may open later. The tie of the
+margin to the speed limit holds with room: (1,055,000 - 1,000,000) * 10 = 550,000 against
+25,000 * 11 = 275,000.
+
+**The nine walk settings again, with the default** (`tests/adv.rs` `adv_walk_residual`; the
+rules as they are, A and B; mal sells to the band's edge in each of 12 blocks, nobody else
+trades until he buys the pool back). K6 booked: 0 in all nine, ASSERTED (`walk_as_written`;
+with the band measured from the pool's own price planted, the first setting books 6,792,475).
+
+| positions | blocks apart | cover steps | K6 booked | worst unpaid on the way | the borrowers | the walker | the pool | the walker against an arbitrageur |
+|---|---|---|---|---|---|---|---|---|
+| 1 long owing 10,000,000 | 6 s | 1 | 0 | 0 | -38,275 | +31,879 | +6,396 | -656,679 |
+| | 60 s | 3 | 0 | 0 | -196,340 | +183,010 | +13,330 | -1,152,850 |
+| | 600 s | 13 | 0 | 0 | -1,484,143 | +1,441,840 | +42,303 | -5,297,953 |
+| 1 long owing 40,000,000 | 6 s | 1 | 0 | 0 | -285,001 | +270,536 | +14,465 | -2,374,175 |
+| | 60 s | 1 | 0 | 0 | -175,672 | +158,875 | +16,797 | -2,803,272 |
+| | 600 s | 5 | 0 | 0 | -5,366,573 | +5,294,708 | +71,865 | -8,902,464 |
+| 20 longs owing 40,000,000 | 6 s | 3 | 0 | 0 | -21,663 | +16,212 | +5,435 | -297,008 |
+| | 60 s | 9 | 0 | 0 | -108,806 | +97,685 | +11,106 | -896,876 |
+| | 600 s | 84 | 0 | 145,372 | -5,845,050 | +5,770,639 | +67,238 | -5,409,205 |
+
+Read: no loss is booked in any of the nine. In ONE of them (20 longs, blocks of 600 s)
+145,372 was unpaid at the worst moment on the way (0.36% of what was owed) and the later
+covers paid it. What the band does not touch is the BORROWERS' loss: with blocks of 600 s the
+walker takes 13% to 15% of what they owe (1.48M of 10M, 5.37M and 5.85M of 40M) while nobody
+else trades; against an arbitrageur he loses in all nine. That loss is what candidate (ii)
+"a cover step has a worst price" is measured against, next.
+
+**The walker's own position at the default band** (`tests/k2.rs`; blocks 600 s apart; 20
+blocks at 2.5% is the distance of 10 at 5%). Pinned both ways.
+
+| rules | blocks | her own covers | keeper's covers after | pool's price when she stopped | worst unpaid | K6 booked | walker, nobody else trades | walker, with an arbitrageur | pool |
+|---|---|---|---|---|---|---|---|---|---|
+| B planted off | 3 | 0 | 2 | 94.4% | 0 | 0 | -11,818 | -241,743 | +10,792 |
+| the rules | 3 | 2 | 0 | 90.8% | 0 | 0 | -10,664 | -237,034 | +10,664 |
+| B planted off | 6 | 0 | 7 | 90.0% | 0 | 0 | -28,183 | -1,213,862 | +25,114 |
+| the rules | 6 | 5 | 0 | 82.6% | 0 | 0 | -21,519 | -926,714 | +21,519 |
+| B planted off | 10 | 0 | 39 | 84.4% | 180,460 | 180,630 | +164,910 | -3,782,219 | -171,408 |
+| the rules | 10 | 9 | 0 | 74.0% | 0 | 0 | -33,909 | -2,288,632 | +33,909 |
+| B planted off | 20 | 0 | 18 | 71.9% | 1,565,227 | 1,565,415 | +1,988,994 | -5,794,326 | -1,995,419 |
+| the rules | 20 | 26 | 4 | 58.3% | 0 | 0 | -61,807 | -7,533,290 | +61,617 |
+
+With A, B and the band of 2.5% the walker of her own position leaves nothing unpaid at 3, 6,
+10 or 20 blocks. The blind route is unchanged by the band (its sale ends at a level, which
+the band does not bound): 190,680 sold, nothing unpaid, she loses 1,154.
+
+**The streams at the default band** (60 seeds of 40 steps): the rules and A alone leave
+nothing unpaid in any stream, with or without borrows (at 5% it was 1 stream of 60, worst
+68,935 and 8,873); K2 alone 3 streams (worst 1,515,948) and 0; none of the three 42 and 29
+streams (worst 7,258,579 and 5,640,217; K6 booked 9,295,399 and 5,228,773).
+
+**Vectors.** The parameter's value is printed in every stage 2 file with a market (71 files
+changed for that). Outcomes changed in these, and why:
+
+| vector | what | why |
+|---|---|---|
+| `band-edge` | the edge is 12,270,403 base bought, 12,739,366 sold (was 24,099,927 and 25,978,351) | 9b at the default; `tests/hand2.rs` works both out again with its own arithmetic |
+| `band-level-beyond`, `band-beyond-toward`, `band-follows-average`, `band-enter-and-order`, `clock-gaps`, `payback-outside-and-band` | the pool legs end at 2.5% | the band itself; notes say 2.5% where they named 5% |
+| `creation-pool-alone` | dave sells 10,000,000 (2% down), not 20,000,000 (4%); bob's edge is 3,507,351 | the old push is cut by the band; M4 (b) still binds (`CreationAtReference` is caught by it) |
+| `params-bad-each` | the refused maintenance margin is 1,027,499 (was 1,054,999) | the defaults no longer stand on the tie |
+| `cover-step-tenth`, `cover-step-minimum`, `cover-step-whole`, `cover-penalty-own`, `wall-cover-step`, `cover-before-take`, `borrow-flip` | steps UNCHANGED; `config.params` sets `speedPpm` 50,000 and the note says so | each has one trade larger than a band of 2.5% lets the pool take (a push of 2% or 4% of the pool); the band is not what they pin |
+| `cover-before-own-margin` | new | the fix above |
+
+**Tests that changed with the default.** `streams_of_takers`: "with K2 and K2a both planted
+off, most streams end with something unpaid" is now "over a third" (42 and 29 of 60 at 2.5%;
+the rules: 0 and 0). `the_taker_eats_the_committed_depth`: "millions
+unpaid without K2" is over 3.5M (least case 3,776,369) where it was over 4M; the pool's loss
+over 4.5M where it was over 5M. `own_cover` (adv-cover-grief): the position owes 10% of the
+reserve, not 20%, so that `payBack` of what one cover step raised is not cut by the band; the
+test now asserts the two are of the same amount (with the old size the comparison had become
+empty: the planted penalty on `payBack` no longer turned it red).
+
+**Fault -> red, for what (ii) and the fix added.**
+
+| planted | turns red |
+|---|---|
+| `OwnCoverOverwritten` (a margin take writes back the position it read before K1) | vector `cover-before-own-margin`; `tests/fuzz2.rs` `the_streams_keep_every_invariant` (I9, seed 11) |
+| `K1PassesOwn` (the rule before run 4) | `tests/k2.rs` `selling_all_she_holds_from_outside_her_line` (the rules' figures become the old ones), `the_walkers_own_position` (her own covers 0; the pinned rows) |
+| `RefFromPool` (the band measured from the pool's own price) | `tests/adv.rs` `walk_as_written` ("K6 books 0 in the walk": 6,792,475 booked), through `each_promise_fails_with_its_fault` |
+| `PayBackPenalty` | `own_cover` in `each_promise_fails_with_its_fault` (it had stopped turning red at the band of 2.5%: the payBack was cut by the band and the two sides were of unequal amounts; the scenario is resized and the amounts asserted equal) |
+| `CreationAtReference` | vector `creation-pool-alone` (still, with the smaller push) |
+
+`ex-vec faults` after (ii): exit 0; 129 caught, 11 with no family (held by the crate's tests),
+1 waits for its family, 0 still pass. `ex-vec check`: 152 vectors, 0 failed. Suite (logged):
+99 tests pass, 111.8 s.
