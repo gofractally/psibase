@@ -140,7 +140,9 @@ thread_local! {
     /// What is being read now: a second asker waits for the first.
     static READING: RefCell<BTreeSet<Want>> = const { RefCell::new(BTreeSet::new()) };
     /// The device's records were read into the world (for this person).
-    static RESTORED: Cell<bool> = const { Cell::new(false) };
+    static RESTORED: Cell<Restore> = const { Cell::new(Restore::No) };
+    /// The readings of the device's records begun so far (each one's number).
+    static RESTORES: Cell<u32> = const { Cell::new(0) };
     /// The one wake-up asked of the host: its number and the time it is for.
     static WAKE: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     /// The markets the plugin itself has open for its armed stops ([`keep_watch`]).
@@ -163,7 +165,7 @@ pub fn start_again_for_tests() {
     INTEREST.with(|i| i.borrow_mut().clear());
     HISTORY_VIEWS.with(|h| h.set(0));
     READING.with(|r| r.borrow_mut().clear());
-    RESTORED.with(|r| r.set(false));
+    RESTORED.with(|r| r.set(Restore::No));
     WAKE.with(|w| w.set((0, 0)));
     WATCH.with(|w| w.borrow_mut().clear());
     HELD_WATCH.with(|h| h.borrow_mut().take());
@@ -241,9 +243,67 @@ async fn all<R: table::Row + Clone>() -> Result<Vec<R>> {
 /// The device's records, read once: the expirations, the stops, the
 /// device's name. (The history's are read when a view first asks for it.)
 async fn restore() -> Result<()> {
-    if RESTORED.with(|r| r.replace(true)) {
-        return Ok(());
+    loop {
+        let changed = CHANGED.with(Signal::wait);
+        match RESTORED.with(Cell::get) {
+            Restore::Done => return Ok(()),
+            // Another query is reading them: waited for, not read twice, and not gone ahead of.
+            Restore::UnderWay(_) => changed.await,
+            Restore::No => break,
+        }
     }
+    let reading = Restoring::begin();
+    let read = restore_now().await;
+    // (Another person signed in meanwhile: these were not theirs, and theirs are read by the next query.)
+    if read.is_ok() && reading.stands() {
+        RESTORED.with(|r| r.set(Restore::Done));
+    }
+    drop(reading);
+    read?;
+    // The app opened: what the person permitted is watched from now on.
+    keep_watch();
+    Ok(())
+}
+
+/// Whether the device's records were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restore {
+    No,
+    /// A query's task is reading them (which one: its number).
+    UnderWay(u32),
+    Done,
+}
+
+/// The device's records are being read. If the task ends before they were
+/// (the view let go of its query, see [`Reading`]; or the host failed a
+/// read), they are not read: the next query that is evaluated reads them.
+struct Restoring(u32);
+
+impl Restoring {
+    fn begin() -> Restoring {
+        let number = RESTORES.with(|n| n.replace(n.get().wrapping_add(1)));
+        RESTORED.with(|r| r.set(Restore::UnderWay(number)));
+        Restoring(number)
+    }
+
+    /// The reading is still this one's (the person did not change under it).
+    fn stands(&self) -> bool {
+        RESTORED.with(Cell::get) == Restore::UnderWay(self.0)
+    }
+}
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        let _ = RESTORED.try_with(|r| {
+            if r.get() == Restore::UnderWay(self.0) {
+                r.set(Restore::No);
+            }
+        });
+        let _ = CHANGED.try_with(Signal::notify_all);
+    }
+}
+
+async fn restore_now() -> Result<()> {
     let device = match Table::<Device>::new().get(&ONE.to_string()).await? {
         Some(row) => row.id,
         None => {
@@ -264,9 +324,6 @@ async fn restore() -> Result<()> {
     w.device = device;
     w.expiries = expiries.into_iter().map(|e| (e.order, e)).collect();
     w.stops = stops;
-    drop(w);
-    // The app opened: what the person permitted is watched from now on.
-    keep_watch();
     Ok(())
 }
 
@@ -1054,9 +1111,27 @@ async fn history_ready() -> Result<()> {
     Ok(())
 }
 
+/// The history's page is out. If the task ends before it came (the view
+/// let go of its query: see [`Reading`]), the walk is interrupted where it
+/// stood, as when the host fails the page: the next asking goes on from
+/// there, and is not told for ever that a page is under way.
+struct PageOut(bool);
+
+impl Drop for PageOut {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = WORLD.try_with(|w| w.try_borrow_mut().map(|mut w| w.history.failed()));
+        }
+    }
+}
+
 async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
     let w = world();
-    let page = match read(wire::transfers_query(user, ask.before()), 0).await.and_then(|(body, _)| wire::transfers(&body).map_err(Error::new)) {
+    let mut out = PageOut(true);
+    let answer = read(wire::transfers_query(user, ask.before()), 0).await;
+    // (It came, or the host failed it: the lines below say which.)
+    out.0 = false;
+    let page = match answer.and_then(|(body, _)| wire::transfers(&body).map_err(Error::new)) {
         Ok(page) => page,
         Err(error) => {
             // Interrupted: the reader keeps where it stood.
@@ -1378,14 +1453,41 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
                 }
                 changed.await;
             }
-            READING.with(|r| r.borrow_mut().insert(want.clone()));
+            let reading = Reading::of(&want);
             let held = hold(&want, &user).await;
-            READING.with(|r| r.borrow_mut().remove(&want));
+            drop(reading);
             if let Err(error) = held {
                 w.borrow_mut().failed.insert(want, error.text().to_string());
             }
             announce();
         }
+    }
+}
+
+/// What a query is having read, for as long as this lives: the queries
+/// that want the same wait for it and do not read it twice.
+///
+/// A VIEW LETS GO OF ITS QUERY WHEN IT LIKES (a page opens its queries anew
+/// when the session is said; a tab is left), and the query's task is then
+/// dropped where it waits (`pcp::live::serve`): in the middle of a read
+/// too. Nobody is reading it then. So the name comes off here, however the
+/// task ends, and the queries that waited are woken: the first of them
+/// reads it. (Met on a node, 2026-12-18: the balances stayed empty, and the
+/// wallet's figures were never asked for, for as long as the page was open.)
+struct Reading(Want);
+
+impl Reading {
+    fn of(want: &Want) -> Reading {
+        READING.with(|r| r.borrow_mut().insert(want.clone()));
+        Reading(want.clone())
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // (`try_with`: the module's own memory may be going.)
+        let _ = READING.try_with(|r| r.borrow_mut().remove(&self.0));
+        let _ = CHANGED.try_with(Signal::notify_all);
     }
 }
 
@@ -1703,7 +1805,7 @@ impl ApiHandler for Ex {
             let mut w = w.borrow_mut();
             let kept = std::mem::take(&mut *w);
             *w = World { picture: Picture { mine: None, ..kept.picture }, tokens: kept.tokens, reached: kept.reached, user, ..World::default() };
-            RESTORED.with(|r| r.set(false));
+            RESTORED.with(|r| r.set(Restore::No));
             drop(w);
             // (Nothing is held for a person's records until theirs are read.)
             keep_watch();

@@ -341,6 +341,9 @@ pub struct Host {
     pub under: Vec<String>,
     /// What the gate did not send, in the host's words.
     pub unsent: Vec<String>,
+    /// The host does not answer these of the plugin's requests (by method) until `answer_held`: they are out.
+    pub hold: Vec<&'static str>,
+    held: Vec<(u64, &'static str, Vec<u8>)>,
     /// A transaction is not answered until `release`.
     pub hold_submit: bool,
     held_submits: Vec<(u64, Vec<Step>)>,
@@ -571,6 +574,8 @@ impl Host {
             gate: Gate::default(),
             under: Vec::new(),
             unsent: Vec::new(),
+            hold: Vec::new(),
+            held: Vec::new(),
             hold_submit: false,
             held_submits: Vec::new(),
             txs: BTreeMap::new(),
@@ -886,6 +891,10 @@ impl Host {
                         (OK, Vec::new())
                     }
                 };
+                if self.hold.contains(&envelope.method.as_str()) {
+                    self.held.push((id, method, body));
+                    continue;
+                }
                 broker::reply(plugin, id, method, body);
             }
         }
@@ -951,6 +960,20 @@ impl Host {
         self.hold_submit = false;
         for (id, steps) in std::mem::take(&mut self.held_submits) {
             self.submit(id, steps);
+        }
+        self.serve(None);
+    }
+
+    /// The requests that are out (`hold`).
+    pub fn held_out(&self) -> usize {
+        self.held.len()
+    }
+
+    /// The host answers what it held (also what nobody waits for any more), and holds nothing from now on.
+    pub fn answer_held(&mut self) {
+        self.hold.clear();
+        for (id, method, body) in std::mem::take(&mut self.held) {
+            broker::reply(plugin, id, method, body);
         }
         self.serve(None);
     }

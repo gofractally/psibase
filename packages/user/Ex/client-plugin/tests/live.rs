@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use ex_client_plugin::api::{state, OrderInput as Order, RatioInput};
 use serde_json::json;
 
 const MARKET: &str = "{ market(id: 1) { id feePpm base { id precision } quote { id precision } pool { base quote shares } last { m x } } stamp { block } }";
@@ -51,4 +52,71 @@ fn a_printed_price_is_rounded_to_nine_digits_never_cut() {
     assert_eq!(px_text(pair(Px::floor(1, 3_000_000).unwrap()), 0, 0), "0.000000333333333");
     assert_eq!(px_text(pair(Px::floor(123_456_789_012, 1).unwrap()), 0, 0), "123456789000");
     assert_eq!(px_text(pair(Px::floor(999_999_999_9, 1).unwrap()), 0, 1), "1000000000");
+}
+
+const HISTORY: &str = "{ history(last: 100) { seq what amount } }";
+const ORDERS: &str = "{ orders { id expires auto } }";
+
+/// A VIEW LETS GO OF ITS QUERY WHILE THE READ IT WAITS FOR IS OUT (a page
+/// opens its queries anew when the session is said; a tab is left): the
+/// query's task ends where it waits. Met on a node: the next query that
+/// wanted the same waited for ever for a read nobody was making.
+#[test]
+fn a_query_let_go_of_while_its_read_is_out_does_not_keep_the_next_one_waiting_and_what_it_read_is_read() {
+    let mut host = Host::with_market();
+    host.chain.transfer("alice", BASE, &Address::wallet("alice"), &Address::spot("alice"), 500, "deposit").unwrap();
+    host.block();
+    host.hold = vec!["read", "read_at"];
+    let first = host.open(HISTORY);
+    assert!(host.quiet(&first), "it waits for its page");
+    assert_eq!(host.held_out(), 1, "the page of history is out");
+    host.close(first);
+    let second = host.open(HISTORY);
+    // The node answers: the page nobody waits for any more, and the one the second query asked for.
+    host.answer_held();
+    let answer = host.answers(&second).pop().map(|(_, _, answer)| answer["data"]["history"].clone());
+    let rows = answer.as_ref().and_then(|rows| rows.as_array()).map(|rows| rows.iter().map(|row| row["amount"].clone()).collect::<Vec<_>>());
+    assert_eq!(rows, Some(vec![json!(500)]), "the second query is answered, with the record the node has: {answer:?}");
+
+    // And where the next query is ALREADY WAITING for that read when the first is let go of (the app as
+    // new; the record is not final, so it is read again): it is woken there and then, and reads itself.
+    host.sign_in("alice");
+    host.hold = vec!["read", "read_at"];
+    let (one, two) = (host.open(HISTORY), host.open(HISTORY));
+    assert_eq!(host.held_out(), 1, "one read for the two");
+    host.close(one);
+    assert_eq!(host.held_out(), 2, "the one that waited asks for the page itself");
+    host.answer_held();
+    assert_eq!(host.latest(&two)["history"][0]["amount"], json!(500));
+}
+
+/// The same while the device's own records are being read (the first thing
+/// a query waits for when the app opens): they are read for the next query,
+/// which does not go ahead without them.
+#[test]
+fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_for_the_next() {
+    let mut host = Host::with_market();
+    let expires = host.chain.time + 3600;
+    let order = (Order { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 40_000, limit: RatioInput { quote: 260, base: 100 }, kind: "STANDARD".into(), expires: Some(expires), auto: false },);
+    assert_eq!(host.intent("place_limit", psio::to_pssz(&order)).state, state::APPLIED);
+    host.block();
+    // The app opens again on this device (the module is new, the device's records stand).
+    host.sign_in("alice");
+    host.hold = vec!["table_get", "table_range"];
+    let first = host.open(ORDERS);
+    assert!(host.quiet(&first), "it waits for the device's records");
+    assert!(host.held_out() > 0);
+    host.close(first);
+    let second = host.open(ORDERS);
+    // (Not answered ahead of the records: an order's time would be missing from the answer.)
+    assert!(host.quiet(&second), "the second waits for the records too");
+    host.answer_held();
+    assert_eq!(host.latest(&second)["orders"][0]["expires"], json!(expires));
+    // And two queries opened together: the second waits for the first one's reading, and both say the time.
+    host.sign_in("alice");
+    host.hold = vec!["table_get", "table_range"];
+    let (one, two) = (host.open(ORDERS), host.open(ORDERS));
+    assert!(host.quiet(&one) && host.quiet(&two));
+    host.answer_held();
+    assert_eq!((host.latest(&one)["orders"][0]["expires"].clone(), host.latest(&two)["orders"][0]["expires"].clone()), (json!(expires), json!(expires)));
 }
