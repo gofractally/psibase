@@ -26,16 +26,17 @@ export type Taken = {
     left: Quantity;
     /** Why it ended: all traded; the limit; the level limit; nothing more is offered. */
     ended: "filled" | "limit" | "levels" | "empty";
-    /** The pool and the levels of the side taken, afterwards (the fee is in the pool). */
+    /** The pool's reserves and the levels of the side taken, afterwards. The fee is not in the reserves: it is kept beside them. */
     pool: Pair;
     book: Level[];
 };
+export type TakenOf<L extends Level> = Omit<Taken, "book"> & { book: L[] };
 
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 
 /** `side` is the taker's; `book` the levels it takes, best first (asks for a buy). `limit` null: no price bound. */
-export function take(pool: Pair, book: Level[], side: Side, want: Quantity, limit: Ratio | null, maxLevels: number, feePpm: Ppm): Taken {
+export function take<L extends Level>(pool: Pair, book: L[], side: Side, want: Quantity, limit: Ratio | null, maxLevels: number, feePpm: Ppm): TakenOf<L> {
     const buy = side === "BUY";
     let X = pool.base, Y = pool.quote, left = want, base = 0n, quote = 0n, poolBase = 0n, levels = 0; // prettier-ignore
     let ended: Taken["ended"] = "filled";
@@ -69,14 +70,11 @@ export function take(pool: Pair, book: Level[], side: Side, want: Quantity, limi
         if (d > 0n) {
             const q = buy ? quoteCeil(d, level.price) : quoteFloor(d, level.price);
             level.remaining -= buy ? d : min(q, level.remaining);
-            level.lendable = min(level.lendable, level.remaining);
             left -= d; base += d; quote += q; // prettier-ignore
         }
         if (d >= has) level.remaining = 0n;
         levels++;
     }
     const paid = fee(buy ? quote : base, feePpm);
-    if (buy) Y += paid;
-    else X += paid;
     return { base, quote, fee: paid, pool_base: poolBase, levels, left, ended: left <= 0n ? "filled" : ended, pool: { base: X, quote: Y }, book: after.filter((l) => l.remaining > 0n) };
 }

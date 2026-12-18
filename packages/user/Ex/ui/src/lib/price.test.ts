@@ -6,7 +6,7 @@ import { clean, fieldText, parseAmount } from "./num";
 import { U64_MAX, compare, fit, gridRatio, minimumBase, parsePrice, reach, restsAt, step, tooSmall, withinReach } from "./price";
 
 const value = (p: Price) => p.m * 2 ** p.x;
-const level = (m: number, x: number, remaining = 5n): Level => ({ side: "SELL", price: { m, x }, remaining, lendable: 0n });
+const level = (m: number, x: number, remaining = 5n): Level => ({ side: "SELL", price: { m, x }, remaining });
 
 describe("what is typed becomes a number as it is typed", () => {
     it("drops what is not a digit, keeps one point and the token's places", () => {

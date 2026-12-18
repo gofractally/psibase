@@ -1,0 +1,95 @@
+// What the views share: the page's context, and how a market, a token, a
+// price and a refusal are put into a person's words.
+import { createContext, useContext } from "react";
+
+import type { ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, TokenId, TokenInfo } from "./hooks";
+import { amount, fixed, gridNumber, priceDecimals, ratioNumber } from "./lib/num";
+
+/** A limit order sent and not yet answered: shown in Open orders as pending. */
+export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
+
+export type Page = {
+    hooks: ExHooks;
+    features: Features;
+    settings: Settings;
+    user: string | null;
+    markets: Market[];
+    /** A word at the foot of the page; with `href`, a link beside it (the wallet's page an intent needs). */
+    toast(text: string, href?: string): void;
+    /** Sends an intent; says `done` when it is applied, or the refusal's words. Resolves to the words of refusal, or null. */
+    act(intent: Promise<Receipt>, done: string): Promise<string | null>;
+    /** The market shown is changed. */
+    go(market: MarketId): void;
+    /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
+    goWhenListed(base: TokenId, quote: TokenId, fee: number): void;
+    /** A sheet is opened over the page. */
+    open(sheet: Sheet): void;
+};
+/** The sheets: deposit and withdraw, transfer, the pool, a sale of shares, a new market, a lending order's edit. */
+export type Sheet =
+    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
+    | { kind: "transfer"; token: TokenId }
+    | { kind: "enter" | "exit" | "sell"; market: MarketId }
+    | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
+    | { kind: "edit" | "expiry"; order: OrderId };
+export const PageContext = createContext<Page | null>(null);
+export const usePage = (): Page => {
+    const page = useContext(PageContext);
+    if (!page) throw new Error("no page");
+    return page;
+};
+
+/** What a person calls a token. A pool's share token has no name of its own: it is named by its market. */
+export function tokenLabel(token: TokenInfo, markets: Market[], depth = 0): string {
+    if (token.name) return token.name;
+    const of = depth < 4 ? markets.find((m) => m.share_token === token.id) : undefined;
+    return of ? `${tokenLabel(of.base, markets, depth + 1)}/${tokenLabel(of.quote, markets, depth + 1)} Pool` : `Token ${token.id}`;
+}
+export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets)}/${tokenLabel(m.quote, markets)}`;
+
+/** A market's prices, for reading. */
+export function prices(m: Market) {
+    const bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
+    const pool = ratioNumber(m.pool, bp, qp);
+    const last = m.last ? ratioNumber(m.last, bp, qp) : pool;
+    const d = priceDecimals(last || pool);
+    return {
+        bp, qp, pool, last, decimals: d,
+        num: (p: Price) => gridNumber(p, bp, qp),
+        ratio: (r: Ratio) => ratioNumber(r, bp, qp),
+        text: (v: number) => fixed(v, d),
+        grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
+        base: (q: Quantity, places = 4) => amount(q, bp, places),
+        quote: (q: Quantity, places = 4) => amount(q, qp, places),
+    }; // prettier-ignore
+}
+
+/** The service's words of refusal (build/actions.md), in a person's. */
+const WORDS: Record<string, string> = {
+    "not signed in": "Sign in",
+    "no market": "No such market",
+    "no token": "No such token",
+    "no order": "This order is gone",
+    "same token": "Pick two different tokens",
+    "token not listable": "This token cannot be listed",
+    "bad fee": "Fee too high",
+    "market exists": "This market exists already",
+    "pool too small": "Amounts too small for a pool",
+    "margin not open": "Margin is not open yet",
+    "bad kind": "Lending is not open yet",
+    "bad price": "Enter a price",
+    "zero amount": "Enter an amount",
+    expired: "That time has passed",
+    "order too small": "Amount too small",
+    "would cross": "This price would trade now",
+    "insufficient funds": "Not enough balance",
+    "insufficient shares": "More than your shares",
+    "too few shares": "Fewer shares than expected",
+    "too little": "Less than expected",
+    "filled too little": "Not filled whole at that price",
+    "nothing done": "Nothing to trade at this price",
+    "too many orders": "Order limit reached",
+    "over the margin limit": "Over the margin limit",
+    "would breach maintenance margin": "Over the margin limit",
+};
+export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);

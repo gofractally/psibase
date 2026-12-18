@@ -1,18 +1,19 @@
 // A final page of history is asked for once; one that is not final, each time.
 import { describe, expect, it } from "vitest";
 
-import type { Entry, HistoryPage } from "../hooks";
-import { HistoryPages } from "./history";
+import type { Entry } from "../hooks";
+import { HistoryPages, first } from "./history";
 
-const row = (key: bigint): Entry => ({ key, block: Number(key), time: 0, what: "FILL", market: 1, side: "BUY", price: null, order: null, token: 1, amount: 1n, incoming: true, base: 1n, quote: 1n, fee: 0n, memo: "" });
+const row = (seq: bigint, final: boolean): Entry => ({ seq, block: Number(seq), time: 0, what: "FILL", market: 1, side: "BUY", price: null, order: null, token: 1, amount: 1n, incoming: true, base: 1n, quote: 1n, fee: 0n, memo: "", final });
 
-const source = (finalBelow: bigint) => {
+/** Rows 1 .. : those at or under `finalTo` are final. */
+const source = (finalTo: bigint) => {
     const asked: string[] = [];
-    const ask = async (market: number | null, before: bigint, last: number): Promise<HistoryPage> => {
+    const ask = async (market: number | null, before: bigint, last: number): Promise<Entry[]> => {
         asked.push(`${market}:${before}:${last}`);
         const rows: Entry[] = [];
-        for (let k = before - 1n; k > 0n && rows.length < last; k--) rows.push(row(k));
-        return { rows, older: rows.length && rows[rows.length - 1].key > 1n ? rows[rows.length - 1].key : null, final: before <= finalBelow };
+        for (let k = before - 1n; k > 0n && rows.length < last; k--) rows.push(row(k, k <= finalTo));
+        return rows;
     };
     return { asked, ask };
 };
@@ -20,15 +21,21 @@ const source = (finalBelow: bigint) => {
 describe("pages of history", () => {
     it("a final page is asked for once, and answered the same ever after", async () => {
         const s = source(100n), pages = new HistoryPages(s.ask); // prettier-ignore
-        const first = await pages.page(1, 50n, 10);
+        const one = await pages.page(1, 50n, 10);
         const again = await pages.page(1, 50n, 10);
         expect(s.asked).toEqual(["1:50:10"]);
-        expect(again).toBe(first);
-        expect(first.rows.map((r) => r.key)).toEqual([49n, 48n, 47n, 46n, 45n, 44n, 43n, 42n, 41n, 40n]);
+        expect(again).toBe(one);
+        expect(one.final).toBe(true);
+        expect(one.rows.map((r) => r.seq)).toEqual([49n, 48n, 47n, 46n, 45n, 44n, 43n, 42n, 41n, 40n]);
     });
-    it("a page that is not final yet is asked for again", async () => {
-        const s = source(100n), pages = new HistoryPages(s.ask); // prettier-ignore
-        await pages.page(1, 120n, 10);
+    it("says where the next page starts, and that there is none after a short page", async () => {
+        const pages = new HistoryPages(source(100n).ask);
+        expect((await pages.page(1, 50n, 10)).older).toBe(40n);
+        expect((await pages.page(1, 5n, 10)).older).toBeNull();
+    });
+    it("a page with a row that is not final yet (the live tail) is asked for again", async () => {
+        const s = source(115n), pages = new HistoryPages(s.ask); // prettier-ignore
+        expect((await pages.page(1, 120n, 10)).final).toBe(false);
         await pages.page(1, 120n, 10);
         expect(s.asked).toEqual(["1:120:10", "1:120:10"]);
     });
@@ -51,7 +58,7 @@ describe("pages of history", () => {
         let fail = true;
         const pages = new HistoryPages(async () => {
             if (fail) throw new Error("no answer");
-            return { rows: [], older: null, final: true };
+            return [];
         });
         await expect(pages.page(1, 5n, 10)).rejects.toThrow("no answer");
         fail = false;
@@ -63,5 +70,15 @@ describe("pages of history", () => {
         pages.forget();
         await pages.page(1, 50n, 10);
         expect(s.asked.length).toBe(2);
+    });
+    it("a page is the first answer of the live query, which is then closed", async () => {
+        let open = 0, answers = 0; // prettier-ignore
+        const live = (handler: (v: number) => void) => {
+            open++;
+            handler(++answers);
+            return () => void open--;
+        };
+        expect(await first(live)).toBe(1);
+        expect(open).toBe(0);
     });
 });

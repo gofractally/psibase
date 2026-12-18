@@ -1,0 +1,273 @@
+// The dummy hooks answer the page as the plugin will: these tests hold the
+// answers the views are built on. Every one goes through the contract
+// (src/hooks.ts) and nothing else.
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { Balance, Entry, Live, Order, OrderInput, Quote, Ratio, Stop } from "./hooks";
+import { type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
+import { HistoryPages, first } from "./lib/history";
+import { minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
+
+let made: Dummy[] = [];
+const dummy = (options: DummyOptions = {}) => {
+    const d = makeDummy({ frozen: true, ...options });
+    made.push(d);
+    return d;
+};
+afterEach(() => {
+    for (const d of made) d.stop();
+    made = [];
+});
+const now = <T,>(live: Live<T>) => first(live);
+const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
+const BTC = 3, USD = 2; // prettier-ignore
+const price = (text: string, side: "BUY" | "SELL") => parsePrice(text, 8, 4, side) as Ratio;
+const limit = (side: "BUY" | "SELL", text: string, amount: bigint, more: Partial<OrderInput> = {}): OrderInput => ({ market: 1, mode: "SPOT", side, amount, limit: price(text, side), kind: "STANDARD", expires: null, auto: true, ...more });
+
+describe("a limit order", () => {
+    it("rests at the grid price back from any price typed, and its funds leave the exchange balance", async () => {
+        const d = dummy(), before = await spot(d, USD), order = limit("BUY", "63900.1234", 1_000_000n); // prettier-ignore
+        const q = await now(d.quote(order, null));
+        const g = restsAt(order.limit, "BUY")!;
+        expect(g).toEqual({ m: 817, x: -7 });
+        expect(q).toMatchObject({ base: 0n, rests_at: g, rests: 1_000_000n, returned: 0n, refused: null });
+        expect((await d.place_limit(order)).state).toBe("APPLIED");
+        const mine = (await now(d.orders(1))).reduce((a, o) => (o.id > a.id ? o : a));
+        expect(mine.price).toEqual(g);
+        expect(mine).toMatchObject({ side: "BUY", remaining: quoteCeil(1_000_000n, g), claimable: 0n, expires: null, auto: "NONE" });
+        const after = await spot(d, USD);
+        expect(before.spot - after.spot).toBe(quoteCeil(1_000_000n, g));
+        expect(after.in_orders - before.in_orders).toBe(quoteCeil(1_000_000n, g));
+    });
+    it("under the minimum of its price is refused, and the minimum is said", async () => {
+        const d = dummy(), order = limit("BUY", "63900.1234", 100_000n), least = minimumBase({ m: 817, x: -7 }, 8); // prettier-ignore
+        expect(least).toBe(122_400n);
+        expect(await now(d.quote(order, null))).toMatchObject({ minimum: least, refused: "order too small" });
+        const count = (await now(d.orders(null))).length;
+        expect(await d.place_limit(order)).toMatchObject({ state: "REFUSED", refused: "order too small" });
+        expect((await now(d.orders(null))).length).toBe(count);
+        expect((await d.place_limit({ ...order, amount: least })).state).toBe("APPLIED");
+    });
+    it("post only is not placed where it would trade now", async () => {
+        const d = dummy(), before = await spot(d, USD); // prettier-ignore
+        expect(await d.place_limit(limit("BUY", "70000", 1_000_000n, { kind: "POST_ONLY" }))).toMatchObject({ state: "REFUSED", refused: "would cross" });
+        expect((await spot(d, USD)).spot).toBe(before.spot);
+        expect((await d.place_limit(limit("BUY", "60000", 1_000_000n, { kind: "POST_ONLY" }))).state).toBe("APPLIED");
+    });
+    it("cancelled, gives its funds back and says so in the history", async () => {
+        const d = dummy(), before = await spot(d, USD); // prettier-ignore
+        await d.place_limit(limit("BUY", "60000", 1_000_000n));
+        const mine = (await now(d.orders(1))).at(-1) as Order;
+        expect((await d.cancel(mine.id)).state).toBe("APPLIED");
+        expect((await spot(d, USD)).spot).toBe(before.spot);
+        expect((await now(d.history(null, ["CANCEL"], mine.id, 10, null))).map((e) => [e.what, e.amount, e.incoming])).toEqual([["CANCEL", mine.remaining, true]]);
+        expect(await d.cancel(mine.id)).toMatchObject({ state: "REFUSED", refused: "no order" });
+    });
+});
+
+describe("a market order", () => {
+    // just over the pool's price (64,000) and under the best offer: only the pool trades, and only a little
+    const tight = price("64010", "BUY");
+    it("fills what fits inside its worst price and returns the rest", async () => {
+        const d = dummy(), usd = await spot(d, USD), btc = await spot(d, BTC); // prettier-ignore
+        const q = (await now(d.quote(limit("BUY", "64010", 30_000_000n), 0n))) as Quote;
+        expect(q.refused).toBeNull();
+        expect(q.base).toBeGreaterThan(0n);
+        expect(q.base + q.returned).toBe(30_000_000n);
+        expect(q.returned).toBeGreaterThan(25_000_000n);
+        expect(q.rests).toBe(0n);
+        expect((await d.take(1, "BUY", 30_000_000n, tight, 0n)).state).toBe("APPLIED");
+        expect((await spot(d, BTC)).spot - btc.spot).toBe(q.base);
+        expect(usd.spot - (await spot(d, USD)).spot).toBe(q.quote + q.fee);
+        // the pool's price is now at the worst price, not past it
+        const m = (await now(d.market(1)))!;
+        expect(m.pool.quote * tight.base <= m.pool.base * tight.quote).toBe(true);
+    });
+    it("ticked all or nothing, is refused unless it fills whole, and nothing moves", async () => {
+        const d = dummy(), usd = await spot(d, USD); // prettier-ignore
+        expect(await now(d.quote(limit("BUY", "64010", 30_000_000n), 30_000_000n))).toMatchObject({ refused: "filled too little" });
+        expect(await d.take(1, "BUY", 30_000_000n, tight, 30_000_000n)).toMatchObject({ state: "REFUSED", refused: "filled too little" });
+        expect((await spot(d, USD)).spot).toBe(usd.spot);
+    });
+    it("says how far one order reaches now", async () => {
+        const d = dummy(), q = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)), asks = (await now(d.book(1))).filter((l) => l.side === "SELL"); // prettier-ignore
+        expect(asks.length).toBeGreaterThanOrEqual(32);
+        expect(q.reach).toEqual(asks[31].price);
+    });
+});
+
+describe("expiration and stops are the client's", () => {
+    it("with the permission the plugin cancels at the time, when the page wakes it", async () => {
+        const d = dummy(), usd = await spot(d, USD), at = d.now() + 3600; // prettier-ignore
+        await d.place_limit(limit("BUY", "60000", 1_000_000n, { expires: at }));
+        const mine = (await now(d.orders(1))).at(-1) as Order;
+        expect(mine).toMatchObject({ expires: at, auto: "ARMED" });
+        expect(await d.tick()).toBe(false);
+        d.advance(3599);
+        await d.tick();
+        expect((await now(d.orders(1))).some((o) => o.id === mine.id)).toBe(true);
+        d.advance(1);
+        expect(await d.tick()).toBe(true);
+        expect((await now(d.orders(1))).some((o) => o.id === mine.id)).toBe(false);
+        expect((await spot(d, USD)).spot).toBe(usd.spot);
+    });
+    it("without it the order is due and nothing is sent", async () => {
+        const d = dummy({ auto: false }), at = d.now() + 60; // prettier-ignore
+        expect(await now(d.auto_permission)).toBe(false);
+        await d.place_limit(limit("BUY", "60000", 1_000_000n, { expires: at }));
+        const id = ((await now(d.orders(1))).at(-1) as Order).id;
+        expect((await now(d.orders(1))).at(-1)).toMatchObject({ auto: "ASK" });
+        d.advance(61);
+        await d.tick();
+        expect((await now(d.orders(1))).find((o) => o.id === id)).toMatchObject({ auto: "DUE", open: true });
+    });
+    it("a time is set, changed and cleared on a resting order; a time already past is refused", async () => {
+        const d = dummy(), id = 9101n; // prettier-ignore
+        const mine = async () => (await now(d.orders(null))).find((o) => o.id === id) as Order;
+        expect(await mine()).toMatchObject({ expires: null, auto: "NONE" });
+        expect((await d.set_expiry(id, d.now() + 500, true)).state).toBe("APPLIED");
+        expect(await mine()).toMatchObject({ expires: d.now() + 500, auto: "ARMED" });
+        expect(await d.set_expiry(id, d.now() - 1, true)).toMatchObject({ state: "REFUSED", refused: "expired" });
+        await d.set_expiry(id, null, true);
+        expect(await mine()).toMatchObject({ expires: null, auto: "NONE" });
+        d.advance(1000);
+        await d.tick();
+        expect((await mine()).open).toBe(true);
+    });
+    const stop = { market: 1, side: "SELL" as const, trigger: price("63950", "SELL"), amount: 1_000_000n, worst_price: price("63000", "SELL"), at_least: 0n, auto: true };
+    const push = (d: Dummy) => d.take(1, "SELL", 60_000_000n, price("63000", "SELL"), 0n); // the person's own sale moves the pool's price under the trigger
+    it("a stop fires once when the pool's price reaches its trigger", async () => {
+        const d = dummy();
+        await d.place_stop(stop);
+        const armed = (await now(d.stops(1)))[0] as Stop;
+        expect(armed).toMatchObject({ state: "ARMED", here: true, watching: true, tx: null });
+        d.tick_once();
+        expect((await now(d.stops(1)))[0].state).toBe("ARMED");
+        const btc = await spot(d, BTC);
+        await push(d);
+        const m = (await now(d.market(1)))!;
+        expect(m.pool.quote * stop.trigger.base <= m.pool.base * stop.trigger.quote).toBe(true);
+        const fired = (await now(d.stops(1)))[0];
+        expect(fired.state).toBe("DONE");
+        expect(fired.tx).not.toBeNull();
+        // the sale that moved the price, its fee, and the stop's own one sale with its fee
+        expect(btc.spot - (await spot(d, BTC)).spot).toBe(60_000_000n + 60_000n + 1_000_000n + 1_000n);
+        const sold = (await spot(d, BTC)).spot;
+        for (let i = 0; i < 10; i++) d.tick_once();
+        expect((await spot(d, BTC)).spot).toBe(sold);
+    });
+    it("without the permission a stop only asks; cancelled, it is kept as cancelled", async () => {
+        const d = dummy({ auto: false });
+        await d.place_stop(stop);
+        await push(d);
+        const btc = await spot(d, BTC);
+        for (let i = 0; i < 10; i++) d.tick_once();
+        const s = (await now(d.stops(1)))[0];
+        expect(s.state).toBe("ASK");
+        expect((await spot(d, BTC)).spot).toBe(btc.spot);
+        expect((await d.cancel_stop(s.id)).state).toBe("APPLIED");
+        expect((await now(d.stops(1)))[0].state).toBe("CANCELLED");
+        expect(await d.cancel_stop(s.id)).toMatchObject({ state: "REFUSED" });
+    });
+});
+
+describe("the pool", () => {
+    it("is entered with one token: what the preview says is what arrives, and the least-shares guard holds", async () => {
+        const d = dummy(), m = (await now(d.market(1)))!, btc = await spot(d, BTC), shares = await spot(d, m.share_token); // prettier-ignore
+        const e = await now(d.pool_entry(1, 10_000_000n, 0n));
+        expect(e.refused).toBeNull();
+        expect(e.sold.base).toBeGreaterThan(4_900_000n);
+        expect(e.sold.base).toBeLessThan(5_100_000n);
+        expect(e.shares).toBeGreaterThan(0n);
+        expect(await d.enter_pool(1, 10_000_000n, 0n, e.shares + 1n)).toMatchObject({ state: "REFUSED", refused: "too few shares" });
+        expect((await spot(d, BTC)).spot).toBe(btc.spot);
+        expect((await d.enter_pool(1, 10_000_000n, 0n, e.shares)).state).toBe("APPLIED");
+        expect((await spot(d, m.share_token)).spot - shares.spot).toBe(e.shares);
+        expect(btc.spot - (await spot(d, BTC)).spot).toBe(10_000_000n - e.returned.base);
+        const after = (await now(d.market(1)))!;
+        expect(after.pool.shares - m.pool.shares).toBe(e.shares);
+    });
+    it("is left at once in stage 1: the shares go and both tokens arrive", async () => {
+        const d = dummy(), m = (await now(d.market(1)))!, btc = await spot(d, BTC), usd = await spot(d, USD), shares = await spot(d, m.share_token); // prettier-ignore
+        expect(await d.exit_pool(1, shares.spot + 1n, 0n, 0n)).toMatchObject({ state: "REFUSED", refused: "insufficient shares" });
+        expect(await d.exit_pool(1, 100_000_000n, m.pool.base, 0n)).toMatchObject({ state: "REFUSED", refused: "too little" });
+        expect((await d.exit_pool(1, 100_000_000n, 0n, 0n)).state).toBe("APPLIED");
+        expect(shares.spot - (await spot(d, m.share_token)).spot).toBe(100_000_000n);
+        expect((await spot(d, BTC)).spot - btc.spot).toBeGreaterThanOrEqual((m.pool.base * 100_000_000n) / m.pool.shares);
+        expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
+    });
+    it("a market is made by anybody: listed with an unnamed share token; too small a pool and a twin are refused", async () => {
+        const d = dummy(), count = (await now(d.markets)).length; // prettier-ignore
+        expect(await d.create_market(4, USD, 10n, 10n, 3000)).toMatchObject({ state: "REFUSED", refused: "pool too small" });
+        expect(await d.create_market(4, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "same token" });
+        expect((await d.create_market(4, USD, 100_000_000n, 3_200_000n, 3000)).state).toBe("APPLIED");
+        const all = await now(d.markets), m = all.at(-1)!; // prettier-ignore
+        expect(all.length).toBe(count + 1);
+        expect(m).toMatchObject({ fee_ppm: 3000, pool: { base: 100_000_000n, quote: 3_200_000n, shares: 100_000_000n } });
+        expect((await spot(d, m.share_token)).token.name).toBeNull();
+        expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);
+        expect(await d.create_market(USD, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
+    });
+});
+
+describe("the contract's shape", () => {
+    it("a live query answers again at a change, and no more once stopped", async () => {
+        const d = dummy(), seen: number[] = []; // prettier-ignore
+        const stop = d.orders(null)((orders) => seen.push(orders.length));
+        expect(seen).toEqual([4]);
+        await d.place_limit(limit("BUY", "60000", 1_000_000n));
+        expect(seen.at(-1)).toBe(5);
+        stop();
+        const calls = seen.length;
+        await d.place_limit(limit("BUY", "60000", 1_000_000n));
+        expect(seen.length).toBe(calls);
+    });
+    it("the exchange balance is what an order spends; the wallet is apart; a deposit moves between them", async () => {
+        const d = dummy(), b = await spot(d, USD); // prettier-ignore
+        expect(b).toMatchObject({ spot: 250_000_000n, wallet: 820_000_000n });
+        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        expect(await spot(d, USD)).toMatchObject({ spot: 250_010_000n, wallet: 819_990_000n });
+        expect((await d.withdraw(USD, 10_000n)).state).toBe("APPLIED");
+        expect(await spot(d, USD)).toMatchObject({ spot: 250_000_000n, wallet: 820_000_000n });
+        expect(await d.place_limit(limit("BUY", "60000", 100_000_000_000n))).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
+    });
+    it("history: final pages are asked for once through the page cache, and the tail is not kept", async () => {
+        const d = dummy(), pages = new HistoryPages((m, before, last) => first(d.history(m, null, null, last, before))); // prettier-ignore
+        const tail = (await now(d.history(null, null, null, 25, null))) as Entry[];
+        expect(tail.length).toBe(25);
+        expect(d.asked.history).toEqual([]);
+        const a = await pages.page(null, tail[24].seq, 25);
+        expect(a.rows.length).toBe(25);
+        expect(a.rows[0].seq < tail[24].seq).toBe(true);
+        expect(a.final).toBe(true);
+        expect((await pages.page(null, tail[24].seq, 25)).rows).toBe(a.rows);
+        expect(d.asked.history.length).toBe(1);
+        await pages.page(null, a.older!, 25);
+        expect(d.asked.history.length).toBe(2);
+    });
+    it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
+        const d = dummy();
+        expect(await now(d.features)).toEqual({ stage2: false });
+        expect(await now(d.margin_market(1))).toBeNull();
+        expect(await now(d.order_extras)).toEqual([]);
+        expect(await now(d.margin_balances(1))).toEqual([]);
+        expect(await now(d.open_positions)).toEqual([]);
+        for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
+        expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
+        expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { kind: "LEND" }), null))).toMatchObject({ refused: "bad kind" });
+        expect((await now(d.orders(null))).every((o) => o.kind !== "LEND")).toBe(true);
+    });
+    it("with stage 2 on the Margin account takes a deposit and lets go only of what may move", async () => {
+        const d = dummy({ stage2: true, show: "position" });
+        const held = async () => (await now(d.margin_balances(1))).find((b) => b.token.id === BTC)!;
+        const btc = await held();
+        expect(btc.movable).toBeGreaterThan(0n);
+        expect(btc.movable).toBeLessThan(btc.amount);
+        expect(await d.to_spot(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect(await d.withdraw_margin(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect((await d.to_spot(1, BTC, btc.movable / 2n)).state).toBe("APPLIED");
+        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
+        expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
+        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+    });
+});

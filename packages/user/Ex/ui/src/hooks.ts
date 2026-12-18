@@ -7,219 +7,176 @@
 // choice (`#hooks`); the page never asks.
 //
 // ONE-WAY FLOW. A view OPENS A LIVE QUERY (`Live<T>`: answered now and again
-// at every change, until stopped) and SENDS INTENTS (answered with a
-// `Receipt` that is PENDING at once; what became of it arrives on
-// `onReceipt`). There is no one-shot read of anything that can change, and
-// the page starts no timer to refresh. The one read that is a promise,
-// `historyPage`, is of records that never change (lib/history.ts keeps them).
+// at every change, until stopped) and SENDS INTENTS (a promise of a
+// `Receipt`). There is no one-shot read and the page starts no timer to
+// refresh. Nothing is signed here: an intent ends in the hooks, which ask
+// Home's frame.
 //
-// SHAPES. All types of this file follow the client plugin's schema
-// (exchange-design.md section 5, with the service's types of section 4 in
-// snake_case), plus what the owner added on 12-18 (the exchange balance per
-// token; deposit / withdraw / transfer with a side). When
-// mocks/trade/build/plugin.schema exists these are made to match it field
-// for field: this file is the only place that changes.
+// PART 1 is `mocks/trade/build/plugin.schema` (stage 1, with its change (3)
+// of 2026-12-18: expiration and stops are the CLIENT's; `auto`, `stops`,
+// `auto_permission`, `set_expiry`, `place_stop`, `cancel_stop`, `tick`),
+// type for type and field for field, with the schema's own names. PART 2 is what the confirmed
+// mock shows that plugin.schema does not answer yet; each line says what it
+// is for. PART 3 is stage 2 (margin, lending): shapes of the design
+// (exchange-design.md section 5), answered by the dummy only when its
+// `stage2` switch is on.
 //
 // AMOUNTS are whole numbers of a token's smallest unit (`Quantity`, a u64, a
-// bigint here). They are turned into text with a decimal point only where
-// they are drawn (lib/num.ts), and typed text is turned into them there.
+// bigint here). They become text with a decimal point only where they are
+// drawn (lib/num.ts), and typed text becomes an amount there.
 
-// ------------------------------------------------------------- scalars
-/** u64: an amount in the token's smallest unit. */
-export type Quantity = bigint;
-/** u64 */
-export type U64 = bigint;
-/** u32 */
+// =============================================================== PART 1
+// plugin.schema
+
+export type AccountNumber = string;
 export type TokenId = number;
-/** u32 */
 export type MarketId = number;
-/** u64 */
 export type OrderId = bigint;
-/** u64 */
-export type StopId = bigint;
-/** u64: block number << 32 | number in the block. */
+/** An amount in the token's smallest unit. */
+export type Quantity = bigint;
+/** The key of a history entry: the token service's sequence number. */
 export type Seq = bigint;
-/** u32: parts per million. */
-export type Ppm = number;
-/** u16: collateral over what is borrowed, x 1000 (1250 = 1.25). */
-export type Margin = number;
-/** u32 */
-export type Seconds = number;
-/** u32: seconds since 1970. */
+/** The key of a public trade. */
+export type TradeSeq = bigint;
+/** Seconds since 1970. */
 export type Time = number;
+/** Parts per million. */
+export type Ppm = number;
 
-export type Mode = "SPOT" | "MARGIN";
 export type Side = "BUY" | "SELL";
-export type OrderKind = "STANDARD" | "POST_ONLY" | "LEND";
-export type StopBasis = "FAST" | "AVERAGE";
-/** Where a deposit goes, a withdrawal comes from, and the two ends of a transfer. */
-export type Account = "spot" | "margin";
+export type OrderKind = "STANDARD" | "POST_ONLY" | "LEND"; // LEND: stage 2
+export type Mode = "SPOT" | "MARGIN"; // MARGIN: stage 2
+/** A deposit's destination; MARGIN: stage 2. */
+export type Target = "SPOT" | "MARGIN";
+export type What = "DEPOSIT" | "WITHDRAW" | "PLACE" | "FILL" | "PAY" | "FEE" | "CLAIM" | "CANCEL" | "ENTER" | "EXIT" | "OTHER";
+export type ReceiptState = "APPLIED" | "NEEDS_USER" | "REFUSED";
+/** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
+export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
+export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
 
 /** A price of the market's grid: m * 2^x quote atoms per base atom; 512 <= m <= 1023. Where an order RESTS. */
 export type Price = { m: number; x: number };
 /** Any exact price: quote atoms per base atom, as a fraction; both at least 1. What a person types; where a take stops. */
 export type Ratio = { quote: Quantity; base: Quantity };
+export type RatioInput = Ratio;
 export type Pair = { base: Quantity; quote: Quantity };
-export type PpmPair = { base: Ppm; quote: Ppm };
 
-// ------------------------------------------------------------- the market
-export type Pool = {
-    base: Quantity;
-    quote: Quantity;
-    /** The pool's share token: a token like any other. */
-    share_token: TokenId;
-    /** Shares outstanding. */
-    shares: Quantity;
-};
-export type RateRule = { period: Seconds; gain: Ppm; max_step: Ppm; floor: Ppm; ceiling: Ppm };
-export type Edge = { bid: Price | null; ask: Price | null };
+/** Every live answer carries these. */
+export type Stamp = { block: number; live: boolean };
 
+export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean };
+
+export type Pool = { base: Quantity; quote: Quantity; fee_base: Quantity; fee_quote: Quantity; shares: Quantity };
 export type Market = {
     id: MarketId;
-    base: TokenId;
-    quote: TokenId;
-    /** Of what the taker pays; set when the market is made. */
-    taker_fee: Ppm;
+    base: TokenInfo;
+    quote: TokenInfo;
+    fee_ppm: Ppm;
+    share_token: TokenId;
+    side_pool_of: MarketId | null;
     pool: Pool;
     best_bid: Price | null;
     best_ask: Price | null;
-    /** Significant bits of a resting price. */
-    grid_bits: number;
-    /** The most levels one take may cross; past it the rest is returned. */
-    max_levels: number;
-    // margin and lending (stage 2)
-    creation_margin: Margin;
-    maintenance_margin: Margin;
-    borrowed: Pair;
-    utilisation: PpmPair;
-    utilisation_target: Ppm;
-    rate: PpmPair;
-    rate_rule: RateRule;
-    edge: Edge;
-    notice: Seconds;
+    /** The last trade's price and the change over 24 h in ppm, from the candles; null: no trade yet. */
+    last: Ratio | null;
+    change_24h_ppm: number | null;
+};
+/** `remaining`: in the token the side offers (a bid: quote; an ask: base). */
+export type Level = { side: Side; price: Price; remaining: Quantity };
+export type Trade = { seq: TradeSeq; side: Side; base: Quantity; quote: Quantity; time: Time };
+/** `base`, `quote`: the volume. */
+export type Candle = { start: Time; open: Ratio; high: Ratio; low: Ratio; close: Ratio; base: Quantity; quote: Quantity };
+export type Order = {
+    id: OrderId;
+    market: MarketId;
+    side: Side;
+    kind: OrderKind;
+    /** Its resting price. */
+    price: Price;
+    /** In the token the order offers. */
+    remaining: Quantity;
+    /** Proceeds of its fills not yet collected, in the token it receives. */
+    claimable: Quantity;
+    open: boolean;
+    /**
+     * CLIENT state, not the service's: when the plugin cancels it (while the app is open on one of the person's devices).
+     * Null: until cancelled, or made on a device whose record this device has not received.
+     */
+    expires: Time | null;
+    auto: AutoState;
+};
+/** A client-side stop. Nothing of it is on the chain until it fires. */
+export type Stop = {
+    id: string;
+    market: MarketId;
+    side: Side;
+    trigger: Ratio;
+    amount: Quantity;
+    worst_price: Ratio;
+    at_least: Quantity;
+    state: StopState;
+    made: Time;
+    /** The device that armed it and alone may fire it; `here`: this is that device. */
+    device: string;
+    here: boolean;
+    /** True while this device has a live picture of the market and would fire it. */
+    watching: boolean;
+    /** SENT, DONE, FAILED: the transaction and, for FAILED, the service's text. */
+    tx: string | null;
+    refused: string | null;
 };
 
-/** All limit orders of one price and side, pooled. `remaining`: in the token the side offers (a bid: quote; an ask: base). */
-export type Level = { side: Side; price: Price; remaining: Quantity; lendable: Quantity };
+/**
+ * The person's funds for one token. `spot`: the EXCHANGE balance, which is what an order spends and where fills and
+ * refunds land. `wallet`: outside the exchange, what a deposit can bring; null: the app may not read it.
+ */
+export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
 
-export type DayStats = { /** Parts per million of the price a day ago; negative: down. */ change: number; high: Pair; low: Pair; volume: Pair; fees: Quantity };
-
-/** One market as a view shows it. Limit orders only, best first, at most 100 a side; the pool is `market.pool`. */
-export type MarketView = { market: Market; day: DayStats; bids: Level[]; asks: Level[] };
-
-/** The depth chart's two curves at one price: what the pool and the orders would trade from the market price to it, in base atoms. */
-export type DepthPoint = { price: Price; pool: Quantity; orders: Quantity; lendable: Quantity };
-
-// ------------------------------------------- records that never change
-/** A public trade. Key: seq. */
-export type Trade = { seq: Seq; market: MarketId; side: Side; base: Quantity; quote: Quantity; fee: Quantity; pool_base: Quantity; time: Time };
-/** A candle. `closed`: its interval is over and it will not change. A price is quote / base. */
-export type Candle = { start: Time; closed: boolean; open: Pair; high: Pair; low: Pair; close: Pair; volume: Pair; trades: number };
-export type RatePoint = { time: Time; closed: boolean; rate: Ppm; utilisation: Ppm };
-/** The pool at the start of an interval, and the fees taken in it (quote atoms). */
-export type PoolPoint = { time: Time; closed: boolean; base: Quantity; quote: Quantity; shares: Quantity; fees: Quantity };
-
-export type What =
-    | "COMMIT" | "PLACE" | "FILL" | "PAY" | "FEE" | "REFUND" | "CLAIM" | "CANCEL" | "EXPIRE"
-    | "ENTER" | "EXIT" | "BORROW" | "REPAY" | "COVER" | "INTEREST" | "DEPOSIT" | "WITHDRAW"; // prettier-ignore
-
-/** One movement between the person's rows and the exchange, decoded. Never changes once its block is final. */
+/** One movement between the person and the exchange, decoded. */
 export type Entry = {
-    /** The key and the cursor. */
-    key: U64;
-    block: number;
+    seq: Seq;
     time: Time;
+    block: number;
     what: What;
     market: MarketId | null;
     side: Side | null;
     price: Price | null;
     order: OrderId | null;
-    /** The token and amount that moved, and into (true) or out of the person's rows. */
     token: TokenId;
     amount: Quantity;
     incoming: boolean;
-    /** The deal: both amounts and the fee, where the movement is a leg of one. */
     base: Quantity | null;
     quote: Quantity | null;
     fee: Quantity | null;
     memo: string;
-};
-/**
- * A page of the person's history, newest first. `older`: the key to ask the next page before; null: there is none.
- * `final`: every row is final, so the page will never differ (it is kept; lib/history.ts never asks for it again).
- */
-export type HistoryPage = { rows: Entry[]; older: U64 | null; final: boolean };
-
-// ------------------------------------------------- records that change
-export type OrderChange = { price: Price; amount: Quantity };
-export type Order = {
-    id: OrderId;
-    market: MarketId;
-    mode: Mode;
-    side: Side;
-    kind: OrderKind;
-    /** Its resting price. */
-    price: Price;
-    /** In the token the order offers (a buy: quote; a sell: base). */
-    remaining: Quantity;
-    /** In the token the order receives. */
-    taken: Quantity;
-    claimable: Quantity;
-    /** Null: until cancelled. */
-    expires: Time | null;
-    earning: boolean;
-    interest: Quantity;
-    notice_ends: Time | null;
-    after_notice: OrderChange | null;
+    /** False while its block is not final: shown, not yet kept. */
+    final: boolean;
 };
 
-export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair; supported: Quantity };
-export type Stop = { id: StopId; market: MarketId; mode: Mode; side: Side; trigger: Price; basis: StopBasis; worst: Ratio; amount: Quantity; armed: boolean };
-/** Shares on their way out of the pool. */
-export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
-
-/** What an order would do now. Base atoms unless said. */
+/** What an order would do now. For a market order: kind STANDARD and `at_least`; `rests*` are then null / 0. */
 export type Quote = {
-    /** What would trade now: base, and the quote paid or received for it. */
     base: Quantity;
     quote: Quantity;
     fee: Quantity;
-    /** The smallest order at this price, in base atoms. */
-    minimum: Quantity;
+    /** The most the order can take from the exchange balance, in the token paid. */
+    at_most: Quantity;
+    levels: number;
     /** Where the part that does not trade would wait; null: nothing would wait. */
     rests_at: Price | null;
+    /** Base atoms. */
     rests: Quantity;
+    /** Base atoms not traded and not resting. */
     returned: Quantity;
-    /** False: it would not fill whole inside its price and the level limit. */
-    fills: boolean;
+    /** The smallest order at rests_at (or at the limit rounded back), base atoms. */
+    minimum: Quantity;
     /** How far one order can reach now on the side taken; null: fewer levels hold orders than one order may cross. */
     reach: Price | null;
-    // stage 2
-    earning: boolean | null;
-    borrowed: Quantity | null;
-    ratio_after: Ppm | null;
-    line: Price | null;
-    covers: number | null;
+    /** The refusal the action would give now, or null. */
+    refused: string | null;
 };
-export type OrderInput = {
-    market: MarketId;
-    mode: Mode;
-    side: Side;
-    /** Base atoms. */
-    amount: Quantity;
-    /** Any price. */
-    limit: Ratio;
-    kind: OrderKind;
-    /** Null: until cancelled. */
-    expires: Time | null;
-};
-
-/** What entering the pool with these amounts would do now. */
 export type PoolEntry = {
     shares: Quantity;
-    /** What leaves the side in excess for the conversion, fee included. */
-    converted: Pair;
-    /** What the conversion buys of the other side. */
+    sold: Pair;
     bought: Pair;
     fee: Quantity;
     paid_in: Pair;
@@ -228,113 +185,168 @@ export type PoolEntry = {
     price_after: Ratio;
     levels: number;
     whole: boolean;
+    refused: string | null;
 };
-
-// ------------------------------------------------------- the person's own
+/** read: the wallet's read grant for this app. deposit: a standing permission exists for this token into the exchange balance. */
+export type Permission = { read: boolean; deposit: boolean };
 /**
- * One token of the person's at the exchange (owner, 12-18). `available`: the EXCHANGE balance, which is what an
- * order spends and where fills and refunds land; it is not the wallet. `in_orders`: in open orders.
+ * APPLIED: in a block. NEEDS_USER: the wallet must ask; the view opens the wallet's page named in `ask` and calls the
+ * intent again. REFUSED: `refused` is the service's or the wallet's text.
  */
-export type Balance = {
-    token: TokenId;
-    available: Quantity;
-    in_orders: Quantity;
-    /** In the Margin account (stage 2); 0 otherwise. */
-    margin: Quantity;
-    /** In the person's wallet: what a deposit can bring. Null: the app may not read it. */
-    in_wallet: Quantity | null;
-    /** For a pool's share token: the market whose pool it is, and what the shares are worth in its quote token. */
-    pool_of: MarketId | null;
-    worth: Quantity | null;
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; ask: string | null };
+export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
+    /** CLIENT side: not sent to the service. Null: until cancelled. A time already past is refused by the plugin, `expired`. */
+    expires: Time | null;
+    /** Ask in the same approval sheet for the one later cancel. False: the view asks at the time. */
+    auto: boolean;
 };
-/** Of a token in the Margin account, what may leave it now (to Spot or to the wallet) without breaking the margin limit. */
-export type Movable = { token: TokenId; amount: Quantity };
+export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean };
+/** A typed decimal price as the exact fraction, and where it would rest. */
+export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
 
-export type TokenInfo = { id: TokenId; precision: number; /** What a person calls it: "BTC", "BTC/USD Pool". */ symbol: string; /** Its name at the token service (Details only). */ name: string; pool_of: MarketId | null };
+export type Stop_ = () => void;
+/** A live query: `handler` is answered now and again at every change. Returns the stop. */
+export type Live<T> = (handler: (value: T) => void) => Stop_;
+
+export interface PluginQueries {
+    // ---- live, public picture ----
+    /** At most 100, by 24 h volume then id. */
+    markets: Live<Market[]>;
+    market(id: MarketId): Live<Market | null>;
+    side_pools_of(market: MarketId): Live<Market[]>;
+    /** At most 100 a side, best first. */
+    book(market: MarketId): Live<Level[]>;
+    /** Newest first, at most 100. */
+    trades(market: MarketId, last: number, before: TradeSeq | null): Live<Trade[]>;
+    /** Newest first, at most 500. `interval` in seconds: 60, 300, 900, 3600, 14400, 86400. */
+    candles(market: MarketId, interval: number, last: number, before: Time | null): Live<Candle[]>;
+    stamp: Live<Stamp>;
+    // ---- live, personal picture ----
+    orders(market: MarketId | null): Live<Order[]>;
+    /** The person's stops, newest first, at most 100; DONE, FAILED and CANCELLED are kept 30 days. */
+    stops(market: MarketId | null): Live<Stop[]>;
+    /** True: the permission-in-advance exists in this build. False: every expiration and stop is ASK. */
+    auto_permission: Live<boolean>;
+    /** Null: the tokens of the open market and any held. */
+    balances(tokens: TokenId[] | null): Live<Balance[]>;
+    /** Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages). */
+    history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[]>;
+    has_permission(token: TokenId | null): Live<Permission>;
+    // ---- previews ----
+    /** `at_least` null: a limit order. Not null: a market order (0: fill what fits; the amount: all or nothing). */
+    quote(order: OrderInput, at_least: Quantity | null): Live<Quote>;
+    pool_entry(market: MarketId, base: Quantity, quote: Quantity): Live<PoolEntry>;
+    /** Null: not a price. */
+    parse_price(market: MarketId, side: Side, text: string): Live<ParsedPrice | null>;
+}
+export interface PluginIntents {
+    request_read(): Promise<Receipt>;
+    /** From the wallet into the exchange balance (or, stage 2, the Margin account of `market`). */
+    deposit(token: TokenId, amount: Quantity, target: Target, market: MarketId | null, standing: boolean): Promise<Receipt>;
+    /** The exchange balance back to the wallet. */
+    withdraw(token: TokenId, amount: Quantity): Promise<Receipt>;
+    create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
+    place_limit(order: OrderInput): Promise<Receipt>;
+    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;
+    cancel(order: OrderId): Promise<Receipt>;
+    cancel_all(market: MarketId): Promise<Receipt>;
+    claim(order: OrderId): Promise<Receipt>;
+    /** Sets, changes or clears (null) the client-side expiration of a resting order. No transaction unless permission is asked. */
+    set_expiry(order: OrderId, expires: Time | null, auto: boolean): Promise<Receipt>;
+    /** Arms a client-side stop. No transaction; with auto, the approval sheet for the one later take. */
+    place_stop(stop: StopInput): Promise<Receipt>;
+    cancel_stop(id: string): Promise<Receipt>;
+    /** Called by the page at its ONE wake-up (the earliest `expires`). Does what is due; reads nothing from the node. */
+    tick(): Promise<boolean>;
+    enter_pool(market: MarketId, base: Quantity, quote: Quantity, at_least: Quantity): Promise<Receipt>;
+    exit_pool(market: MarketId, shares: Quantity, at_least_base: Quantity, at_least_quote: Quantity): Promise<Receipt>;
+    forget_history(): Promise<boolean>;
+    // STAGE 2 (present in plugin.schema; in stage 1 they answer REFUSED `margin not open`)
+    /** Exchange balance to Margin: always allowed. */
+    to_margin(market: MarketId, token: TokenId, amount: Quantity): Promise<Receipt>;
+    /** Margin to the exchange balance: no more than `movable`. */
+    to_spot(market: MarketId, token: TokenId, amount: Quantity): Promise<Receipt>;
+    /** Margin straight to the wallet: the same limit. */
+    withdraw_margin(market: MarketId, token: TokenId, amount: Quantity): Promise<Receipt>;
+}
+
+// =============================================================== PART 2
+// What the confirmed mock shows that plugin.schema does not answer yet.
 
 export type Session = { /** Null: nobody is signed in. */ user: string | null };
 export type Scheme = "auto" | "dark" | "light";
 /** The person's settings that this page honours. */
 export type Settings = {
     scheme: Scheme;
-    /** The expiry preselected in the order form; null: until cancelled. */
-    default_expiry: Seconds | null;
-    /** How far under the previewed result an entry or a sale may end and still stand. */
+    /** The expiry preselected in the order form, in seconds from now; null: until cancelled. */
+    default_expiry: number | null;
+    /** How far under the previewed result an entry, an exit or a sale of shares may end and still stand. */
     tolerance: Ppm;
 };
-/** What of the design is switched on. `stage2`: margin, lending and stops (built against dummy data; not on a network yet). */
+/** What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the Stop order type with them. */
 export type Features = { stage2: boolean };
-export type Liveness = { live: boolean; block: number; final: number | null };
-export type Permission = { read: boolean; commit: boolean; asked: boolean };
-export type ReceiptState = "PENDING" | "ACCEPTED" | "REFUSED";
-export type Receipt = { id: U64; state: ReceiptState; /** The service's words. */ refused: string | null };
+/** The pool at the start of an interval, and the fees taken in it (quote atoms). The newest point is the pool now. */
+export type PoolPoint = { time: Time; base: Quantity; quote: Quantity; shares: Quantity; fees: Quantity };
 
-export type Stop_ = () => void;
-/** A live query: `handler` is answered now and again at every change. Returns the stop. */
-export type Live<T> = (handler: (value: T) => void) => Stop_;
-
-export interface ExHooks {
-    // ------------------------------------------------ live queries
-    features: Live<Features>;
-    settings: Live<Settings>;
+export interface PageHooks {
+    /** Who is signed in: Home says. */
     session: Live<Session>;
-    status: Live<Liveness>;
-    permission: Live<Permission>;
-    tokens: Live<TokenInfo[]>;
-    marketList: Live<Market[]>;
-    market(id: MarketId): Live<MarketView | null>;
-    /** At most 200 points a side, by rising price, out to `span` from the market price (0: all there is). */
-    depth(market: MarketId, span: Ppm): Live<DepthPoint[]>;
-    /** Newest first. */
-    trades(market: MarketId, last: number): Live<Trade[]>;
-    /** Newest first; only the first can be open. */
-    candles(market: MarketId, interval: Seconds, last: number): Live<Candle[]>;
-    rateHistory(market: MarketId, token: TokenId, interval: Seconds, last: number): Live<RatePoint[]>;
-    poolHistory(market: MarketId, interval: Seconds, last: number): Live<PoolPoint[]>;
-    /** Every token the person has at the exchange or in the wallet, pool shares among them. */
-    balances: Live<Balance[]>;
-    movable(token: TokenId): Live<Movable>;
-    openOrders: Live<Order[]>;
-    lending: Live<Order[]>;
-    openPositions: Live<Position[]>;
-    armedStops: Live<Stop[]>;
-    exit(market: MarketId): Live<Exit | null>;
-    quote(order: OrderInput, worst_price: Ratio | null): Live<Quote>;
-    poolEntry(market: MarketId, base: Quantity, quote: Quantity): Live<PoolEntry>;
-    /** The newest of the person's history: the live tail. */
-    history(market: MarketId | null, last: number): Live<HistoryPage>;
-    /** An older page: rows before `before`. Kept for good where `final`. */
-    historyPage(market: MarketId | null, before: U64, last: number): Promise<HistoryPage>;
-    onReceipt(handler: (receipt: Receipt) => void): Stop_;
-    /** The time the picture is at, in seconds. */
+    /** Dark, light or the device's, and the form's defaults: the person's settings. */
+    settings: Live<Settings>;
+    features: Live<Features>;
+    /** The Pool chart (pool size, fees per interval, the value of one share): the schema has no history of the pool. */
+    pool_history(market: MarketId, interval: number, last: number): Live<PoolPoint[]>;
+    /** The time the picture is at, in seconds: for "in 3 d" beside an order. Not a refresh. */
     now(): Time;
-
-    // ----------------------------------------------------- intents
     /** Home is asked to sign somebody in. */
-    signIn(): void;
-    requestPermission(): Promise<Receipt>;
-    /** Wallet to the exchange balance, or straight to Margin. */
-    deposit(token: TokenId, amount: Quantity, to: Account): Promise<Receipt>;
-    /** Back to the wallet, from the exchange balance or from Margin (no more than `movable`). */
-    withdraw(token: TokenId, amount: Quantity, from: Account): Promise<Receipt>;
-    /** Spot to Margin: always. Margin to Spot: no more than `movable`. */
-    transfer(token: TokenId, amount: Quantity, from: Account, to: Account): Promise<Receipt>;
-    createMarket(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, taker_fee: Ppm): Promise<Receipt>;
-    placeLimit(order: OrderInput): Promise<Receipt>;
-    /** Trades inside `worst_price`; the rest is returned; refused under `at_least` (0: fill what fits; the amount: all or nothing). */
-    take(market: MarketId, mode: Mode, side: Side, amount: Quantity, worst_price: Ratio, at_least: Quantity): Promise<Receipt>;
-    cancel(order: OrderId): Promise<Receipt>;
-    cancelAll(market: MarketId | null): Promise<Receipt>;
-    /** One token or both, any proportion; refused under `at_least` shares. */
-    enterPool(market: MarketId, base: Quantity, quote: Quantity, at_least: Quantity): Promise<Receipt>;
-    exitPool(market: MarketId, shares: Quantity, at_least: Pair): Promise<Receipt>;
-    cancelExit(market: MarketId): Promise<Receipt>;
+    sign_in(): void;
+    /** The Refresh button of a view that is not live: the picture is read again. */
     refresh(): void;
-    forgetHistory(): void;
-    // stage 2
-    moveLendingOrder(order: OrderId, limit: Ratio, amount: Quantity): Promise<Receipt>;
-    giveNotice(order: OrderId): Promise<Receipt>;
-    payBack(market: MarketId, worst_price: Ratio): Promise<Receipt>;
-    placeStop(market: MarketId, mode: Mode, side: Side, trigger: Ratio, basis: StopBasis, worst: Ratio, amount: Quantity): Promise<Receipt>;
-    cancelStop(id: StopId): Promise<Receipt>;
 }
+
+// =============================================================== PART 3
+// Stage 2: margin, lending (exchange-design.md sections 4 and 5).
+
+export type PpmPair = { base: Ppm; quote: Ppm };
+export type RateRule = { period: number; gain: Ppm; max_step: Ppm; floor: Ppm; ceiling: Ppm };
+/** A market's margin side. */
+export type MarginMarket = {
+    id: MarketId;
+    /** Collateral over what is borrowed, x 1000 (1250 = 1.25). */
+    creation_margin: number;
+    maintenance_margin: number;
+    borrowed: Pair;
+    utilisation: PpmPair;
+    utilisation_target: Ppm;
+    rate: PpmPair;
+    rate_rule: RateRule;
+    /** The earning threshold on each side: lendable orders inside it earn. */
+    edge: { bid: Price | null; ask: Price | null };
+    notice: number;
+};
+export type RatePoint = { time: Time; rate: Ppm; utilisation: Ppm };
+/** What stage 2 adds to an open order. */
+export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
+/** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
+export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
+export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair };
+/** Shares on their way out of a pool that lends. */
+export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
+/** What an order on the Margin account, or a Lend order, would add to its `Quote`. */
+export type MarginQuote = { earning: boolean | null; borrowed: Quantity | null; ratio_after: Ppm | null; line: Price | null; refused: string | null };
+
+export interface Stage2Hooks {
+    margin_market(id: MarketId): Live<MarginMarket | null>;
+    rate_history(market: MarketId, token: TokenId, interval: number, last: number): Live<RatePoint[]>;
+    order_extras: Live<OrderExtra[]>;
+    margin_balances(market: MarketId): Live<MarginBalance[]>;
+    open_positions: Live<Position[]>;
+    exit(market: MarketId): Live<Exit | null>;
+    margin_quote(order: OrderInput, at_least: Quantity | null): Live<MarginQuote>;
+    cancel_exit(market: MarketId): Promise<Receipt>;
+    move_lending_order(order: OrderId, limit: RatioInput, amount: Quantity): Promise<Receipt>;
+    give_notice(order: OrderId): Promise<Receipt>;
+    pay_back(market: MarketId): Promise<Receipt>;
+}
+
+export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, Stage2Hooks {}

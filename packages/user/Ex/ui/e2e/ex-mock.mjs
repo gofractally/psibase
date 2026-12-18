@@ -1,0 +1,579 @@
+// THE WALK over the mock build (mock-dist/index.html), headless.
+//
+//   yarn mock && node e2e/ex-mock.mjs
+//   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
+//
+// It serves the one built file over https on loopback (mock-loop/serve.mjs),
+// and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
+// CAN SEE: before every press the control must be shown, inside the window,
+// on top at its own centre, and (narrow) at least 44 px high and wide.
+// After every press nothing is wider than the window.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const require = createRequire(process.env.EX_PLAYWRIGHT ?? "/Users/dlarimer/agents/social/demo/e2e/node_modules/");
+const pw = require("playwright-core");
+const SERVE = process.env.EX_SERVE ?? "/Users/dlarimer/agents/social/mock-loop/serve.mjs";
+const FILE = path.join(here, "..", "mock-dist", "index.html");
+const PORT = Number(process.env.EX_PORT ?? 8898);
+const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
+const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) => s.split("x").map(Number));
+const SCHEMES = (process.env.EX_SCHEMES ?? "light,dark").split(",");
+const SHOTS = process.env.EX_SHOTS ?? "";
+const BASE = `https://127.0.0.1:${PORT}/`;
+
+if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
+
+let checks = 0;
+const fail = (text) => { throw new Error(text); }; // prettier-ignore
+const ok = (cond, text) => { checks++; if (!cond) fail(text); }; // prettier-ignore
+
+/** One page of the walk, with the rules of a press. */
+function walker(page, narrow) {
+    const w = {
+        page,
+        narrow,
+        async overflow(where) {
+            const r = await page.evaluate(() => {
+                const wide = document.documentElement.scrollWidth, win = window.innerWidth; // prettier-ignore
+                const out = [...document.querySelectorAll("button,input,select,summary,a")].filter((e) => {
+                    const b = e.getBoundingClientRect();
+                    if (!b.width || !b.height || getComputedStyle(e).visibility === "hidden") return false;
+                    if (e.closest("dialog:not([open])")) return false;
+                    // (the account's row of tabs is a strip a person slides; a tab is brought into the window before it is pressed)
+                    if (e.closest(".tabs")) return false;
+                    return b.right > win + 0.5 || b.left < -0.5;
+                }).map((e) => e.id || e.textContent.trim().slice(0, 30)); // prettier-ignore
+                // nothing a person must scroll sideways for: the account's tables and the sheets fit their boxes
+                const cut = [...document.querySelectorAll("#acct, dialog[open], #form, #book, #trades")].filter((e) => e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1).map((e) => `${e.id} ${e.scrollWidth} in ${e.clientWidth}`);
+                return { wide, win, out, cut };
+            });
+            ok(r.cut.length === 0, `${where}: wider than its box: ${r.cut.join(", ")}`);
+            ok(r.wide <= r.win, `${where}: the page is ${r.wide} px wide in a window of ${r.win}`);
+            ok(r.out.length === 0, `${where}: outside the window: ${r.out.join(", ")}`);
+        },
+        /** Every control shown is at least 44 px (narrow). */
+        async targets(where) {
+            if (!narrow) return;
+            const small = await page.evaluate(() => {
+                const top = document.querySelector("dialog[open]") ?? document;
+                return [...top.querySelectorAll("button,input,select,summary,a,tr[tabindex]")].filter((e) => {
+                    const b = e.getBoundingClientRect();
+                    if (!b.width || !b.height || getComputedStyle(e).visibility === "hidden") return false;
+                    if (e.type === "checkbox") { const l = e.closest("label").getBoundingClientRect(); return l.height < 44; } // prettier-ignore
+                    return b.height < 43.5 || (e.tagName === "BUTTON" && b.width < 43.5);
+                }).map((e) => `${e.id || e.textContent.trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`); // prettier-ignore
+            });
+            ok(small.length === 0, `${where}: smaller than 44 px: ${small.join("; ")}`);
+        },
+        /** The control a person would press: shown, in the window, on top, big enough. Returns its centre. */
+        async see(selector) {
+            const el = page.locator(selector).first();
+            ok((await el.count()) > 0, `not there: ${selector}`);
+            await el.scrollIntoViewIfNeeded();
+            const r = await el.evaluate((e) => {
+                const b = e.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2; // prettier-ignore
+                const at = document.elementFromPoint(x, y);
+                return { x, y, w: b.width, h: b.height, inside: b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, top: !!at && (e === at || e.contains(at) || (at.closest("label")?.contains(e) ?? false)), off: e.disabled === true, by: at ? `${at.tagName.toLowerCase()}#${at.id}.${at.className}` : "nothing" };
+            });
+            ok(r.w > 0 && r.h > 0, `not shown: ${selector}`);
+            ok(r.inside, `not in the window: ${selector}`);
+            ok(r.top, `covered by ${r.by}: ${selector}`);
+            ok(!r.off, `switched off: ${selector}`);
+            if (narrow && !(await el.evaluate((e) => e.type === "checkbox"))) ok(r.h >= 43.5 && r.w >= 43.5, `smaller than 44 px: ${selector} (${Math.round(r.w)}x${Math.round(r.h)})`);
+            return r;
+        },
+        async press(selector) {
+            const r = await w.see(selector);
+            await page.mouse.click(r.x, r.y);
+            await page.waitForTimeout(60);
+            await w.overflow("after " + selector);
+        },
+        async type(selector, text) {
+            const r = await w.see(selector);
+            await page.mouse.click(r.x, r.y);
+            await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+            await page.keyboard.press("Backspace");
+            if (text) await page.keyboard.type(text);
+        },
+        async choose(selector, value) {
+            await w.see(selector);
+            await page.selectOption(selector, value);
+        },
+        text: (selector) => page.locator(selector).first().innerText(),
+        value: (selector) => page.locator(selector).first().inputValue(),
+        count: (selector) => page.locator(selector).count(),
+        async until(what, test, ms = 4000) {
+            const start = Date.now();
+            for (;;) {
+                if (await test()) return void checks++;
+                if (Date.now() - start > ms) fail(`never: ${what}`);
+                await page.waitForTimeout(40);
+            }
+        },
+        toast: (text) => w.until(`toast "${text}"`, async () => (await w.count("#toast")) > 0 && (await w.text("#toast")).includes(text)),
+        /** Narrow: the section's tab is pressed first. */
+        async section(name) {
+            if (narrow) await w.press(`#ntabs [data-ntab="${name}"]`);
+        },
+        async atab(name) {
+            await w.section("account");
+            await w.press(`#atabs [data-atab="${name}"]`);
+        },
+        mock: (expr) => page.evaluate(expr),
+    };
+    return w;
+}
+
+async function open(context, query, narrow) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
+    await page.goto(BASE + "?" + query);
+    await page.waitForSelector("#strip #pair");
+    const w = walker(page, narrow);
+    w.errors = errors;
+    await w.overflow("at the start");
+    return w;
+}
+const done = async (w, name) => {
+    ok(w.errors.length === 0, `${name}: errors on the page: ${w.errors.join(" | ")}`);
+    if (SHOTS) await w.page.screenshot({ path: path.join(SHOTS, name.replace(/[^a-z0-9]+/gi, "-") + ".png"), fullPage: true });
+    await w.page.close();
+};
+const num = (text) => Number(text.replace(/[^0-9.]/g, ""));
+
+// ----------------------------------------------------------------- stage 1
+async function stage1(context, narrow, scheme, tag) {
+    const w = await open(context, `tick=off&scheme=${scheme}`, narrow);
+    const { page } = w;
+
+    // the person's setting decides the colours, not the device
+    ok((await page.evaluate(() => document.documentElement.dataset.scheme)) === scheme, "the scheme is not the person's setting");
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    const lum = bg.match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0);
+    ok(scheme === "dark" ? lum < 200 : lum > 560, `${scheme}: the page's background is ${bg}`);
+
+    ok((await w.text("#pair")) === "BTC/USD", "the first market is not BTC/USD");
+    ok((await w.text("#live")).includes("Live"), "not marked Live");
+    // stage 2 is off: none of it is on the page
+    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]', "#kind option[value=LEND]"]) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
+    ok(!(await w.text(".types")).includes("Stop"), "stage 2 is off but Stop is offered");
+    ok(!(await w.text("#mode")).includes("Rate"), "stage 2 is off but the Rate chart is offered");
+    await w.targets("the first view");
+
+    // ---- the charts
+    await w.section("chart");
+    ok((await w.count("#plot svg")) === 1, "no price chart");
+    ok((await w.text("#ohlc")).includes("O"), "no figures over the price chart");
+    await w.press("#ivals button:nth-child(6)");
+    await w.until("the 1d candles", async () => (await w.count("#plot svg")) === 1);
+    await w.press("#mode button:nth-child(2)");
+    await w.until("the depth chart", async () => (await w.text("#ohlc")).includes("Pool") && (await w.text("#ohlc")).includes("Orders"));
+    ok((await w.count("#zooms button")) === 6, "the depth chart's six zooms are not there");
+    await w.press("#zooms button:nth-child(4)");
+    ok((await page.getAttribute("#zooms button:nth-child(4)", "aria-pressed")) === "true", "the zoom pressed is not the zoom shown");
+    await w.press("#mode button:nth-child(3)");
+    await w.until("the pool chart", async () => (await w.count("#plot svg")) === 1 && (await w.count("#punit button")) === 2);
+    await w.press("#punit button:nth-child(2)");
+    await w.press("#mode button:nth-child(1)");
+    await w.targets("the chart");
+
+    // ---- the market picker
+    await w.press("#pick");
+    ok((await w.count("#picker [data-mk]")) === 4, "the picker does not list four markets");
+    ok((await w.text("#picker")).includes("Side pool of BTC/USD"), "the side pool is not named as one");
+    await w.targets("the picker");
+    await w.press('#picker [data-mk="2"]');
+    await w.until("ETH/USD shown", async () => (await w.text("#pair")) === "ETH/USD");
+    await w.press("#pick");
+    await w.press('#picker [data-mk="1"]');
+    await w.until("BTC/USD shown", async () => (await w.text("#pair")) === "BTC/USD");
+
+    // ---- a price picked in the book goes into the form
+    await w.section("book");
+    const level = num(await w.text("#bids .lv:nth-child(3) span:first-of-type"));
+    await w.press("#bids .lv:nth-child(3)");
+    if (narrow) ok((await page.getAttribute("#app", "data-ntab")) === "order", "a price picked in the book does not open the order form");
+    ok(Math.abs(Number(await w.value("#price")) - level) < 0.01, `the price picked (${level}) is not in the form (${await w.value("#price")})`);
+
+    // ---- the order form: any price may be typed; it is never sent back
+    await w.section("order");
+    await w.type("#price", "63,900.12345678x9");
+    ok((await w.value("#price")) === "63900.1234", `what was typed became "${await w.value("#price")}", not 63900.1234`);
+    // 63900.1234 USD a BTC is 6.39001234 quote atoms a base atom: back from it on the grid is 817 * 2^-7 = 6.3828125
+    await w.until("rests at 63,828.125", async () => (await w.count("#rests")) > 0 && (await w.text("#rests")) === "63,828.125");
+    await w.type("#amount", "0.01");
+    await w.until("you pay 638.2813 USD", async () => (await w.text("#est")).startsWith("638.2813"));
+    ok((await w.value("#total")) !== "", "the total does not follow the amount");
+    // the smallest order: one grid position at this price is ceil(10^8 / 817) = 122400 atoms
+    await w.type("#amount", "0.001");
+    await w.until("the minimum is said", async () => (await w.text("#msg")) === "Minimum 0.001224 BTC at this price");
+    const before = (await w.count("#n-orders")) ? Number(await w.text("#n-orders")) : 0;
+    await w.press("#go");
+    await page.waitForTimeout(400);
+    ok(Number(await w.text("#n-orders")) === before, "an order under the minimum was placed");
+    // expiration: "Until cancelled" is what is chosen to begin with
+    ok((await w.value("#expires")) === "none" && (await page.locator("#expires option:checked").innerText()) === "Until cancelled", "Until cancelled is not preselected");
+    ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only", "the order kinds are not Standard and Post only");
+    await w.press("#kindinfo");
+    ok((await w.count("#kindpop div")) === 2 && (await w.text("#kindpop")).includes("Only waits"), "the (i) does not say what the kinds are");
+    await w.choose("#expires", "86400");
+    await w.type("#amount", "0.01");
+    await w.press("#go");
+    await w.toast("Order placed");
+    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
+    // post only at a price that would trade now is not placed
+    await w.choose("#kind", "POST_ONLY");
+    await w.type("#price", "70000");
+    await w.type("#amount", "0.01");
+    await w.press("#go");
+    await w.until("post only refused", async () => (await w.text("#msg")) === "This price would trade now");
+    await w.choose("#kind", "STANDARD");
+    await w.targets("the limit form");
+
+    // ---- a market order: fill what fits, unless ticked
+    await w.press(".types button:nth-child(2)");
+    ok((await w.count("#f-price")) === 0 && Number(await w.value("#worst")) > 64000, "a market order has no worst price filled in");
+    ok(/^[\d,.]+ now$/.test(await w.text("#reach")), `"One order reaches to <price> now" is not shown: ${await w.text("#reach")}`);
+    ok(!(await page.isChecked("#whole")), "All or nothing is ticked to begin with");
+    // more than the worst price allows (here: just over the pool's price, under the best offer): what fits is filled and the rest returned ...
+    await w.type("#worst", "64,010");
+    ok((await w.value("#worst")) === "64010", "the worst price typed is not kept as typed");
+    await w.type("#amount", "0.3");
+    await w.until("a part is returned", async () => (await w.count("#returned")) > 0);
+    const back = num(await w.text("#returned"));
+    ok(back > 0.25 && back < 0.3, `returned ${back} of 0.3`);
+    // ... and ticked "All or nothing" it is refused whole
+    await w.press("#whole");
+    ok(await page.isChecked("#whole"), "the tick did not take");
+    await w.press("#go");
+    await w.until("all or nothing refused", async () => (await w.text("#msg")).startsWith("Not filled:"));
+    await w.press("#whole");
+    await w.type("#worst", "64400");
+    await w.type("#amount", "0.05");
+    await w.until("an average price", async () => num(await w.text("#avg")) > 64000 && (await w.count("#returned")) === 0);
+    await w.targets("the market form");
+    await w.press("#go");
+    await w.toast("Bought 0.05 BTC");
+    await w.press(".types button:nth-child(1)");
+
+    // keys alone reach the form's controls
+    await w.type("#price", "64000");
+    const reached = [];
+    for (let i = 0; i < 12; i++) {
+        await page.keyboard.press(context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab");
+        reached.push(await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12)));
+    }
+    ok(reached.includes("amount") && reached.includes("go") && reached.includes("kind") && reached.includes("expires"), `the keys reach only: ${reached.join(", ")}`);
+
+    // ---- open orders
+    await w.atab("orders");
+    await w.targets("open orders");
+    ok((await w.text("#acct")).includes("cancels at"), 'an order with a time does not say "cancels at"');
+    const rows = await w.count("#acct tr[data-mark]");
+    await w.press("#acct tr[data-mark]:first-of-type [data-cancel]");
+    await w.toast("Order cancelled");
+    await w.until("one order fewer", async () => (await w.count("#acct tr[data-mark]")) === rows - 1);
+    await w.press(narrow ? "#acct [data-collect-n]" : "#acct [data-collect]");
+    await w.toast("Collected");
+    await w.until("nothing left to collect", async () => (await w.count("#acct [data-collect]")) === 0);
+    if (!narrow) {
+        // an order's time is changed where it is shown
+        await w.press('#acct [data-expires="9101"]');
+        ok((await w.value("#e-expires")) === "none", "the sheet does not start from the order's own time");
+        await w.choose("#e-expires", "3600");
+        await w.press("#ok");
+        await w.toast("Time set");
+        await w.until("the row says when", async () => (await w.text('#acct [data-expires="9101"]')).startsWith("cancels at"));
+        // marked, it is shown on the depth chart
+        await w.press('#acct tr[data-mark="9101"] td:nth-child(3)');
+        await w.until("the depth chart", async () => (await page.getAttribute("#mode button:nth-child(2)", "aria-pressed")) === "true");
+    }
+
+    // ---- balances: deposit and withdraw
+    await w.atab("balances");
+    await w.targets("balances");
+    const avail = async (t) => num(await w.text(`#acct tr[data-token="${t}"] [data-available]`));
+    const usd = await avail(2);
+    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    ok((await w.count("#d-side")) === 0, "stage 2 is off but a deposit asks Spot or Margin");
+    await w.targets("the deposit sheet");
+    await w.type("#d-amt", "1,000.5");
+    ok((await w.value("#d-amt")) === "1000.5", "the amount typed is not made a number");
+    await w.press("#ok");
+    await w.toast("Deposited");
+    await w.until("1,000.5 USD more", async () => Math.abs((await avail(2)) - usd - 1000.5) < 0.01);
+    await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
+    await w.press("#d-max");
+    ok(Math.abs(Number(await w.value("#d-amt")) - (usd + 1000.5)) < 0.01, "the line that says how much there is does not fill the field");
+    await w.type("#d-amt", "500");
+    await w.press("#ok");
+    await w.toast("Withdrawn");
+    await w.until("500 USD fewer", async () => Math.abs((await avail(2)) - usd - 500.5) < 0.01);
+    ok((await w.count("#acct tr[data-share]")) >= 1, "pool shares are not among the balances");
+
+    // ---- history: the newest rows live, older pages asked for once and kept
+    await w.atab("history");
+    const hist = () => w.count("#acct tr[data-seq]");
+    ok((await hist()) >= 25, "fewer than a page of history");
+    ok((await w.mock("exMock.asked.history.length")) === 0, "an older page was asked for before More");
+    const shown = await hist();
+    await w.press("#morehistory");
+    await w.until("a page more", async () => (await hist()) === shown + 25);
+    ok((await w.mock("exMock.asked.history.length")) === 1, "More asked more than once");
+    await w.atab("balances");
+    await w.atab("history");
+    await w.until("the page is shown again", async () => (await hist()) >= shown + 25);
+    ok((await w.mock("exMock.asked.history.length")) === 1, "a final page shown again was asked for again");
+    await w.press("#morehistory");
+    await w.until("another page", async () => (await hist()) === shown + 50);
+    ok((await w.mock("exMock.asked.history.length")) === 2, "the next page was not asked for once");
+    await w.targets("history");
+
+    // ---- the pool: enter with one token, exit, sell shares
+    await w.atab("pool");
+    await w.until("the pool chart", async () => (await w.count("#poolchart svg")) === 1);
+    await w.targets("the pool");
+    const shares = async () => num((await w.text("#myshares")).split("·")[0]);
+    const s0 = await shares();
+    await w.press('[data-pool="join"]');
+    await w.targets("the enter sheet");
+    await w.type("#p-base", "0.1");
+    await w.until("the entry's preview", async () => (await w.count("#p-conv")) > 0 && /^about 0\.0\d+ BTC$/.test(await w.text("#p-conv")) && /^0\.0\d+ shares$/.test(await w.text("#p-shares")));
+    const get = num(await w.text("#p-shares"));
+    ok(num(await w.text("#p-least")) < get && num(await w.text("#p-least")) > get * 0.99, "the least shares accepted is not just under the preview");
+    await w.press("#ok");
+    await w.toast("Entered pool");
+    await w.until("more shares", async () => Math.abs((await shares()) - s0 - get) < 0.0002);
+    // both tokens, more than the balance: refused in a person's words
+    await w.press('[data-pool="join"]');
+    await w.type("#p-base", "0.1");
+    await w.type("#p-quote", "9999999");
+    await w.press("#ok");
+    await w.until("too much is refused", async () => (await w.text("#dmsg")) === "Not enough balance");
+    await w.press("dialog .foot .ghost");
+    await w.press('[data-pool="leave"]');
+    await w.type("#x-amt", "1");
+    ok(/BTC \+ .* USD/.test(await w.text("#x-out")), "the exit does not say what comes out");
+    await w.press("#ok");
+    await w.toast("Exited pool");
+    await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);
+    // BTC/USD's shares have a market: they can be sold now
+    ok((await w.count('[data-pool="market"]')) === 0, "a market for these shares exists, yet making one is offered");
+    await w.press('[data-pool="sell"]');
+    await w.type("#s-amt", "0.5");
+    await w.until("the sale's preview", async () => (await w.text("#s-get")).startsWith("≈"));
+    await w.press("#ok");
+    await w.toast("Sold");
+    await w.until("the shares' market", async () => (await w.text("#pair")) === "BTC/USD Pool/USD");
+
+    // ETH/USD's shares have none: one can be made, by anybody
+    await w.press("#pick");
+    await w.press('#picker [data-mk="2"]');
+    await w.atab("pool");
+    await w.press('[data-pool="join"]');
+    await w.type("#p-quote", "8000"); // (a market's first pool is at least one whole token: more than one share is entered for)
+    await w.until("the entry's preview", async () => /shares$/.test(await w.text("#p-shares")) && (await w.text("#p-conv")).endsWith("USD"));
+    await w.press("#ok");
+    await w.toast("Entered pool");
+    ok((await w.count('[data-pool="sell"]')) === 0, "no market for these shares, yet selling them is offered");
+    await w.press('[data-pool="market"]');
+    await w.targets("the new market sheet");
+    ok(await page.isDisabled("#m-base"), "the share token is not the market's token");
+    await w.type("#m-fee", "25");
+    ok((await w.value("#m-fee")) === "10.00", "a fee over the most allowed is not set back");
+    await w.type("#m-fee", "0.3");
+    await w.press("#m-bmax");
+    await w.type("#m-q", "900");
+    await w.press("#ok");
+    await w.toast("Market created");
+    await w.until("the new market is shown", async () => (await w.text("#pair")) === "ETH/USD Pool/USD" && (await w.text("#feestat")) === "0.30%");
+    await w.press("#pick");
+    ok((await w.count("#picker [data-mk]")) === 5, "the new market is not in the picker");
+    await w.press("#newmk");
+    ok((await w.text("dialog h3")) === "New market" && !(await page.isDisabled("#m-base")), "New market does not open");
+    await w.press("#ok");
+    await w.until("nothing typed is refused", async () => (await w.text("#dmsg")) !== "");
+    await w.press("dialog .foot .ghost");
+    ok((await w.count("dialog")) === 0, "Cancel does not close the sheet");
+
+    // ---- details: the one place for the plumbing
+    await w.section("chart");
+    await w.press("#details summary");
+    const details = await w.text("#detailtext");
+    ok(details.includes("market 5") && details.includes("while this app is open on one of your devices"), "Details does not say the plumbing");
+    const body = await page.evaluate(() => [...document.querySelectorAll("#app > .panel:not(#details)")].map((e) => e.textContent).join(" "));
+    for (const word of ["atoms", "ppm", "plugin", "(m, x)", "block "]) ok(!body.includes(word), `"${word}" is said outside Details`);
+    await done(w, `${tag} stage1`);
+}
+
+// ------------------------------------------------- states a press does not reach
+async function states(context, narrow, tag) {
+    // nobody signed in
+    let w = await open(context, "tick=off&show=signedout", narrow);
+    await w.section("order");
+    ok((await w.text("#go")) === "Sign in", "signed out, the form does not offer Sign in");
+    await w.press("#go");
+    await w.until("signed in", async () => (await w.text("#go")) === "Buy BTC");
+    await done(w, `${tag} signedout`);
+
+    // nothing at the exchange yet
+    w = await open(context, "tick=off&show=empty", narrow);
+    await w.section("order");
+    ok((await w.text("#go")) === "Deposit", "with nothing held the form does not offer Deposit");
+    await w.press("#go");
+    ok((await w.text("dialog h3")) === "Deposit USD", "Deposit does not open the deposit sheet");
+    await w.press("dialog .foot .ghost");
+    await w.atab("orders");
+    ok((await w.text("#acct")).includes("No open orders"), "no orders is not said");
+    await done(w, `${tag} empty`);
+
+    // not live, and at the order limit
+    w = await open(context, "tick=off&show=busy", narrow);
+    ok((await w.text("#live")).includes("Not live"), "a picture that is not live is not marked");
+    await w.atab("orders");
+    ok((await w.text("#n-orders")) === "256 / 256", "the order limit is not shown");
+    await w.section("order");
+    ok((await w.text("#go")) === "Order limit reached" && (await w.page.isDisabled("#go")), "at the limit an order can still be sent");
+    await w.press("#refresh");
+    await w.until("live again", async () => (await w.text("#live")).trim() === "Live");
+    await done(w, `${tag} busy`);
+
+    // an order's time comes: with the permission the app cancels it ...
+    w = await open(context, "tick=off&show=expiring", narrow);
+    await w.atab("orders");
+    ok((await w.count("#acct tr[data-mark]")) === 4, "four orders to begin with");
+    await w.until("two orders cancelled at their time", async () => (await w.count("#acct tr[data-mark]")) === 2, 9000);
+    ok((await w.count('#acct tr[data-mark="9102"]')) === 1 && (await w.count('#acct tr[data-mark="9110"]')) === 1, "the wrong orders were cancelled");
+    await done(w, `${tag} expiring`);
+    // ... without it the app asks, and sends nothing itself
+    w = await open(context, "tick=off&show=expiring&auto=off", narrow);
+    await w.atab("orders");
+    await w.until("two orders ask", async () => ((await w.text("#acct")).match(/Expired: cancel\?/g) ?? []).length >= 2, 9000);
+    ok((await w.count("#acct tr[data-mark]")) === 4, "without the permission an order was cancelled all the same");
+    await w.press('#acct tr[data-mark="9107"] [data-cancel]');
+    await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 3);
+    await done(w, `${tag} expiring ask`);
+}
+
+// ----------------------------------------------------------------- stage 2
+async function stage2(context, narrow, tag) {
+    const w = await open(context, "tick=off&stage2=on&show=position", narrow);
+    const { page } = w;
+    await w.section("order");
+    ok((await w.count("#modes button")) === 2, "stage 2 is on but Spot / Margin is not offered");
+    ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only|Lend", "stage 2 is on but Lend is not offered");
+    ok((await w.text(".types")).includes("Stop"), "stage 2 is on but Stop is not offered");
+    await w.targets("the form with stage 2");
+    // a lend order says whether it would earn where it rests
+    await w.choose("#kind", "LEND");
+    await w.type("#amount", "0.01");
+    await w.until("earning or not is said", async () => (await w.count("#lendchip [data-earning]")) === 1);
+    await w.choose("#kind", "STANDARD");
+    // a stop
+    await w.press(".types button:nth-child(3)");
+    ok((await w.text("#l-price")) === "Trigger price", "a stop has no trigger price");
+    await w.press(".sides .s");
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.02");
+    await w.press("#go");
+    await w.toast("Stop placed");
+    await w.atab("orders");
+    await w.until("two stops", async () => (await w.count("#acct tr[data-stop]")) === 2);
+    await w.press("#acct tr[data-stop]:first-of-type [data-cstop]");
+    await w.until("one stop", async () => (await w.count("#acct tr[data-stop] [data-cstop]")) === 1);
+    // margin
+    await w.section("order");
+    await w.press(".types button:nth-child(1)");
+    await w.press("#modes button:nth-child(2)");
+    await w.until("the margin figures", async () => (await w.count("#r-borrow")) === 1 && (await w.count("#r-ratio")) === 1 && (await w.count("#r-line")) === 1);
+    ok((await w.count("#marginbox")) === 1 && (await w.count("#ratebox")) === 1, "the strip does not show the margin and the borrow rate");
+    await w.atab("positions");
+    ok((await w.text("#acct")).includes("Borrowed") && (await w.count("#closepos")) === 1, "the position is not shown");
+    await w.targets("positions");
+    await w.atab("lending");
+    ok((await w.count("#acct [data-earning]")) >= 1, "lending orders are not shown");
+    await w.targets("lending");
+    await w.press("#acct [data-edit]");
+    ok((await w.text("dialog h3")).startsWith("Edit "), "a lending order's edit does not open");
+    await w.press("dialog .foot .ghost");
+    // deposit and withdraw say where to and where from; a transfer between the two
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    ok((await w.text("#d-side")) === "To SpotTo Margin" || (await w.text("#d-side")).replace(/\s+/g, "") === "ToSpotToMargin", "a deposit does not ask Spot or Margin");
+    await w.targets("the deposit sheet with stage 2");
+    await w.press('#d-side [data-v="MARGIN"]');
+    await w.type("#d-amt", "100");
+    await w.press("#ok");
+    await w.toast("Deposited");
+    await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
+    await w.press('#d-side [data-v="MARGIN"]');
+    ok((await w.text(".sum")).length > 0 && (await w.text("dialog .sum")).includes("Can leave Margin"), "a withdrawal from Margin does not say what can leave");
+    await w.press("dialog .foot .ghost");
+    if (!narrow) {
+        await w.press('#acct tr[data-token="2"] [data-transfer]');
+        await w.press('#t-dir [data-v="out"]');
+        ok((await w.text("dialog .sum")).includes("Can move"), "a transfer out of Margin does not say what can move");
+        await w.press("#t-max");
+        await w.press("#ok");
+        await w.toast("Transferred");
+    }
+    await w.section("chart");
+    await w.press("#mode button:nth-child(3)");
+    await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
+    await done(w, `${tag} stage2`);
+}
+
+// --------------------------------------------------------------------- run
+const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
+const results = [];
+let failed = 0;
+try {
+    await new Promise((up, no) => {
+        server.stdout.on("data", (d) => String(d).includes("up ") && up());
+        server.on("exit", (code) => no(new Error(`the server stopped (${code}): is port ${PORT} free?`)));
+        setTimeout(() => no(new Error("the server did not start")), 5000);
+    });
+    for (const engine of ENGINES) {
+        const browser = await pw[engine].launch({ headless: true });
+        for (const [width, height] of SIZES) {
+            const narrow = width <= 700;
+            const run = async (name, device, walk) => {
+                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false });
+                const start = Date.now(), at = checks; // prettier-ignore
+                try {
+                    await walk(context);
+                    results.push(`ok    ${engine} ${width}x${height} ${name}  (${checks - at} checks, ${((Date.now() - start) / 1000).toFixed(1)} s)`);
+                } catch (e) {
+                    failed++;
+                    results.push(`FAIL  ${engine} ${width}x${height} ${name}: ${e.message.split("\n")[0]}`);
+                    if (SHOTS) for (const p of context.pages()) await p.screenshot({ path: path.join(SHOTS, `fail-${engine}-${width}-${name.replace(/\W+/g, "-")}.png`) }).catch(() => {});
+                }
+                await context.close();
+            };
+            const tag = `${engine}-${width}`;
+            // the device's own scheme is the opposite of the person's setting each time: the setting wins
+            for (const scheme of SCHEMES) await run(`stage 1, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => stage1(c, narrow, scheme, `${tag}-${scheme}`));
+            // Auto: the device's
+            await run("auto follows the device", "dark", async (c) => {
+                const w = await open(c, "tick=off", narrow);
+                const lum = (await w.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0);
+                ok(lum < 200 && (await w.page.evaluate(() => document.documentElement.dataset.scheme)) === undefined, "Auto does not follow a dark device");
+                await done(w, `${tag} auto`);
+            });
+            await run("states", "light", (c) => states(c, narrow, tag));
+            await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
+        }
+        await browser.close();
+    }
+} finally {
+    server.kill();
+}
+console.log(results.join("\n"));
+console.log(`${results.length} walks, ${failed} failed, ${checks} checks`);
+process.exit(failed ? 1 : 0);

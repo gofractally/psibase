@@ -2,7 +2,7 @@
 // (exchange-design.md section 1.10, its integer procedure), what shares are
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
-import type { DepthPoint, Level, Pair, Pool, PoolEntry, Ppm, Price, Quantity, Ratio } from "../hooks";
+import type { Level, Pair, PoolEntry, Ppm, Price, Quantity, Ratio } from "../hooks";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -43,15 +43,20 @@ export function largest(top: bigint, ok: (d: bigint) => boolean, from = 0n): big
 
 const NOTHING: Pair = { base: 0n, quote: 0n };
 
+/** A pool as these sums need it: two reserves and the shares outstanding. */
+export type Reserves = { base: Quantity; quote: Quantity; shares: Quantity };
+/** The depth chart's two curves at one price: what the pool and the orders would trade from the market price to it, in base atoms. */
+export type DepthPoint = { price: Price; pool: Quantity; orders: Quantity };
+
 /**
  * What entering the pool with `a` of base and `b` of quote would do, against the pool alone.
- * The side in excess is converted on the curve (the fee on top, into the pool) until what is left is in the pool's
+ * The side in excess is sold on the curve (the fee on top, into the pool) until what is left is in the pool's
  * proportion; shares are minted for that; a few atoms can be left over. Every rounding is in the pool's favour:
  * the fee up, what the conversion buys down, shares down, what is paid in up.
  */
-export function poolEntry(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): PoolEntry {
+export function poolEntry(pool: Reserves, a: Quantity, b: Quantity, feePpm: Ppm): PoolEntry {
     const before: Ratio = { quote: pool.quote, base: pool.base };
-    const none: PoolEntry = { shares: 0n, converted: NOTHING, bought: NOTHING, fee: 0n, paid_in: NOTHING, returned: { base: a, quote: b }, price_before: before, price_after: before, levels: 0, whole: true };
+    const none: PoolEntry = { shares: 0n, sold: NOTHING, bought: NOTHING, fee: 0n, paid_in: NOTHING, returned: { base: a, quote: b }, price_before: before, price_after: before, levels: 0, whole: true, refused: null };
     if (pool.base <= 0n || pool.quote <= 0n || pool.shares <= 0n || (a <= 0n && b <= 0n)) return none;
     // X is the side in excess; the other case is the mirror.
     const baseOver = a * pool.quote >= b * pool.base;
@@ -78,7 +83,7 @@ export function poolEntry(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): Po
     const end = pair(X1 + xIn, Y1 + yIn);
     return {
         shares: minted,
-        converted: pair(s, 0n),
+        sold: pair(s, 0n),
         bought: pair(0n, out),
         fee: s - d,
         paid_in: pair(xIn, yIn),
@@ -87,17 +92,18 @@ export function poolEntry(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): Po
         price_after: { quote: end.quote, base: end.base },
         levels: 0,
         whole: true,
+        refused: null,
     };
 }
 
 /** What `shares` of the pool are, in both tokens (rounded down). */
-export const sharesWorth = (pool: Pool, shares: Quantity): Pair =>
+export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
     pool.shares > 0n ? { base: (pool.base * shares) / pool.shares, quote: (pool.quote * shares) / pool.shares } : NOTHING;
 /** All that is in the pool, in one token: both sides are worth the same, so twice either. */
-export const poolSize = (pool: Pick<Pool, "base" | "quote">, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
+export const poolSize = (pool: Pair, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
 
 /** Base atoms the pool alone trades between its own price and `price`: |sqrt(k / price) - X|. */
-export function poolBaseTo(pool: Pick<Pool, "base" | "quote">, price: Ratio): Quantity {
+export function poolBaseTo(pool: Pair, price: Ratio): Quantity {
     if (pool.base <= 0n || pool.quote <= 0n || price.quote <= 0n) return 0n;
     const at = isqrt((pool.base * pool.quote * price.base) / price.quote);
     return at > pool.base ? at - pool.base : pool.base - at;
@@ -105,7 +111,6 @@ export function poolBaseTo(pool: Pick<Pool, "base" | "quote">, price: Ratio): Qu
 
 /** A level's amount in base atoms (a bid holds quote). */
 export const levelBase = (l: Level): Quantity => (l.side === "SELL" ? l.remaining : baseFloor(l.remaining, l.price));
-const lendableBase = (l: Level): Quantity => (l.side === "SELL" ? l.lendable : baseFloor(l.lendable, l.price));
 
 /**
  * The depth chart's series, by rising price: at each price, what the pool alone and what the orders would trade from
@@ -113,7 +118,7 @@ const lendableBase = (l: Level): Quantity => (l.side === "SELL" ? l.lendable : b
  * pool's price; 0: as far as the furthest order). At most `most` points a side; a price that holds orders is always
  * one of them.
  */
-export function depthPoints(pool: Pick<Pool, "base" | "quote">, bids: Level[], asks: Level[], span: Ppm, most = 200): DepthPoint[] {
+export function depthPoints(pool: Pair, bids: Level[], asks: Level[], span: Ppm, most = 200): DepthPoint[] {
     if (pool.base <= 0n || pool.quote <= 0n) return [];
     const P: Ratio = { quote: pool.quote, base: pool.base };
     const side = (levels: Level[], up: boolean): DepthPoint[] => {
@@ -130,16 +135,15 @@ export function depthPoints(pool: Pick<Pool, "base" | "quote">, bids: Level[], a
         for (let p = first; inside(p) && all.length < 4096; p = step(p, up ? 1 : -1)) all.push(p);
         const stride = Math.max(1, Math.ceil(all.length / most));
         const held = new Set(levels.map((l) => l.price.m + ":" + l.price.x));
-        let i = 0, orders = 0n, lendable = 0n; // prettier-ignore
+        let i = 0, orders = 0n; // prettier-ignore
         const out: DepthPoint[] = [];
         all.forEach((p, n) => {
             const r = gridRatio(p);
             while (i < levels.length && (up ? compare(gridRatio(levels[i].price), r) <= 0 : compare(gridRatio(levels[i].price), r) >= 0)) {
                 orders += levelBase(levels[i]);
-                lendable += lendableBase(levels[i]);
                 i++;
             }
-            if (n % stride === 0 || n === all.length - 1 || held.has(p.m + ":" + p.x)) out.push({ price: p, pool: poolBaseTo(pool, r), orders, lendable });
+            if (n % stride === 0 || n === all.length - 1 || held.has(p.m + ":" + p.x)) out.push({ price: p, pool: poolBaseTo(pool, r), orders });
         });
         return out;
     };

@@ -7,7 +7,7 @@
 // position BACK from it (a buy: the largest grid price at most the limit; a
 // sell: the smallest at least the limit), so nobody buys above or sells
 // below what they typed. Prices are compared by cross-multiplication only.
-import type { Level, Price, Quantity, Ratio, Side } from "../hooks";
+import type { Level, Pair, Price, Quantity, Ratio, Side } from "../hooks";
 import { clean, pow10 } from "./num";
 
 export const GRID_BITS = 10;
@@ -129,3 +129,7 @@ export function withinReach(worst: Ratio, to: Price | null, side: Side): { worst
     const edge = gridRatio(to), past = side === "BUY" ? compare(worst, edge) > 0 : compare(worst, edge) < 0; // prettier-ignore
     return past ? { worst: edge, setBack: true } : { worst, setBack: false };
 }
+
+/** A stop's test against the POOL's price (its reserves), exactly (plugin.schema): a SELL stop fires at or below its trigger, a BUY stop at or above. */
+export const stopReached = (pool: Pair, side: Side, trigger: Ratio): boolean =>
+    side === "SELL" ? pool.quote * trigger.base <= pool.base * trigger.quote : pool.quote * trigger.base >= pool.base * trigger.quote;
