@@ -3,13 +3,13 @@ use super::*;
 #[test]
 fn constant_vectors() {
     // Independent reference encoder. These include the end symbol, final bits,
-    // right padding and, when the code would need >55 bits, the SeaHash tag.
+    // right padding and, when the code would need >55 bits, the XXH64 tag.
     const DIRECT: u64 = account_number_from_str("0ff1cia1"); // exactly 55 bits
     const HASHED: u64 = account_number_from_str("0ff1ciai"); // 56 bits
     const MAX_SUB: u64 = account_number_from_str("abcdefghijklmnopqrstuvwx+255");
     assert_eq!(DIRECT, 0x7402_337a_0617_8e00);
-    assert_eq!(HASHED, 0xb196_094b_d0f1_eb00);
-    assert_eq!(MAX_SUB, 0x866c_01c5_bde3_a7ff);
+    assert_eq!(HASHED, 0xfd27_333a_b124_ec00);
+    assert_eq!(MAX_SUB, 0xec95_e346_6998_3bff);
     for (s, expected) in [
         ("", 0),
         ("a", 0x0300_0000_0000_0000),
@@ -19,13 +19,28 @@ fn constant_vectors() {
         ("exchange", 0x02be_d3d2_1000_0000),
         ("auth-rcovr", 0x0b3c_8403_31ff_7600),
         ("0ff1cia1", DIRECT),
-        ("#ldfqjjpipd2ya", HASHED),
-        ("#im3abyw66hjya+255", MAX_SUB),
+        ("#p2jzthkysj3aa", HASHED),
+        ("#ozfpdizuzqoya+255", MAX_SUB),
         ("#iaaaaaaaaaaaa", 1 << 63),
         ("#p7777777777ya+255", u64::MAX),
     ] {
         assert_eq!(account_number_from_str(s), expected, "{s}");
         assert_eq!(account_number_to_string(expected), s);
+    }
+}
+
+// XXH64, seed 0, against values from the reference implementation (the
+// xxHash project's published checks and the xxhash-rust crate). The last is
+// longer than 32 bytes: the four-lane part, which no account name reaches.
+#[test]
+fn the_hash_is_xxh64() {
+    for (text, hash) in [
+        ("", 0xef46_db37_51d8_e999u64),
+        ("a", 0xd24e_c4f1_a98c_6e5b),
+        ("abc", 0x44bc_2cf5_ad77_0999),
+        ("Nobody inspects the spammish repetition", 0xfbce_a83c_8a37_8bf1),
+    ] {
+        assert_eq!(account_hash(text.as_bytes()), hash, "{text}");
     }
 }
 
@@ -60,7 +75,7 @@ fn numbers_must_be_canonical() {
         "#p777777777777",
         "#iaaaaaaaaaaaaa",
         "#P7777777777YA",
-        "#b196094bd0f1eb00",
+        "#fd27333ab124ec00",
         "#q7777777777ya",
         "#iaaaaaaaaaa1a",
         "#iaaaaaaaaaaa",
@@ -164,7 +179,7 @@ fn generated_names_and_arbitrary_wire_values() {
         if id >> 63 == 0 {
             assert_eq!(text, name);
         } else {
-            let hash = seahash::hash(name.as_bytes());
+            let hash = account_hash(name.as_bytes());
             assert_eq!(id, (hash << 8) | (1 << 63));
         }
 
@@ -310,7 +325,7 @@ fn shared_vectors() -> String {
         "A", "Z9", "A-bc", "a--b", "a-", "-a", "0x_", "a\n", "あ", "😄", "a\0b", "a b", " a", "a ",
         "abcdefghijklmnopqrstuvwxy", "-", "+1", "a+0", "a+01", "a+256", "a+-2", "a++1", "a+1+1",
         "a+999999999999999999999999", "a+\u{0661}", "a+", "#", "#8", "#aaaaaaaaaaaaa",
-        "#p777777777777", "#iaaaaaaaaaaaaa", "#P7777777777YA", "#b196094bd0f1eb00",
+        "#p777777777777", "#iaaaaaaaaaaaaa", "#P7777777777YA", "#fd27333ab124ec00",
         "#q7777777777ya", "#iaaaaaaaaaa1a", "#iaaaaaaaaaaa", "#iaaaaaaaaaaab",
         "#p7777777777ya+0", "#p7777777777ya+01", "#p7777777777ya+256",
         "#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#agaaaaaaaaaaa", "a.b", "a_b", "alice/1",

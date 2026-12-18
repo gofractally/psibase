@@ -4,7 +4,7 @@ An account number is an unsigned 64-bit ID. Keep IDs as integers in storage and 
 
 | Bits | Meaning |
 | --- | --- |
-| 63 | 0 for an arithmetic code, 1 for a SeaHash payload |
+| 63 | 0 for an arithmetic code, 1 for a XXH64 (xxHash, seed 0) payload |
 | 62–8 | 55 bits identifying the primary account |
 | 7–0 | 0 for the primary, 1 through 255 for its numbered subaccounts |
 
@@ -20,9 +20,9 @@ Ordinary registration requires at least eight characters. The `x-` prefix is res
 
 The C++, Rust, JavaScript and Python implementations share a 798-byte first-order arithmetic model. Its 38 rows each have 38 four-bit frequency exponents followed by a two-byte little-endian total. Each frequency is two raised to its exponent. Symbol zero starts the context and ends the spelling. The other symbols in model order are `eaorintsldhmcuygbpkw-f12v0j3z9x47856q`.
 
-The arithmetic encoder uses an inclusive 32-bit interval. It emits the final decision and deferred bits, then zero-pads on the right to 55 bits. The decoder accepts a direct payload only if its decoded name is canonical and re-encodes to the same payload. If a complete code does not fit, take the low 55 bits of PSIO's SeaHash of the primary spelling, set bit 63 and append the subaccount byte. The calculation also works in compile-time constants.
+The arithmetic encoder uses an inclusive 32-bit interval. It emits the final decision and deferred bits, then zero-pads on the right to 55 bits. The decoder accepts a direct payload only if its decoded name is canonical and re-encodes to the same payload. If a complete code does not fit, take the low 55 bits of PSIO's XXH64 (xxHash, seed 0) of the primary spelling, set bit 63 and append the subaccount byte. The calculation also works in compile-time constants.
 
-Without a database, the diagnostic form of a hashed ID is `#` and 13 characters of lower-case base32 (`a-z`, `2-7`; the 64-bit primary ID big-endian, the first character its top 4 bits, each other character 5 bits), followed by the optional suffix. For example, `abcdefghijk+7` prints as `#kdpulofb65jaa+7`. This form round trips through the numeric parser. It is never a spelling for registration.
+Without a database, the diagnostic form of a hashed ID is `#` and 13 characters of lower-case base32 (`a-z`, `2-7`; the 64-bit primary ID big-endian, the first character its top 4 bits, each other character 5 bits), followed by the optional suffix. For example, `abcdefghijk+7` prints as `#m4jluihhxryaa+7`. This form round trips through the numeric parser. It is never a spelling for registration.
 
 A direct ID whose payload is no spelling's code has the same form: `#asf4paaaaaaia` is `alice` with a nonzero padding bit, and `#aaaaaaaaaaaaa+5` is subaccount 5 of the null account. So every ID but 0 has text, and that text parses back to it. The parser refuses the hex form of a direct ID that has a spelling, and `#aaaaaaaaaaaaa` without a suffix: an ID has one context-free text form.
 
@@ -30,7 +30,7 @@ A direct ID whose payload is no spelling's code has the same form: `#asf4paaaaaa
 
 The Accounts service stores the full primary spelling in every account row. The 128-bit field packs 24 base-38 digits from left to right. Characters in `-0123456789abcdefghijklmnopqrstuvwxyz` map to 1 through 37. Unused trailing digits are zero. Subaccounts use their parent's spelling and their own low byte.
 
-A primary with a hashed ID must be created with `newNamed`, which takes the spelling and derives its ID. The numeric `newAccount` remains available for reversible names and numbered subaccounts. Initial services in the genesis code table must have reversible IDs. Registering a different spelling at an occupied ID fails even in an idempotent creation mode. SeaHash is a fast identifier function. Authorization still uses the account's authentication service. When accepting a recipient by name, verify the exact spelling against the registered row before signing.
+A primary with a hashed ID must be created with `newNamed`, which takes the spelling and derives its ID. The numeric `newAccount` remains available for reversible names and numbered subaccounts. Initial services in the genesis code table must have reversible IDs. Registering a different spelling at an occupied ID fails even in an idempotent creation mode. XXH64 (xxHash, seed 0) is a fast identifier function. Authorization still uses the account's authentication service. When accepting a recipient by name, verify the exact spelling against the registered row before signing.
 
 Registration enforces two uniqueness constraints in the same transaction. The numeric primary key must be vacant and an insert-only write must succeed for the spelling and subaccount key. An empty index value still reserves the spelling. An idempotent request succeeds only when the stored ID and full spelling match and the index entry exists with an empty value. Genesis uses the same two keys. A transaction failure rolls back both writes.
 

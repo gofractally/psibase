@@ -88,7 +88,7 @@ describe("the dock's connection to the introducer", () => {
     it("resolves a long identity and peer before delivering queued messages in order", async () => {
         const as = "abcdefghijklmnopqrstuvwx";
         const sender = "123456789012345678901234";
-        const t = setup(as, resolvedIntroCodec(async (query) => [query.includes("#im3abyw66hjya") ? as : sender]));
+        const t = setup(as, resolvedIntroCodec(async (query) => [query.includes("#ozfpdizuzqoya") ? as : sender]));
         t.link.labels(["chat"]);
         await settle();
         t.node(0, hello(as));

@@ -17,40 +17,64 @@ namespace psibase::detail
    // In the model, symbol zero starts the history and terminates the name.
    inline constexpr std::string_view accountSymbols = "eaorintsldhmcuygbpkw-f12v0j3z9x47856q";
 
-   // The same function as PSIO's method fallback. Each 8-byte word of a
-   // validated account uses a different SeaHash lane (at most three).
+   // XXH64 (xxHash, 64 bits) with seed 0, of the canonical spelling: the hash
+   // of a name whose arithmetic code does not fit. PSIO's method codec uses
+   // the same function. Bytes are read one at a time, so the result does not
+   // depend on the machine's byte order and the function is constexpr.
    constexpr std::uint64_t accountHash(std::string_view s)
    {
       using U = std::uint64_t;
-      if (std::is_constant_evaluated() || std::endian::native != std::endian::little ||
-          s.size() < 8 || s.size() > maxAccountLength)
-         return psio::detail::seahash(s);
-
-      auto mix = [](U x)
+      constexpr U p1 = 0x9e3779b185ebca87ull, p2 = 0xc2b2ae3d27d4eb4full;
+      constexpr U p3 = 0x165667b19e3779f9ull, p4 = 0x85ebca77c2b2ae63ull;
+      constexpr U p5 = 0x27d4eb2f165667c5ull;
+      auto read = [&](std::size_t at, unsigned n)
       {
-         constexpr U p = 0x6eed0e9da4d94a4full;
-         x *= p;
-         x ^= (x >> 32) >> (x >> 60);
-         return x * p;
+         U word = 0;
+         for (unsigned j = 0; j < n; ++j)
+            word |= U{static_cast<unsigned char>(s[at + j])} << (j * 8);
+         return word;
       };
-      auto word = [](const char* p)
-      {
-         U x;
-         std::memcpy(&x, p, sizeof(x));
-         return x;
-      };
+      auto round = [](U acc, U input) { return std::rotl(acc + input * p2, 31) * p1; };
+      auto merge = [&](U acc, U lane) { return (acc ^ round(0, lane)) * p1 + p4; };
 
-      U    a = 0x16f11fe89b0d677cull, b = 0xb480a793d8e6c86cull;
-      U    c = 0x6fe2e5aaf078ebc9ull, d = 0x14f994a4c5259381ull;
-      auto n = s.size();
-      // Discard any overlap with the preceding word. Never read beyond s.
-      U tail = word(s.data() + n - 8) >> (((8 - n % 8) % 8) * 8);
-      a      = mix(a ^ word(s.data()));
-      if (n > 8)
-         b = mix(b ^ (n > 16 ? word(s.data() + 8) : tail));
-      if (n > 16)
-         c = mix(c ^ tail);
-      return mix(a ^ b ^ c ^ d ^ n);
+      const std::size_t n = s.size();
+      std::size_t       i = 0;
+      U                 h = p5;
+      if (n >= 32)
+      {
+         U v1 = p1 + p2, v2 = p2, v3 = 0, v4 = U{0} - p1;
+         for (; i + 32 <= n; i += 32)
+         {
+            v1 = round(v1, read(i, 8));
+            v2 = round(v2, read(i + 8, 8));
+            v3 = round(v3, read(i + 16, 8));
+            v4 = round(v4, read(i + 24, 8));
+         }
+         h = std::rotl(v1, 1) + std::rotl(v2, 7) + std::rotl(v3, 12) + std::rotl(v4, 18);
+         h = merge(merge(merge(merge(h, v1), v2), v3), v4);
+      }
+      h += n;
+      for (; i + 8 <= n; i += 8)
+      {
+         h ^= round(0, read(i, 8));
+         h = std::rotl(h, 27) * p1 + p4;
+      }
+      if (i + 4 <= n)
+      {
+         h ^= read(i, 4) * p1;
+         h = std::rotl(h, 23) * p2 + p3;
+         i += 4;
+      }
+      for (; i < n; ++i)
+      {
+         h ^= U{static_cast<unsigned char>(s[i])} * p5;
+         h = std::rotl(h, 11) * p1;
+      }
+      h ^= h >> 33;
+      h *= p2;
+      h ^= h >> 29;
+      h *= p3;
+      return h ^ (h >> 32);
    }
 
    // Read the packed model in place. A row holds 38 four-bit exponents

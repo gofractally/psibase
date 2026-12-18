@@ -28,7 +28,7 @@ def u64(v):
 # ---- account name -> number (psibase::AccountNumber: doc/src/specifications/data-formats/account-numbers.md)
 # A name of 1..24 characters of a-z, 0-9 and single inner hyphens is coded by a first-order arithmetic coder over
 # the 798-byte model (rust/psibase_names/src/account-model.bin) into 55 bits, above the subaccount's byte (0 here).
-# A name whose code does not fit is the SeaHash of its spelling; none of the names here is one, and this refuses it.
+# A name whose code does not fit is the XXH64 of its spelling; none of the names here is one, and this refuses it.
 import os, re
 from itertools import accumulate
 _MODEL = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "rust", "psibase_names", "src", "account-model.bin"), "rb").read()
@@ -57,7 +57,7 @@ def account_number(name):
                 high -= QUARTER
             else:
                 break
-            if len(bits) + deferred > 53: raise ValueError(name + ": its number is a hash (SeaHash), which this script does not make")
+            if len(bits) + deferred > 53: raise ValueError(name + ": its number is a hash (XXH64), which this script does not make")
             low, high = (low * 2) & MASK, (high * 2 + 1) & MASK
     bits += "1" + "0" * (deferred + 1) if low >= QUARTER else "0" + "1" * (deferred + 1)
     return int(bits.ljust(55, "0"), 2) << 8
