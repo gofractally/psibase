@@ -37,3 +37,13 @@ if(DEFINED IS_NATIVE)
     target_link_directories(test_rows_reply PUBLIC ${ICU_LIBRARY_DIR})
     add_test(NAME test_rows_reply COMMAND test_rows_reply)
 endif()
+
+# `--insecure-test-mode`: where the node refuses it (psibase/testMode.hpp),
+# the Rust node's rule and sentences (rust/node/psinode/src/run.rs).
+if(DEFINED IS_NATIVE)
+    add_executable(test_test_mode test/test_test_mode.cpp)
+    target_link_libraries(test_test_mode PUBLIC Catch2::Catch2WithMain psibase)
+    target_include_directories(test_test_mode PRIVATE include)
+    target_link_directories(test_test_mode PUBLIC ${ICU_LIBRARY_DIR})
+    add_test(NAME test_test_mode COMMAND test_test_mode)
+endif()

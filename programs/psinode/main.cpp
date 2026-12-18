@@ -27,6 +27,7 @@
 #include <psibase/proveKey.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/storageDiagnostics.hpp>
+#include <psibase/testMode.hpp>
 #include <psibase/verifier.hpp>
 #include <psibase/version.hpp>
 #include <psio/json.hpp>
@@ -1502,6 +1503,25 @@ struct PsinodeServiceConfig
    PSIO_REFLECT(PsinodeServiceConfig, argv, config)
 };
 
+// `--insecure-test-mode`: why a node with these names and listeners does
+// not take it (psibase/testMode.hpp). `argv` and `config` are x-admin's
+// options: its `host` is the node's name.
+std::optional<std::string> testModeRefusal(const std::vector<std::string>* argv,
+                                           const ExtraConfigFields&        config,
+                                           const std::vector<listen_spec>& listen)
+{
+   std::vector<std::string> configHosts;
+   if (auto pos = config.find("host"); pos != config.end())
+   {
+      if (auto* one = std::get_if<std::string>(&pos->second))
+         configHosts.push_back(*one);
+      else
+         configHosts = std::get<std::vector<std::string>>(pos->second);
+   }
+   return psibase::http::testModeRefusal(psibase::http::testModeHostNames(argv, &configHosts),
+                                         listen);
+}
+
 struct PsinodeConfig
 {
    AccountNumber            producer;
@@ -1843,6 +1863,7 @@ void run(const std::string&              db_path,
          bool                            ui_events,
          bool                            transaction_traces,
          bool                            skip_consensus_record_wait,
+         bool                            insecure_test_mode,
          std::chrono::seconds            consensus_record_wait_min,
          std::chrono::seconds            consensus_record_wait_max,
          std::chrono::seconds            confirm_retention,
@@ -2373,14 +2394,28 @@ void run(const std::string&              db_path,
    boost::asio::ip::tcp::resolver resolver(chainContext);
 
    node.chain().onValidateHostConfig(
-       [](std::span<const char> value)
+       [insecure_test_mode, &extra_options](std::span<const char> value)
        {
           psibase::check(psio::validate_pssz<HostConfigRow>(value).ok(),
                          "HostConfigRow has invalid format");
           auto view = psio::pssz_view<HostConfigRow>(value);
           // The document the change handler reads: the write is refused
           // (the exception reaches the writer) when it is not one.
-          parseCombinedConfig(view.config().unpack());
+          auto combined = parseCombinedConfig(view.config().unpack());
+          // A test node stays one that only this machine reaches: a
+          // configuration that gives it a name others resolve, or a
+          // listener beyond this machine, is not written. (The names of
+          // the command line count too: a configuration written through
+          // x-admin does not carry them, and they stay the process's.)
+          if (insecure_test_mode)
+          {
+             for (const auto* argv : {&std::as_const(combined.service.argv), &extra_options.argv})
+             {
+                if (auto refusal = testModeRefusal(argv->has_value() ? &**argv : nullptr,
+                                                   combined.service.config, combined.host.listen))
+                   throw std::runtime_error(*refusal);
+             }
+          }
        });
    node.chain().onChangeHostConfig(
        [&chainContext, &node, &db_path, &runResult, &http_config, &http_timeout, &service_threads,
@@ -3294,8 +3329,13 @@ int main(int argc, char* argv[])
    std::string   trusted_genesis;
    std::string   delta_sync_host;
    std::uint32_t delta_sync_threshold = 256;
-   auto          add_cmdonly = [&skip_consensus_record_wait, &delta_sync_from, &trusted_head,
-                       &trusted_genesis, &delta_sync_host, &delta_sync_threshold](auto& opts)
+   // (A test node: psibase/testMode.hpp. A word about one process, and
+   // so not in the config file: a file that says it would make a test node
+   // of whatever is started on that database later.)
+   bool insecure_test_mode = false;
+   auto add_cmdonly        = [&skip_consensus_record_wait, &insecure_test_mode, &delta_sync_from,
+                       &trusted_head, &trusted_genesis, &delta_sync_host,
+                       &delta_sync_threshold](auto& opts)
    {
       opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
           "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
@@ -3303,6 +3343,12 @@ int main(int argc, char* argv[])
           "its chain, instead of waiting 5 to 10 minutes (consensus-record-wait-min, "
           "consensus-record-wait-max). Only if it has signed nothing that is still undecided. "
           "Command line only")(
+          "insecure-test-mode", po::bool_switch(&insecure_test_mode),
+          "A test node: its vault is unlocked at the start without a passkey, from a value that "
+          "is not secret, and no admin's touch is asked for. Its keys protect nothing. Refused "
+          "on a node whose host is a name others resolve (anything with a dot but localhost, "
+          "names under .localhost and under lvh.me) and on a node that listens on TCP beyond "
+          "this machine. Command line only")(
           "delta-sync-from", po::value(&delta_sync_from)->value_name("address"),
           "Before the node starts, bring its database to the block before --trusted-head by "
           "state deltas taken from the node at this address (host:port of its HTTP listener, or "
@@ -3563,20 +3609,42 @@ int main(int argc, char* argv[])
                 << psibase::net::default_missing_record_wait_max.count()
                 << " s) is there to prevent that";
          }
+         // The variable that made a test node before the option: refused
+         // by name, so that a script that still sets it is told. (The Rust
+         // node: run.rs, attach_vault.)
+         if (std::getenv(psibase::http::oldDevSecretVariable))
+            throw std::runtime_error(psibase::http::oldDevSecretRefusal());
+         // A test node is never one that others can reach: its keys are
+         // behind a value every build has. Judged at every start, a soft
+         // restart too, from what this start runs with; a change of the
+         // configuration while the node runs is judged where it is
+         // written (run, onValidateHostConfig).
+         //
+         // x-admin relies on this: on a test node it starts on a TCP
+         // listener with no admin passkey and no enrolment password
+         // (AdminLogin.cpp, startRefusal).
+         if (insecure_test_mode)
+         {
+            if (auto refusal = testModeRefusal(extra_options.argv ? &*extra_options.argv : nullptr,
+                                               extra_options.config, listen))
+               throw std::runtime_error(*refusal);
+            PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+                << psibase::http::insecureTestModeWarning;
+         }
          // The length of the health record: out of range, the node does
          // not start
          auto health_span = psibase::health::parseSpan(health_span_text);
          DbConfig dbConfig{db_cache_policy, db_sync};
          dbConfig.max_bytes      = db_max_size.value;
          dbConfig.min_free_bytes = db_min_free.value;
-         run(db_path, db_template, dbConfig, AccountNumber{producer}, keys,
-             passphrase, pkcs11_modules, listen, mountpoints, http_timeout, service_threads,
-             proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
-             ui_events, transaction_traces, skip_consensus_record_wait,
+         run(db_path, db_template, dbConfig, AccountNumber{producer}, keys, passphrase,
+             pkcs11_modules, listen, mountpoints, http_timeout, service_threads, proof_timeout_ms,
+             root_ca, tls_cert, tls_key, extra_options, usage_settings, ui_events,
+             transaction_traces, skip_consensus_record_wait, insecure_test_mode,
              std::chrono::seconds{consensus_record_wait_min},
              std::chrono::seconds{consensus_record_wait_max},
-             std::chrono::seconds{confirm_retention}, health_span, health_recorder,
-             delta_sync, restart);
+             std::chrono::seconds{confirm_retention}, health_span, health_recorder, delta_sync,
+             restart);
          // (a soft restart, which runs this again in the same process, is
          // another start too)
          skip_consensus_record_wait = false;
@@ -3600,6 +3668,11 @@ int main(int argc, char* argv[])
                // restart the node makes itself is another start.
                else if (opt.string_key == "skip-consensus-record-wait")
                   return false;
+               // The word about this process: a restart the node makes
+               // itself is the same node, whatever was written to the
+               // config file. (Judged again at that start, above.)
+               else if (opt.string_key == psibase::http::insecureTestModeOption)
+                  return true;
                else
                   return !restart.configChanged && !opt.unregistered;
             };
