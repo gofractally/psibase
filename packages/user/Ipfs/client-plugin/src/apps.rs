@@ -183,6 +183,103 @@ async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// What the chain says of a `setAppPath` with no grant.
+const NO_GRANT: &str = "that app has no grant to store in your files";
+
+/// The actions of a write into `app`'s folder of the signed-in user's
+/// files, and the file's id: the file's one chunk (if the store lacks
+/// it) and `setAppPath`. Everything that decides whether the app may
+/// write is here, for `app_write` and `app_write_into` alike: the path is
+/// inside the app's folder, the file is one chunk, and THE USER'S GRANT
+/// IS THERE (read from the chain now); with none, the user is asked in
+/// the Files app's own page and the caller is told `needs-user`.
+async fn write_actions(
+    app: &str,
+    path: &str,
+    bytes: Vec<u8>,
+) -> Result<(Cid, Vec<(String, Vec<u8>)>)> {
+    let names = inside(path)?;
+    let Some(last) = names.last() else {
+        return Err(Error::new("name a file"));
+    };
+    if last.ends_with(core::BR_ENDING) {
+        return Err(Error::new(
+            "a name ending .br is for a file stored compressed: choose another",
+        ));
+    }
+    if bytes.len() > MAX_FILE {
+        return Err(Error::new(
+            "a file of an app's folder is at most 1,048,576 bytes, for now",
+        ));
+    }
+    let user = user()?;
+    let folder = node::app_folder(&user, app).await?;
+    if !folder.granted {
+        ask_user(app, bytes.len() as u64, tier::FILES).await?;
+    }
+    // One chunk, kept where every node has it and a transaction can
+    // read it: small, and never missing.
+    let digest = core::sha256(&bytes);
+    let cid = Cid::raw(digest);
+    let stored = node::have(&[cid], core::OBJECTIVE)
+        .await?
+        .first()
+        .copied()
+        .unwrap_or(false);
+    let mut actions = Vec::new();
+    if !stored {
+        actions.push((
+            "putChunks".to_string(),
+            psio::to_pssz(&(
+                vec![ipfs::ChunkIn {
+                    hash: digest.into(),
+                    data: bytes,
+                }],
+                core::OBJECTIVE,
+            )),
+        ));
+    }
+    let app_number =
+        AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
+    actions.push((
+        "setAppPath".to_string(),
+        psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
+    ));
+    Ok((cid, actions))
+}
+
+/// The action that takes `path` out of `app`'s folder.
+fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
+    let names = inside(path)?;
+    if names.is_empty() {
+        return Err(Error::new("name a file or folder"));
+    }
+    let app_number =
+        AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
+    Ok((
+        "setAppPath".to_string(),
+        psio::to_pssz(&(app_number, names.join("/"), String::new())),
+    ))
+}
+
+/// Adds actions of a change of the calling app's own folder to the
+/// transaction that app's plugin opened (`tx`), WITH THE WORD THAT THE
+/// USER ALLOWED THEM (`Allowed::Standing`). What was consulted first, by
+/// both callers: the caller is an app's own plugin (`calling_app`, the
+/// broker's stamp), every path is inside `apps/<that app>/`, and the
+/// user's grant to that app was just read from the chain and is there.
+/// The grant is the standing permission; the chain checks it and the
+/// quota again in the transaction (`setAppPath`).
+async fn add_under_grant(tx: u64, actions: Vec<(String, Vec<u8>)>) -> Result<()> {
+    let transaction = host::join_transaction(tx);
+    for (method, data) in actions {
+        transaction
+            .add_allowed(method, data, host::Allowed::Standing)
+            .await?;
+    }
+    Ok(())
+}
+
 pub struct Apps;
 
 impl ApiHandler for Apps {
@@ -236,53 +333,11 @@ impl ApiHandler for Apps {
 
     async fn app_write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         let app = calling_app()?;
-        let names = inside(&path)?;
-        let Some(last) = names.last() else {
-            return Err(Error::new("name a file"));
-        };
-        if last.ends_with(core::BR_ENDING) {
-            return Err(Error::new(
-                "a name ending .br is for a file stored compressed: choose another",
-            ));
-        }
-        if bytes.len() > MAX_FILE {
-            return Err(Error::new(
-                "a file of an app's folder is at most 1,048,576 bytes, for now",
-            ));
-        }
-        let user = user()?;
-        let folder = node::app_folder(&user, &app).await?;
-        if !folder.granted {
-            ask_user(&app, bytes.len() as u64, tier::FILES).await?;
-        }
-        // One chunk, kept where every node has it and a transaction can
-        // read it: small, and never missing.
-        let digest = core::sha256(&bytes);
-        let cid = Cid::raw(digest);
-        let stored = node::have(&[cid], core::OBJECTIVE)
-            .await?
-            .first()
-            .copied()
-            .unwrap_or(false);
+        let (_, actions) = write_actions(&app, &path, bytes).await?;
         let mut transaction = host::transaction();
-        if !stored {
-            transaction.add(
-                "putChunks",
-                psio::to_pssz(&(
-                    vec![ipfs::ChunkIn {
-                        hash: digest.into(),
-                        data: bytes,
-                    }],
-                    core::OBJECTIVE,
-                )),
-            );
+        for (method, data) in actions {
+            transaction.add(method, data);
         }
-        let app_number =
-            AccountNumber::from_exact(&app).map_err(|_| Error::new("the caller is not an app"))?;
-        transaction.add(
-            "setAppPath",
-            psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
-        );
         transaction
             .submit_under(format!("{app}: {PERMISSION}"))
             .await?;
@@ -292,23 +347,34 @@ impl ApiHandler for Apps {
 
     async fn app_remove(&self, path: String) -> Result<()> {
         let app = calling_app()?;
-        let names = inside(&path)?;
-        if names.is_empty() {
-            return Err(Error::new("name a file or folder"));
-        }
+        let action = remove_action(&app, &path)?;
         user()?;
-        let app_number =
-            AccountNumber::from_exact(&app).map_err(|_| Error::new("the caller is not an app"))?;
         let mut transaction = host::transaction();
-        transaction.add(
-            "setAppPath",
-            psio::to_pssz(&(app_number, names.join("/"), String::new())),
-        );
+        transaction.add(action.0, action.1);
         transaction
             .submit_under(format!("{app}: {PERMISSION}"))
             .await?;
         emit().apps_changed();
         Ok(())
+    }
+
+    async fn app_write_into(&self, tx: u64, path: String, bytes: Vec<u8>) -> Result<[u8; 36]> {
+        let app = calling_app()?;
+        let (cid, actions) = write_actions(&app, &path, bytes).await?;
+        add_under_grant(tx, actions).await?;
+        Ok(cid.to_bytes())
+    }
+
+    async fn app_remove_from(&self, tx: u64, path: String) -> Result<()> {
+        let app = calling_app()?;
+        let action = remove_action(&app, &path)?;
+        // The grant is what lets the app change its folder (the chain
+        // refuses a `setAppPath` without one): with none, nothing is added
+        // to the caller's transaction, which that action would undo whole.
+        if !node::app_folder(&user()?, &app).await?.granted {
+            return Err(Error::new(NO_GRANT));
+        }
+        add_under_grant(tx, vec![action]).await
     }
 
     async fn app_read_of(&self, account: String, path: String) -> Result<Option<Vec<u8>>> {

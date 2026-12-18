@@ -1,7 +1,10 @@
 #pragma once
+#include <psibase/AccountNumber.hpp>
+#include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -316,5 +319,247 @@ namespace SystemService::http_detail
             header.value = "*, Authorization";
       setPreflightMaxAge(headers);
       return headers;
+   }
+   // ---------------------------------------------------------------------
+   // WHO A REQUEST IS SERVED AS, AND WHETHER IT IS SERVED AT ALL, as far as
+   // that is read from the request's own headers. It is here, and not in
+   // the chain's HTTP service alone, because two services go by it and
+   // must agree: the chain's HTTP service, which serves the request, and
+   // the node's (x-http), which says whose usage the request is before
+   // the chain's service is called. A request is charged to an account
+   // only when it is served as that account; both read that from the
+   // functions below. They take any request type (a request with its
+   // body, or one that refers to it).
+   // ---------------------------------------------------------------------
+
+   /// The hosts this rule names. The same names as the chain's HTTP
+   /// service's own (supervisorService, vaultService, ...).
+   inline constexpr auto             supervisorHost = psibase::AccountNumber{"supervisor"};
+   inline constexpr auto             vaultHost      = psibase::AccountNumber{"vault"};
+   inline constexpr std::string_view vaultEnterFramePath = "/enter.html";
+   inline constexpr std::string_view vaultOwnFramePath   = "/frame.html";
+   /// The dock's account (packages/user/Home): the same name as
+   /// common-lib's `DOCK_APP` (dock.ts).
+   inline constexpr std::string_view dockHost = "home";
+
+   /// The host part of a URL or an origin, without the port; nothing if
+   /// the text has no scheme (`null`) or no host.
+   inline std::optional<std::string_view> hostOfUrl(std::string_view url)
+   {
+      auto pos = url.find("://");
+      if (pos == std::string_view::npos)
+         return std::nullopt;
+      auto host = url.substr(pos + 3);
+      host      = host.substr(0, host.find('/'));
+      host      = host.substr(0, host.find(':'));
+      if (host.empty())
+         return std::nullopt;
+      return host;
+   }
+
+   /// True for a top-level page load, where a redirect is the right answer.
+   template <typename Request>
+   bool isNavigation(const Request& req)
+   {
+      if (req.method != "GET")
+         return false;
+      if (auto mode = req.getHeader("sec-fetch-mode"))
+         return *mode == "navigate";
+      // Clients that do not send fetch metadata: go by what they accept.
+      if (auto accept = req.getHeader("accept"))
+         return accept->find("text/html") != std::string_view::npos;
+      return false;
+   }
+
+   /// The host a browser says a request came from: the Origin header, or
+   /// the origin part of Referer for requests that carry no Origin (an
+   /// image, a script). A page's script can leave either out; it cannot
+   /// set either to another origin.
+   template <typename Request>
+   std::optional<std::string_view> sourceHost(const Request& req)
+   {
+      if (auto origin = req.getHeader("origin"))
+         if (auto host = hostOfUrl(*origin))
+            return host;
+      if (auto referer = req.getHeader("referer"))
+         return hostOfUrl(*referer);
+      return std::nullopt;
+   }
+
+   /// True when the request names an origin other than its own host.
+   template <typename Request>
+   bool crossOrigin(const Request& req)
+   {
+      auto origin = req.getHeader("origin");
+      if (!origin)
+         return false;
+      auto pos = origin->find("://");
+      if (pos == std::string_view::npos)
+         return true;
+      auto host = origin->substr(pos + 3);
+      host      = host.substr(0, host.find(':'));
+      std::string_view own = req.host;
+      own                  = own.substr(0, own.find(':'));
+      return !psibase::iequal(host, own);
+   }
+
+   /// THE ACCOUNT A REQUEST IS SERVED AS: the one its session names
+   /// (`user`), unless the request is a page of one origin asking another
+   /// host. Browsers send that host's cookies along when the page asks
+   /// them to, so the cookie is not taken as the user speaking: the
+   /// request is nobody's. A caller that attaches a token itself (`bearer`;
+   /// the supervisor does) means it.
+   ///
+   /// This is also whose usage the request is: a request that is nobody's
+   /// is charged to no account (x-http's identifyUser).
+   template <typename Request>
+   std::optional<psibase::AccountNumber> sessionUser(std::optional<psibase::AccountNumber> user,
+                                                     bool                                  bearer,
+                                                     const Request&                        req)
+   {
+      if (!bearer && crossOrigin(req))
+         return std::nullopt;
+      return user;
+   }
+
+   /// A request made by a page of another subdomain of this network
+   /// (gofractally/psibase#2328, 4.2). An app's page talks to its own
+   /// host; what it wants of another service it asks for through its own
+   /// host (`/proxy/<service>/...`), so that the request names the app's
+   /// user and is recorded as made through that app. A request sent
+   /// straight to another app's host carries that host's session or none.
+   ///
+   /// The browser says so in two ways, and either is enough:
+   ///
+   ///  - It labels every request with Sec-Fetch-Site, and a page's script
+   ///    can neither change nor remove the label. With the label
+   ///    `same-site`, which subdomain the request came from is read from
+   ///    Origin, or Referer where there is no Origin; a page can leave
+   ///    those out, not set them to another's. A source that cannot be
+   ///    told is another subdomain.
+   ///
+   ///  - It names the asking page's origin in the Origin header of every
+   ///    request a script makes of another origin, and of every request
+   ///    that is not a GET or a HEAD; a page cannot set that either. An
+   ///    Origin that names the network's bare name or another of its
+   ///    hosts is a page of that host asking, whatever label the request
+   ///    carries and where it carries none (a browser that sends no
+   ///    labels; something between the browser and the node that removed
+   ///    them).
+   ///
+   /// A request with neither (no label, and no Origin naming a host of
+   /// the network) was not made by a page of another subdomain as far as
+   /// can be told (the command line tool, a script, another node; this
+   /// host's own page; the address bar; another site entirely) and is
+   /// not what this is about.
+   struct CrossSubdomain
+   {
+      bool             is = false;
+      std::string_view from;  // the other subdomain's label, when known
+   };
+   template <typename Request>
+   CrossSubdomain fromAnotherSubdomain(const Request& req, std::string_view root)
+   {
+      std::string_view own = req.host;
+      own                  = own.substr(0, own.find(':'));
+      root                 = root.substr(0, root.find(':'));
+      // The label of `source` under the root, if it is a host under it
+      auto labelOf = [&](std::string_view source) -> std::optional<std::string_view>
+      {
+         if (source.size() > root.size() + 1 &&
+             psibase::iequal(source.substr(source.size() - root.size()), root) &&
+             source[source.size() - root.size() - 1] == '.')
+            return source.substr(0, source.size() - root.size() - 1);
+         return std::nullopt;
+      };
+      auto site = req.getHeader("sec-fetch-site");
+      if (site && *site == "same-site")
+      {
+         auto source = sourceHost(req);
+         if (!source)
+            return {.is = true};
+         if (psibase::iequal(*source, own))
+            return {};
+         if (auto label = labelOf(*source))
+            return {.is = true, .from = *label};
+         return {.is = true};
+      }
+      // No label, or any other: what Origin says, if it names a host of
+      // this network other than the one asked.
+      if (auto origin = req.getHeader("origin"))
+      {
+         if (auto source = hostOfUrl(*origin); source && !psibase::iequal(*source, own))
+         {
+            if (psibase::iequal(*source, root))
+               return {.is = true};
+            if (auto label = labelOf(*source))
+               return {.is = true, .from = *label};
+         }
+      }
+      return {};
+   }
+
+   /// The sources that may ask any app's host: the supervisor, which acts
+   /// for the user in every app, and the node's own services (their names
+   /// begin with "x-", which no ordinary account's can).
+   inline bool trustedSource(std::string_view label)
+   {
+      return psibase::iequal(label, "supervisor") || label.starts_with("x-") ||
+             label.starts_with("X-");
+   }
+
+   /// NO REQUESTS BETWEEN APP SUBDOMAINS: whether a request to the host
+   /// of `target` (an account under the root host `root`) is refused
+   /// because a page of another app's host makes it. The one place that
+   /// decides it; the chain's HTTP service answers such a request 403, and
+   /// x-http charges it to no account.
+   ///
+   /// What is let through:
+   ///  - every request to the supervisor's host (every app embeds its
+   ///    frame);
+   ///  - what the supervisor's pages and the node's own services' pages
+   ///    ask (trustedSource);
+   ///  - a link from one app to another: a top-level page navigation;
+   ///  - the vault's two frame documents, as the document of a frame;
+   ///  - the document of a frame the dock's page (`home`) asks for
+   ///    (`dockFrame` says that this request is one).
+   /// The reasons are where the chain's HTTP service applies this (serve).
+   struct BetweenHosts
+   {
+      bool refused   = false;
+      bool dockFrame = false;
+   };
+   /// What a refused request is answered (403, JSON, never kept), by
+   /// whichever service answers for the host.
+   inline constexpr std::string_view betweenHostsRefusal =
+       R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
+   template <typename Request>
+   BetweenHosts betweenHosts(const Request&         req,
+                             std::string_view       root,
+                             psibase::AccountNumber target)
+   {
+      if (target == supervisorHost)
+         return {};
+      auto cross = fromAnotherSubdomain(req, root);
+      if (!cross.is || trustedSource(cross.from))
+         return {};
+      auto dest       = req.getHeader("sec-fetch-dest");
+      bool navigation = isNavigation(req);
+      // A browser's navigation by GET carries no Origin. A GET that
+      // carries one and no word of what it is (Sec-Fetch-Mode) is a
+      // script's, whatever it says it accepts.
+      if (!req.getHeader("sec-fetch-mode") && req.getHeader("origin"))
+         navigation = false;
+      bool topLevel   = navigation && (!dest || *dest == "document");
+      bool enterFrame = false;
+      if (target == vaultHost && (req.method == "GET" || req.method == "HEAD") && dest &&
+          *dest == "iframe")
+      {
+         auto path  = req.path();
+         enterFrame = path == vaultEnterFramePath || path == vaultOwnFramePath;
+      }
+      bool dockFrame = psibase::iequal(cross.from, dockHost) && navigation && dest &&
+                       *dest == "iframe";
+      return {.refused = !topLevel && !enterFrame && !dockFrame, .dockFrame = dockFrame};
    }
 }  // namespace SystemService::http_detail

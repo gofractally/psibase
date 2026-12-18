@@ -7,6 +7,7 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XSites.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -200,7 +201,29 @@ namespace
    // anonymous use goes by, and is counted as well against the account of
    // the app host it was sent to, which is who pays for it. That costs one
    // write and no call.
-   void identifyUser(std::int32_t sock, const HttpRequestRef& req, std::string_view rootHost)
+   //
+   // AN ACCOUNT IS CHARGED ONLY FOR A REQUEST THAT IS SERVED AS THAT
+   // ACCOUNT. Whether it will be is decided here, before anything is
+   // charged, by the same two readings of the request's headers that the
+   // chain's HTTP service serves it by (HttpServerRequest.hpp):
+   //
+   //  - a cookie on a request that names another origin is not the user
+   //    speaking (sessionUser): the service is told nobody asks;
+   //  - a request that a page of another app's host makes of a chain
+   //    host is answered 403 (betweenHosts), whatever it carries.
+   //
+   // Such a request is one with no session, and is counted as that: the
+   // address and the host asked, as above.
+   //
+   // `chainHost`: the request is for the chain's HTTP service to answer,
+   // or for x-proxy, which asks a chain server by the same readings (the
+   // second reading is theirs; a host any other node-local service answers
+   // is not held to it).
+   void identifyUser(std::int32_t          sock,
+                     const HttpRequestRef& req,
+                     std::string_view      rootHost,
+                     AccountNumber         host,
+                     bool                  chainHost)
    {
       // A browser that is not signed in carries the node's id for it
       // (`__Secure-ANON`): its requests are counted against that visitor
@@ -217,10 +240,12 @@ namespace
                                  .contentType = req.contentType,
                                  .headers     = req.headers};
          auto session = to<RTransact>().getSession(std::move(credentials));
-         user         = session.user;
-         visitor      = std::move(session.anon);
+         user    = SystemService::http_detail::sessionUser(session.user, session.bearer, req);
+         visitor = std::move(session.anon);
       }
-      auto host = XHttp::getService(req.host, rootHost);
+      if (user && chainHost &&
+          SystemService::http_detail::betweenHosts(req, rootHost, host).refused)
+         user.reset();
       if (user)
       {
          Native::sessionDirect(KvMode::readWrite)
@@ -1056,22 +1081,36 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
       return;
    }
 
-   identifyUser(sock, req, rootHost);
+   auto service = XHttp::getService(req.host, rootHost);
 
-   if (auto service = XHttp::getService(req.host, rootHost); service != AccountNumber{})
+   // Who answers a request to this host: a node-local service, or the
+   // chain's HTTP service. Read before the request is charged to anybody,
+   // because which requests an account is charged for depends on it
+   // (identifyUser).
+   auto                                codeTable = Native::subjective(KvMode::read).open<CodeTable>();
+   std::optional<RegisteredServiceRow> server;
+   std::optional<CodeRow>              code;
+   if (service != AccountNumber{})
    {
-      auto codeTable   = Native::subjective(KvMode::read).open<CodeTable>();
       auto serverTable = XHttp{}.open<RegServTable>();
       // Two lookups on every request, without a section (which would
       // wait for every writer). The rows are written by different
       // requests (register_server; the installation of a service) and
       // need not be read as of one moment.
-      std::optional<RegisteredServiceRow> server = serverTable.get(service);
-      std::optional<CodeRow>              code   = codeTable.get(service);
+      server = serverTable.get(service);
+      code   = codeTable.get(service);
       // Required for bootstrapping
       if (!server && service == XHttp::service)
          server = {service, service};
+   }
+   bool chainHost = service != AccountNumber{} &&
+                    (server ? server->server == AccountNumber{"x-proxy"} && service != server->server
+                            : !(code && !(code->flags & CodeRow::isReplacement)));
 
+   identifyUser(sock, req, rootHost, service, chainHost);
+
+   if (service != AccountNumber{})
+   {
       std::optional<HttpReply> reply;
       // The local service whose reply this is: a reply may ask for one of
       // that service's own files to be sent as its body.
