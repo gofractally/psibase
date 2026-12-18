@@ -254,8 +254,15 @@ pub mod service {
     #[action]
     fn newNamed(name: String, key: SubjectPublicKeyInfo) {
         let id = AccountNumber::from_exact(&name).expect("invalid account name");
-        assert!(is_account_name(&name) && id.is_hashed(), "expected a hashed account name");
-        accounts::Wrapper::call().newNamed(name, get_service(), accounts::NewAccountMode::RequireNew);
+        assert!(
+            is_account_name(&name) && id.is_hashed(),
+            "expected a hashed account name"
+        );
+        accounts::Wrapper::call().newNamed(
+            name,
+            get_service(),
+            accounts::NewAccountMode::RequireNew,
+        );
         set_initial_key(id, key);
     }
 

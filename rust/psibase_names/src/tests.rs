@@ -38,7 +38,10 @@ fn the_hash_is_xxh64() {
         ("", 0xef46_db37_51d8_e999u64),
         ("a", 0xd24e_c4f1_a98c_6e5b),
         ("abc", 0x44bc_2cf5_ad77_0999),
-        ("Nobody inspects the spammish repetition", 0xfbce_a83c_8a37_8bf1),
+        (
+            "Nobody inspects the spammish repetition",
+            0xfbce_a83c_8a37_8bf1,
+        ),
     ] {
         assert_eq!(account_hash(text.as_bytes()), hash, "{text}");
     }
@@ -108,11 +111,7 @@ fn malformed_numbers_have_text() {
     }
     const MALFORMED: u64 = account_number_from_str("#asf4paaaaaaia+7");
     assert_eq!(MALFORMED, 0x0917_8f00_0000_0107);
-    for s in [
-        "#asf4paaaaaaaa",
-        "#asf4paaaaaaaa+7",
-        "#agaaaaaaaaaaa",
-    ] {
+    for s in ["#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#agaaaaaaaaaaa"] {
         assert_eq!(account_number_from_str(s), 0, "{s}");
     }
 }
@@ -225,10 +224,30 @@ fn shared_vectors() -> String {
     // Spellings: the fixed ones first (the limits of each class), then
     // generated ones of every length.
     let mut names: Vec<String> = [
-        "a", "z", "0", "9", "a0", "0a", "a-0", "alice", "bob", "tokens", "exchange",
-        "auth-rcovr", "0ff1cia1", "0ff1ciai", "abcdefghijklmnopqrstuvwx",
-        "zzzzzzzzzzzzzzzzzzzzzzzz", "000000000000000000000000", "a-b-c-d-e-f-g-h-i-j-k-l",
-        "eeeeeeeeeeeeeeeeeeeeeeee", "prod", "psibase", "accounts", "transact", "verify-sig",
+        "a",
+        "z",
+        "0",
+        "9",
+        "a0",
+        "0a",
+        "a-0",
+        "alice",
+        "bob",
+        "tokens",
+        "exchange",
+        "auth-rcovr",
+        "0ff1cia1",
+        "0ff1ciai",
+        "abcdefghijklmnopqrstuvwx",
+        "zzzzzzzzzzzzzzzzzzzzzzzz",
+        "000000000000000000000000",
+        "a-b-c-d-e-f-g-h-i-j-k-l",
+        "eeeeeeeeeeeeeeeeeeeeeeee",
+        "prod",
+        "psibase",
+        "accounts",
+        "transact",
+        "verify-sig",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -322,13 +341,52 @@ fn shared_vectors() -> String {
     out.push_str(&rows.join(",\n"));
     out.push_str("\n ],\n \"refused\": [\n");
     let refused = [
-        "A", "Z9", "A-bc", "a--b", "a-", "-a", "0x_", "a\n", "あ", "😄", "a\0b", "a b", " a", "a ",
-        "abcdefghijklmnopqrstuvwxy", "-", "+1", "a+0", "a+01", "a+256", "a+-2", "a++1", "a+1+1",
-        "a+999999999999999999999999", "a+\u{0661}", "a+", "#", "#8", "#aaaaaaaaaaaaa",
-        "#p777777777777", "#iaaaaaaaaaaaaa", "#P7777777777YA", "#fd27333ab124ec00",
-        "#q7777777777ya", "#iaaaaaaaaaa1a", "#iaaaaaaaaaaa", "#iaaaaaaaaaaab",
-        "#p7777777777ya+0", "#p7777777777ya+01", "#p7777777777ya+256",
-        "#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#agaaaaaaaaaaa", "a.b", "a_b", "alice/1",
+        "A",
+        "Z9",
+        "A-bc",
+        "a--b",
+        "a-",
+        "-a",
+        "0x_",
+        "a\n",
+        "あ",
+        "😄",
+        "a\0b",
+        "a b",
+        " a",
+        "a ",
+        "abcdefghijklmnopqrstuvwxy",
+        "-",
+        "+1",
+        "a+0",
+        "a+01",
+        "a+256",
+        "a+-2",
+        "a++1",
+        "a+1+1",
+        "a+999999999999999999999999",
+        "a+\u{0661}",
+        "a+",
+        "#",
+        "#8",
+        "#aaaaaaaaaaaaa",
+        "#p777777777777",
+        "#iaaaaaaaaaaaaa",
+        "#P7777777777YA",
+        "#fd27333ab124ec00",
+        "#q7777777777ya",
+        "#iaaaaaaaaaa1a",
+        "#iaaaaaaaaaaa",
+        "#iaaaaaaaaaaab",
+        "#p7777777777ya+0",
+        "#p7777777777ya+01",
+        "#p7777777777ya+256",
+        "#asf4paaaaaaaa",
+        "#asf4paaaaaaaa+7",
+        "#agaaaaaaaaaaa",
+        "a.b",
+        "a_b",
+        "alice/1",
     ];
     let mut rows = Vec::new();
     for s in refused {

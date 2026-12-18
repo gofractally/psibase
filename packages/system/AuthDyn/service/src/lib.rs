@@ -86,7 +86,10 @@ pub mod service {
     #[allow(non_snake_case)]
     fn newNamed(name: String) {
         let id = AccountNumber::from_exact(&name).expect("invalid account name");
-        assert!(is_account_name(&name) && id.is_hashed(), "expected a hashed account name");
+        assert!(
+            is_account_name(&name) && id.is_hashed(),
+            "expected a hashed account name"
+        );
         create(id, Some(name))
     }
 

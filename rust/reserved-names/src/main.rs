@@ -172,9 +172,11 @@ fn generate(seeds: &BTreeSet<String>) -> anyhow::Result<Generated> {
     for name in NEVER_RESERVED {
         reserved.remove(name);
     }
-    check_numbers(reserved.iter().map(|name| {
-        (name.as_str(), name.parse().expect("validated spelling"))
-    }))?;
+    check_numbers(
+        reserved
+            .iter()
+            .map(|name| (name.as_str(), name.parse().expect("validated spelling"))),
+    )?;
     Ok(Generated {
         reserved: reserved.into_iter().collect(),
         unused_seeds,

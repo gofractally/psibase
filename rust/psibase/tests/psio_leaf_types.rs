@@ -394,7 +394,10 @@ fn method_numbers_are_psios() {
                 // "#" and 13 base32 characters: the number big-endian, the
                 // first character its top 4 bits. Written apart from PSIO's.
                 let own: String = (0..13)
-                    .map(|i| b"abcdefghijklmnopqrstuvwxyz234567"[((ID >> (60 - 5 * i)) & 31) as usize] as char)
+                    .map(|i| {
+                        b"abcdefghijklmnopqrstuvwxyz234567"[((ID >> (60 - 5 * i)) & 31) as usize]
+                            as char
+                    })
                     .collect();
                 assert_eq!(text, format!("#{own}"));
             } else {
