@@ -705,6 +705,200 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     Ok(())
 }
 
+// ---- A key type's signer module (gofractally/psibase#2554) ---------------
+
+const SIGNER_A: &[u8] = b"\0asm\x01\0\0\0 the signer module of key type a";
+const SIGNER_B: &[u8] = b"\0asm\x01\0\0\0 the signer module of key type b, which is another";
+const VECTORS_A: &[u8] = br#"{"verifier":"keya","version":1,"vectors":[]}"#;
+const VECTORS_B: &[u8] = br#"{"verifier":"keyb","version":1,"vectors":[{"name":"b"}]}"#;
+
+/// `/listing/<app>/signer` and `/listing/<app>/signer-vectors` are the
+/// files `signer.wasm` and `signer-vectors.json` at the TOP of the folder
+/// `<app>` listed, and of no other folder and no other account: served
+/// as the pictures are (to anybody, tagged with the file's id, `nosniff`),
+/// 404 where the folder has no such file, where the file is over its
+/// bound, and where the listing is not true.
+#[psibase::test_case(packages("AppStore"))]
+fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_from_no_other(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["keya", "keyb", "plain", "big"]);
+    let (keya, keyb, plain, big) = (who[0], who[1], who[2], who[3]);
+    let release = |app: AccountNumber, path: &str, files: &[(&str, &[u8])]| {
+        let mut all: Vec<(&str, &[u8])> = vec![
+            ("site/index.html", b"<p>a key type</p>"),
+            ("profile.json", PROFILE.as_bytes()),
+        ];
+        all.extend_from_slice(files);
+        upload(&chain, app, path, &all);
+        ipfs::Wrapper::push_from(&chain, app)
+            .deploy(path.into(), Vec::new(), true)
+            .get()
+            .unwrap();
+    };
+    // keya: the two files as they are, and files of the same names deeper
+    // in the folder, which are not the listing's.
+    release(
+        keya,
+        "/rel-1",
+        &[
+            ("signer.wasm", SIGNER_A),
+            ("signer-vectors.json", VECTORS_A),
+            ("site/signer.wasm", SIGNER_B),
+            ("appstore/signer.wasm", SIGNER_B),
+            ("appstore/signer-vectors.json", VECTORS_B),
+        ],
+    );
+    // keyb: stored compressed, as a package's install stores a site.
+    let packed_b = core::compress::compress(SIGNER_B, 9);
+    let packed_vectors_b = core::compress::compress(VECTORS_B, 9);
+    release(
+        keyb,
+        "/rel-1",
+        &[
+            ("signer.wasm.br", &packed_b),
+            ("signer-vectors.json.br", &packed_vectors_b),
+        ],
+    );
+    // plain: a listing with neither. big: vectors over their bound, and no module.
+    release(plain, "/rel-1", &[("appstore/img/icon.svg", ICON)]);
+    let too_many = vec![b' '; 64 * 1024 + 1];
+    release(big, "/rel-1", &[("signer-vectors.json", &too_many)]);
+    for (app, name) in [
+        (keya, "Key A"),
+        (keyb, "Key B"),
+        (plain, "Plain"),
+        (big, "Big"),
+    ] {
+        assert_eq!(list(&chain, app, "/site", name, "network"), "");
+    }
+    chain.finish_block();
+
+    let get = |target: &str, headers: &[(&str, &str)]| {
+        chain
+            .http(&HttpRequest {
+                host: format!("{STORE}.psibase.io"),
+                method: "GET".into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: Vec::new().into(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| HttpHeader::new(name, value))
+                    .collect(),
+            })
+            .unwrap()
+    };
+    let header = |reply: &HttpReply, name: &str| {
+        reply
+            .headers
+            .iter()
+            .find(|h| h.matches(name))
+            .map(|h| h.value.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    // The bytes of the folder's own file, as the kind the name says, to
+    // somebody with no session: as the icon is.
+    for (target, kind, bytes) in [
+        ("/listing/keya/signer", "application/wasm", SIGNER_A),
+        (
+            "/listing/keya/signer-vectors",
+            "application/json",
+            VECTORS_A,
+        ),
+        ("/listing/keyb/signer", "application/wasm", SIGNER_B),
+        (
+            "/listing/keyb/signer-vectors",
+            "application/json",
+            VECTORS_B,
+        ),
+    ] {
+        let reply = get(target, &[]);
+        assert_eq!(
+            (reply.status, reply.contentType.as_str(), &reply.body[..]),
+            (200, kind, bytes),
+            "{target}"
+        );
+        assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff");
+        assert_eq!(header(&reply, "Cache-Control"), "no-cache");
+        assert!(
+            header(&reply, "Content-Security-Policy").starts_with("sandbox; default-src 'none'")
+        );
+        // Tagged, and answered 304 to who has it: as the icon is.
+        let tag = header(&reply, "ETag");
+        assert!(
+            tag.len() > 2 && tag.starts_with('"') && tag.ends_with('"'),
+            "{tag}"
+        );
+        let same = get(target, &[("If-None-Match", &tag)]);
+        assert_eq!((same.status, same.body.len()), (304, 0), "{target}");
+        assert_eq!(header(&same, "ETag"), tag);
+        let other = get(target, &[("If-None-Match", "\"0123\"")]);
+        assert_eq!((other.status, &other.body[..]), (200, bytes), "{target}");
+    }
+    let icon = get("/listing/plain/icon", &[]);
+    assert_eq!(icon.status, 200);
+    assert_ne!(
+        header(&get("/listing/keya/signer", &[]), "ETag"),
+        header(&get("/listing/keyb/signer", &[]), "ETag")
+    );
+
+    // No file, a file over its bound, a name that is not one of the two
+    // exactly, a path through another folder or another account: 404.
+    for target in [
+        "/listing/plain/signer",
+        "/listing/plain/signer-vectors",
+        "/listing/big/signer",
+        "/listing/big/signer-vectors",
+        "/listing/nobody/signer",
+        "/listing/keya/signer.wasm",
+        "/listing/keya/signer-vectors.json",
+        "/listing/keya/Signer",
+        "/listing/keya/signers",
+        "/listing/keya/signer/",
+        "/listing/keya/signer/1",
+        "/listing/keya/signer-vectors/x",
+        "/listing/keya/site/signer.wasm",
+        "/listing/keya/appstore/signer.wasm",
+        "/listing/keya/../keyb/signer",
+        "/listing/keya/%2e%2e/keyb/signer",
+        "/listing/keya%2f..%2fkeyb/signer",
+        "/listing/keya/..%2fkeyb%2fsigner",
+        "/listing/keya/signer%2f..%2f..%2fkeyb%2fsigner",
+        "/listing/keya/signer%00",
+        "/listing//signer",
+        "/listing/keya//signer",
+        "/listing/signer",
+    ] {
+        assert_eq!(get(target, &[]).status, 404, "{target}");
+    }
+    // What follows `?` chooses nothing.
+    let asked = get(
+        "/listing/keya/signer?app=keyb&file=../keyb/signer.wasm",
+        &[],
+    );
+    assert_eq!((asked.status, &asked.body[..]), (200, SIGNER_A));
+
+    // A changed module is not served until its account lists again: the
+    // listing is not true (STORE.md, "A row is shown only while it is true").
+    release(
+        keya,
+        "/rel-2",
+        &[
+            ("signer.wasm", SIGNER_B),
+            ("signer-vectors.json", VECTORS_B),
+        ],
+    );
+    chain.finish_block();
+    assert_eq!(get("/listing/keya/signer", &[]).status, 404);
+    assert_eq!(get("/listing/keya/signer-vectors", &[]).status, 404);
+    assert_eq!(list(&chain, keya, "/site", "Key A", "network"), "");
+    chain.finish_block();
+    let again = get("/listing/keya/signer", &[]);
+    assert_eq!((again.status, &again.body[..]), (200, SIGNER_B));
+    Ok(())
+}
+
 // ---- Ratings and reviews -------------------------------------------------
 
 /// What the store said when it refused: its own words, with nothing of the
