@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { homeAddress } from "./account-part";
+import { appInHome, homeAddress } from "./account-part";
 
 const page = readFileSync(path.resolve(process.cwd(), "index.html"), "utf8");
 const scripts = [...page.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -92,5 +92,21 @@ describe("Open Home", () => {
     it("leads to Home on this page's own network, whatever its labels", () => {
         expect(homeAddress({ protocol: "https:", host: "www.net.example:8443" })).toBe("https://home.net.example:8443/");
         expect(homeAddress({ protocol: "https:", host: "www.a.b.lvh.me" })).toBe("https://home.a.b.lvh.me/");
+    });
+});
+
+describe("where a featured app's link goes (`appInHome`)", () => {
+    const at = { protocol: "https:", host: "www.psiber.net:8443" };
+    it("the app's place in Home, on this page's own network: never the app's own address", () => {
+        expect(appInHome(at, "tokens")).toBe("https://home.psiber.net:8443/@tokens/");
+        expect(appInHome({ protocol: "https:", host: "www.psiber.net" }, "exchange")).toBe("https://home.psiber.net/@exchange/");
+    });
+    it("what is not an app's name makes no address", () => {
+        for (const no of [undefined, "", "Tokens", "a/b", "tokens.evil.example", "tokens-", "../x", "a b"]) expect(appInHome(at, no), String(no)).toBeUndefined();
+    });
+    it("the page's own script takes every featured link's address from it and writes none itself", () => {
+        const main = readFileSync(path.resolve(process.cwd(), "src/main.ts"), "utf8");
+        expect(main).toContain('a.href = appInHome(location, a.dataset.appLink) ?? a.href;');
+        expect(main).not.toMatch(/\$\{location\.protocol\}\/\//);
     });
 });
