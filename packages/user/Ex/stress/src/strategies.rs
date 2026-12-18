@@ -10,7 +10,7 @@ use crate::*;
 use ex_model::math::BID;
 use ex_model::fault::{Fault, Faults};
 use ex_model::math::{back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, ASK};
-use ex_model::model::{Action, Answer, Event};
+use ex_model::model::{Action, Answer, Event, Model};
 use ex_model::Address;
 use std::collections::BTreeMap;
 
@@ -157,6 +157,9 @@ pub const PLANTED: &[Planted] = &[
     Planted { fault: Fault::TradedQuoteWithFee, strategy: "tape", want: Some("the tape says") },
     planted(Fault::LevelLimitOffByOne, "exhaustion"),
     Planted { fault: Fault::DustKept, strategy: "dust", want: Some("LEVEL rows") },
+    Planted { fault: Fault::OpenDustKept, strategy: "dust", want: Some("PAID rows") },
+    Planted { fault: Fault::DustSetsLast, strategy: "tape", want: Some("under the N5 minimum, set the last price") },
+    planted(Fault::SweepToFirstMarket, "two-markets"),
     planted(Fault::Product128, "precision"),
     Planted { fault: Fault::MinPoolIgnored, strategy: "precision", want: Some("answers `overflow`") },
     planted(Fault::ShareTokenSpecial, "stacked"),
@@ -205,11 +208,12 @@ pub const ALL: &[Strategy] = &[
     Strategy { name: "claim-race", claim: "claims and cancels interleaved with fills, repeated claims, and claims after the close pay an order twice or more than its share", bound: "a claim repeated at once pays nothing; an order is paid at most its base sold at the level's price plus one atom a take; every atom the takers paid is claimed, swept to the pool, or still in PAID", run: claim_race },
     Strategy { name: "cancel-all", claim: "`cancelAll` removes more than its bound, or returns other than what the orders hold", bound: "`cancelAll` removes min(32, open orders), within its transfer and event bounds; with no fills every atom comes back", run: cancel_all },
     Strategy { name: "fee-evasion", claim: "entering and leaving the pool, around one's own trade or instead of it, trades without the fee", bound: "a single-token entry and exit gives up at least what a take of the base it sold gives up; with a share f of the pool during his own take the trader still loses at least (1 - f) of that take's fee", run: fee_evasion },
-    Strategy { name: "tape", claim: "the last price and the tape can be moved cheaply by trading with oneself or by dust", bound: "the tape says what was traded (base, quote without the fee); printing a price x away from the pool's costs at least the fee on the volume that walks the pool there", run: tape },
+    Strategy { name: "tape", claim: "the last price and the tape can be moved cheaply by trading with oneself or by dust", bound: "the tape says what was traded (base, quote without the fee); a trade under the N5 minimum does not set the market's last price; setting it x away from the pool's costs at least the fee on the volume that walks the pool there", run: tape },
     Strategy { name: "exhaustion", claim: "an attacker makes others' actions write unbounded rows, transfers or events", bound: "a take makes at most max_levels + 3 transfers, an entry or a placing max_levels + 4, cancelAll 96; events within live.md R-D; an action stores at most 6 new rows", run: exhaustion },
-    Strategy { name: "dust", claim: "dust stays in level and PAID rows after everything is cancelled and claimed", bound: "when no order is left, every LEVEL row and every PAID row is zero", run: dust },
+    Strategy { name: "dust", claim: "dust stays in level and PAID rows after everything is cancelled and claimed", bound: "when no order is left, every LEVEL row and every PAID row is zero and no generation is stored", run: dust },
     Strategy { name: "precision", claim: "tokens of precision 0 and 8 and a supply near the u64 maximum break arithmetic or lock others out", bound: "no invariant breaks, no state makes a small honest take answer `overflow`, and an order that only rests can take back what it rested, less at most 2 atoms, which is all another order's take-back may rise by; none falls", run: precision },
     Strategy { name: "stacked", claim: "markets on share tokens, two deep, behave differently from markets on plain tokens", bound: "the same actions on a market of share tokens and on its twin of plain tokens give the same results, refusals and amounts; no invariant breaks", run: stacked },
+    Strategy { name: "two-markets", claim: "two unrelated markets that share a token (as quote of both, as base of both, or as quote of one and base of the other) can be played against each other", bound: "an action on one market changes no figure, level, order or row of the other; among passive users an attacker who plays both never ends with more of one token and no less of the others; no invariant breaks", run: two_markets },
     Strategy { name: "omniscient", claim: "a greedy attacker who tries every candidate action on a copy of the state and plays the best finds a state that breaks a rule", bound: "no invariant breaks and no alarm fires", run: omniscient },
 ];
 
@@ -1030,6 +1034,11 @@ fn tape(run: &mut Run) {
             let v = worth(&c.m, "mallory");
             let out = c.act("mallory", take(1, BUY, d, worst, 0)).ok()?;
             let t = answer_take(&out)?.clone();
+            // The last price is the market's (list 12): a trade under the
+            // N5 minimum is on the tape and does not set it.
+            if c.m.markets[&1].last != Some(Ratio { quote: t.quote, base: t.base }) {
+                return None;
+            }
             let last = t.quote as f64 / t.base as f64;
             // Back to the base she had.
             let have = c.spot("mallory", 1);
@@ -1051,7 +1060,23 @@ fn tape(run: &mut Run) {
             }
         }
         let walk = cost_of(&w, lo, ANY_BUY).filter(|(last, _)| *last >= wanted);
-        let dust = [1u64, 2, 3, 5, 8, 16, 32, 64].into_iter().filter_map(|d| cost_of(&w, d, ANY_BUY).filter(|(last, _)| *last >= wanted).map(|(last, cost)| (d, last, cost))).min_by(|a, b| a.2.total_cmp(&b.2));
+        // List 12: a trade under the N5 minimum never sets the last price.
+        for d in [1u64, 2, 3, 5] {
+            let mut c = w.clone();
+            if let Ok(out) = c.act("mallory", take(1, BUY, d, ANY_BUY, 0)) {
+                let t = answer_take(&out).unwrap().clone();
+                if !ex_model::math::trade_counts(t.base, t.quote, m.bp) {
+                    run.note("sum takes under the N5 minimum tried", 1.0);
+                    if c.m.markets[&1].last == Some(Ratio { quote: t.quote, base: t.base }) {
+                        run.steps += 1;
+                        run.fail(&c, format!("a take of {d} base atoms, under the N5 minimum, set the last price to {}/{} with the pool at {p:.4}", t.quote, t.base), Predicate::Whole);
+                    }
+                }
+            }
+        }
+        // The smallest trades: a few atoms, and around the least order at the pool's price.
+        let unit = min_base(Price::at(touch(&w, 1)), m.bp) as u64;
+        let dust = [1u64, 2, 3, 5, 8, 16, 32, 64, unit / 2, unit, unit + 1, 2 * unit, 4 * unit].into_iter().filter(|d| *d > 0).filter_map(|d| cost_of(&w, d, ANY_BUY).filter(|(last, _)| *last >= wanted).map(|(last, cost)| (d, last, cost))).min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((_, walk_cost)) = walk {
             // The bound: at least the fee on the volume that walks the pool there (paid twice, there and back).
             let floor = lo as f64 * p * fee as f64 / 1e6;
@@ -1060,9 +1085,10 @@ fn tape(run: &mut Run) {
                 run.fail(&w, format!("walking the pool to print a last price of {wanted:.4} from {p:.4} cost {walk_cost:.0}; the fee on that volume is {floor:.0}"), Predicate::Whole);
             }
             if let Some((d, last, cost)) = dust {
-                run.note("max price printed by a take of at most 64 atoms, over the pool's price", last / p);
-                run.note("max quote atoms a dust print is off (its price over the pool's, times the quote it traded)", (last / p - 1.0) * last * d as f64);
-                run.note("min cost of a dust print as a share of the walk's cost", cost / walk_cost.max(1e-9));
+                run.note("max price printed by a take of at most 4 minimum orders, over the pool's price", last / p);
+                run.note("max quote atoms a small print is off (its price over the pool's, times the quote it traded)", (last / p - 1.0) * last * d as f64);
+                run.note("min cost of a small print as a share of the walk's cost", cost / walk_cost.max(1e-9));
+                run.note("sum worlds where a take of at most 4 minimum orders printed the wanted price", 1.0);
                 if cost < floor {
                     // The trace shows the print itself.
                     let mut shown = w.clone();
@@ -1242,6 +1268,8 @@ fn dust(run: &mut Run) {
         run.note("max generations still stored with no order left", generations as f64);
         if in_levels > 0 {
             run.fail(&w, format!("{in_levels} atoms are left in LEVEL rows after every order was cancelled"), Predicate::Whole);
+        } else if in_paid == 0 && generations > 0 {
+            run.fail(&w, format!("{generations} generations are still stored after every order was cancelled and claimed"), Predicate::Whole);
         } else if in_paid > 0 {
             run.fail(&w, format!("{in_paid} atoms are left in PAID rows after every order was cancelled and claimed ({generations} generations are still stored)"), Predicate::Dust);
         }
@@ -1446,6 +1474,99 @@ fn stacked(run: &mut Run) {
         }
         run.steps += b.steps.len() as u64;
         run.end(a);
+    }
+}
+
+/// Everything that is one market's own: its figures, levels, orders and the
+/// rows of its pool, its levels and its proceeds.
+fn market_state(m: &Model, market: u32) -> String {
+    let mk = &m.markets[&market];
+    let levels: Vec<_> = m.levels.iter().filter(|(k, _)| k.0 == market).collect();
+    let orders: Vec<_> = m.orders.iter().filter(|(_, o)| o.market == market).collect();
+    let mut rows = vec![];
+    let mut own = vec![Address::pool(market), Address::paid(market)];
+    own.extend(levels.iter().map(|(k, _)| Address::level(k.0, k.1, k.2)));
+    for a in own {
+        for token in [mk.base, mk.quote] {
+            rows.push((a.to_string(), token, m.ledger.balance(&a, token)));
+        }
+    }
+    format!("{mk:?} {levels:?} {orders:?} {rows:?}")
+}
+
+fn two_markets(run: &mut Run) {
+    while !run.done() {
+        // Tokens 1, 2, 3; the shared one is the quote of both markets, the
+        // base of both, or the quote of one and the base of the other.
+        let (first, second) = run.rng.pick(&[((1u32, 2u32), (3u32, 2u32)), ((2, 1), (2, 3)), ((1, 2), (2, 3))]);
+        let precision = [run.rng.pick(&[0u8, 4, 8]), run.rng.pick(&[0u8, 4, 8]), run.rng.pick(&[0u8, 4, 8])];
+        let mut funds = vec![];
+        for who in PEOPLE {
+            for token in [1, 2, 3] {
+                funds.push((who, token, RICH));
+            }
+        }
+        let mut w = run.world(&[(1, precision[0]), (2, precision[1]), (3, precision[2])], &funds, run.rng.clone().pick(&[2u32, 32]));
+        let mut made = true;
+        for (base, quote) in [first, second] {
+            let bp = precision[base as usize - 1];
+            let x = (min_x(bp) as u64).max(1_000_000) * run.rng.range(1, 100);
+            let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1)]);
+            let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
+            made &= w.act("alice", create(base, quote, x, y, run.rng.pick(&[0u32, 1000, 3000]))).is_ok();
+        }
+        if !made {
+            run.end(w);
+            continue;
+        }
+        // Passive orders on both.
+        for market in [1u32, 2] {
+            let bp = w.m.markets[&market].bp;
+            let at = touch(&w, market);
+            for k in 0..3 {
+                let (pa, pb) = (Price::at(at + 1 + k), Price::at(at - 1 - k));
+                let _ = w.act("bob", post(market, SELL, least(pa, bp) * run.rng.range(1, 50), ratio_of(pa)));
+                let _ = w.act("carol", post(market, BUY, least(pb, bp) * run.rng.range(1, 50), ratio_of(pb)));
+            }
+        }
+        let start = worth(&w.m, "mallory");
+        let n = run.rng.range(30, 300);
+        for _ in 0..n {
+            if run.finding.is_some() {
+                break;
+            }
+            let market = run.rng.range(1, 2) as u32;
+            let other = 3 - market;
+            let who = run.rng.pick(&["mallory", "mallory", "mallory", "mallet"]);
+            let mut a = anything(run, &w, who, market);
+            // A claim or a cancel is of an order of this market.
+            if let Action::Claim { order } | Action::Cancel { order } = &a {
+                if w.m.orders.get(order).is_some_and(|o| o.market != market) {
+                    a = Action::CancelAll { market };
+                }
+            }
+            let before = market_state(&w.m, other);
+            let _ = w.act(who, a.clone());
+            if market_state(&w.m, other) != before {
+                run.fail(&w, format!("{who} {a:?} on market {market} changed market {other}"), Predicate::Whole);
+            }
+        }
+        // Both attackers are one: everything back.
+        w.liquidate("mallory");
+        w.liquidate("mallet");
+        let mut end = worth(&w.m, "mallory");
+        for (token, amount) in worth(&w.m, "mallet") {
+            *end.entry(token).or_default() += amount;
+        }
+        let mut began = start.clone();
+        for token in [1u32, 2, 3] {
+            *began.entry(token).or_default() += RICH as u128;
+        }
+        if dominates(&end, &began) {
+            run.fail(&w, format!("the attacker ends with {end:?}, having begun with {began:?}"), Predicate::Whole);
+        }
+        run.note("sum worlds played on two markets", 1.0);
+        run.end(w);
     }
 }
 

@@ -2,7 +2,7 @@
 //! fault in the model or from a strategy that stopped looking.
 //!
 //! - every strategy holds its bound on the correct model for a short run,
-//!   except the two with an open finding (FINDINGS.md), which must show it;
+//!   except those with an open finding (FINDINGS.md, list `OPEN`), which must show it;
 //! - every planted fault of `PLANTED` is found by the strategy meant for it;
 //! - a finding shrinks to a shorter trace that fails the same way with the
 //!   fault and passes without it, and is a vector every engine can replay;
@@ -15,7 +15,7 @@ use ex_stress::{fails, found_vector, shrink};
 
 /// The strategies whose bound the CORRECT model breaks, with the words of
 /// the finding. When the rules change so that one holds, this list changes.
-const OPEN: &[(&str, &str)] = &[("tape", "prints a last price"), ("dust", "left in PAID rows")];
+const OPEN: &[(&str, &str)] = &[("tape", "prints a last price")];
 
 #[test]
 fn the_correct_model_holds_every_bound_but_the_open_findings() {
