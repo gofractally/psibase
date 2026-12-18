@@ -564,6 +564,9 @@ await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused fr
 let all;
 await step("3. Home's front page (by the bar, where the welcome's page came to the front): the account's apps are the icons of its home screen; behind the App Store's icon the store's categories and list are what the store's own service says; by live queries, and none of the old calls", async () => {
     await toFront();
+    // (Where the welcome's page was in front, Home's own page came to the front this moment: its icons stand once
+    // the screen has its size, a frame later. Waited for as a press waits for what it presses, then looked at.)
+    await page.locator("#track .slot .launch").first().waitFor({ state: "visible", timeout: T });
     await inView(page, "#track .slot .launch", "the first of the account's apps, an icon of the home screen");
     await toStore();
     const says = await storeSays("{ categories featured { account } }");
