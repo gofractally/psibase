@@ -1,8 +1,8 @@
 package transact:plugin;
 
 interface hook-handlers {
-    use host:types/types.{error, plugin-ref};
-    use types.{claim, proof};
+    use host:types/types.{error, plugin-ref, claim};
+    use types.{proof};
 
     on-actions-sender: func(plugin: plugin-ref, service: string, method: string) -> result<option<string>, error>;
     on-user-auth-claim: func(plugin: plugin-ref, account-name: string) -> result<option<claim>, error>;

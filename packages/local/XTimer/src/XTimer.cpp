@@ -35,7 +35,9 @@ bool XTimer::cancel(std::uint64_t id)
    bool result = false;
    PSIBASE_SUBJECTIVE_TX
    {
-      if (auto row = table.get(id))
+      auto row = table.get(id);
+      result   = row.has_value();
+      if (row)
       {
          check(row->service == getSender(), "Wrong sender");
          table.remove(*row);

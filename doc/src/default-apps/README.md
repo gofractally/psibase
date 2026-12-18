@@ -30,5 +30,4 @@ Psibase also comes with various apps meant to demonstrate additional functionali
 - [invite](invite.md)
 - [nft]()
 - [sites](sites.md)
-- [symbol]()
 - [tokens]()

@@ -3,8 +3,13 @@
 //
 //   H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //
-//   passkey secret = out1[32] || out2[32]: the passkey's two answers, to `prfInputs()`, of ONE use of it
-//   root          = H(1, passkeySecret[64])                                64 bytes
+//   W, THE SECRET EVERYTHING IS MADE OF: 64 bytes, arrived at in one of three ways, and no network is in it:
+//     a passkey that answers  : W = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ), where `answer` is
+//                               the passkey's answer to its ONE input, `prfInput()` (`widened`)
+//     a secret key, typed     : W = the 64 bytes typed, as they are (secret-key.ts)
+//     a passkey's password    : W = the 64 bytes of the password, as they are (fallback.ts: a passkey that answers
+//                               nothing works together with a password of 64 random bytes)
+//   root          = H(1, W[64])                                            64 bytes
 //   owner seed    = H(3, root[64],      account u64le, ownerSeq  u64le)    64 bytes
 //   active seed   = H(4, ownerSeed[64], account u64le, activeSeq u64le)    64 bytes
 //   guest seed    = H(2, root[64])                                         64 bytes
@@ -31,17 +36,23 @@ import { secp256k1PrivateKey } from "./signer-rules";
 
 export const SUITE = 3;
 
-/** How long a passkey's secret, a root and every seed are. */
+/** How long the secret W, a root and every seed are. */
 export const WIDE = 64;
 
 /**
- * The passkey's two PRF inputs: constant, so one passkey always gives one root per network. Both are asked of the
- * passkey in ONE use of it (WebAuthn's `prf` extension, `eval.first` and `eval.second`).
+ * The passkey's PRF input: constant, so one passkey always gives one secret. It is the ONE input asked of the
+ * passkey (WebAuthn's `prf` extension, `eval.first`).
  */
-export const prfInputs = (): { first: Uint8Array; second: Uint8Array } => ({
-    first: utf8ToBytes("psibase/prf/application-key/v1"),
-    second: utf8ToBytes("psibase/prf/application-key/v1/2"),
-});
+export const prfInput = (): Uint8Array => utf8ToBytes("psibase/prf/application-key/v1");
+
+const PASSKEY_SECRET_LABEL = utf8ToBytes("psibase/vault/passkey-secret/v1\n");
+
+/**
+ * W OF A PASSKEY'S ANSWER: the 32 bytes the passkey gave, made 64. No network is in it: one passkey has one W, and
+ * that W typed as a secret key (secret-key.ts `exportedSecretKey`) is the same account everywhere the passkey is.
+ * The caller wipes `answer`.
+ */
+export const widened = (answer: Uint8Array): Uint8Array => sha512(concatBytes(PASSKEY_SECRET_LABEL, need(answer, 32, "a passkey's answer")));
 
 const PURPOSE = {
     root: 1,
@@ -89,13 +100,13 @@ const leading32 = (wide: Uint8Array): Uint8Array => {
     return out;
 };
 
-/** `passkeySecret`: the passkey's two answers, the first then the second (passkey.ts `bothOutputs`). */
-export const rootFrom = (chainId: Uint8Array, passkeySecret: Uint8Array) =>
-    H(chainId, PURPOSE.root, need(passkeySecret, WIDE, "passkey secret"));
+/** The root of W on one network. `secret`: W, however it was arrived at (the head of this file). */
+export const rootFrom = (chainId: Uint8Array, secret: Uint8Array) =>
+    H(chainId, PURPOSE.root, need(secret, WIDE, "passkey secret"));
 
 /**
  * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options").
- * The 64 bytes typed STAND WHERE THE PASSKEY'S TWO ANSWERS STAND: they are the input of `rootFrom`, so one secret
+ * The 64 bytes typed ARE W: they are the input of `rootFrom`, so one secret
  * key, like one passkey, gives a root of its own on every network, and there is one derivation, not two.
  */
 export const rootFromSecretKey: typeof rootFrom = rootFrom;

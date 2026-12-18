@@ -2139,7 +2139,6 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "tokens-terms",
 ]
 
 [[package]]
@@ -4854,21 +4853,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-symbol"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde-aux",
- "serde_json",
- "symbol",
- "tokens",
-]
-
-[[package]]
 name = "r-ti-hold"
 version = "0.29.0"
 dependencies = [
@@ -5884,79 +5868,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "symbol"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "event-wire",
- "nft",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "symbol-pkg",
- "tokens",
- "tokens-pkg",
-]
-
-[[package]]
-name = "symbol-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "symbol-client-api",
-]
-
-[[package]]
-name = "symbol-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "symbol-client-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
- "symbol-client-api",
- "tokens-client-api",
-]
-
-[[package]]
-name = "symbol-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "r-symbol",
- "symbol",
- "symbol-plugin",
-]
-
-[[package]]
-name = "symbol-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "symbol",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6299,6 +6210,7 @@ version = "0.29.0"
 dependencies = [
  "anyhow",
  "client-picture",
+ "ipfs-client-api",
  "profiles-client-api",
  "psibase",
  "psibase_broker",
@@ -6306,8 +6218,6 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "sites-client-api",
- "symbol-client-api",
  "thiserror 2.0.18",
  "tokens",
  "tokens-client-api",
@@ -6320,6 +6230,7 @@ name = "tokens-core"
 version = "0.29.0"
 dependencies = [
  "event-wire",
+ "psio",
 ]
 
 [[package]]

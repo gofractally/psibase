@@ -9,12 +9,12 @@
 
 use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
-use crate::ledger::{mine_key, Addr, IconType, Ledger, LedgerRead, Slice};
+use crate::ledger::{mine_key, Addr, Ledger, LedgerRead, Slice};
 use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
 };
-use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::model::{MemLedger, OTHER_SERVICE, SERVICE};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
 use crate::{proxy, token_flag};
@@ -33,7 +33,7 @@ const NOBODY: Account = 99; // does not exist
 const CAST: Cast = Cast {
     users: USERS,
     service: SERVICE,
-    symbols: SYMBOLS,
+    other: OTHER_SERVICE,
     exchange: EXCHANGE,
     vserver: VSERVER,
     nobody: NOBODY,
@@ -43,10 +43,8 @@ const CAST: Cast = Cast {
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, SYMBOLS, EXCHANGE, VSERVER]);
-    l.files.insert([1; 32], 1000);
-    l.files.insert([2; 32], 32 * 1024);
-    l.files.insert([3; 32], 32 * 1024 + 1);
+    l.accounts
+        .extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
     l
 }
 
@@ -173,25 +171,208 @@ fn a_memo_is_at_most_80_bytes_and_data_at_most_256_of_pjson() {
     l.check(t);
 }
 
+/// THE ICON: a handle in a row of its own, the issuer's to set, replace
+/// and remove; an event where it changed and none where it did not; 36
+/// bytes that are no content id refused.
 #[test]
-fn icons_and_the_system_token() {
+fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
+    use crate::model::icon_handle;
     let mut l = ledger();
     let t = token(&mut l, ALICE, 0);
-    let icon = |hash: u8| Action::SetIcon {
-        token: t,
-        hash: [hash; 32],
-        kind: IconType::Png,
+    let set = |handle| Action::SetIcon { token: t, handle };
+    let events = |l: &mut MemLedger| -> Vec<Event> {
+        std::mem::take(&mut l.events)
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect()
     };
-    assert_eq!(l.push(BOB, &icon(1)), Err(Error::NotOwner));
-    assert_eq!(l.push(ALICE, &icon(9)), Err(Error::IconMissing));
-    assert_eq!(l.push(ALICE, &icon(3)), Err(Error::IconTooLarge));
-    l.push(ALICE, &icon(2)).unwrap();
-    assert_eq!(l.icon(t), Some([2; 32]));
+    events(&mut l);
+
+    // Only the issuer.
+    assert_eq!(l.push(BOB, &set(icon_handle(1))), Err(Error::NotOwner));
+    assert_eq!(
+        l.push(BOB, &Action::RemoveIcon { token: t }),
+        Err(Error::NotOwner)
+    );
+
+    // Not a content id: each of the four leading bytes is looked at, and
+    // only the two codecs of a file are taken.
+    for (place, bad) in [(0, 0), (0, 2), (1, 0x71), (1, 0), (2, 0x13), (3, 0x1f)] {
+        let mut handle = icon_handle(1);
+        handle[place] = bad;
+        assert_eq!(
+            l.push(ALICE, &set(handle)),
+            Err(Error::NotContentId),
+            "byte {place} = {bad:#x}"
+        );
+    }
+    assert_eq!(l.push(ALICE, &set([0; 36])), Err(Error::NotContentId));
+    assert_eq!(Error::NotContentId.message(), "not a content id");
+    assert_eq!(l.icon(t), None);
+    assert!(events(&mut l).is_empty());
+
+    // The first icon; then the same again, which is nothing.
+    l.push(ALICE, &set(icon_handle(1))).unwrap();
+    assert_eq!(l.icon(t), Some(icon_handle(1)));
+    assert_eq!(
+        events(&mut l),
+        [Event::IconSet {
+            token: t,
+            handle: icon_handle(1)
+        }]
+    );
+    l.push(ALICE, &set(icon_handle(1))).unwrap();
+    assert!(events(&mut l).is_empty());
+
+    // Another in its place (a file of several chunks: the other codec).
+    let mut several = icon_handle(2);
+    several[1] = 0x70;
+    l.push(ALICE, &set(several)).unwrap();
+    assert_eq!(l.icon(t), Some(several));
+    assert_eq!(
+        events(&mut l),
+        [Event::IconSet {
+            token: t,
+            handle: several
+        }]
+    );
+
+    // Taken away; and there is then none to take.
     l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
+    assert_eq!(l.icon(t), None);
+    assert_eq!(events(&mut l), [Event::IconRemoved { token: t }]);
     assert_eq!(
         l.push(ALICE, &Action::RemoveIcon { token: t }),
         Err(Error::NoIcon)
     );
+    assert!(events(&mut l).is_empty());
+
+    // The icon is no part of the record a transfer reads.
+    l.push(ALICE, &set(icon_handle(3))).unwrap();
+    let record = l.token(t);
+    l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
+    assert_eq!(l.token(t), record);
+    l.check(t);
+}
+
+/// A SETTING IS NAMED ONE WAY EVERYWHERE, BY ITS BIT'S VALUE: what
+/// `Create` takes to start a token with is what `SetTokenConf` takes to
+/// turn on later. One call takes one setting or several; a setting that
+/// is on already is nothing new; the event is emitted only where the
+/// byte changed; nothing turns a setting off.
+#[test]
+fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 0);
+    let conf = |token, setting| Action::SetTokenConf { token, setting };
+    let said = |l: &mut MemLedger| -> Vec<(Audience, Event)> { std::mem::take(&mut l.events) };
+    let (recall, freeze, cancel, sees) = (
+        token_flag::UNRECALLABLE,
+        token_flag::UNFREEZABLE,
+        token_flag::UNCANCELLABLE,
+        token_flag::ISSUER_SEES_ALL,
+    );
+    assert_eq!((recall, freeze, cancel, sees), (1, 2, 4, 16));
+    said(&mut l);
+
+    // The same values start a token with the settings.
+    let started = l
+        .push(
+            BOB,
+            &Action::Create {
+                precision: 0,
+                max_issued: 1,
+                flags: freeze | cancel,
+                may_proxy: 0,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(l.token(started).unwrap().flags, freeze | cancel);
+    said(&mut l);
+
+    // Refused: no bit; a bit that is no setting (alone, and beside one
+    // that is); the setting fixed at creation (alone, and beside one that
+    // could be turned on); anybody but the issuer. Nothing changes.
+    for none in [0, 8, 32, 64, 128, 8 | recall] {
+        assert_eq!(l.push(ALICE, &conf(t, none)), Err(Error::BadFlag), "{none}");
+    }
+    assert_eq!(Error::BadFlag.message(), "no such setting");
+    for fixed in [sees, sees | recall] {
+        assert_eq!(l.push(ALICE, &conf(t, fixed)), Err(Error::FixedAtCreation));
+    }
+    assert_eq!(l.push(BOB, &conf(t, recall)), Err(Error::NotOwner));
+    assert_eq!(l.token(t).unwrap().flags, 0);
+    assert!(said(&mut l).is_empty());
+
+    // One setting: the byte is that bit, and the event says the byte.
+    l.push(ALICE, &conf(t, freeze)).unwrap();
+    assert_eq!(l.token(t).unwrap().flags, freeze);
+    assert_eq!(
+        said(&mut l),
+        [(
+            Audience::Public,
+            Event::TokenFlagsSet {
+                token: t,
+                flags: freeze
+            }
+        )]
+    );
+    // The same again: nothing written, nothing said.
+    l.push(ALICE, &conf(t, freeze)).unwrap();
+    assert!(said(&mut l).is_empty());
+
+    // Several in one call, one of them on already: the others are turned
+    // on, and one event says the whole byte.
+    l.push(ALICE, &conf(t, freeze | recall | cancel)).unwrap();
+    assert_eq!(l.token(t).unwrap().flags, recall | freeze | cancel);
+    assert_eq!(
+        said(&mut l),
+        [(
+            Audience::Public,
+            Event::TokenFlagsSet {
+                token: t,
+                flags: recall | freeze | cancel
+            }
+        )]
+    );
+    // All of them again, in any grouping: nothing.
+    for again in [recall, cancel, recall | freeze, recall | freeze | cancel] {
+        l.push(ALICE, &conf(t, again)).unwrap();
+    }
+    assert!(said(&mut l).is_empty());
+    assert_eq!(l.token(t).unwrap().flags, recall | freeze | cancel);
+
+    // A token that may still proxy anything keeps its issuer's rights.
+    let proxied = l
+        .push(
+            ALICE,
+            &Action::Create {
+                precision: 0,
+                max_issued: 1,
+                flags: sees,
+                may_proxy: proxy::READ,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    for right in [recall, freeze, cancel, recall | freeze | cancel] {
+        assert_eq!(
+            l.push(ALICE, &conf(proxied, right)),
+            Err(Error::GiveUpProxyFirst)
+        );
+    }
+    l.push(
+        ALICE,
+        &Action::GiveUpProxy {
+            token: proxied,
+            bits: proxy::READ,
+        },
+    )
+    .unwrap();
+    l.push(ALICE, &conf(proxied, cancel)).unwrap();
+    assert_eq!(l.token(proxied).unwrap().flags, sees | cancel);
+    l.check(t);
 }
 
 #[test]
@@ -239,9 +420,9 @@ fn packed_events_carry_their_readers_and_read_back() {
     // The largest event fits what a node carries.
     let largest = Event::Transferred {
         token: t,
-        from: Addr::tagged(1, 2, 3, u128::MAX),
+        from: Addr::tagged(1, 2, 3, u64::MAX),
         from_terms: u8::MAX,
-        to: Addr::tagged(4, 5, 6, u128::MAX),
+        to: Addr::tagged(4, 5, 6, u64::MAX),
         to_terms: u8::MAX,
         amount: u64::MAX,
         flags: flag::ALL,
@@ -254,110 +435,6 @@ fn packed_events_carry_their_readers_and_read_back() {
         "{} bytes",
         largest.data().len()
     );
-}
-
-#[test]
-fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
-    let (mut l, t) = world();
-    let cfe = 0xCFE;
-    // Nobody else names a token: not its owner, not this service.
-    for sender in [ALICE, BOB, SERVICE] {
-        assert_eq!(
-            l.push(
-                sender,
-                &Action::SetSymbol {
-                    token: t,
-                    symbol: cfe
-                }
-            ),
-            Err(Error::Unauthorized)
-        );
-    }
-    assert_eq!(
-        l.push(
-            SYMBOLS,
-            &Action::SetSymbol {
-                token: 99,
-                symbol: cfe
-            }
-        ),
-        Err(Error::TokenNotFound)
-    );
-    l.take_events();
-
-    // A reader who holds the token, and one who is not signed in and
-    // watches it, both follow.
-    let mut holder = snapshot(&l, ALICE, 0, &BTreeSet::new());
-    let mut public = snapshot(&l, 0, 0, &BTreeSet::from([t]));
-    assert_eq!(holder.tokens[&t].symbol, 0);
-
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: cfe,
-        },
-    )
-    .unwrap();
-    assert_eq!(l.token(t).unwrap().symbol, cfe);
-    let emitted = l.take_events();
-    assert_eq!(
-        emitted,
-        vec![(
-            Audience::Public,
-            Event::SymbolSet {
-                token: t,
-                symbol: cfe
-            }
-        )]
-    );
-    for view in [&mut holder, &mut public] {
-        deliver(view, 1, &emitted, &l);
-        assert_eq!(view.tokens[&t].symbol, cfe);
-        assert_eq!(
-            *view,
-            View {
-                since: view.since,
-                moves: view.moves,
-                ..snapshot(&l, view.me, 1, &view.watched)
-            }
-        );
-    }
-
-    // Saying the same again changes nothing and tells nobody.
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: cfe,
-        },
-    )
-    .unwrap();
-    assert!(l.take_events().is_empty());
-
-    // Taken off: the token is known by its number again.
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: 0,
-        },
-    )
-    .unwrap();
-    let emitted = l.take_events();
-    assert_eq!(
-        emitted,
-        vec![(
-            Audience::Public,
-            Event::SymbolSet {
-                token: t,
-                symbol: 0
-            }
-        )]
-    );
-    deliver(&mut holder, 2, &emitted, &l);
-    assert_eq!(holder.tokens[&t].symbol, 0);
-    l.check(t);
 }
 
 #[test]
@@ -1118,7 +1195,6 @@ fn query_plus_events_is_the_next_query() {
         "SetTokenConf",
         "SetIcon",
         "RemoveIcon",
-        "SetSymbol",
         "Freeze",
         "SetOrder",
         "Accept",
@@ -1169,10 +1245,10 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     use crate::actions::SweepItem;
     use crate::name::TokenName;
     let (mut l, t) = world();
-    let name = |group: &str, name: &str| TokenName::parse(group, name).unwrap();
-    let psi = name("", "PSI");
+    let name = |text: &str| TokenName::parse(text).unwrap();
+    let psi = name("psi");
     // Only the token's issuer names it; a token that is not there has none.
-    for sender in [BOB, SERVICE, SYMBOLS] {
+    for sender in [BOB, SERVICE, OTHER_SERVICE] {
         assert_eq!(
             l.push(
                 sender,
@@ -1234,7 +1310,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     }
 
     // Given once: not changed, not given again, the same or another.
-    for again in [psi, name("", "GOLD"), name("open", "PSI")] {
+    for again in [psi, name("gold"), name("open-psi")] {
         assert_eq!(
             l.push(
                 ALICE,
@@ -1247,9 +1323,9 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         );
     }
 
-    // No two tokens of one issuer alike; the group tells them apart (a
-    // bridge's PSI of one network and its PSI of another); another
-    // issuer's names are its own.
+    // No two tokens of one issuer alike; a part before a hyphen tells
+    // them apart (a bridge's psi of one network and its psi of another);
+    // another issuer's names are its own.
     let second = token(&mut l, ALICE, 0);
     let third = token(&mut l, ALICE, 0);
     let bobs = token(&mut l, BOB, 0);
@@ -1267,7 +1343,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         ALICE,
         &Action::SetName {
             token: second,
-            name: name("open", "PSI"),
+            name: name("open-psi"),
         },
     )
     .unwrap();
@@ -1276,7 +1352,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
             ALICE,
             &Action::SetName {
                 token: third,
-                name: name("open", "PSI")
+                name: name("open-psi")
             }
         ),
         Err(Error::NameTaken)
@@ -1285,7 +1361,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         ALICE,
         &Action::SetName {
             token: third,
-            name: name("closed", "PSI"),
+            name: name("closed-psi"),
         },
     )
     .unwrap();
@@ -1301,7 +1377,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         (l.named(ALICE, &psi), l.named(BOB, &psi)),
         (Some(t), Some(bobs))
     );
-    assert_eq!(l.named(ALICE, &name("closed", "PSI")), Some(third));
+    assert_eq!(l.named(ALICE, &name("closed-psi")), Some(third));
 
     // Created with its name: all of it or none.
     let born = |name| Action::CreateNamed {
@@ -1314,10 +1390,10 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     let before = l.config().last_token;
     assert_eq!(l.push(ALICE, &born(psi)), Err(Error::NameTaken));
     assert_eq!(l.config().last_token, before);
-    let gold = l.push(ALICE, &born(name("", "GOLD"))).unwrap().unwrap();
+    let gold = l.push(ALICE, &born(name("gold"))).unwrap().unwrap();
     assert_eq!(
-        (l.name(gold), l.named(ALICE, &name("", "GOLD"))),
-        (Some(name("", "GOLD")), Some(gold))
+        (l.name(gold), l.named(ALICE, &name("gold"))),
+        (Some(name("gold")), Some(gold))
     );
 
     // A cancelled token is not named; swept, its name is the issuer's to
@@ -1336,7 +1412,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
             BOB,
             &Action::SetName {
                 token: fourth,
-                name: name("", "GOLD")
+                name: name("gold")
             }
         ),
         Err(Error::Cancelled)

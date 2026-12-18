@@ -69,7 +69,7 @@ const last = async () => (await screen()).split("\n").filter((l) => l.trim()).at
  * from (PACKAGES: <build>/share/psibase/packages). It is what `clpsi` fetches from the site and runs
  * (../../live/both-hosts.sh holds clpsi to the same file, by the hash clpsi keeps what it ran under).
  */
-const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", symbol: "Symbol", contacts: "Contacts" };
+const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", contacts: "Contacts" };
 // (In the package the file is under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.
 // A site kept in Files carries a file that compresses as `<name>.br`, its Brotli stream, and serves it so: the
 // FILE is what that decodes to, which is what a browser's fetch hands the terminal and what clpsi decodes and runs.)
@@ -130,37 +130,37 @@ await step(p, "Sign in, from the terminal: the browser's own round, with a passk
 });
 
 await step(p, "the wallet opens from its card, and its view is the file on the wallet's site, byte for byte", async () => {
-    const text = await open("tokens", (t) => /PSI/.test(t) && /Balances/i.test(t));
+    const text = await open("tokens", (t) => /psi/.test(t) && /Balances/i.test(t));
     const ran = await page.evaluate(() => window.__cli.views.tokens);
     const site = sha(onSite("tokens", "cli/cli.wasm"));
     check(ran === site, `the terminal ran ${ran}, the site serves ${site}`);
     check((await last()).includes("Esc back  F1 or ^G home  Ctrl-C leaves"), `the status bar: ${await last()}`);
     await snap(p, "wallet");
-    return `sha256 ${site.slice(0, 16)}… ; ${text.split("\n").find((l) => /PSI/.test(l))?.trim().replace(/\s+/g, " ")}`;
+    return `sha256 ${site.slice(0, 16)}… ; ${text.split("\n").find((l) => /psi/.test(l))?.trim().replace(/\s+/g, " ")}`;
 });
 
-await step(p, "the welcome payment is claimed from the terminal: PSI's terms accepted, then the transfer that waits (two signed transactions)", async () => {
+await step(p, "the welcome payment is claimed from the terminal: psi's terms accepted, then the transfer that waits (two signed transactions)", async () => {
     await key(":");
     await type("accepttoken psi");
     await key("Enter");
-    await until("You accepted PSI", "PSI's terms accepted", 90000);
+    await until("You accepted psi", "psi's terms accepted", 90000);
     await snap(p, "wallet-accepted");
     // The Waiting screen: the welcome is the one row; `a` accepts it.
     await key("2");
     await until((t) => t.includes("a accept   d decline") && /genesis/.test(t.split("\n").slice(3, -2).join("\n")), "the Waiting screen with the transfer that waits");
     await key("a");
-    await until((t) => !t.includes("You accepted PSI") && /applied in block|accepted|claimed/i.test(t.split("\n").slice(-3).join("\n")), "the acceptance applied", 90000);
+    await until((t) => !t.includes("You accepted psi") && /applied in block|accepted|claimed/i.test(t.split("\n").slice(-3).join("\n")), "the acceptance applied", 90000);
     await key("1");
-    const text = await until((t) => /PSI +100\.0000/.test(t), "100.0000 PSI the account's own", 90000);
+    const text = await until((t) => /psi +100\.0000/.test(t), "100.0000 psi the account's own", 90000);
     await snap(p, "wallet-claimed");
-    return text.split("\n").find((l) => /PSI +100\.0000/.test(l))?.trim().replace(/\s+/g, " ");
+    return text.split("\n").find((l) => /psi +100\.0000/.test(l))?.trim().replace(/\s+/g, " ");
 });
 
 await step(p, "a transfer from the terminal: `:send prod 1.25 psi from the web terminal`, signed where every page's is", async () => {
     await key(":");
     await type("send prod 1.25 psi from the web terminal");
     await key("Enter");
-    const text = await until(/Sent 1\.2500 PSI to @?prod/, "the receipt", 90000);
+    const text = await until(/Sent 1\.2500 psi to @?prod/, "the receipt", 90000);
     await key("1");
     await until(/98\.7500/, "the balance after it", 60000);
     await snap(p, "wallet-sent");

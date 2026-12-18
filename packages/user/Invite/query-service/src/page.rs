@@ -21,7 +21,7 @@ pub struct Shown {
     /// A host's sign-up made it, not a person: `inviter` is then the
     /// account that host signs people up as, and is named to nobody.
     pub from_host: bool,
-    /// The amounts with the token's label (`100 PSI`); the favor likewise.
+    /// The amounts with the token's label (`100 psi`); the favor likewise.
     pub fuel: String,
     pub gift: String,
     pub favor: String,
@@ -277,8 +277,8 @@ mod tests {
             network: "psibase".into(),
             inviter: "dantheman".into(),
             from_host: false,
-            fuel: "100 PSI".into(),
-            gift: "100 PSI".into(),
+            fuel: "100 psi".into(),
+            gift: "100 psi".into(),
             favor: "200 PSI".into(),
             state: state.into(),
             account: String::new(),
@@ -324,7 +324,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<title>@dantheman invited you to psibase</title>"));
-        assert!(html.contains(r#"<meta property="og:description" content="Your account on psibase comes with 100 PSI fuel to get started and 100 PSI as a welcome gift. Choose a name and make a passkey.">"#));
+        assert!(html.contains(r#"<meta property="og:description" content="Your account on psibase comes with 100 psi fuel to get started and 100 psi as a welcome gift. Choose a name and make a passkey.">"#));
         let version = shown("open").version();
         assert!(html.contains(&format!(r#"<meta property="og:image" content="https://invite.psibase.io/i/8f3k2a.png?v={version}">"#)), "{html}");
         assert!(
@@ -403,7 +403,7 @@ mod tests {
         other.id = "zzz".into();
         assert_eq!(open.version(), other.version());
         let mut other = shown("open");
-        other.gift = "5 PSI".into();
+        other.gift = "5 psi".into();
         assert_ne!(open.version(), other.version());
         // No picture is named for an id that is no invite's.
         assert!(!html(&shown("unknown"), "https://invite.psibase.io").contains("og:image"));

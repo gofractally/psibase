@@ -90,14 +90,15 @@ namespace SystemService
           * `data:` for generated identicons and inline app icons
           * `profiles.{{root}}/avatar/` (prefix match) for user avatars,
             served by the profiles service
-          * `tokens.{{root}}/icon/` (prefix match) for token icons,
-            served by the tokens service
+          * a token's icon needs no source of its own: a page asks for it
+            through its own host (`/proxy/ipfs/ipfs/<content id>`), which
+            is `'self'`
           * `branding.{{root}}` for the network logo
         connect-src:
           * `'self'` covers the app's own /graphql and RPC endpoints, the
             same-origin /common endpoints, and same-origin websockets
           * `profiles.{{root}}` and `tokens.{{root}}` are granted by default
-            because shared UI pieces (profiles, token icons) fetch
+            because shared UI pieces (profiles, tokens) fetch
             them from nearly every app; both expose only public data and
             writes require signed transactions.
             Apps that fetch any other service's subdomain directly must opt
@@ -113,7 +114,7 @@ namespace SystemService
           "default-src 'self';"                             //
           "script-src 'self';"                              //
           "style-src 'self' 'unsafe-inline';"               //
-          "img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};"  //
+          "img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};"  //
           "font-src 'self';"                                //
           "connect-src 'self' profiles.{{root}} tokens.{{root}};"  //
           "frame-src supervisor.{{root}};"                  //

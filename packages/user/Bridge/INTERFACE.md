@@ -90,7 +90,7 @@ Everything is in `tokens`, at addresses `trustee.beneficiary.kind.tag`.
 | Address | Name | Holds | Who moves it |
 |---|---|---|---|
 | `bridge.<account>`, kind 16 | Deposit | What an account put in before sending; what arrived for it, or was given back to it, before it takes it | The account, in or out; `bridge` |
-| `bridge.bridge`, kind 17, tag = the first 16 bytes of a chain id | Vault | On a token's home chain: what is locked for one foreign chain. The whole chain id is recorded the first time a tag is used, and another chain with the same 16 bytes is refused | `bridge` only |
+| `bridge.bridge`, kind 17, tag = the first 8 bytes of a chain id, as a 64-bit number (big-endian: `vault_tag`) | Vault | On a token's home chain: what is locked for one foreign chain. The whole chain id is recorded the first time a tag is used, and another chain with the same 8 bytes is refused | `bridge` only |
 | `bridge.bridge`, kind 18 | Pool | On a foreign chain: the wrapped tokens `bridge` took back when they were sent home | `bridge` only |
 
 **The pool's rule.** A wrapped token sent home is NOT burned: it goes

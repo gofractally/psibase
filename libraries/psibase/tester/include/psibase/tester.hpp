@@ -439,6 +439,7 @@ namespace psibase
       std::vector<HttpHeader> _headers;
    };
    class HttpClient;
+   struct PackagedService;
 
    /**
     * Manages a chain.
@@ -496,6 +497,13 @@ namespace psibase
        * Boots the chain.
        */
       void boot(const std::vector<std::string>& names, bool installUI);
+
+      /**
+       * Installs a package on a booted chain. The chain must be the selected
+       * chain: the package's postinstall actions are packed with the schemas
+       * installed on the selected chain.
+       */
+      void install(const PackagedService& package, bool installUI = true);
 
       /**
        * By default, the TestChain will automatically advance blocks.

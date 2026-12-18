@@ -214,4 +214,4 @@ The three production gates from this review are:
    concurrent load. Bounded matching is only one part of that work.
 
 Actual backing and redemption of a token called BTC or USD must be established
-separately from its reserved native symbol.
+separately from the name its issuer gave it.

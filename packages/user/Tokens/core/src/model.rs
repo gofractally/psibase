@@ -4,25 +4,27 @@
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{
-    held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row,
-    RowKey, Rows, Slice, Token, Totals,
+    held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows,
+    Slice, Token, Totals,
 };
 use crate::name::TokenName;
-use crate::{terms, Account, Amount, Hash, Holder, Result, Tid};
+use crate::{terms, Account, Amount, Handle, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
-/// The account of the service that names tokens, in the model.
-pub const SYMBOLS: Account = 2;
+/// The account of another service, which has no part in any token, in
+/// the model.
+pub const OTHER_SERVICE: Account = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     pub config: Config,
     pub tokens: BTreeMap<Tid, Token>,
     pub totals: BTreeMap<Tid, Totals>,
-    pub icons: BTreeMap<Tid, Hash>,
+    /// Each token's icon: the handle of its image.
+    pub icons: BTreeMap<Tid, Handle>,
     /// The name each token's issuer gave it, and the same by issuer.
     pub names: BTreeMap<Tid, TokenName>,
     pub named: BTreeMap<(Account, TokenName), Tid>,
@@ -34,7 +36,6 @@ pub struct State {
     /// chain it is outside objective state, written when a row is made
     /// or removed and never read by an action.
     pub by_trustee: BTreeSet<(Tid, Addr)>,
-    pub links: BTreeMap<Tid, (IconType, Hash)>,
     /// What each token's issuer has recorded for an account in advance.
     pub holders: BTreeMap<(Tid, Account), Holder>,
     /// Display indexes, outside objective state on chain: the tokens each
@@ -51,11 +52,8 @@ pub struct MemLedger {
     /// The token service's own account: what `push` runs actions as the
     /// service of. `SERVICE` unless a test plays against a real chain.
     pub service: Account,
-    /// The account of the service that says which symbol a token has.
-    pub symbols: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
-    pub files: BTreeMap<Hash, u32>,
     /// Events of the block being built, in the order emitted.
     pub events: Vec<(Audience, Event)>,
     /// The merkle events, in the order emitted.
@@ -64,7 +62,7 @@ pub struct MemLedger {
     pub transaction: u64,
     /// Where a waiting transfer's tag comes from. A test that plays
     /// against a real chain puts the chain's own tags here, in order.
-    pub tags: Vec<u128>,
+    pub tags: Vec<u64>,
     /// What counts as valid `data`. The chain asks psio whether it is
     /// pjson; this crate does not have psio, so by default anything that
     /// does not start with 0xff is taken to be. A test that plays against
@@ -85,7 +83,7 @@ pub struct MemLedger {
     /// transaction's id on a chain, and is another number every time a
     /// sequence is run; its place in this order is the same every time
     /// ([`MemLedger::rows_in_order`]).
-    pub tag_order: BTreeMap<u128, u64>,
+    pub tag_order: BTreeMap<u64, u64>,
     /// How many calls deep the action being run is, and the node's limit.
     pub depth: u32,
     /// How many writes there have been, and how many there had been
@@ -93,6 +91,14 @@ pub struct MemLedger {
     /// before its action has written anything.
     pub writes: u64,
     pub entered_at: u64,
+}
+
+/// A well-formed handle for a test: the content id of a file of one
+/// chunk whose hash is 32 bytes of `n`. No file need be behind it.
+pub const fn icon_handle(n: u8) -> Handle {
+    let mut handle = [n; 36];
+    (handle[0], handle[1], handle[2], handle[3]) = (1, 0x55, 0x12, 0x20);
+    handle
 }
 
 /// The node's call depth, in the model.
@@ -122,10 +128,8 @@ impl Default for MemLedger {
     fn default() -> Self {
         MemLedger {
             service: SERVICE,
-            symbols: SYMBOLS,
             state: State::default(),
             accounts: BTreeSet::new(),
-            files: BTreeMap::new(),
             events: Vec::new(),
             proofs: Vec::new(),
             transaction: 0,
@@ -144,11 +148,12 @@ impl Default for MemLedger {
 
 /// What a waiting transfer's tag is in the model: a hash of the
 /// transaction and of what the transfer is about. Not the chain's.
-pub fn model_tag(transaction: u64, about: &[u8]) -> u128 {
-    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d ^ u128::from(transaction);
-    for b in about {
-        h ^= u128::from(*b);
-        h = h.wrapping_mul(0x0000000001000000000000000000013b);
+pub fn model_tag(transaction: u64, about: &[u8]) -> u64 {
+    // (FNV-1a over the transaction's number and then the particulars.)
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in transaction.to_le_bytes().iter().chain(about) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
     }
     h | 1
 }
@@ -234,8 +239,8 @@ impl MemLedger {
     /// transaction ids and differ from one run to the next, so a choice
     /// by position among them is not the same choice every time.
     pub fn rows_in_order(&self, token: Tid) -> Vec<(Addr, Row)> {
-        let place = |tag: u128| match self.tag_order.get(&tag) {
-            Some(n) => (1u8, u128::from(*n)),
+        let place = |tag: u64| match self.tag_order.get(&tag) {
+            Some(n) => (1u8, *n),
             None => (0u8, tag),
         };
         let mut rows = self.rows_of(token);
@@ -389,9 +394,6 @@ impl MemLedger {
 }
 
 impl Ledger for MemLedger {
-    fn symbol_service(&self) -> Account {
-        self.symbols
-    }
     fn config(&self) -> Config {
         self.state.config
     }
@@ -420,13 +422,13 @@ impl Ledger for MemLedger {
             None => self.state.totals.remove(&token),
         };
     }
-    fn icon(&self, token: Tid) -> Option<Hash> {
+    fn icon(&self, token: Tid) -> Option<Handle> {
         self.state.icons.get(&token).copied()
     }
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         self.writes += 1;
-        match hash {
-            Some(hash) => self.state.icons.insert(token, hash),
+        match handle {
+            Some(handle) => self.state.icons.insert(token, handle),
             None => self.state.icons.remove(&token),
         };
     }
@@ -550,19 +552,10 @@ impl Ledger for MemLedger {
         }
         reply
     }
-    fn file_size(&self, hash: &Hash) -> Option<u32> {
-        self.files.get(hash).copied()
-    }
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash) {
-        self.state.links.insert(token, (kind, *hash));
-    }
-    fn unlink_icon(&mut self, token: Tid) {
-        self.state.links.remove(&token);
-    }
     fn data_ok(&self, data: &[u8]) -> bool {
         (self.valid_data)(data)
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
         let tag = if self.tags.is_empty() {
             model_tag(self.transaction, about)
         } else {
@@ -643,7 +636,7 @@ impl LedgerRead for MemLedger {
 pub mod fuzz {
     use super::{Handler, MemLedger};
     use crate::actions::{Action, SweepItem};
-    use crate::ledger::{Addr, Ask, IconType, Reply};
+    use crate::ledger::{Addr, Ask, Reply};
     use crate::{
         flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid,
     };
@@ -695,8 +688,8 @@ pub mod fuzz {
     pub struct Cast {
         pub users: [Account; 4],
         pub service: Account,
-        /// The service that names tokens.
-        pub symbols: Account,
+        /// Another service, with no part in any token.
+        pub other: Account,
         /// Plays an exchange: offers two-way escrows of type `TRADING`.
         pub exchange: Account,
         /// Plays the resource service: offers fuel.
@@ -733,6 +726,19 @@ pub mod fuzz {
         pub fn pick<T: Clone>(&mut self, items: &[T]) -> T {
             items[self.below(items.len() as u64) as usize].clone()
         }
+    }
+
+    /// An icon's handle: one of a few, of both codecs; now and then 36
+    /// bytes that are no content id.
+    fn icon(r: &mut Rng) -> crate::Handle {
+        let mut handle = super::icon_handle(r.below(3) as u8);
+        match r.below(8) {
+            0 => handle[0] = 0,
+            1 => handle[1] = 0x71,
+            2 | 3 => handle[1] = 0x70,
+            _ => {}
+        }
+        handle
     }
 
     fn memo(r: &mut Rng) -> String {
@@ -791,7 +797,7 @@ pub mod fuzz {
             7 => Addr::tagged(
                 a,
                 account(r, c),
-                r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                r.pick(&[TRADING, SAVINGS, kind::WAITING]),
                 7,
             ),
             8 => {
@@ -806,15 +812,15 @@ pub mod fuzz {
                 trustee: a,
                 beneficiary: account(r, c),
                 kind: r.below(20) as u8,
-                tag: r.below(3) as u128,
+                tag: r.below(3) as u64,
             },
         }
     }
 
     /// An action that may well be refused.
     pub fn random_action(r: &mut Rng, c: &Cast, tokens: &[Tid]) -> (Account, Action) {
-        let mut sender = if r.below(10) == 0 {
-            r.pick(&[c.service, c.exchange, c.vserver, c.symbols])
+        let sender = if r.below(10) == 0 {
+            r.pick(&[c.service, c.exchange, c.vserver, c.other])
         } else {
             r.pick(&c.users)
         };
@@ -867,7 +873,7 @@ pub mod fuzz {
             },
             28 => Action::BaseSetOffer {
                 token,
-                kind: r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                kind: r.pick(&[TRADING, SAVINGS, kind::WAITING]),
                 terms: Some(EXCHANGE_TERMS),
             },
             29 => Action::IssuerEvent {
@@ -928,7 +934,7 @@ pub mod fuzz {
             },
             7 => Action::SetOffer {
                 token,
-                kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::PENDING, kind::NONE]),
+                kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::WAITING, kind::NONE]),
                 terms: match r.below(4) {
                     0 => None,
                     1 => Some(r.below(128) as u8),
@@ -938,8 +944,9 @@ pub mod fuzz {
             },
             8 => Action::SetTokenConf {
                 token,
-                index: r.below(6) as u8,
-                enabled: r.below(2) == 0,
+                // (A setting, several, the one fixed at creation, a bit
+                // that is none, and no bit.)
+                setting: r.pick(&[1, 2, 4, 1, 2, 4, 3, 6, 7, 16, 17, 8, 0]),
             },
             12 => Action::SetHolder {
                 token,
@@ -949,28 +956,21 @@ pub mod fuzz {
             13 => Action::Accept { token },
             9 => Action::SetIcon {
                 token,
-                hash: [r.below(4) as u8; 32],
-                kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
+                handle: icon(r),
             },
             11 if r.below(5) == 0 => Action::SetName {
                 token,
-                name: crate::name::TokenName::parse(
-                    r.pick(&["", "open"]),
-                    r.pick(&["PSI", "GOLD", "A1"]),
-                )
+                name: crate::name::TokenName::parse(r.pick(&[
+                    "psi",
+                    "gold",
+                    "a1",
+                    "open-psi",
+                    "open-gold",
+                    "open-a1",
+                ]))
                 .unwrap(),
             },
-            10 => Action::RemoveIcon { token },
-            11 => {
-                // Mostly by the one service that may; 0 takes it off.
-                if r.below(4) != 0 {
-                    sender = c.symbols;
-                }
-                Action::SetSymbol {
-                    token,
-                    symbol: if r.below(4) == 0 { 0 } else { 500 + r.below(4) },
-                }
-            }
+            10 | 11 => Action::RemoveIcon { token },
             _ => Action::Transfer {
                 token,
                 from: if r.below(3) == 0 {

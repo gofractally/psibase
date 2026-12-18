@@ -12,7 +12,7 @@ export type Count = number | string;
 export type Overview = {
     /** False: the network does not bill, and the rest is empty. */
     billing: boolean;
-    symbol: string;
+    token_label: string;
     cpu_text: string;
     cpu_usage_pct: string;
     net_text: string;

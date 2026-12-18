@@ -396,11 +396,11 @@ let linkB;
 await step(a, `${CAROL}, an account of the command line, makes a gift invite of her own`, async () => {
     const token = Number(returned({ sender: "prod", service: "genesis", method: "get_token", data: {} }));
     check(token > 0, "the chain has no network token");
-    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
     const pay = (to, units) => ({ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own("prod"), to, amount: { value: units }, memo: "for a test", data: "", flags: 0, terms: 0 } });
     for (const name of [CAROL, DAVE]) {
         P(["create", ...signing, "-k", accountKey, name]);
-        push([pay({ trustee: "vserver", beneficiary: name, kind: 31, tag: "" }, 50_000_000)]);
+        push([pay({ trustee: "vserver", beneficiary: name, kind: 31, tag: "0" }, 50_000_000)]);
     }
     push([
         { sender: CAROL, service: "tokens", method: "accept", data: { token_id: token } },
@@ -422,7 +422,7 @@ await step(a, `${CAROL}, an account of the command line, makes a gift invite of 
     const payload = Buffer.concat([u32(8), u32(8), u32(8 + fingerprint.length), fingerprint, Buffer.from(sealed)]);
     inviteB = crypto.randomBytes(4).readUInt32LE() || 7;
     // (The invite service's escrow type for an inviter's deposit: `Invite::kindDeposit`, the first kind a service may define.)
-    const deposit = { trustee: "invite", beneficiary: CAROL, kind: Number(process.env.KIND_DEPOSIT ?? 16), tag: "" };
+    const deposit = { trustee: "invite", beneficiary: CAROL, kind: Number(process.env.KIND_DEPOSIT ?? 16), tag: "0" };
     push([
         { sender: CAROL, service: "invite", method: "openDeposits", data: {} },
         { sender: CAROL, service: "tokens", method: "transfer", data: { token_id: token, from: own(CAROL), to: deposit, amount: { value: 2_500_000 }, memo: "", data: "", flags: 0, terms: 0 } },

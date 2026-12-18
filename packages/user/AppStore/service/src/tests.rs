@@ -253,7 +253,7 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(
 }
 
 /// THE FAULT THIS HOLDS OFF: an app that another package's scripts list
-/// (Wallet, Files, Resources, Symbols: listed by the store's package) was
+/// (Wallet, Files, Resources: listed by the store's package) was
 /// listed by its whole site, so it was out of the store as soon as its own
 /// package was installed again with other pages: nothing listed the new
 /// site. Such an app is listed by a folder of its own INSIDE its site

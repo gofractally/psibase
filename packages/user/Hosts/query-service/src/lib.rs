@@ -185,8 +185,8 @@ mod service {
         /// account's own transfer: trustee, kind and tag (the beneficiary
         /// is the account).
         trustee: String,
-        kind: u32,
-        tag: String,
+        kind: psibase::services::tokens::Kind,
+        tag: psibase::services::tokens::Tag,
     }
 
     /// One month's claims of a host on an account's deposit.
@@ -679,7 +679,7 @@ mod service {
                     })
                     .to_string(),
                 trustee: HOSTS.to_string(),
-                kind: hosts::deposits::KIND_DEPOSIT as u32,
+                kind: hosts::deposits::KIND_DEPOSIT,
                 tag: address.tag,
             })
         }

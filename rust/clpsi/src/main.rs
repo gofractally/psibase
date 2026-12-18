@@ -131,10 +131,10 @@ enum Command {
         #[arg(long, value_name = "ADDRESS")]
         network: Option<String>,
     },
-    /// Send tokens to somebody on another network: clpsi send 10 PSI to bob@closed.localhost
+    /// Send tokens to somebody on another network: clpsi send 10 psi to bob@closed.localhost
     Send {
         amount: String,
-        /// The token: its symbol
+        /// The token: what it is called
         token: String,
         /// Who receives it: `to name@network`
         #[arg(num_args = 1..=2, value_name = "to NAME@NETWORK")]

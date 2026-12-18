@@ -1,0 +1,5 @@
+# What a person writes when freezing or unfreezing an account: free-form text, like a transfer's memo.
+accounts action freeze memo?
+accounts action unfreeze memo?
+accounts event froze memo?
+accounts event unfroze memo?

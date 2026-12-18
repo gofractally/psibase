@@ -5,7 +5,7 @@ import { formatThousands } from "@shared/lib/format-number";
 
 const MB = 1_000_000;
 
-/** A figure the plugin wrote ("1,076.7300 PSI", "16.8200") as a number. */
+/** A figure the plugin wrote ("1,076.7300 psi", "16.8200") as a number. */
 export const num = (text: string | number): number => {
     const value = typeof text === "number" ? text : parseFloat(text.replace(/,/g, ""));
     return Number.isFinite(value) ? value : 0;

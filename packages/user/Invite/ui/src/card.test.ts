@@ -5,7 +5,7 @@ import { type Served, cardOf } from "./card";
 const LINK = "https://invite.psibase.io:8443/i/8f3k2a#Zq7mXw0aB3cD9eF1gH2iJ4";
 const served: Served = {
     title: "@sam42 invited you to psibase.io",
-    description: "Your account on psibase.io comes with 100 PSI fuel to get started and 100 PSI as a welcome gift. Choose a name and make a passkey.",
+    description: "Your account on psibase.io comes with 100 psi fuel to get started and 100 psi as a welcome gift. Choose a name and make a passkey.",
     picture: "/i/8f3k2a.png?v=0123456789abcdef",
     width: 1200,
     height: 630,

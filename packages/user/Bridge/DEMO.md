@@ -89,7 +89,7 @@ within a day. One transaction: into her deposit at the bridge, and
 
 ```
 on_a push - <<JSON
-[{"sender":"alice","service":"tokens","method":"transfer","data":{"token_id":3,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":""},"to":{"trustee":"bridge","beneficiary":"alice","kind":16,"tag":""},"amount":{"value":250},"memo":"to send to chain B","data":"","flags":0,"terms":0}},
+[{"sender":"alice","service":"tokens","method":"transfer","data":{"token_id":3,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"bridge","beneficiary":"alice","kind":16,"tag":"0"},"amount":{"value":250},"memo":"to send to chain B","data":"","flags":0,"terms":0}},
  {"sender":"alice","service":"bridge","method":"send","data":{"token":3,"amount":{"value":250},"toChain":"$ID_B","receiver":"bob","days":1}}]
 JSON
 ask relay.brga.lvh.me:8831 "sent(toChain: \"$ID_B\")"
@@ -124,7 +124,7 @@ the deposit.
 ```
 on_b push - <<JSON
 [{"sender":"bob","service":"tokens","method":"accept","data":{"token_id":2}},
- {"sender":"bob","service":"tokens","method":"transfer","data":{"token_id":2,"from":{"trustee":"bridge","beneficiary":"bob","kind":16,"tag":""},"to":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":""},"amount":{"value":250},"memo":"received from chain A","data":"","flags":0,"terms":0}}]
+ {"sender":"bob","service":"tokens","method":"transfer","data":{"token_id":2,"from":{"trustee":"bridge","beneficiary":"bob","kind":16,"tag":"0"},"to":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"amount":{"value":250},"memo":"received from chain A","data":"","flags":0,"terms":0}}]
 JSON
 ask bridge.brgb.lvh.me:8833 "supply(localToken: 2)"
 ```
@@ -137,7 +137,7 @@ then carry the other way, as alice, with the number B's relay gives.
 
 ```
 on_b push - <<JSON
-[{"sender":"bob","service":"tokens","method":"transfer","data":{"token_id":2,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":""},"to":{"trustee":"bridge","beneficiary":"bob","kind":16,"tag":""},"amount":{"value":100},"memo":"to send home","data":"","flags":0,"terms":0}},
+[{"sender":"bob","service":"tokens","method":"transfer","data":{"token_id":2,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"bridge","beneficiary":"bob","kind":16,"tag":"0"},"amount":{"value":100},"memo":"to send home","data":"","flags":0,"terms":0}},
  {"sender":"bob","service":"bridge","method":"send","data":{"token":2,"amount":{"value":100},"toChain":"$ID_A","receiver":"alice","days":1}}]
 JSON
 ask relay.brgb.lvh.me:8833 "sent(toChain: \"$ID_A\")"

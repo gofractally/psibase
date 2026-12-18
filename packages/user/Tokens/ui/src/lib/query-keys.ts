@@ -1,3 +1,5 @@
+import type { Tag } from "./addresses";
+
 type QueryKeyGenerator<Prefix extends string = string> = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ...args: any[]
@@ -25,11 +27,7 @@ const QueryKey = {
     tokenHistory: (user: OptionalUser, tokenId: number) =>
         ["tokenHistory", user, tokenId] as const,
     token: (tokenId: number | undefined) => ["token", tokenId] as const,
-    /** What a symbol would cost to buy now. */
-    symbolQuote: (name: string) => ["symbolQuote", name] as const,
-    /** The symbols a user holds that are on no token. */
-    freeSymbols: (user: OptionalUser) => ["freeSymbols", user] as const,
-    /** A token as a person named it: a symbol or a number, lower case. */
+    /** A token as a person named it: its number or its issuer's name of it, as typed. */
     tokenNamed: (name: string) => ["tokenNamed", name] as const,
     /** The user's fuel as the billing service says it: credit and escrow. */
     fuel: (user: OptionalUser) => ["fuel", user] as const,
@@ -47,7 +45,7 @@ const QueryKey = {
             trustee: string;
             beneficiary: string;
             kind: number;
-            tag: string;
+            tag: Tag;
         },
     ) =>
         [
@@ -72,7 +70,7 @@ const QueryKey = {
             trustee: string;
             beneficiary: string;
             kind: number;
-            tag: string;
+            tag: Tag;
         },
     ) =>
         [

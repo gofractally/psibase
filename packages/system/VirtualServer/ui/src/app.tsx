@@ -272,8 +272,8 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
     const signIn = () => connect();
 
     const overview = network?.overview.value ?? null;
-    const symbol = overview?.symbol ?? "";
-    const perMb = symbol ? `${symbol} per MB` : "per MB";
+    const tokenLabel = overview?.token_label ?? "";
+    const perMb = tokenLabel ? `${tokenLabel} per MB` : "per MB";
     const fuel = own?.fuel.value ?? null;
 
     const body = () => {
@@ -305,14 +305,14 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                 <Tiles overview={overview} network={network} label={range.label} />
 
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2 2xl:grid-cols-3">
-                    <Card id="cpu-price" title="CPU price" sub={`${symbol} per ms`.trim()}>
+                    <Card id="cpu-price" title="CPU price" sub={`${tokenLabel} per ms`.trim()}>
                         {noBars ? (
                             <Unread problem={noBars} />
                         ) : (
                             <Chart kind="line" id="cpu" title="CPU price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.cpu }} format={priceText} />
                         )}
                     </Card>
-                    <Card id="net-price" title="Network price" sub={`${symbol} per kB`.trim()}>
+                    <Card id="net-price" title="Network price" sub={`${tokenLabel} per kB`.trim()}>
                         {noBars ? (
                             <Unread problem={noBars} />
                         ) : (
@@ -441,7 +441,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                 />
 
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                    <Reserve plugin={plugin} user={user} holding={own?.holding.value ?? null} fuel={fuel?.enabled ? fuel : null} symbol={symbol} onSignIn={signIn} />
+                    <Reserve plugin={plugin} user={user} holding={own?.holding.value ?? null} fuel={fuel?.enabled ? fuel : null} tokenLabel={tokenLabel} onSignIn={signIn} />
                     <Soon id="trade" title="Trade disk price" what="Protection against a rise in the price of disk without taking any disk from the network." />
                     <Soon id="fund" title="Fund the pool" what="Supplying the market's pool, which takes the other side of every trade and keeps its fee." />
                 </div>

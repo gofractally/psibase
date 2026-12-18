@@ -64,11 +64,11 @@ impl Host {
         }
     }
 
-    /// The node: token 3 is BTC of 8 decimals, token 4 has no symbol.
+    /// The node: tokens 3 and 4 are of 8 decimals.
     fn node(&self, query: &str) -> String {
-        let token = |id: u32, symbol: &str| {
+        let token = |id: u32| {
             format!(
-                r#"{{"id":{id},"precision":8,"symbol":"{symbol}","issuer":"bank","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#
+                r#"{{"id":{id},"precision":8,"issuer":"bank","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#
             )
         };
         let mut data = Vec::new();
@@ -77,12 +77,12 @@ impl Host {
         }
         if query.contains("funds(") {
             data.push(r#""funds":[{"token":3,"held":"12345","opened":true,"frozen":false,"owed":"0","short":"0"}]"#.to_string());
-            data.push(format!(r#""t3":{}"#, token(3, "btc")));
+            data.push(format!(r#""t3":{}"#, token(3)));
         }
         if query.contains("token(id:4)") {
-            data.push(format!(r#""token":{}"#, token(4, "")));
+            data.push(format!(r#""token":{}"#, token(4)));
         } else if query.contains("token(") {
-            data.push(format!(r#""token":{}"#, token(3, "btc")));
+            data.push(format!(r#""token":{}"#, token(3)));
         }
         format!(r#"{{"data":{{{}}}}}"#, data.join(","))
     }

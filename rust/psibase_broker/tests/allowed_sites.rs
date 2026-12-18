@@ -95,10 +95,6 @@ const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     // pattern rules out: to be brought to it) unless the caller issued the NFT.
     ("packages/user/Nft/client-plugin/src/lib.rs", "accept"),
     ("packages/user/Nft/client-plugin/src/lib.rs", "offer"),
-    // symbol. `buy_for`, `unassign`: the caller is a plugin, nothing else. `assign`: its own rule on who may.
-    ("packages/user/Symbol/client-plugin/src/lib.rs", "buy_for"),
-    ("packages/user/Symbol/client-plugin/src/lib.rs", "assign"),
-    ("packages/user/Symbol/client-plugin/src/lib.rs", "unassign"),
     // sites. A path of the caller's own only; consults nothing else.
     ("packages/user/Sites/client-plugin/src/lib.rs", "store"),
     ("packages/user/Sites/client-plugin/src/lib.rs", "remove"),

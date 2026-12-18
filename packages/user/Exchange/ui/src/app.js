@@ -67,11 +67,9 @@ const FIRST_MARKET = {
   ticket: 'Deposit a token first (the Deposit tab), then create a market under Markets.',
   list: 'No market yet. Deposit two tokens, then create the first market here.',
 };
-// THE (i) BESIDE A SYMBOL: where a token is shown by its registered symbol, the wallet says what stands beside it
-// on request (the issuer's name of the token: `Token.note`, the wallet's word). Nothing where the wallet gives none.
-const tokenNote = t => t?.note ? ` <button type="button" class="info" aria-label="About this token" data-tip="${esc(t.note)}: the name its issuer gave it.">i</button>` : '';
 const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : null;
-const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
+// A token's disc: the first letter of the name its issuer gave it (the last part of its label).
+const coin = t => `<span class="coin coin-other">${esc(t.label.split('.').pop().replace('#', '').slice(0, 1))}</span>`;
 // Every draft the plugin is asked about or sent is made here: its four texts
 // are what was typed (amounts.js `typed`), never a figure the page made of it.
 const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', token_text: '', other_text: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
@@ -87,7 +85,7 @@ async function readWalletTokens() {
   for (const t of got.value) { if (!state.tokens.has(key(t.id))) fresh = true; state.tokens.set(key(t.id), t); }
   if (fresh && ['deposit', 'withdraw'].includes(state.ticket)) await renderTicket({ keep: true });
 }
-const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: 'Unknown token', precision: 0 };
+const token = id => state.tokens.get(key(id)) || { id: Number(id), label: 'Unknown token', precision: 0 };
 const catalogMarkets = () => { const rows = new Map(state.catalog.map(m => [key(m.id), m])); if (state.m) rows.set(key(state.m.id), state.m); return [...rows.values()].sort((a, b) => Number(BigInt(a.id) - BigInt(b.id))); };
 
 function toast(text, type = '') {
@@ -276,7 +274,7 @@ function render() {
   if (!m) {
     // NOBODY HAS MADE A MARKET YET: a finished page that says what to do first, in the order it is done.
     // (Nothing of a market that is not there: no pair's names, no coin, no figures.)
-    document.querySelectorAll('.base-symbol,.quote-symbol').forEach(el => { el.textContent = ''; });
+    document.querySelectorAll('.base-label,.quote-label').forEach(el => { el.textContent = ''; });
     const coinMark = $('.pair-select>.coin'); if (coinMark) coinMark.hidden = true;
     if ($('#pair-subtitle')) $('#pair-subtitle').textContent = 'Nobody has made a market here yet';
     $('#depth-chart').innerHTML = `<div class="chart-empty" data-first-time>${FIRST_MARKET.chart}</div>`;
@@ -287,10 +285,10 @@ function render() {
   const b = m.base, q = m.quote;
   for (const selector of ['#ticker-price', '#book-mid-price', '#chart-price']) $(selector).textContent = m.price;
   $('.pair-select>.coin').outerHTML = coin(b);
-  document.querySelectorAll('.base-symbol').forEach(el => { el.textContent = b.symbol; });
-  document.querySelectorAll('.quote-symbol').forEach(el => { el.textContent = q.symbol; });
-  $('#reserve-base-label').textContent = `${b.symbol} liquidity`;
-  $('#reserve-quote-label').textContent = `${q.symbol} liquidity`;
+  document.querySelectorAll('.base-label').forEach(el => { el.textContent = b.label; });
+  document.querySelectorAll('.quote-label').forEach(el => { el.textContent = q.label; });
+  $('#reserve-base-label').textContent = `${b.label} liquidity`;
+  $('#reserve-quote-label').textContent = `${q.label} liquidity`;
   $('#ticker-base').textContent = m.base_reserve_text;
   $('#ticker-quote').textContent = m.quote_reserve_text;
   $('#ticker-levels').textContent = $('#book-spread').textContent = m.spread_text;
@@ -309,7 +307,7 @@ function renderMarketSelect() {
   const markets = catalogMarkets();
   const signature = markets.map(m => `${m.id}:${m.pair}`).join(',');
   if ($('#market-select').dataset.signature !== signature) {
-    $('#market-select').innerHTML = markets.length ? markets.map(m => `<option value="${esc(m.id)}">${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)}</option>`).join('') : `<option value="">${state.catalogRead ? 'No market yet' : 'Loading markets…'}</option>`;
+    $('#market-select').innerHTML = markets.length ? markets.map(m => `<option value="${esc(m.id)}">${esc(m.base.label)} / ${esc(m.quote.label)} · #${esc(m.id)}</option>`).join('') : `<option value="">${state.catalogRead ? 'No market yet' : 'Loading markets…'}</option>`;
     $('#market-select').dataset.signature = signature;
   }
   $('#market-select').value = key(state.market);
@@ -369,7 +367,7 @@ function renderBook() {
       nextDepth.set(id, size);
       const change = before !== undefined && before !== size ? (size > before ? 'depth-added' : 'depth-reduced') : '';
       const depth = String(BigInt(l.total_base) * 10000n / total / 100n);
-      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" data-ticks="${esc(l.price_ticks)}" data-bid="${bid}" tabindex="0" role="button" aria-label="Set limit price ${esc(l.price)}" title="Cumulative depth: ${esc(l.total_base_text)} ${esc(m.base.symbol)}"><span>${esc(l.price)}</span><span>${esc(l.size_text)}</span><span>${esc(l.total_quote_text)}</span></div>`;
+      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" data-ticks="${esc(l.price_ticks)}" data-bid="${bid}" tabindex="0" role="button" aria-label="Set limit price ${esc(l.price)}" title="Cumulative depth: ${esc(l.total_base_text)} ${esc(m.base.label)}"><span>${esc(l.price)}</span><span>${esc(l.size_text)}</span><span>${esc(l.total_quote_text)}</span></div>`;
     }).join('');
     const el = $(bid ? '#bids' : '#asks'), atBest = bid ? el.scrollTop < 5 : el.scrollTop + el.clientHeight >= el.scrollHeight - 5;
     el.innerHTML = content || `<div class="empty-book"><strong>No open ${bid ? 'buy' : 'sell'} orders</strong><span>Market maker liquidity is available.</span></div>`;
@@ -390,12 +388,12 @@ function renderTape() {
   const signature = `${state.market}:${trades[0]?.id}:${trades.length}`;
   if (signature === previousTapeSignature) return;
   previousTapeSignature = signature;
-  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(m.quote.symbol)}</span><span>Size ${esc(m.base.symbol)}</span><span>Time (UTC)</span></div>${trades.map(t => `<div class="trade-print" title="${esc(t.kind)}"><span class="${t.sell ? 'side-sell' : 'side-buy'}">${esc(t.price)}</span><span>${esc(t.size)}</span><time>${esc(t.time)}</time></div>`).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
+  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(m.quote.label)}</span><span>Size ${esc(m.base.label)}</span><span>Time (UTC)</span></div>${trades.map(t => `<div class="trade-print" title="${esc(t.kind)}"><span class="${t.sell ? 'side-sell' : 'side-buy'}">${esc(t.price)}</span><span>${esc(t.size)}</span><time>${esc(t.time)}</time></div>`).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
 }
 function renderChart() {
   const m = live(); if (!m || $('#trade-view').hidden) return;
   const b = m.base, q = m.quote;
-  $('#chart-heading').textContent = state.chart === 'price' ? `${b.symbol} / ${q.symbol}` : 'Market depth';
+  $('#chart-heading').textContent = state.chart === 'price' ? `${b.label} / ${q.label}` : 'Market depth';
   $('#chart-subtitle').textContent = state.chart === 'price' ? (state.interval === 86400 ? 'Daily candles · UTC' : state.interval === 3600 ? 'Hourly candles · UTC' : 'Trading prices') : 'Cumulative buy and sell liquidity';
   document.querySelector('.curve-label').textContent = state.chart === 'price' ? '' : 'BUY / SELL DEPTH';
   $('#depth-controls').hidden = state.chart !== 'depth'; $('#candle-resolution').hidden = state.chart !== 'price'; $('#candle-pagination').hidden = state.chart !== 'price';
@@ -435,7 +433,7 @@ function renderDepthChart(m, levels) {
   const axisDecimals = Math.min(b.precision, maximumUnits < .001 ? 8 : maximumUnits < 1 ? 6 : 3);
   const grid = [.25, .5, .75, 1].map(v => `<line x1="${left}" x2="${right}" y1="${py(v)}" y2="${py(v)}" stroke="${rule}" stroke-dasharray="2 5"/><text x="${left - 8}" y="${py(v) + 3}" fill="${ink}" font-size="9" text-anchor="end">${(max * v / 10 ** b.precision).toLocaleString(undefined, { maximumFractionDigits: axisDecimals })}</text>`).join('');
   const labels = [low, (low + mid) / 2, mid, (mid + high) / 2, high].map((p, i) => `<text x="${px(p)}" y="${H - 7}" fill="${ink}" font-size="9" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${p.toLocaleString(undefined, { maximumFractionDigits: 0 })}</text>`).join('');
-  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${green}" stop-opacity=".21"/><stop offset="1" stop-color="${green}" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${red}" stop-opacity=".19"/><stop offset="1" stop-color="${red}" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="${green}" fill="none" stroke-width="2"/><path d="${askPath}" stroke="${red}" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="${mark}" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="${axis}"/>${labels}<text x="${left}" y="8" fill="${ink}" font-size="8">${esc(b.symbol)}</text></svg>`;
+  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${green}" stop-opacity=".21"/><stop offset="1" stop-color="${green}" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${red}" stop-opacity=".19"/><stop offset="1" stop-color="${red}" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="${green}" fill="none" stroke-width="2"/><path d="${askPath}" stroke="${red}" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="${mark}" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="${axis}"/>${labels}<text x="${left}" y="8" fill="${ink}" font-size="8">${esc(b.label)}</text></svg>`;
 }
 function renderPriceChart(m, cache) {
   const b = m.base, page = cache?.candles || [], places = m.price_precision;
@@ -463,8 +461,8 @@ function renderPriceChart(m, cache) {
   const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="${ink}" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(labelled[index].label)}</text>`).join('');
   const close = Number(candles.at(-1).close) / scale;
   const busiest = candles.reduce((most, c) => c.volume > most.volume ? c : most), maxVolume = busiest.volume > 1n ? busiest.volume : 1n;
-  const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? green : red; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.symbol)}</title></rect>`; }).join('');
-  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="${rule}"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="${ink}">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="${ink}">Volume ${esc(b.symbol)}</text>`;
+  const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? green : red; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.label)}</title></rect>`; }).join('');
+  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="${rule}"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="${ink}">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="${ink}">Volume ${esc(b.label)}</text>`;
   $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval === 86400 ? 'Daily' : state.interval === 3600 ? 'Hourly' : state.interval + '-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="${ink}" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
 }
 
@@ -644,8 +642,8 @@ function renderCollect() {
 function renderEarn() {
   const m = live(); if (!m) return;
   const b = m.base, q = m.quote;
-  $('#vault-stats').innerHTML = `<div class="vault-summary">${[m.vault_base_text, m.vault_quote_text].map((text, i) => `<div class="stat-cell"><small>${esc(i ? q.symbol : b.symbol)} cash available</small><strong>${esc(text)}</strong>${m.maturity_text ? `<small class="unit">term ends ${esc(m.maturity_text)}</small>` : ''}</div>`).join('')}</div>`;
-  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(b.symbol)} reserve</small><strong>${esc(m.base_reserve_text)}</strong></div><div class="stat-cell"><small>${esc(q.symbol)} reserve</small><strong>${esc(m.quote_reserve_text)}</strong></div></div>`;
+  $('#vault-stats').innerHTML = `<div class="vault-summary">${[m.vault_base_text, m.vault_quote_text].map((text, i) => `<div class="stat-cell"><small>${esc(i ? q.label : b.label)} cash available</small><strong>${esc(text)}</strong>${m.maturity_text ? `<small class="unit">term ends ${esc(m.maturity_text)}</small>` : ''}</div>`).join('')}</div>`;
+  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(b.label)} reserve</small><strong>${esc(m.base_reserve_text)}</strong></div><div class="stat-cell"><small>${esc(q.label)} reserve</small><strong>${esc(m.quote_reserve_text)}</strong></div></div>`;
   $('#lender-positions').innerHTML = state.own.lending.map((p, at) => shareHtml(p, 'lending', at)).join('') || '<span class="subtext">You have no lending balance in this market.</span>';
   $('#relay-position').innerHTML = state.own.liquidity.map((p, at) => shareHtml(p, 'liquidity', at)).join('') || '<span class="subtext">You have no market-making liquidity in this market.</span>';
   setPending(state.pending);
@@ -680,7 +678,7 @@ function renderBalances() {
   const ids = assetTokens();
   $('#balances').innerHTML = ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id)), wallet = walletBalances.get(key(id));
-    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.label)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No assets yet: open a market, or find a token by its number.</td></tr>';
   $('#asset-page-note').textContent = `${ids.length} assets shown: the tokens of the markets this page has read, and those you looked up. Reserved is of the open market${live() ? ` (${live().pair})` : ''}.`;
   for (const id of ids) if (!walletBalances.has(key(id))) walletBalance(id).then(text => { if (text && $('#account-dialog').open) renderBalances(); });
@@ -732,7 +730,7 @@ function renderAccountView() {
   const ids = assetTokens();
   $('#account-balances').innerHTML = !state.user ? '<tr><td colspan="5">Sign in to see what the exchange holds for you.</td></tr>' : ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id));
-    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.label)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No trading balance yet: open a market, then deposit.</td></tr>';
   $('#account-balances-note').innerHTML = `${account(thisApp(), { app: true })} holds these for you in the token ledger ${account('tokens', { app: true })}, which is your wallet. Reserved is of the open market${live() ? ` (${esc(live().pair)})` : ''}.`;
   renderHistory();
@@ -1051,7 +1049,7 @@ document.addEventListener('change', async event => {
   const el = event.target;
   if (el.id === 'funds-form-token') { state.fundsToken = el.value; await renderTicket(); readFunds([Number(el.value)]); return; }
   // The tokens of a new market were named: the plugin lays the ticket out
-  // for them (their symbols by the reserves); what was typed stays.
+  // for them (their labels by the reserves); what was typed stays.
   if (el.closest('#create-form') && ['token', 'other'].includes(el.name)) await openModal(formDraftOf($('#create-form')), { keep: true });
 });
 $('#market-select').addEventListener('change', () => selectMarket($('#market-select').value));

@@ -67,8 +67,8 @@ pub(super) fn send(
         amount.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     )
 }
 
@@ -88,8 +88,8 @@ pub(super) fn buy_fuel(
         amount.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     )
 }
 
@@ -125,9 +125,13 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
 
     // Billing takes only a token whose issuer gave up taking, freezing
     // and cancelling (and that can never be proxied: `create`).
-    for setting in [0u8, 1, 2] {
+    for setting in [
+        psibase::services::tokens::TokenSettings::UNRECALLABLE,
+        psibase::services::tokens::TokenSettings::UNFREEZABLE,
+        psibase::services::tokens::TokenSettings::UNCANCELLABLE,
+    ] {
         Tokens::push_from(chain, ISSUER)
-            .setTokenConf(token, setting, true)
+            .setTokenConf(token, setting)
             .get()?;
     }
 

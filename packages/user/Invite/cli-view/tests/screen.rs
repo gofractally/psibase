@@ -94,7 +94,7 @@ impl World {
                         address: base36(a.id),
                         fuel: a.fuel,
                         gift: a.gift,
-                        label: "PSI".into(),
+                        label: "psi".into(),
                         state: "open".into(),
                         expires: 1_797_516_300,
                         secret: a.secret,
@@ -262,7 +262,7 @@ impl World {
 fn quote(deposit: &str, deposit_units: &str) -> api::Quote {
     api::Quote {
         available: true,
-        label: "PSI".into(),
+        label: "psi".into(),
         precision: 4,
         cost: "1.0224".into(),
         cost_units: "10224".into(),
@@ -277,7 +277,7 @@ fn invite(id: u32, state: &str) -> api::Invite {
         address: base36(id),
         fuel: "10".into(),
         gift: "2.5".into(),
-        label: "PSI".into(),
+        label: "psi".into(),
         state: state.into(),
         expires: 1_797_516_300,
         ..api::Invite::default()
@@ -311,7 +311,7 @@ fn no_invite_is_said_as_none() {
     .open();
     let screen = w.flat();
     assert!(screen.contains("No invites yet. n makes one."), "{screen}");
-    assert!(screen.contains("An invite takes its fuel, its gift and 1.0224 PSI for the network. Your invite deposit holds 0 PSI."), "{screen}");
+    assert!(screen.contains("An invite takes its fuel, its gift and 1.0224 psi for the network. Your invite deposit holds 0 psi."), "{screen}");
 }
 
 #[test]
@@ -357,8 +357,8 @@ fn the_list_is_in_the_plugins_order_with_each_invites_state() {
     assert!(
         open.starts_with("> 21i3v9")
             && open.contains("open")
-            && open.contains("10 PSI")
-            && open.contains("2.5 PSI")
+            && open.contains("10 psi")
+            && open.contains("2.5 psi")
             && open.contains("2026-12-17"),
         "{open}"
     );
@@ -390,8 +390,8 @@ fn one_invite_is_shown_in_full_with_its_link() {
     assert!(screen.contains("Invite 21i3v9"), "{screen}");
     for part in [
         "State open",
-        "Fuel 10 PSI",
-        "Gift 2.5 PSI",
+        "Fuel 10 psi",
+        "Gift 2.5 psi",
         "Made nobody yet",
         "Runs out 2026-12-17 14:05 UTC",
         "Take back nothing to take back",
@@ -479,11 +479,11 @@ fn making_shows_what_it_takes_and_then_the_link() {
     let mut w = typed(world().open());
     // The quote before anything is asked: the cost, the deposit, the true total.
     let screen = w.flat();
-    assert!(screen.contains("The network takes 1.0224 PSI"), "{screen}");
-    assert!(screen.contains("They are given 12.5 PSI"), "{screen}");
-    assert!(screen.contains("Your invite deposit 0 PSI"), "{screen}");
+    assert!(screen.contains("The network takes 1.0224 psi"), "{screen}");
+    assert!(screen.contains("They are given 12.5 psi"), "{screen}");
+    assert!(screen.contains("Your invite deposit 0 psi"), "{screen}");
     assert!(
-        screen.contains("Total 13.5224 PSI: from your wallet, in one approval."),
+        screen.contains("Total 13.5224 psi: from your wallet, in one approval."),
         "{screen}"
     );
     assert!(w.commands().is_empty());
@@ -541,7 +541,7 @@ fn the_deposit_is_used_first_and_the_screen_says_from_where() {
     let screen = w.flat();
     assert!(
         screen.contains(
-            "Total 13.5224 PSI: 5 PSI from your invite deposit, 8.5224 PSI from your wallet."
+            "Total 13.5224 psi: 5 psi from your invite deposit, 8.5224 psi from your wallet."
         ),
         "{screen}"
     );
@@ -556,10 +556,10 @@ fn a_deposit_that_covers_it_all_asks_the_wallet_for_nothing() {
         }
         .open(),
     );
-    assert!(w.flat().contains("Your invite deposit 100 PSI: what invites you cancelled or took back returned. It is used first."), "{}", w.screen());
+    assert!(w.flat().contains("Your invite deposit 100 psi: what invites you cancelled or took back returned. It is used first."), "{}", w.screen());
     assert!(
         w.flat()
-            .contains("Total 13.5224 PSI: from your invite deposit."),
+            .contains("Total 13.5224 psi: from your invite deposit."),
         "{}",
         w.screen()
     );

@@ -1,10 +1,8 @@
 {
-  "about": "Suite 3 key derivation (gofractally/psibase#2554). Made by an independent script (python3 standard library only); the TypeScript and the Rust implementations are both held to it. u64 values are decimal strings; everything else is hex.",
+  "about": "Suite 3 key derivation (gofractally/psibase#2554). `cases` (from a secret W of 64 bytes) and `reductions` are made by an independent script (python3 standard library only). `passkeys` (a passkey's answer of 32 bytes made into W, and W written as a secret key) are written by the vault's TypeScript (packages/user/Vault/ui/src/passkey/derivation-v3.test.ts, VAULT_WRITE_VECTORS=1). The TypeScript and the Rust implementations are both held to all of it. u64 values are decimal strings; everything else is hex.",
   "suite": 3,
-  "prfInputs": {
-    "first": "psibase/prf/application-key/v1",
-    "second": "psibase/prf/application-key/v1/2"
-  },
+  "prfInput": "psibase/prf/application-key/v1",
+  "passkeySecretLabel": "psibase/vault/passkey-secret/v1\n",
   "purposes": {
     "root": 1,
     "guest": 2,
@@ -34,9 +32,7 @@
     {
       "name": "alice, first keys",
       "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "out1": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "out2": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "typedSecret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
       "account": "alice",
       "accountNumber": "351191174077921280",
       "ownerSeq": "0",
@@ -101,9 +97,7 @@
     {
       "name": "alice, both keys changed",
       "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "out1": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "out2": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "typedSecret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
       "account": "alice",
       "accountNumber": "351191174077921280",
       "ownerSeq": "3",
@@ -168,9 +162,7 @@
     {
       "name": "another account, same passkey",
       "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "out1": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "out2": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "typedSecret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
       "account": "bob-2",
       "accountNumber": "386803875741875200",
       "ownerSeq": "0",
@@ -235,9 +227,7 @@
     {
       "name": "another network and passkey, large sequence numbers",
       "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
-      "out1": "6776128287ef2cb8ead79828e5b76f6eefbd55378c32a6f8a594785c5e0e5997",
-      "out2": "bb619172719d183053c27a2dedd8eb7f1ca3f3728781137c6cbe8c2825f4fac7",
-      "typedSecret": "6776128287ef2cb8ead79828e5b76f6eefbd55378c32a6f8a594785c5e0e5997bb619172719d183053c27a2dedd8eb7f1ca3f3728781137c6cbe8c2825f4fac7",
+      "secret": "6776128287ef2cb8ead79828e5b76f6eefbd55378c32a6f8a594785c5e0e5997bb619172719d183053c27a2dedd8eb7f1ca3f3728781137c6cbe8c2825f4fac7",
       "account": "carol9",
       "accountNumber": "407777821822679296",
       "ownerSeq": "4294967301",
@@ -298,6 +288,36 @@
       "listKey": "2243f796377305475888b45ac625221a13c366277f9a767eb70f33957b794461",
       "vaultWrapKey": "532361ff29fb78f37d7e7037a19ffe464b43ddf8904ee6e14c9aa684897fff3f",
       "vaultSecret": "8046986333c76aa71c3b4245318e1abd7707a84168505d6ef91f34865b04cd25"
+    }
+  ],
+  "passkeys": [
+    {
+      "name": "a passkey's answer, alice",
+      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "answer": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "account": "alice",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "secret": "eee39783d784a52a23140fe61d64e1d1893659e6fa25d4f7b38e4ad228942e6756bcc50453457dbdd63f1f5414b740702a84b81c24c9258057751b4e4e14d9c5",
+      "secretKeyText": "eee39783d784a52a23140fe61d64e1d1893659e6fa25d4f7b38e4ad228942e6756bcc50453457dbdd63f1f5414b740702a84b81c24c9258057751b4e4e14d9c5",
+      "root": "b7240f099895a98ff561fbc5a2318bbf51aa6e10b6c1188f244732c21932e516c961210064411f34e23e1d40fa8ab1e82d19a93300ba64cc8c0e35b4096bfd31",
+      "ownerPublicKey": "0348796896322bb019c3b6c19c69764043f1a86729670076a798e9a45dcaa854b7",
+      "activePublicKey": "03b1bec2d3556b6c70e3aeb1cf0e8422a6919b1243456b6bd70c282f60a5eefe0f",
+      "guestPublicKey": "02d8314a3fc1f040839907cec0005f0604747a87e57fd7c314c416619065bcaec6"
+    },
+    {
+      "name": "another passkey and network, large sequence numbers",
+      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
+      "answer": "bb619172719d183053c27a2dedd8eb7f1ca3f3728781137c6cbe8c2825f4fac7",
+      "account": "carol9",
+      "ownerSeq": "4294967301",
+      "activeSeq": "18446744073709551615",
+      "secret": "cfe144a427d3f395b9ddd01dd445f568cc54226309f6ff5b4474cd77689049db78c0b368c9dbaa63653872f43fb2f1078a8f8726114c08049dc4ec9f8a0ea526",
+      "secretKeyText": "cfe144a427d3f395b9ddd01dd445f568cc54226309f6ff5b4474cd77689049db78c0b368c9dbaa63653872f43fb2f1078a8f8726114c08049dc4ec9f8a0ea526",
+      "root": "093b3774c9953557f6ed7c7aa017dc01c17e579d9339bbb9b55998733dd663c0e1d7ce3ca491a3d46c344eb4a1c367dc86050c4c166e9cba22edb48227211088",
+      "ownerPublicKey": "0266105bf43e1e444520757474632849f6e178c65b5c46061bb10b1fb3022d735d",
+      "activePublicKey": "02cbf2ac328c829fb3edd46f043ccddf5c8f8600edf3bd42e08087c5d28864c69e",
+      "guestPublicKey": "0287383c3d1c8ef01b5207e093d39bdd4a93fd55d704fa05d54efe1669313d3710"
     }
   ],
   "reductions": [

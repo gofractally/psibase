@@ -112,20 +112,19 @@ pub struct Node {
     pub l: MemLedger,
     pub wrapped: BTreeMap<(ChainId, Tid), Tid>,
     pub homes: BTreeMap<Tid, Wrapped>,
-    /// What each wrapped token's home chain last said of it; the group
-    /// given to each chain's tokens; the names the model's token ledger
-    /// holds for the bridge (token -> (group, name)); what each chain
+    /// What each wrapped token's home chain last said of it; the names
+    /// the model's token ledger holds for the bridge (token -> the
+    /// name's number); what each chain
     /// calls itself as proven here (by its id); and what the tokens of
-    /// THIS chain are called here (their symbols).
+    /// THIS chain are called here (the numbers of their issuers' names).
     pub heard: BTreeMap<Tid, crate::Heard>,
-    pub groups: BTreeMap<ChainId, String>,
-    pub names: BTreeMap<Tid, (String, String)>,
+    pub names: BTreeMap<Tid, u64>,
     pub network_names: BTreeMap<ChainId, String>,
     /// THE MODEL'S RECORD of every transfer the bridge made, in order, as a
     /// person's history would list them: token, from, to, amount, memo.
     pub moved: Vec<(Tid, Addr, Addr, Amount, String)>,
-    pub symbols: BTreeMap<Tid, String>,
-    pub vaults: BTreeMap<u128, ChainId>,
+    pub home_names: BTreeMap<Tid, u64>,
+    pub vaults: BTreeMap<u64, ChainId>,
     /// What crossed, by (the other chain, the local token).
     pub totals: BTreeMap<(ChainId, Tid), crate::Totals>,
     pub events: Vec<Event>,
@@ -191,22 +190,6 @@ impl Chain for Node {
     fn put_heard(&mut self, local: Tid, heard: &crate::Heard) {
         self.heard.insert(local, *heard);
     }
-    fn group_of(&self, chain: &ChainId) -> Option<String> {
-        self.groups.get(chain).cloned()
-    }
-    fn chain_of_group(&self, group: &str) -> Option<ChainId> {
-        self.groups
-            .iter()
-            .find(|(_, given)| given.as_str() == group)
-            .map(|(chain, _)| *chain)
-    }
-    fn put_group(&mut self, chain: &ChainId, group: &str) {
-        assert!(
-            self.chain_of_group(group).is_none()
-                && self.groups.insert(*chain, group.to_string()).is_none(),
-            "a group is given once, to one chain"
-        );
-    }
     fn network_name(&mut self, channel: &ChannelId) -> String {
         self.channels
             .get(channel)
@@ -214,39 +197,31 @@ impl Chain for Node {
             .cloned()
             .unwrap_or_default()
     }
-    fn home_name(&mut self, token: Tid) -> Option<String> {
-        self.symbols.get(&token).cloned()
+    fn home_name(&mut self, token: Tid) -> u64 {
+        self.home_names.get(&token).copied().unwrap_or(0)
     }
     fn is_named(&mut self, token: Tid) -> bool {
         self.names.contains_key(&token)
     }
-    fn name_taken(&mut self, group: &str, name: &str) -> bool {
-        self.names.values().any(|(g, n)| g == group && n == name)
+    fn name_taken(&mut self, name: u64) -> bool {
+        self.names.values().any(|taken| *taken == name)
     }
-    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()> {
-        // The token ledger's rule: once for a token, unique for the issuer, a name and a group as it takes them.
-        assert!(crate::payload::is_name(name), "not a token name: {name}");
+    fn set_name(&mut self, token: Tid, name: u64) -> Result<()> {
+        // The token ledger's rule: once for a token, unique for the
+        // issuer; and (what the bridge owes it) a name's exact code.
         assert!(
-            group.len() <= 12
-                && group
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                && group
-                    .chars()
-                    .next()
-                    .map_or(true, |c| c.is_ascii_lowercase()),
-            "not a group: {group}"
+            crate::payload::name_text(name).is_some(),
+            "not a token name: {name}"
         );
         assert!(
             !self.names.contains_key(&token),
             "the token is named already"
         );
         assert!(
-            !self.name_taken(group, name),
+            !self.name_taken(name),
             "the issuer has a token of this name"
         );
-        self.names
-            .insert(token, (group.to_string(), name.to_string()));
+        self.names.insert(token, name);
         Ok(())
     }
     fn totals(&self, chain: &ChainId, token: Tid) -> crate::Totals {
@@ -261,10 +236,10 @@ impl Chain for Node {
     fn day(&mut self) -> u32 {
         (self.now / DAY) as u32
     }
-    fn vault_chain(&self, tag: u128) -> Option<ChainId> {
+    fn vault_chain(&self, tag: u64) -> Option<ChainId> {
         self.vaults.get(&tag).copied()
     }
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         assert!(
             self.vaults.insert(tag, *chain).is_none(),
             "a vault's chain is recorded once"
@@ -476,11 +451,10 @@ impl Node {
             wrapped: BTreeMap::new(),
             homes: BTreeMap::new(),
             heard: BTreeMap::new(),
-            groups: BTreeMap::new(),
             names: BTreeMap::new(),
             network_names: BTreeMap::new(),
             moved: Vec::new(),
-            symbols: BTreeMap::new(),
+            home_names: BTreeMap::new(),
             vaults: BTreeMap::new(),
             totals: BTreeMap::new(),
             events: Vec::new(),
@@ -805,7 +779,7 @@ impl Node {
 
     /// What is locked of a token of this chain for `chain`.
     pub fn locked(&self, token: Tid, chain: &ChainId) -> Amount {
-        // (A chain whose id shares its first 16 bytes with the vault's
+        // (A chain whose id shares its first 8 bytes with the vault's
         // chain has no vault: nothing is locked for it.)
         if self.vaults.get(&vault_tag(chain)) != Some(chain) {
             return 0;
