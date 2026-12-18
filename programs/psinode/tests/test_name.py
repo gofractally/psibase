@@ -51,9 +51,9 @@ class TestName(unittest.TestCase):
                 ("spiderman", 0x20569e3aaa800000),
                 ("brucewayne", 0x038b22411f2d4000),
                 ("anthonystark", 0x0186a0bcd9a78000),
-                ("natasharomanoff", 0xded68ba823f6317d),
-                ("NATASHAROMANOFF", 0xded68ba823f6317d),
-                ("abcdefghijklmnopqrstuvwxyz", 0xa1373a280ea02e38),
+                ("natasharomanoff", 0xb2bab9abd2eae957),
+                ("NATASHAROMANOFF", 0xb2bab9abd2eae957),
+                ("abcdefghijklmnopqrstuvwxyz", 0xcfe1f278fa89835c),
                 ("getSymbolType", 0x481ed021d9a00000),
                 ("closeP2P", 0x05bb9c7c6c000000),
                 ("checkFirstAuth", 0x33e09fe300000000),
@@ -66,7 +66,7 @@ class TestName(unittest.TestCase):
                 ("create_request", 0x3aa96b0000000000),
                 ("set_paid_occ", 0x6dcbc650c1e080c0),
                 ("Transfer", 0x77e0000000000000),
-                ("grryhn4d3x0", 0x8b530dd19e38c2e3),
+                ("grryhn4d3x0", 0xe60be80ae8e421f6),
                 ("setMaxServicesPerTransaction", 0x6ddae86449f1db80),
                 ("setPublicKeyWithRecoveryPartner", 0x6ddec9da1b10380a),
                 ("#abc", 0), ("#0123456789abcdef", 0), ("x--b", 0)]:
@@ -76,7 +76,7 @@ class TestName(unittest.TestCase):
                 self.assertEqual(psio.method_to_number(rendered), number)
                 if not psio.is_hash_name(number):
                     self.assertEqual(rendered, text.lower())
-        self.assertEqual(psio.number_to_method(0xd1a24054a986cd32), "#ndisaksuyntjs")
+        self.assertEqual(psio.number_to_method(0xaa2477df01860b76), "#kujdx34aymc3w")
 
 if __name__ == '__main__':
     unittest.main()

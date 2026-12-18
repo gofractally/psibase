@@ -21,7 +21,7 @@ describe("a packed transaction", () => {
         const signed = packSignedTransaction(packed, [Uint8Array.of(0xcc, 0xdd)]);
         const [read] = actionsOf(transactionOfSigned(signed));
         expect(read.sender).toBe(0xec95e34669983b00n);
-        expect(read.method).toBe(0x9211fa51b4e6693an);
+        expect(read.method).toBe(0x826c8b9bc5af4750n);
         expect(packTransaction([read])).toEqual(packed);
     });
     it("is read from the bytes the Rust types packed: every action, in order", () => {

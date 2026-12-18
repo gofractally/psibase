@@ -24,8 +24,8 @@ describe("MethodNumber in the browser host", () => {
         const name = "x".repeat(256);
         const [action] = actionsOf(pack(name));
         // The hash of the canonical spelling is independent of the probability table.
-        expect(action.method).toBe(0x9211fa51b4e6693an);
-        expect(methodName(action.method)).toBe("#jeep2kg2om2j2");
+        expect(action.method).toBe(0x826c8b9bc5af4750n);
+        expect(methodName(action.method)).toBe("#ie3eltpc26r2q");
         expect(pack(name.toUpperCase())).toEqual(pack(name));
         expect(pack(methodName(action.method))).toEqual(pack(name));
     });

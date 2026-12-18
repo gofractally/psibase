@@ -19,7 +19,7 @@ class TestPsibaseTypes(unittest.TestCase):
         packed = bytes.fromhex('1C000000FF2C8F9E317BA2D90000000000C00B16E3C2389ED10D538B1C0000000000')
         self.assertEqual(psio.to_pssz(action), packed)
         text = psio.to_ijson(psio.from_pssz(Action, packed))
-        self.assertEqual(text, '{"sender":"#jcmdqqx4pvpia+255","service":"ink","method":"#iwuyn2gpdrqxd","rawData":"0000"}')
+        self.assertEqual(text, '{"sender":"#jcmdqqx4pvpia+255","service":"ink","method":"#omc7ibluoiipw","rawData":"0000"}')
         self.assertEqual(psio.to_pssz(psio.from_ijson(Action, text)), packed)
 
     def test_invalid_method(self):

@@ -10,7 +10,7 @@ custom_error! { pub MethodNumberError
 ///
 /// PSIO folds ASCII letters to lowercase and preserves digits and underscores.
 /// A name can have up to 256 characters. If the complete spelling does not fit
-/// in the direct encoding, the ID holds a tagged SeaHash of that same lowercase
+/// in the direct encoding, the ID holds a tagged XXH64 of that same lowercase
 /// spelling. Its text form is `#` followed by 16 lowercase hex digits.
 ///
 /// Use [`MethodNumber::from_name`] for a constant and [`str::parse`] to reject
@@ -160,11 +160,11 @@ mod tests {
         const ID: MethodNumber = MethodNumber::from_name("someVeryLongMethodNameThatHashes");
         const HASHED: bool = ID.is_hashed();
         assert!(HASHED);
-        assert_eq!(ID.value, 0xd1a24054a986cd32);
-        assert_eq!(ID.to_string(), "#ndisaksuyntjs");
+        assert_eq!(ID.value, 0xaa2477df01860b76);
+        assert_eq!(ID.to_string(), "#kujdx34aymc3w");
         assert_eq!(ID, MethodNumber::from("SOMEVERYLONGMETHODNAMETHATHASHES"));
         let longest = "x".repeat(256);
-        assert_eq!(MethodNumber::from_name(&longest).value, 0x9211fa51b4e6693a);
+        assert_eq!(MethodNumber::from_name(&longest).value, 0x826c8b9bc5af4750);
         for value in [1 << 63, ID.value, u64::MAX] {
             let text = MethodNumber { value }.to_string();
             assert!(text.starts_with('#') && text.len() == 14, "{text}");

@@ -168,7 +168,7 @@ fn text_forms_in_arguments() {
 #[test]
 fn hashed_accounts_and_methods_round_trip_in_the_same_action() {
     let named = r#"{"sender":"0ff1ciai","service":"abcdefghijklmnopqrstuvwx+255","method":"someVeryLongMethodNameThatHashes","rawData":"0102AB"}"#;
-    let ids = r##"{"sender":"#p2jzthkysj3aa","service":"#ozfpdizuzqoya+255","method":"#ndisaksuyntjs","rawData":"0102AB"}"##;
+    let ids = r##"{"sender":"#p2jzthkysj3aa","service":"#ozfpdizuzqoya+255","method":"#kujdx34aymc3w","rawData":"0102AB"}"##;
     let action: Action = psio::from_ijson(named).unwrap();
     pinned(&action, ids);
     // A diagnostic rendering must preserve the exact bytes a client signs.

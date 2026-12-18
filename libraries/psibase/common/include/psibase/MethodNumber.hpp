@@ -17,7 +17,7 @@ namespace psibase
    /// Method identifiers are 1 to 256 ASCII letters, digits or underscores.
    /// ASCII case folds to lowercase. The PSIO model encodes common components
    /// and literal characters into 63 bits. If the name does not fit, bit 63
-   /// marks a SeaHash of its canonical spelling. The diagnostic text of such
+   /// marks a XXH64 of its canonical spelling. The diagnostic text of such
    /// a value is # and 16 lowercase hexadecimal digits. The text round trips
    /// to the original ID. A schema can supply the full method spelling.
    ///
