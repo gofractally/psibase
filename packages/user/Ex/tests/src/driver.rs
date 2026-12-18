@@ -377,6 +377,8 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             }
         }
     }
+    // The index service is read one block late (`last`): a block first.
+    run.b.chain.start_block();
     for q in vector["final"]["queries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         let query = q["query"].as_str().unwrap();
         let got = super::queries::ask(&run.b.chain, super::queries::user_of(query), &format!("{{ {query} }}")).map_err(|e| format!("final: the query {query}: {e}"))?;

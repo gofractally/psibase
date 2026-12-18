@@ -13,12 +13,19 @@ pub const SERVICE: AccountNumber = AccountNumber::new(psibase::account_raw!("ex+
 pub const THREAD: u32 = 2;
 
 /// The most gas the indexing of one record may use (the sender is billed
-/// this much, used or not); a record that needs more fails and leaves no
-/// row. The worst record: a trade that starts all six intervals with every
-/// list full, 15 rows written and 13 removed. 400,000 was too little for
-/// it (trades were lost from the 1,441st on); the test of the bounds runs
-/// it at this figure. NOT MEASURED: how much of this the worst record uses.
-pub const GAS: u64 = 1_500_000;
+/// this much, used or not).
+///
+/// MEASURED (build/runs/gas.py, by bisection on the test of the bounds):
+/// the worst record is recorded at 690,625 gas and lost at 688,750. The
+/// worst record is a trade that starts a new candle and a new point in all
+/// six intervals with all twelve lists and the tape full: 15 rows written
+/// and 13 removed. The work is a fixed number of rows of fixed size:
+/// nothing a record holds (amounts, levels crossed, the market, the time)
+/// adds to it; a record only chooses between the branches, and this one
+/// takes the dearest of each. The limit is the measured figure and 45%:
+/// the count is the compiled code's, so a new compiler or library moves
+/// it, and the test of the bounds fails if it ever passes the limit.
+pub const GAS: u64 = 1_000_000;
 
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;

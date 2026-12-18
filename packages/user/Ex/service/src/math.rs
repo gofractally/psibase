@@ -211,37 +211,14 @@ pub fn too_small(b: u64, p: Price, bp: u8) -> bool {
     b < minb(bp, p) || quote_floor_wide(b, p) == 0
 }
 
-/// `floor(y / (x * 2^e))`, for `e` from -127 to 127 and a result that fits.
-fn px_mantissa(x: u64, y: u64, e: i32) -> u128 {
-    if e >= 0 {
-        // x * 2^e may pass 128 bits: then the quotient is 0.
-        if e >= 64 {
-            return 0;
-        }
-        y as u128 / ((x as u128) << e as u32)
-    } else if e >= -64 {
-        ((y as u128) << (-e) as u32) / x as u128
-    } else {
-        // y * 2^64 first, then the rest of the shift on quotient and remainder.
-        let t = (-e - 64) as u32;
-        let (q, r) = (((y as u128) << 64) / x as u128, ((y as u128) << 64) % x as u128);
-        (q << t) + ((r << t) / x as u128)
-    }
-}
-
 /// List 14: a pool's price `Y / X` taken DOWN to a `Px`: the `x` for
-/// which `floor(Y / (X * 2^x))` is in `[2^31, 2^32)`, and that floor.
-/// `X` and `Y` are not 0 (N6).
+/// which `floor(Y / (X * 2^x))` is in `[2^31, 2^32)`, and that floor. The
+/// ONE function of the model, the service and the plugin
+/// (`ex_model::math::Px::floor`); `X` and `Y` are not 0 (N6). The test
+/// below holds it to figures worked by hand.
 pub fn px_of_pool(x: u64, y: u64) -> crate::Px {
-    // Y / X is in (2^(d-1), 2^(d+1)) for d the difference of the lengths.
-    let d = (64 - y.leading_zeros()) as i32 - (64 - x.leading_zeros()) as i32;
-    let mut e = d - 32;
-    let mut m = px_mantissa(x, y, e);
-    if m >= 1 << 32 {
-        e += 1;
-        m = px_mantissa(x, y, e);
-    }
-    crate::Px { m: m as u32, x: e as i8 }
+    let p = ex_model::math::Px::of_pool(x, y);
+    crate::Px { m: p.m, x: p.x }
 }
 
 /// List 14: a grid price as a `Px`, exactly.
