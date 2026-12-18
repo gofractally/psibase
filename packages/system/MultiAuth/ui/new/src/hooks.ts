@@ -14,6 +14,12 @@
 // changed, first marked `pending`, then not. The page never reads again
 // after doing something.
 //
+// TO JOIN A SHARED ACCOUNT A PERSON ACCEPTS IT. Whoever makes one is in it
+// at once and alone; everybody else they name is INVITED (`Group.invited`)
+// and is in it only once they accept (`offers`). One who is invited is not
+// among its people, does not count toward its "N of M", and does not have
+// it among their shared accounts.
+//
 // WHAT THE HOOKS CANNOT SAY IS NOT ON THE PAGE: without `making` the page
 // has no form; without `watchShared` it lists no shared account.
 
@@ -52,7 +58,10 @@ export type NameRule = {
     doubleHyphen: boolean;
 };
 
-/** A shared account to make: its name, the people who approve, and how many of them must. */
+/**
+ * A shared account to make: its name, the people who approve (whoever makes it first: they are in it at once, the
+ * others are invited), and how many of them must once they have accepted.
+ */
 export type Draft = { name: string; people: string[]; needed: number };
 
 /** Something that waits for approval in a shared account (the plugin's `Proposal`, as much as the page shows). */
@@ -76,12 +85,28 @@ export type Group = {
     account: string;
     /** It is being made: the network has not confirmed it yet. */
     pending: boolean;
-    /** Who approves, by account. Empty: its people are not shown to the person. */
+    /** Who approves, by account: those who are in it. Empty: its people are not shown to the person. */
     people: string[];
-    /** N of M. */
+    /** Who was invited and has not accepted: in it only once they do. */
+    invited: string[];
+    /** N of M, of those who are in it. */
     needed: number;
     approvers: number;
     waiting: Waiting[];
+};
+
+/** A shared account the person is invited to, and is not in. */
+export type Offer = {
+    account: string;
+    /** Who invited them. */
+    by: string;
+    /** Who is in it. */
+    people: string[];
+    /** N of M, of those who are in it. */
+    needed: number;
+    approvers: number;
+    /** The person's answer is on its way: "": none. */
+    pending: "" | "accepting" | "declining";
 };
 
 export type SharedHooks = {
@@ -100,14 +125,29 @@ export type SharedHooks = {
          */
         create(draft: Draft): Promise<void>;
     };
-    /** Asks the dock to go on as `account`. ABSENT where a page cannot ask that. */
+    /**
+     * Asks the dock to go on as `account`. ABSENT where a page cannot ask that. It resolves when the dock was
+     * asked; the dock answers nothing, and where it goes on as the account this page is loaded anew.
+     */
     switchTo?: (account: string) => Promise<void>;
+    /** Whether the dock can be asked that for `account`. ABSENT: for any the page shows. */
+    switchable?: (account: string) => boolean;
 
     /**
      * The shared accounts the person is in, each with its people, its N of M and what waits in it: now, and
      * whenever any of that changes. ABSENT where nothing answers it: the page then lists none.
      */
     watchShared?: (onItem: (item: Live<Group[]>) => void) => () => void;
+    /**
+     * THE SHARED ACCOUNTS THE PERSON IS INVITED TO. ABSENT where nothing answers it: the page then shows none.
+     * `accept` and `decline` are one press, one transaction of the person's; the row shows it on its way and is
+     * gone when the network has it (accepted, the account is then among `watchShared`'s).
+     */
+    offers?: {
+        watch(onItem: (item: Live<Offer[]>) => void): () => void;
+        accept(account: string): Promise<void>;
+        decline(account: string): Promise<void>;
+    };
     /** One press of "Approve": the person approves `id`, as one transaction of theirs. */
     approve(id: number): Promise<void>;
 };

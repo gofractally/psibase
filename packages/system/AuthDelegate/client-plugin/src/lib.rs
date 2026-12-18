@@ -252,7 +252,10 @@ impl ApiHandler for AuthDelegate {
         let sent = transaction.submit().await;
         CREATING.with(|c| c.borrow_mut().retain(|n| *n != name));
         match sent {
-            Ok(_) => Ok(Created { account: name }),
+            Ok(applied) => Ok(Created {
+                account: name,
+                id: applied.id,
+            }),
             // The chain's own refusal of a name that exists, said to a person.
             Err(refused) if refused.text().contains("account already exists") => Err(Error::of(
                 refused.kind(),

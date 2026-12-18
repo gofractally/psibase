@@ -132,12 +132,14 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
     const switchTo = () => {
         if (screen.at !== "done" || screen.busy || !hooks.switchTo) return;
         const done = screen;
-        screen = { ...done, busy: true, problem: "" };
+        const busy = (screen = { ...done, busy: true, problem: "" });
         draw();
         hooks.switchTo(done.account).then(
-            // (The dock goes on as the account: the page is the account's from here, and starts again.)
+            // (Asked. Where the dock goes on as the account, the page is the account's from there and starts again
+            // (the session changes); where it does not, nothing changed.)
             () => {
-                screen = { at: "form", name: "", busy: false, problem: "" };
+                if (screen !== busy) return;
+                screen = { ...done, busy: false, problem: "" };
                 draw();
             },
             (e) => {
@@ -225,7 +227,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
             el("h1", {}, "Account created"),
             el("div", { class: "row", id: "created-row", "data-account": at.account }, avatar(at.account, "large"), el("div", { class: "grow" }, handle(at.account), el("small", {}, "Owned by ", handle(at.owner)))),
             at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
-            hooks.switchTo ? button(at.busy ? "Switching…" : "Switch to it", "switch", switchTo, "primary wide", at.busy) : null,
+            hooks.switchTo && (hooks.switchable?.(at.account) ?? true) ? button(at.busy ? "Switching…" : "Switch to it", "switch", switchTo, "primary wide", at.busy) : null,
             button(
                 "＋ New account",
                 "another",
@@ -271,7 +273,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
                         { class: `row${one.pending ? " pending" : ""}`, "data-owned": one.account, "data-pending": String(one.pending) },
                         avatar(one.account, "large"),
                         el("div", { class: "grow" }, handle(one.account), one.pending ? el("small", {}, "Creating…") : null),
-                        !one.pending && hooks.switchTo
+                        !one.pending && hooks.switchTo && (hooks.switchable?.(one.account) ?? true)
                             ? button("Switch", "", () => void hooks.switchTo?.(one.account).catch(() => undefined), "small")
                             : null,
                     ),

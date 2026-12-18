@@ -12,10 +12,11 @@ import { type ClientPluginState, account, clientPlugin } from "@psibase/common-l
 import { PqlPrepared, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { Live, NameRule, NewAccountHooks, Ownership, Session } from "./hooks";
 import ownerQuery from "./queries/owner.graphql";
+import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 type Methods = {
     name_rule: { args: Record<string, never>; result: NameRule };
-    new_account: { args: { name: string }; result: { account: string } };
+    new_account: { args: { name: string }; result: { account: string; id: string } };
 };
 
 const plugin = clientPlugin<Methods>();
@@ -116,8 +117,13 @@ export const hooks: NewAccountHooks = {
     // event when one is made). The page lists none; the account just made is shown from the press that made it.
 
     // As the account the page shows as the owner, or not at all.
-    create: async (name) => void (await plugin.callAs(plugin.state().user, "new_account", { name })),
-    // NO `switchTo`: a page has no way to ask the dock to go on as another account (the dock enters one only
-    // from a row of its own account menu). The page shows the account that was made.
+    create: async (name) => {
+        const made = await plugin.callAs(plugin.state().user, "new_account", { name });
+        noteMade(made.account, made.id);
+    },
+    // "SWITCH TO IT": the dock, the page's parent frame, is asked to go on as the account this page just made
+    // (switch-ask.ts). The dock decides; it answers nothing.
+    switchTo: (name) => askSwitch(name),
+    switchable: madeHere,
     signIn: () => account.links.signIn(),
 };

@@ -122,7 +122,9 @@ describe("creating", () => {
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
         page.type("#name", "ourteam12");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
-        await page.press('[data-person="alice"] button');
+        // Whoever makes it is in it: their row has no remove.
+        expect(page.q('[data-person="alice"] button')).toBeNull();
+        page.type("#name", "team");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
     });
     it("asks the hooks once for one press, with the name, the people and the number as they stand", async () => {
@@ -134,9 +136,35 @@ describe("creating", () => {
         expect(page.hooks.calls).toEqual(["create our-team-1 [alice bob carol] 2"]);
         const row = page.q("#created-row")!;
         expect(row.dataset.account).toBe("our-team-1");
-        expect(row.textContent).toContain("2 of 3");
-        expect(row.textContent).toContain("@carol");
         expect(page.q("#name")).toBeNull();
+        // THE MAKER IS IN IT ALONE; the others are invited, each with the chip, and count for nothing yet.
+        expect(row.textContent).toContain("1 of 1");
+        expect([...row.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice"]);
+        expect([...row.querySelectorAll<HTMLElement>("[data-invited]")].map((face) => [face.dataset.invited, face.querySelector(".badge")!.textContent])).toEqual([
+            ["bob", "Invited"],
+            ["carol", "Invited"],
+        ]);
+        const group = page.q('[data-group="our-team-1"]')!;
+        expect(group.textContent).toContain("1 of 1");
+        expect(group.querySelectorAll("[data-invited]").length).toBe(2);
+        // Bob accepts elsewhere: in it, no chip, and it needs the 2 that were asked.
+        page.hooks.accepts("our-team-1", "bob");
+        await settle();
+        for (const shown of [page.q("#created-row")!, page.q('[data-group="our-team-1"]')!]) {
+            expect(shown.textContent).toContain("2 of 2");
+            expect([...shown.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice", "bob"]);
+            expect([...shown.querySelectorAll<HTMLElement>("[data-invited]")].map((face) => face.dataset.invited)).toEqual(["carol"]);
+        }
+    });
+    it("shows the maker alone and the others invited where nothing is watched: what holds, not what was asked", async () => {
+        const page = await open({ listsShared: false });
+        page.type("#name", "ourteam12");
+        await page.add("bob");
+        await page.press("#create");
+        const row = page.q("#created-row")!;
+        expect(row.textContent).toContain("1 of 1");
+        expect([...row.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice"]);
+        expect([...row.querySelectorAll<HTMLElement>("[data-invited]")].map((face) => face.dataset.invited)).toEqual(["bob"]);
     });
     it("is not asked again while one is on its way, and shows it among the person's as being made until the network has it", async () => {
         const page = await open({ hold: true });
@@ -241,6 +269,58 @@ describe("the person's shared accounts", () => {
     });
 });
 
+describe("an invitation", () => {
+    const BOOKCLUB: SampleGroup = { account: "bookclub", people: ["bob", "carol"], invited: ["alice"], needed: 2, approvers: 2, wanted: 2 };
+    const answers = (page: Awaited<ReturnType<typeof open>>) => [...page.q('[data-offer="bookclub"]')!.querySelectorAll("button")].map((b) => b.textContent);
+    it("is listed apart, with who is in it; the account is not among the person's until they accept", async () => {
+        const page = await open({ groups: [TREASURY, BOOKCLUB] });
+        const offer = page.q('[data-offer="bookclub"]')!;
+        expect(offer.textContent).toContain("@bookclub");
+        expect(offer.textContent).toContain("2 of 2");
+        expect([...offer.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["bob", "carol"]);
+        expect(answers(page)).toEqual(["Accept", "Decline"]);
+        expect(page.q('[data-group="bookclub"]')).toBeNull();
+        expect(page.q('[data-group="treasury"]')).not.toBeNull();
+        expect(page.root.querySelectorAll("#offers button.primary").length).toBe(0);
+    });
+    it("Accept asks once, shows it on its way, and then the account is the person's", async () => {
+        const page = await open({ groups: [BOOKCLUB], hold: true });
+        const accept = () => [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Accept");
+        accept()!.click();
+        await settle();
+        expect(page.hooks.calls).toEqual(["accept bookclub"]);
+        expect(page.q('[data-offer="bookclub"]')!.dataset.pending).toBe("accepting");
+        expect(page.q('[data-offer="bookclub"]')!.querySelectorAll("button").length).toBe(0);
+        expect(page.q('[data-group="bookclub"]')).toBeNull();
+        page.hooks.confirm();
+        await settle();
+        expect(page.q("[data-offer]")).toBeNull();
+        const group = page.q('[data-group="bookclub"]')!;
+        expect(group.textContent).toContain("2 of 3");
+        expect(page.hooks.calls).toEqual(["accept bookclub"]);
+    });
+    it("Decline asks once and the invitation is gone; the account never was the person's", async () => {
+        const page = await open({ groups: [BOOKCLUB] });
+        [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Decline")!.click();
+        await settle();
+        expect(page.hooks.calls).toEqual(["decline bookclub"]);
+        expect(page.q("[data-offer]")).toBeNull();
+        expect(page.q('[data-group="bookclub"]')).toBeNull();
+    });
+    it("says a refused answer at its row, and offers both again", async () => {
+        const page = await open({ groups: [BOOKCLUB], sendFails: () => "The network did not take it." });
+        [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Accept")!.click();
+        await settle();
+        expect(page.q('[data-offer="bookclub"] .bad')!.textContent).toBe("The network did not take it.");
+        expect(answers(page)).toEqual(["Accept", "Decline"]);
+    });
+    it("is not shown where the hooks watch none", async () => {
+        const page = await open({ groups: [BOOKCLUB], listsOffers: false });
+        expect(page.q("[data-offer]")).toBeNull();
+        expect(page.hooks.watching()).toBe(2);
+    });
+});
+
 describe("when changes no longer arrive by themselves", () => {
     it("says so at the list, and no longer once they do again", async () => {
         const page = await open({ groups: [TREASURY] });
@@ -260,10 +340,10 @@ describe("where the hooks can say less", () => {
         expect(page.q("#create")).toBeNull();
         expect(page.q('[data-group="treasury"]')).not.toBeNull();
         expect([...page.root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Approve"]);
-        expect(page.hooks.watching()).toBe(1);
+        expect(page.hooks.watching()).toBe(2);
     });
     it("has no form where none can be made, and lists none where none is watched", async () => {
-        const page = await open({ canMake: false, listsShared: false, groups: [TREASURY] });
+        const page = await open({ canMake: false, listsShared: false, listsOffers: false, groups: [TREASURY] });
         expect(page.q("#name")).toBeNull();
         expect(page.q("#create")).toBeNull();
         expect(page.q("[data-group]")).toBeNull();
@@ -279,7 +359,7 @@ describe("where the hooks can say less", () => {
     });
     it("closes its watches when it is taken away", async () => {
         const page = await open();
-        expect(page.hooks.watching()).toBe(2);
+        expect(page.hooks.watching()).toBe(3);
         page.mounted.stop();
         expect(page.hooks.watching()).toBe(0);
     });
@@ -295,6 +375,7 @@ describe("every screen", () => {
         };
         check((await open({ user: "" })).root, "signed out");
         check((await open({ canMake: false, listsShared: false })).root, "today");
+        check((await open({ groups: [{ account: "bookclub", people: ["bob"], invited: ["alice"], needed: 1, approvers: 1 }] })).root, "invited");
         const page = await open({ groups: [TREASURY], accounts: ["alice", "bob", "teamspace"] });
         check(page.root, "empty");
         expect(page.root.querySelectorAll("button.primary").length).toBe(1);

@@ -5,7 +5,12 @@
 // answer now and at each change; what the person does shows first as
 // `pending` and then, when the network has it (`confirm`), as not; a
 // refusal (`refuse`) takes it away again. Nothing here waits on a clock.
-import type { Draft, Group, Live, NameRule, Session, SharedHooks, Waiting } from "./hooks";
+//
+// AS THE SERVICE DOES IT: whoever makes a shared account is in it at once and
+// alone; the others are invited and are in it once they accept (`accepts`,
+// or the person's own `offers.accept`). It needs what was asked only as far
+// as those who are in it allow.
+import type { Draft, Group, Live, NameRule, Offer, Session, SharedHooks, Waiting } from "./hooks";
 
 export const SAMPLE_RULE: NameRule = {
     min: 8,
@@ -18,7 +23,12 @@ export const SAMPLE_RULE: NameRule = {
     doubleHyphen: false,
 };
 
-export type SampleGroup = Omit<Group, "pending" | "waiting"> & { waiting?: Omit<Waiting, "pending" | "yours">[] };
+export type SampleGroup = Omit<Group, "pending" | "waiting" | "invited"> & {
+    invited?: string[];
+    /** What it was asked to need once enough have accepted. */
+    wanted?: number;
+    waiting?: Omit<Waiting, "pending" | "yours">[];
+};
 
 export type DummyOptions = {
     user?: string;
@@ -36,6 +46,8 @@ export type DummyOptions = {
     canSwitch?: boolean;
     /** True: what is sent stays pending until `confirm` or `refuse`. */
     hold?: boolean;
+    /** False: the hooks have no `offers`. */
+    listsOffers?: boolean;
 };
 
 export type Dummy = SharedHooks & {
@@ -50,17 +62,29 @@ export type Dummy = SharedHooks & {
     elsewhere(change: (groups: SampleGroup[]) => void): void;
     /** Changes made elsewhere arrive by themselves (true), or no longer do: every watcher is answered again, saying so. */
     follows(on: boolean): void;
+    /** `person`, who was invited to `account`, accepts elsewhere: in it from now; every watcher is answered again. */
+    accepts(account: string, person: string): void;
     /** How many watches are open. */
     watching(): number;
 };
 
-type Sent = { owner: string; settle: (words?: string) => void } & ({ kind: "create"; draft: Draft } | { kind: "approve"; id: number });
+type What = { kind: "create"; draft: Draft } | { kind: "approve"; id: number } | { kind: "accept" | "decline"; account: string };
+type Sent = { owner: string; settle: (words?: string) => void } & What;
 
 export const makeDummy = (options: DummyOptions = {}): Dummy => {
     let session: Session = { ready: true, user: options.user ?? "alice" };
     const rule = options.rule ?? SAMPLE_RULE;
     const accounts = new Set(options.accounts ?? ["alice", "bob", "carol", "dave"]);
-    const groups: SampleGroup[] = (options.groups ?? []).map((group) => ({ ...group, people: [...group.people], waiting: (group.waiting ?? []).map((one) => ({ ...one })) }));
+    const groups: SampleGroup[] = (options.groups ?? []).map((group) => ({ ...group, people: [...group.people], invited: [...(group.invited ?? [])], waiting: (group.waiting ?? []).map((one) => ({ ...one })) }));
+    /** Who invited whom, by account and person. */
+    const invitedBy = new Map<string, string>();
+    const join = (group: SampleGroup, person: string) => {
+        group.invited = (group.invited ?? []).filter((one) => one !== person);
+        group.people.push(person);
+        group.approvers = group.people.length;
+        group.needed = Math.max(1, Math.min(group.wanted ?? group.needed, group.approvers));
+    };
+    const offerWatchers = new Set<(item: Live<Offer[]>) => void>();
     /** Who has approved what, by proposal. */
     const approved = new Map<number, Set<string>>();
     const unconfirmed: Sent[] = [];
@@ -83,18 +107,41 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                         ...group,
                         pending: false,
                         people: [...group.people],
+                        invited: [...(group.invited ?? [])],
                         waiting: (group.waiting ?? []).map((one) => {
                             const sending = mine.some((sent) => sent.kind === "approve" && sent.id === one.id);
                             // (As the plugin says it: the approval on its way is marked, and counted only once the network has it.)
                             return { ...one, yours: !approved.get(one.id)?.has(me), pending: sending };
                         }),
                     })),
-                ...mine.flatMap((sent) => (sent.kind === "create" && sent.draft.people.includes(me) ? [{ account: sent.draft.name, pending: true, people: [...sent.draft.people], needed: sent.draft.needed, approvers: sent.draft.people.length, waiting: [] }] : [])),
+                ...mine.flatMap((sent) => (sent.kind === "create" ? [{ account: sent.draft.name, pending: true, people: [me], invited: sent.draft.people.filter((one) => one !== me), needed: 1, approvers: 1, waiting: [] }] : [])),
             ],
         };
     };
+    /** What the person is invited to: every account that names them among its invited. */
+    const offered = (): Live<Offer[]> => {
+        const me = session.user;
+        const mine = unconfirmed.filter((sent) => sent.owner === me);
+        const answer = (account: string) => mine.find((sent) => (sent.kind === "accept" || sent.kind === "decline") && sent.account === account)?.kind;
+        return {
+            pending: mine.some((sent) => sent.kind === "accept" || sent.kind === "decline"),
+            followed,
+            data: groups
+                .filter((group) => (group.invited ?? []).includes(me))
+                .map((group) => ({
+                    account: group.account,
+                    by: invitedBy.get(`${group.account} ${me}`) ?? group.people[0] ?? "",
+                    people: [...group.people],
+                    needed: group.needed,
+                    approvers: group.approvers,
+                    pending: answer(group.account) === "accept" ? "accepting" : answer(group.account) === "decline" ? "declining" : "",
+                })),
+        };
+    };
     const tell = () => {
-        if (session.user) for (const watcher of [...sharedWatchers]) watcher(shared());
+        if (!session.user) return;
+        for (const watcher of [...sharedWatchers]) watcher(shared());
+        for (const watcher of [...offerWatchers]) watcher(offered());
     };
     const become = (user: string) => {
         session = { ready: true, user };
@@ -106,6 +153,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const refusal = (sent: Sent): string | undefined => {
         const refused = options.sendFails?.();
         if (refused) return refused;
+        if (sent.kind === "accept" || sent.kind === "decline") return groups.some((group) => group.account === sent.account && (group.invited ?? []).includes(sent.owner)) ? undefined : "There is no such invitation.";
         if (sent.kind !== "create") return undefined;
         if (accounts.has(sent.draft.name)) return `The name ${sent.draft.name} is already taken. Choose another.`;
         const nobody = sent.draft.people.find((person) => !accounts.has(person));
@@ -116,7 +164,14 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         if (!sent) return;
         if (!words && sent.kind === "create") {
             accounts.add(sent.draft.name);
-            groups.push({ account: sent.draft.name, people: [...sent.draft.people], needed: sent.draft.needed, approvers: sent.draft.people.length, waiting: [] });
+            const invited = sent.draft.people.filter((one) => one !== sent.owner);
+            for (const person of invited) invitedBy.set(`${sent.draft.name} ${person}`, sent.owner);
+            groups.push({ account: sent.draft.name, people: [sent.owner], invited, needed: 1, approvers: 1, wanted: sent.draft.needed, waiting: [] });
+        }
+        if (!words && (sent.kind === "accept" || sent.kind === "decline")) {
+            const group = groups.find((one) => one.account === sent.account);
+            if (group && sent.kind === "accept") join(group, sent.owner);
+            else if (group) group.invited = (group.invited ?? []).filter((one) => one !== sent.owner);
         }
         if (!words && sent.kind === "approve") {
             for (const group of groups) for (const one of group.waiting ?? []) if (one.id === sent.id) one.approvals += 1;
@@ -125,7 +180,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         tell();
         sent.settle(words);
     };
-    const send = (what: { kind: "create"; draft: Draft } | { kind: "approve"; id: number }) =>
+    const send = (what: What) =>
         new Promise<void>((resolve, reject) => {
             if (!session.user) return reject(new Error("Sign in first."));
             const sent: Sent = { ...what, owner: session.user, settle: (words) => (words ? reject(new Error(words)) : resolve()) };
@@ -146,7 +201,13 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             followed = on;
             tell();
         },
-        watching: () => ruleWatchers.size + sharedWatchers.size,
+        accepts: (account, person) => {
+            const group = groups.find((one) => one.account === account);
+            if (!group || !(group.invited ?? []).includes(person)) throw new Error(`${person} is not invited to ${account}`);
+            join(group, person);
+            tell();
+        },
+        watching: () => ruleWatchers.size + sharedWatchers.size + offerWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -183,6 +244,25 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                       sharedWatchers.add(onItem);
                       if (session.user) onItem(shared());
                       return () => void sharedWatchers.delete(onItem);
+                  },
+              }),
+        ...(options.listsOffers === false
+            ? {}
+            : {
+                  offers: {
+                      watch: (onItem: (item: Live<Offer[]>) => void) => {
+                          offerWatchers.add(onItem);
+                          if (session.user) onItem(offered());
+                          return () => void offerWatchers.delete(onItem);
+                      },
+                      accept: (account: string) => {
+                          calls.push(`accept ${account}`);
+                          return send({ kind: "accept", account });
+                      },
+                      decline: (account: string) => {
+                          calls.push(`decline ${account}`);
+                          return send({ kind: "decline", account });
+                      },
                   },
               }),
         approve: (id) => {

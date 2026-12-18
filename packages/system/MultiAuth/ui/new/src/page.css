@@ -102,6 +102,11 @@ button.icon-only { min-height: 44px; width: 44px; padding: 0; flex: none; border
 .waiting-row .state { flex: none; }
 .waiting-row details { border-top: 0; }
 button.small { min-height: 44px; flex: none; }
+button.small.grow { flex: 1; }
+button.accept { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.answers { margin-top: 0.6rem; }
+.face.invited { opacity: 0.75; }
+.face .badge { margin-left: 0; }
 details { border-top: 1px solid var(--line); }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--muted); font-size: 0.9rem; }
 summary::before { content: "▸"; margin-right: 0.5rem; }

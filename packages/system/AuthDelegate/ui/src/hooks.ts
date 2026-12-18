@@ -92,6 +92,8 @@ export type NewAccountHooks = {
      * that: the page then shows the account and no button.
      */
     switchTo?: (account: string) => Promise<void>;
+    /** Whether the dock can be asked that for `account`. ABSENT: for any the page shows. */
+    switchable?: (account: string) => boolean;
     signIn(): void;
 };
 

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Group, Live } from "./hooks";
+import type { Group, Live, Offer } from "./hooks";
 
 type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
@@ -14,10 +14,12 @@ const lib = vi.hoisted(() => {
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, string, unknown][] = [];
-    return { opened, stateHandlers, sessionHandlers, calls, state: { status: "live", user: "alice", reason: "" } };
+    const posted: unknown[] = [];
+    return { opened, stateHandlers, sessionHandlers, calls, posted, state: { status: "live", user: "alice", reason: "" } };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
+    dockOrigin: () => "https://home.example",
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
@@ -34,11 +36,21 @@ vi.mock("@psibase/common-lib", () => ({
             lib.opened.push(one);
             return () => void (one.stopped = true);
         },
-        callAs: async (as: string, method: string, args: unknown) => void lib.calls.push([as, method, args]),
+        call: async (method: string) => {
+            lib.calls.push(["", method, {}]);
+            return { min: 8, max: 10, allowed: "abc", firstLetter: false, lastHyphen: false, digit: false, reserved: [], doubleHyphen: false };
+        },
+        callAs: async (as: string, method: string, args: unknown) => {
+            lib.calls.push([as, method, args]);
+            // (`create` answers the id of the transaction that made the account.)
+            return method === "create" ? "c0de".repeat(16) : null;
+        },
     }),
 }));
 
 import { hooks } from "./hooks-live";
+import { createArgs } from "./plugin-live";
+import { askSwitch } from "./switch-ask";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
@@ -74,11 +86,13 @@ describe("the live hooks", () => {
                 followed: true,
                 data: [
                     // (alice only views this one: she is not among its people, and nothing in it is hers to approve.)
-                    { account: "famtrust", pending: false, people: ["bob", "carol"], needed: 2, approvers: 2, waiting: [] },
+                    { account: "famtrust", pending: false, people: ["bob", "carol"], invited: [], needed: 2, approvers: 2, waiting: [] },
                     {
                         account: "larimerllc",
                         pending: false,
                         people: ["alice", "bob", "carol"],
+                        // (erin was invited and has not accepted: not among the people, and the 3 does not count her.)
+                        invited: ["erin"],
                         needed: 2,
                         approvers: 3,
                         waiting: [
@@ -153,8 +167,60 @@ describe("the live hooks", () => {
         expect(lib.opened.length).toBe(1);
     });
 
-    it("have nothing that makes a shared account or switches to one: the plugin cannot", () => {
-        expect(hooks.making).toBeUndefined();
-        expect(hooks.switchTo).toBeUndefined();
+    it("read what the person is invited to from the same answer: an account they are not in, with who is", () => {
+        const items: Live<Offer[]>[] = [];
+        hooks.offers!.watch((item) => void items.push(item));
+        expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("shared.request")]]);
+        lib.opened[0].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
+        expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "bookclub", by: "carol", people: ["bob", "carol"], needed: 2, approvers: 2, pending: "" }] }]);
+        // And it is not among her shared accounts.
+        const { items: groups, onItem } = heard();
+        hooks.watchShared!(onItem);
+        lib.opened[1].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
+        expect(groups[0].data!.map((group) => group.account)).toEqual(["famtrust", "larimerllc"]);
+    });
+
+    it("accept and decline as one call of the plugin's each, as the signed-in account", async () => {
+        await hooks.offers!.accept("bookclub");
+        await hooks.offers!.decline("bookclub");
+        expect(lib.calls).toEqual([
+            ["alice", "accept", { account: "bookclub" }],
+            ["alice", "decline", { account: "bookclub" }],
+        ]);
+    });
+
+    it("make a shared account as one call: the maker is not among the invited, everybody else is, at the level that approves", async () => {
+        expect(createArgs("alice", { name: "ourteam12", people: ["alice", "bob", "carol"], needed: 2 })).toEqual({
+            name: "ourteam12",
+            needed: 2,
+            control: 2,
+            invited: [
+                { person: "bob", level: "approve" },
+                { person: "carol", level: "approve" },
+            ],
+        });
+        expect(() => createArgs("alice", { name: "ourteam12", people: ["bob"], needed: 1 })).toThrow();
+        await hooks.making!.create({ name: "ourteam12", people: ["alice", "bob"], needed: 2 });
+        expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 2, control: 2, invited: [{ person: "bob", level: "approve" }] }]]);
+    });
+
+    it("ask the dock to go on only as an account this page made, with the id of what made it", async () => {
+        const post = (message: unknown) => void lib.posted.push(message);
+        expect(hooks.switchable!("larimerllc")).toBe(false);
+        await expect(askSwitch("larimerllc", post)).rejects.toThrow();
+        expect(lib.posted).toEqual([]);
+        await hooks.making!.create({ name: "ourteam13", people: ["alice"], needed: 1 });
+        expect(hooks.switchable!("ourteam13")).toBe(true);
+        await askSwitch("ourteam13", post);
+        expect(lib.posted).toEqual([{ dock: 1, type: "enter-account", account: "ourteam13", made: "c0de".repeat(16) }]);
+    });
+
+    it("answer the rule of a name from the plugin's call, once for whoever is signed in", async () => {
+        const items: unknown[] = [];
+        hooks.making!.watchRule((item) => void items.push(item));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(lib.calls).toEqual([["", "name_rule", {}]]);
+        expect(items).toEqual([{ pending: false, followed: false, data: expect.objectContaining({ min: 8, max: 10 }) }]);
     });
 });

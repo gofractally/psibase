@@ -47,6 +47,8 @@ pub struct NameRule {
 pub struct Created {
     /// The new account's name.
     pub account: String,
+    /// The id of the transaction that made it.
+    pub id: String,
 }
 
 interface! {

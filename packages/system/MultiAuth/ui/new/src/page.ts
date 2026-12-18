@@ -19,8 +19,10 @@
 //   done      the account that was made                             [Switch to it]
 //             (where the hooks cannot ask the dock for that: the account, and no button)
 //   none      the hooks can make none: the title, and no form
-// and under each, where the hooks watch them: the person's shared accounts,
-// each with its people, its N of M and what waits in it, with Approve.
+// and under each, where the hooks watch them: the shared accounts the person
+// is invited to, each with [Accept] and Decline; and the person's shared
+// accounts, each with its people, who is invited (a chip), its N of M and
+// what waits in it, with Approve.
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
@@ -31,7 +33,7 @@
 //
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
-import { type Draft, type Group, type NameRule, type Session, type SharedHooks, type Waiting, why } from "./hooks";
+import { type Draft, type Group, type NameRule, type Offer, type Session, type SharedHooks, type Waiting, why } from "./hooks";
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -111,6 +113,7 @@ export const majority = (people: number): number => (people ? Math.floor(people 
 /** N kept inside 1..M (0 of nobody). */
 export const clampNeeded = (needed: number, people: number): number => Math.max(Math.min(needed, people), Math.min(1, people));
 /** Whether the draft can be sent. */
+/** (That whoever makes it is among its people is the page's: its row has no remove.) */
 export const sendable = (rule: NameRule, draft: Draft): boolean =>
     fits(rule, draft.name) && draft.people.length >= 1 && new Set(draft.people).size === draft.people.length && !draft.people.includes(draft.name) && Number.isInteger(draft.needed) && draft.needed >= 1 && draft.needed <= draft.people.length;
 
@@ -130,9 +133,14 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** Why an approval was not taken, by proposal: said at its row until the next answer. */
     const approveProblem = new Map<number, string>();
     const approving = new Set<number>();
+    let offers: Offer[] = [];
+    /** Why an answer to an invitation was not taken, by account; and the ones on their way. */
+    const answerProblem = new Map<string, string>();
+    const answering = new Set<string>();
     const card = el("div", { id: "card" });
+    const invitations = el("div", { id: "offers" });
     const list = el("div", { id: "shared" });
-    root.replaceChildren(card, list);
+    root.replaceChildren(card, invitations, list);
 
     const fresh = (): Form => ({ at: "form", name: "", people: session.user ? [session.user] : [], adding: "", needed: session.user ? 1 : 0, chosen: false, busy: false, problem: "" });
     let screen: Screen = fresh();
@@ -178,6 +186,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         draw();
     };
 
+    const mayAskSwitch = (account: string) => !!hooks.switchTo && (hooks.switchable?.(account) ?? true);
     const switchTo = (account: string) => {
         if (!hooks.switchTo) return;
         const before = screen;
@@ -186,7 +195,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             draw();
         }
         hooks.switchTo(account).then(
-            () => undefined,
+            // (Asked. Where the dock goes on as it, this page is loaded anew; where it does not, nothing changed.)
+            () => {
+                if (before.at !== "done" || screen.at !== "done") return;
+                screen = { ...before, busy: false, problem: "" };
+                draw();
+            },
             (e) => {
                 if (before.at !== "done" || screen.at !== "done") return;
                 screen = { ...before, busy: false, problem: why(e) };
@@ -209,6 +223,24 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 approving.delete(id);
                 approveProblem.set(id, why(e));
                 drawShared();
+            },
+        );
+    };
+
+    const answer = (account: string, accept: boolean) => {
+        if (!hooks.offers || answering.has(account)) return;
+        answering.add(account);
+        answerProblem.delete(account);
+        drawOffers();
+        (accept ? hooks.offers.accept(account) : hooks.offers.decline(account)).then(
+            () => {
+                answering.delete(account);
+                drawOffers();
+            },
+            (e) => {
+                answering.delete(account);
+                answerProblem.set(account, why(e));
+                drawOffers();
             },
         );
     };
@@ -267,7 +299,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                         { class: "person", "data-person": person },
                         avatar(person, "large"),
                         el("span", { class: "grow" }, handle(person), person === session.user ? el("span", { class: "badge" }, "You") : null),
-                        button(icon(CROSS, "cross"), "", () => screen.at === "form" && !screen.busy && setPeople(screen, screen.people.filter((one) => one !== person)), "icon-only", at.busy, `Remove @${person}`),
+                        // (Whoever makes it is in it: theirs is the one row with no remove.)
+                        person === session.user ? null : button(icon(CROSS, "cross"), "", () => screen.at === "form" && !screen.busy && setPeople(screen, screen.people.filter((one) => one !== person)), "icon-only", at.busy, `Remove @${person}`),
                     ),
                 ),
                 el("div", { class: "add" }, el("label", { class: "name-field", for: "add-person" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
@@ -295,10 +328,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                     {},
                     el("dt", {}, "Auth service"),
                     el("dd", {}, "auth-multi"),
-                    el("dt", {}, "Each person"),
-                    el("dd", {}, "a member at level approve"),
+                    el("dt", {}, "You"),
+                    el("dd", {}, "the only member at first, at level approve"),
+                    el("dt", {}, "Each other person"),
+                    el("dd", {}, "offered membership at level approve; a member once they accept"),
                     el("dt", {}, "Record"),
-                    el("dd", {}, `needed ${at.needed}, control ${at.needed}, not public`),
+                    el("dd", {}, `needed ${at.needed}, control ${at.needed}, as far as accepted members allow; not public`),
                     el("dt", {}, "Sends"),
                     el("dd", {}, "one transaction of yours"),
                 ),
@@ -334,10 +369,25 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     };
 
     const ruleOf = (needed: number, of: number) => el("span", { class: "chip count" }, `${needed} of ${of}`);
-    const faces = (people: string[]) => el("span", { class: "faces" }, ...people.map((person) => el("span", { class: "face" }, avatar(person), handle(person))));
-
-    const done = (at: Done) =>
+    /** The people who are in it, then those invited, each of these with the chip that says so. */
+    const faces = (people: string[], invited: string[] = []) =>
         el(
+            "span",
+            { class: "faces" },
+            ...people.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person))),
+            ...invited.map((person) => el("span", { class: "face invited", "data-invited": person }, avatar(person), handle(person), el("span", { class: "badge" }, "Invited"))),
+        );
+    /** The account just made as it stands: as the watched list has it, or (not there yet) the maker alone. */
+    const standing = (draft: Draft) => {
+        const group = groups.find((one) => one.account === draft.name && !one.pending);
+        if (group) return { people: group.people, invited: group.invited, needed: group.needed, approvers: group.approvers };
+        const people = draft.people.filter((person) => person === session.user);
+        return { people, invited: draft.people.filter((person) => person !== session.user), needed: Math.min(draft.needed, people.length), approvers: people.length };
+    };
+
+    const done = (at: Done) => {
+        const now = standing(at.draft);
+        return el(
             "section",
             { class: "card", id: "created" },
             el("div", { class: "hero good" }, icon(CHECK, "big")),
@@ -346,10 +396,10 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 "div",
                 { class: "row tall", id: "created-row", "data-account": at.draft.name },
                 avatar(at.draft.name, "large"),
-                el("div", { class: "grow" }, el("div", { class: "line" }, handle(at.draft.name), ruleOf(at.draft.needed, at.draft.people.length)), faces(at.draft.people)),
+                el("div", { class: "grow" }, el("div", { class: "line" }, handle(at.draft.name), ruleOf(now.needed, now.approvers)), faces(now.people, now.invited)),
             ),
             at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
-            hooks.switchTo ? button(at.busy ? "Switching…" : "Switch to it", "switch", () => switchTo(at.draft.name), "primary wide", at.busy) : null,
+            mayAskSwitch(at.draft.name) ? button(at.busy ? "Switching…" : "Switch to it", "switch", () => switchTo(at.draft.name), "primary wide", at.busy) : null,
             button(
                 "＋ New shared account",
                 "another",
@@ -361,6 +411,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 at.busy,
             ),
         );
+    };
 
     const title = (id: string, ...more: Child[]) => el("section", { class: "card", id }, el("div", { class: "hero" }, icon(PEOPLE, "big")), el("h1", {}, hooks.making ? "New shared account" : "Shared accounts"), ...more);
 
@@ -408,13 +459,48 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                             "div",
                             { class: "line" },
                             avatar(group.account, "large"),
-                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(group.account), ruleOf(group.needed, group.approvers)), group.pending ? el("small", {}, "Creating…") : null),
-                            !group.pending && hooks.switchTo ? button("Switch", "", () => switchTo(group.account), "small") : null,
+                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(group.account), group.approvers ? ruleOf(group.needed, group.approvers) : null), group.pending ? el("small", {}, "Creating…") : null),
+                            !group.pending && mayAskSwitch(group.account) ? button("Switch", "", () => switchTo(group.account), "small") : null,
                         ),
-                        group.people.length ? faces(group.people) : null,
+                        group.people.length || group.invited.length ? faces(group.people, group.invited) : null,
                         ...group.waiting.map(waitingRow),
                     ),
                 ),
+            ),
+        );
+    };
+
+    /** The shared accounts the person is invited to. Each row: the account, who is in it, [Accept] and Decline. */
+    const drawOffers = () => {
+        if (!session.user || !offers.length) return invitations.replaceChildren();
+        invitations.replaceChildren(
+            el(
+                "section",
+                { class: "shared", "aria-labelledby": "offers-title" },
+                el("h2", { id: "offers-title" }, "Invitations"),
+                ...offers.map((offer) => {
+                    const busy = offer.pending !== "" || answering.has(offer.account);
+                    return el(
+                        "div",
+                        { class: `group offer${busy ? " pending" : ""}`, "data-offer": offer.account, "data-pending": offer.pending },
+                        el(
+                            "div",
+                            { class: "line" },
+                            avatar(offer.account, "large"),
+                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(offer.account), offer.approvers ? ruleOf(offer.needed, offer.approvers) : null), el("small", {}, handle(offer.by))),
+                        ),
+                        offer.people.length ? faces(offer.people) : null,
+                        answerProblem.has(offer.account) ? el("p", { class: "bad", role: "alert" }, answerProblem.get(offer.account)) : null,
+                        busy
+                            ? el("small", { class: "state" }, offer.pending === "declining" ? "Declining…" : "Joining…")
+                            : el(
+                                  "div",
+                                  { class: "line answers" },
+                                  button("Accept", "", () => answer(offer.account, true), "small accept grow", false, `Accept @${offer.account}`),
+                                  button("Decline", "", () => answer(offer.account, false), "small quiet", false, `Decline @${offer.account}`),
+                              ),
+                    );
+                }),
             ),
         );
     };
@@ -427,9 +513,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             if (next.user !== before) {
                 screen = fresh();
                 groups = [];
+                offers = [];
                 approveProblem.clear();
+                answerProblem.clear();
             }
             draw();
+            drawOffers();
             drawShared();
         }),
         hooks.making?.watchRule((item) => {
@@ -442,9 +531,16 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             if (item.data) groups = item.data;
             followed = item.followed;
             drawShared();
+            // (The account just made is shown as the list now has it.)
+            if (screen.at === "done" && !screen.busy) draw();
+        }),
+        hooks.offers?.watch((item) => {
+            if (item.data) offers = item.data;
+            drawOffers();
         }),
     ];
     draw();
+    drawOffers();
     drawShared();
     return { stop: () => stops.forEach((end) => end?.()) };
 };

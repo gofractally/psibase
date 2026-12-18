@@ -10,11 +10,26 @@
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { PqlPrepared, loadPrepared } from "../../../../../../external/psio/js/src/pql-prepared";
-import type { Group, Live } from "./hooks";
+import type { Draft, Group, Live, NameRule, Offer } from "./hooks";
 import sharedQuery from "./queries/shared.graphql";
 
 export type Methods = {
     approve: { args: { id: number }; result: boolean };
+    name_rule: { args: Record<string, never>; result: NameRule };
+    /** `invited`: everybody but the person, each at a level in the service's word. */
+    create: { args: CreateArgs; result: string };
+    accept: { args: { account: string }; result: null };
+    decline: { args: { account: string }; result: null };
+};
+
+export type CreateArgs = { name: string; needed: number; control: number; invited: { person: string; level: string }[] };
+/**
+ * What the plugin's `create` is asked for a draft `maker` sends: the maker is in it at once (never among the
+ * invited), everybody else is invited at the level that approves, and a change of who is in it needs as many as a send.
+ */
+export const createArgs = (maker: string, draft: Draft): CreateArgs => {
+    if (!maker || !draft.people.includes(maker)) throw new Error("You are one of its people.");
+    return { name: draft.name, needed: draft.needed, control: draft.needed, invited: draft.people.filter((person) => person !== maker).map((person) => ({ person, level: "approve" })) };
 };
 
 export const plugin = clientPlugin<Methods>();
@@ -22,10 +37,23 @@ export const plugin = clientPlugin<Methods>();
 /** The answer's data, as the query's reader hands it over (the names are the schema's). */
 export type SharedData = {
     followed: boolean;
+    /** The accounts the person is making that the network has not said yet. */
+    creating: string[];
+    offers:
+        | {
+              account: string;
+              by: string;
+              people: { account: string; level: number }[];
+              needed: number;
+              accepting: boolean;
+              declining: boolean;
+          }[]
+        | null;
     shared:
         | {
               account: string;
               people: { account: string; level: number }[];
+              invited: { account: string }[];
               needed: number;
               waiting: {
                   id: number | bigint | string;
@@ -44,15 +72,18 @@ export type SharedData = {
 /** The level of a member that approves (auth_multi_client_api::live::APPROVE). */
 const APPROVE = 3;
 
+const approvers = (people: { account: string; level: number }[]) => people.filter((person) => person.level === APPROVE).map((person) => person.account);
+
 /** What the page lists, out of the plugin's answer; undefined: the answer does not have it. */
-export const groupsOf = (data: SharedData): Group[] | undefined =>
-    data.shared?.map((group) => {
-        const people = group.people.filter((person) => person.level === APPROVE).map((person) => person.account);
+export const groupsOf = (data: SharedData): Group[] | undefined => {
+    const held = data.shared?.map((group) => {
+        const people = approvers(group.people);
         return {
             account: group.account,
-            // (One that is being made is not in the plugin's answer: nothing here makes one yet.)
             pending: false,
             people,
+            // (Invited: in it only once they accept. Not among the people, not counted.)
+            invited: group.invited.map((person) => person.account),
             needed: group.needed,
             approvers: people.length,
             waiting: group.waiting.map((waiting) => ({
@@ -67,6 +98,18 @@ export const groupsOf = (data: SharedData): Group[] | undefined =>
             })),
         };
     });
+    if (!held) return undefined;
+    // (One that is being made: the plugin says its name, and nothing of it until the network has it.)
+    const making = (data.creating ?? []).filter((name) => !held.some((group) => group.account === name));
+    return [...held, ...making.map((account) => ({ account, pending: true, people: [], invited: [], needed: 0, approvers: 0, waiting: [] }))];
+};
+
+/** The shared accounts the person is invited to, out of the plugin's answer; undefined: the answer does not have it. */
+export const offersOf = (data: SharedData): Offer[] | undefined =>
+    data.offers?.map((offer) => {
+        const people = approvers(offer.people);
+        return { account: offer.account, by: offer.by, people, needed: offer.needed, approvers: people.length, pending: offer.accepting ? "accepting" : offer.declining ? "declining" : "" };
+    });
 
 const UPDATED = "Shared accounts was updated. Reload this page.";
 
@@ -75,7 +118,11 @@ const said = (message: string | undefined) =>
     message === "not-signed-in" ? "Sign in first." : message === undefined || message === "" ? "It could not be read." : message;
 
 /** The person's shared accounts: now, and whenever any of it changes. Open for as long as somebody is signed in. */
-export const watchShared = (onItem: (item: Live<Group[]>) => void): (() => void) => {
+export const watchShared = (onItem: (item: Live<Group[]>) => void): (() => void) => watch(groupsOf, onItem);
+/** The shared accounts the person is invited to: the same query's other part, watched the same way. */
+export const watchOffers = (onItem: (item: Live<Offer[]>) => void): (() => void) => watch(offersOf, onItem);
+
+const watch = <T>(pick: (data: SharedData) => T | undefined, onItem: (item: Live<T>) => void): (() => void) => {
     const prepared = loadPrepared<Record<string, never>, SharedData>(sharedQuery);
     let stop: (() => void) | undefined;
     let user: string | undefined;
@@ -92,8 +139,8 @@ export const watchShared = (onItem: (item: Live<Group[]>) => void): (() => void)
                 }
                 // (Whether it is followed is the plugin's to say: a field of its answer.)
                 const followed = answer.data?.followed === true;
-                const groups = answer.data ? groupsOf(answer.data) : undefined;
-                if (groups !== undefined) return onItem({ pending: item.pending, followed, data: groups });
+                const picked = answer.data ? pick(answer.data) : undefined;
+                if (picked !== undefined) return onItem({ pending: item.pending, followed, data: picked });
                 // (A field that failed is null in the data, and its reason is the answer's first error.)
                 onItem({ pending: item.pending, followed, error: PqlPrepared.otherDefinitions(item.answer) ? UPDATED : said(answer.errors?.[0]?.message) });
             },

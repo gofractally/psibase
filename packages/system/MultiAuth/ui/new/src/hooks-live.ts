@@ -3,29 +3,65 @@
 // /client/client-plugin.wasm), through common-lib's `clientPlugin`. The
 // page makes no request of its own.
 //
-//   watchShared  The plugin's live query (plugin-live.ts): the person's shared accounts, each with its people, its
-//                N of M and what waits in it. The plugin holds it and keeps it by the service's events; the page
-//                is handed each answer and reads nothing.
+//   watchShared  The plugin's live query (plugin-live.ts): the person's shared accounts, each with its people, who
+//                is invited, its N of M and what waits in it. The plugin holds it and keeps it by the service's
+//                events; the page is handed each answer and reads nothing.
+//   offers       The same query's other part: the shared accounts the person is invited to. `accept` and `decline`
+//                are the plugin's own calls, one transaction of the person's each.
 //   approve      The plugin's own call, one transaction of the person's. It returns nothing to draw: the row shows
 //                `pending` and then approved because the watched answer says so.
-//
-// WHAT THE PLUGIN CANNOT ANSWER is left out, not imitated:
-//
-//   making       ABSENT. The service has no action that makes a shared account, so the plugin has no call for it,
-//                and none for the rule of a name. The page then has no form.
-//   switchTo     ABSENT. A page has no way to ask the dock to go on as another account.
+//   making       `create` is the plugin's call (`auth-multi::newAccount`: the person is in it at once and alone,
+//                everybody else is invited at the level that approves; one number for a send and for a change of
+//                who is in it). The rule of a name is the plugin's constant, answered by its call `name_rule`
+//                once per session; it is no state of the chain, so it says `followed: false`.
+//   switchTo     Asks the dock, the page's parent frame, to go on as the account this page just made
+//                (switch-ask.ts). The dock decides; the page learns nothing of whether it did.
 import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Session, SharedHooks } from "./hooks";
-import { plugin, watchShared } from "./plugin-live";
+import { createArgs, plugin, watchOffers, watchShared } from "./plugin-live";
+import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
+/** As the account the page shows, or not at all. */
+const me = () => plugin.state().user;
 
 export const hooks: SharedHooks = {
     session: () => sessionOf(plugin.state()),
     onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
     signIn: () => account.links.signIn(),
+    making: {
+        watchRule: (onItem) => {
+            let open = true;
+            let user: string | undefined;
+            const follow = (state: ClientPluginState) => {
+                const now = state.status === "starting" ? undefined : state.user;
+                if (now === user) return;
+                user = now;
+                if (!now) return;
+                plugin.call("name_rule", {}).then(
+                    (rule) => void (open && user === now && onItem({ pending: false, followed: false, data: rule })),
+                    (e) => void (open && user === now && onItem({ pending: false, followed: false, error: (e as Error)?.message || "It could not be read." })),
+                );
+            };
+            const stop = plugin.onState(follow);
+            return () => {
+                open = false;
+                stop();
+            };
+        },
+        create: async (draft) => {
+            const maker = me();
+            noteMade(draft.name, await plugin.callAs(maker, "create", createArgs(maker, draft)));
+        },
+    },
+    switchTo: (name) => askSwitch(name),
+    switchable: madeHere,
     watchShared,
-    // As the account the page shows the list of, or not at all.
-    approve: async (id) => void (await plugin.callAs(plugin.state().user, "approve", { id })),
+    offers: {
+        watch: watchOffers,
+        accept: async (name) => void (await plugin.callAs(me(), "accept", { account: name })),
+        decline: async (name) => void (await plugin.callAs(me(), "decline", { account: name })),
+    },
+    approve: async (id) => void (await plugin.callAs(me(), "approve", { id })),
 };
