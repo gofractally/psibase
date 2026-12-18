@@ -1,0 +1,493 @@
+//! The numbers of the standard (`actions.md` section 1, with Trade's
+//! section 1 and Amendment 1 where it says they hold), exact, in integers.
+//! No floats, no text.
+//!
+//! ROUNDING, in one place:
+//! - what a taker PAYS is rounded up (`quote_ceil`, the pool's `dy` of a
+//!   buy, `fee`); what a taker RECEIVES is rounded down (`quote_floor`,
+//!   the pool's `dy` of a sell). The difference stays with the pool (pool
+//!   legs) or with the level's makers (level legs).
+//! - a maker's shares of a level, its `remaining` and its `earned` are
+//!   rounded down; what the floors leave goes to the pool's fee pot when
+//!   the generation's last order goes (E5).
+//! - entering the pool pays rounded up, leaving it receives rounded down.
+//! - a typed limit is rounded BACK, away from the market (N3).
+
+use core::cmp::Ordering;
+
+/// N1: the grid's width, in this one place.
+pub const GRID_BITS: u32 = 10;
+pub const M_MIN: u16 = 1 << (GRID_BITS - 1);
+pub const M_MAX: u16 = (1 << GRID_BITS) - 1;
+pub const X_MIN: i8 = -64;
+pub const X_MAX: i8 = 64;
+/// N6: the quote floor of a pool, and the grid part of the base floor.
+pub const MINY: u64 = 1 << (GRID_BITS + 1);
+/// B5: the largest fee a market may have.
+pub const MAX_FEE_PPM: u32 = 100_000;
+pub const CANCEL_ALL_MAX: usize = 32;
+/// The level limit until it is set (N7, B3) and the most it may be set to.
+pub const DEFAULT_MAX_LEVELS: u32 = 32;
+pub const MAX_MAX_LEVELS: u32 = 1024;
+/// A generation with `S > R * SHARE_RATIO` is closed before it is joined.
+pub const SHARE_RATIO: u128 = 65536;
+/// Shares are below this.
+pub const SHARE_LIMIT: u128 = 1 << 127;
+
+pub const BID: u8 = 0;
+pub const ASK: u8 = 1;
+pub const BUY: u8 = 0;
+
+/// `m * 2^x` quote atoms per base atom.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Price {
+    pub m: u16,
+    pub x: i8,
+}
+
+impl Price {
+    pub fn valid(self) -> bool {
+        self.m >= M_MIN && self.m <= M_MAX && self.x >= X_MIN && self.x <= X_MAX
+    }
+    /// A number that orders prices by value: the mantissa is normalized,
+    /// so the exponent decides and then the mantissa.
+    pub fn rank(self) -> u32 {
+        (((self.x as i32 + 64) as u32) << 16) | self.m as u32
+    }
+    pub fn from_rank(rank: u32) -> Price {
+        Price {
+            m: rank as u16,
+            x: ((rank >> 16) as i32 - 64) as i8,
+        }
+    }
+}
+
+/// N2: any exact price, `quote / base` quote atoms per base atom.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ratio {
+    pub quote: u64,
+    pub base: u64,
+}
+
+impl Ratio {
+    pub fn valid(self) -> bool {
+        self.quote >= 1 && self.base >= 1
+    }
+}
+
+/// What bounds a pool leg: nothing, a level's price, or the typed limit.
+#[derive(Clone, Copy, Debug)]
+pub enum Bound {
+    None,
+    Grid(Price),
+    Exact(Ratio),
+}
+
+/// `a * b` in 256 bits: (high, low).
+pub fn mul_wide(a: u128, b: u128) -> (u128, u128) {
+    const M: u128 = u64::MAX as u128;
+    let (a1, a0) = (a >> 64, a & M);
+    let (b1, b0) = (b >> 64, b & M);
+    let ll = a0 * b0;
+    let lh = a0 * b1;
+    let hl = a1 * b0;
+    let hh = a1 * b1;
+    let mid = (ll >> 64) + (lh & M) + (hl & M);
+    let lo = (ll & M) | (mid << 64);
+    let hi = hh + (lh >> 64) + (hl >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+/// `a * b` against `c * d`, exact (TS A3: a comparison never overflows).
+pub fn cmp_mul(a: u128, b: u128, c: u128, d: u128) -> Ordering {
+    mul_wide(a, b).cmp(&mul_wide(c, d))
+}
+
+/// `floor((hi, lo) / d)`; nothing when it does not fit 128 bits.
+pub fn div_wide(hi: u128, lo: u128, d: u128) -> Option<u128> {
+    if hi >= d {
+        return None;
+    }
+    let mut rem = hi;
+    let mut q = 0u128;
+    let mut i = 128;
+    while i > 0 {
+        i -= 1;
+        let carry = rem >> 127;
+        rem = (rem << 1) | ((lo >> i) & 1);
+        q <<= 1;
+        if carry != 0 || rem >= d {
+            rem = rem.wrapping_sub(d);
+            q |= 1;
+        }
+    }
+    Some(q)
+}
+
+/// `floor(a * b / d)`, `d > 0`; nothing when it does not fit 128 bits.
+pub fn mul_div(a: u128, b: u128, d: u128) -> Option<u128> {
+    match a.checked_mul(b) {
+        Some(p) => Some(p / d),
+        None => {
+            let (hi, lo) = mul_wide(a, b);
+            div_wide(hi, lo, d)
+        }
+    }
+}
+
+/// `ceil(a * b / d)` of three amounts.
+pub fn mul_div_ceil64(a: u64, b: u64, d: u64) -> u128 {
+    let p = a as u128 * b as u128;
+    let d = d as u128;
+    p / d + (p % d != 0) as u128
+}
+
+pub fn mul_div_floor64(a: u64, b: u64, d: u64) -> u128 {
+    a as u128 * b as u128 / d as u128
+}
+
+/// `floor(d * m * 2^x)`, exact; `u128::MAX` stands for anything that does
+/// not fit 128 bits (every value it is compared with is far below).
+pub fn quote_floor_wide(d: u64, p: Price) -> u128 {
+    let v = d as u128 * p.m as u128;
+    if p.x >= 0 {
+        let x = p.x as u32;
+        if x > 0 && (v >> (128 - x)) != 0 {
+            u128::MAX
+        } else {
+            v << x
+        }
+    } else {
+        v >> (-(p.x as i32)) as u32
+    }
+}
+
+/// `ceil(d * m * 2^x)`, as [`quote_floor_wide`].
+pub fn quote_ceil_wide(d: u64, p: Price) -> u128 {
+    if p.x >= 0 {
+        quote_floor_wide(d, p)
+    } else {
+        let v = d as u128 * p.m as u128;
+        let s = (-(p.x as i32)) as u32;
+        (v >> s) + ((v & ((1u128 << s) - 1)) != 0) as u128
+    }
+}
+
+pub fn narrow(v: u128) -> Option<u64> {
+    if v > u64::MAX as u128 {
+        None
+    } else {
+        Some(v as u64)
+    }
+}
+
+/// As an amount: nothing when it does not fit `u64` (`overflow`).
+pub fn quote_floor(d: u64, p: Price) -> Option<u64> {
+    narrow(quote_floor_wide(d, p))
+}
+
+pub fn quote_ceil(d: u64, p: Price) -> Option<u64> {
+    narrow(quote_ceil_wide(d, p))
+}
+
+/// `ceil(d * L.quote / L.base)`.
+pub fn ratio_ceil(d: u64, l: Ratio) -> u128 {
+    mul_div_ceil64(d, l.quote, l.base)
+}
+
+/// N4: `ceil(a * fee_ppm / 1000000)`, the market's own fee.
+pub fn fee(a: u64, fee_ppm: u32) -> u64 {
+    ((a as u128 * fee_ppm as u128 + 999_999) / 1_000_000) as u64
+}
+
+/// N5: the smallest order at `p`, base atoms: `max(1, ceil(10^bp / m))`.
+pub fn minb(bp: u8, p: Price) -> u64 {
+    let unit = 10u64.pow(bp as u32);
+    unit.div_ceil(p.m as u64).max(1)
+}
+
+/// N5: whether an order of `b` base atoms at `p` is too small.
+pub fn too_small(b: u64, p: Price, bp: u8) -> bool {
+    b < minb(bp, p) || quote_floor_wide(b, p) == 0
+}
+
+/// N6: the base floor of a pool: `max(2^(GRID_BITS+1), 10^bp)`.
+pub fn minx(bp: u8) -> u64 {
+    MINY.max(10u64.pow(bp as u32))
+}
+
+/// N2: whether the price `p` is within the limit `l` of a buy (`p <= l`)
+/// or of a sell (`p >= l`), by cross-multiplication.
+pub fn within(buy: bool, p: Price, l: Ratio) -> bool {
+    // m * 2^x * l.base against l.quote; for x < 0 the quote side is
+    // scaled instead, so neither side leaves 128 bits... but for x > 0
+    // the left side can: both are compared in 256 bits.
+    let left = p.m as u128 * l.base as u128;
+    let order = if p.x >= 0 {
+        cmp_mul(left, 1u128 << p.x as u32, l.quote as u128, 1)
+    } else {
+        cmp_mul(left, 1, l.quote as u128, 1u128 << (-(p.x as i32)) as u32)
+    };
+    if buy {
+        order != Ordering::Greater
+    } else {
+        order != Ordering::Less
+    }
+}
+
+/// `floor(q / (b * 2^x))`.
+fn scaled_floor(l: Ratio, x: i32) -> u128 {
+    if x >= 0 {
+        l.quote as u128 / ((l.base as u128) << x as u32)
+    } else {
+        ((l.quote as u128) << (-x) as u32) / l.base as u128
+    }
+}
+
+/// `ceil(q / (b * 2^x))`.
+fn scaled_ceil(l: Ratio, x: i32) -> u128 {
+    let (n, d) = if x >= 0 {
+        (l.quote as u128, (l.base as u128) << x as u32)
+    } else {
+        ((l.quote as u128) << (-x) as u32, l.base as u128)
+    };
+    n / d + (n % d != 0) as u128
+}
+
+/// N3: the limit rounded BACK onto the grid: for a buy the largest price
+/// whose value is at most `l`, for a sell the smallest whose value is at
+/// least `l`. Nothing when no such price exists (`bad price`).
+pub fn back(buy: bool, l: Ratio) -> Option<Price> {
+    if buy {
+        let mut x = X_MAX as i32;
+        while x >= X_MIN as i32 {
+            let f = scaled_floor(l, x);
+            if f >= M_MIN as u128 {
+                return Some(Price {
+                    m: f.min(M_MAX as u128) as u16,
+                    x: x as i8,
+                });
+            }
+            x -= 1;
+        }
+        None
+    } else {
+        let mut x = X_MIN as i32;
+        while x <= X_MAX as i32 {
+            let c = scaled_ceil(l, x);
+            if c <= M_MAX as u128 {
+                return Some(Price {
+                    m: c.max(M_MIN as u128) as u16,
+                    x: x as i8,
+                });
+            }
+            x += 1;
+        }
+        None
+    }
+}
+
+/// `floor(r / price)`: the most base `r` quote atoms buy at `p`, held to `u64`.
+pub fn max_base(r: u64, p: Price) -> u64 {
+    let v = if p.x >= 0 {
+        r as u128 / ((p.m as u128) << p.x as u32)
+    } else {
+        ((r as u128) << (-(p.x as i32)) as u32) / p.m as u128
+    };
+    narrow(v).unwrap_or(u64::MAX)
+}
+
+/// Whether a bid level with `r` left can buy (TS G1): what it buys,
+/// `floor(r / price)` atoms, is paid at least one atom of quote.
+pub fn can_buy(r: u64, p: Price) -> bool {
+    quote_floor_wide(max_base(r, p), p) >= 1
+}
+
+/// The shares an order of `amount` gets in a generation `(r, s)`, `r > 0`.
+pub fn shares_for(amount: u64, r: u64, s: u128) -> Option<u128> {
+    mul_div(amount as u128, s, r as u128)
+}
+
+/// `floor(s * r / S)`: at most `r`.
+pub fn remaining(s: u128, r: u64, total: u128) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    mul_div(s, r as u128, total).unwrap_or(0) as u64
+}
+
+/// `floor(s * (acc - acc0) / 2^64)`; nothing when it does not fit `u64`.
+pub fn earned(s: u128, acc: u128, acc0: u128) -> Option<u64> {
+    let d = acc - acc0;
+    match s.checked_mul(d) {
+        Some(p) => narrow(p >> 64),
+        None => {
+            let (hi, lo) = mul_wide(s, d);
+            if hi >> 64 != 0 {
+                return None;
+            }
+            narrow((hi << 64) | (lo >> 64))
+        }
+    }
+}
+
+/// What a fill of `paid` adds to a level's `acc`: `floor(paid * 2^64 / S)`.
+pub fn acc_step(paid: u64, total: u128) -> u128 {
+    ((paid as u128) << 64) / total
+}
+
+/// The largest `v` in `0..=hi` with `fits(v)`, `fits` never turning true
+/// again once false as `v` grows; 0 when there is none. By halving: the
+/// answer is exact and the work is 64 evaluations at most.
+pub fn largest(hi: u64, fits: impl Fn(u64) -> bool) -> u64 {
+    if hi == 0 || fits(hi) {
+        return hi;
+    }
+    let (mut lo, mut hi) = (0u64, hi);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// A buy of `dx` from the pool `(x, y)` costs `ceil(y * dx / (x - dx))`.
+pub fn buy_cost(x: u64, y: u64, dx: u64) -> u128 {
+    mul_div_ceil64(y, dx, x - dx)
+}
+
+/// Whether, after a buy of `dx`, the pool is not dearer than `bound`.
+pub fn buy_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
+    let after = y as u128 + buy_cost(x, y, dx);
+    match bound {
+        Bound::None => true,
+        Bound::Grid(p) => quote_floor_wide(x - dx, p) >= after,
+        Bound::Exact(l) => cmp_mul(after, l.base as u128, (x - dx) as u128, l.quote as u128) != Ordering::Greater,
+    }
+}
+
+/// The pool leg of a buy: the largest `dx <= left`, `dx <= x - minx`,
+/// after which the pool is not dearer than `bound`.
+pub fn buy_pool_leg(x: u64, y: u64, left: u64, bound: Bound, minx: u64) -> u64 {
+    let hi = left.min(x.saturating_sub(minx));
+    largest(hi, |dx| buy_fits(x, y, dx, bound))
+}
+
+/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`.
+pub fn sell_proceeds(x: u64, y: u64, dx: u64) -> u64 {
+    (y as u128 * dx as u128 / (x as u128 + dx as u128)) as u64
+}
+
+/// Whether a sell of `dx` leaves `y >= MINY` and the pool not cheaper
+/// than `bound`.
+pub fn sell_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
+    let rest = y - sell_proceeds(x, y, dx);
+    if rest < MINY {
+        return false;
+    }
+    let xn = x as u128 + dx as u128;
+    if xn > u64::MAX as u128 {
+        return false;
+    }
+    match bound {
+        Bound::None => true,
+        Bound::Grid(p) => quote_ceil_wide(xn as u64, p) <= rest as u128,
+        Bound::Exact(l) => cmp_mul(rest as u128, l.base as u128, xn, l.quote as u128) != Ordering::Less,
+    }
+}
+
+/// The pool leg of a sell: the largest `dx <= left` that leaves
+/// `y >= MINY` and the pool not cheaper than `bound`.
+pub fn sell_pool_leg(x: u64, y: u64, left: u64, bound: Bound) -> u64 {
+    let hi = left.min(u64::MAX - x);
+    largest(hi, |dx| sell_fits(x, y, dx, bound))
+}
+
+/// TS: the pool is CHEAPER than a level's price when `quote_floor(X, P) > Y`.
+pub fn pool_cheaper_than(x: u64, y: u64, p: Price) -> bool {
+    quote_floor_wide(x, p) > y as u128
+}
+
+/// TS: the pool is BETTER (for a seller) than a level's price when
+/// `quote_ceil(X, P) < Y`.
+pub fn pool_better_than(x: u64, y: u64, p: Price) -> bool {
+    quote_ceil_wide(x, p) < y as u128
+}
+
+/// Rule 9: the same two tests against the typed limit, exact (N2).
+pub fn pool_cheaper_than_limit(x: u64, y: u64, l: Ratio) -> bool {
+    cmp_mul(y as u128, l.base as u128, x as u128, l.quote as u128) == Ordering::Less
+}
+
+pub fn pool_better_than_limit(x: u64, y: u64, l: Ratio) -> bool {
+    cmp_mul(y as u128, l.base as u128, x as u128, l.quote as u128) == Ordering::Greater
+}
+
+/// TS A2: a bid at `p` crosses the pool when a buy of one atom bounded by
+/// `p` is possible.
+pub fn bid_crosses_pool(x: u64, y: u64, p: Price, minx: u64) -> bool {
+    x > minx && buy_fits(x, y, 1, Bound::Grid(p))
+}
+
+/// An ask at `p` crosses the pool when a sell of one atom bounded by `p`
+/// is possible.
+pub fn ask_crosses_pool(x: u64, y: u64, p: Price) -> bool {
+    x < u64::MAX && sell_fits(x, y, 1, Bound::Grid(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pinned_pool_leg() {
+        let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+        let l = Ratio { quote: 801, base: 8 };
+        let dx = buy_pool_leg(x, y, 1_000_000, Bound::Exact(l), minx(4));
+        assert_eq!(dx, 624_414);
+        let dy = buy_cost(x, y, dx) as u64;
+        assert_eq!(dy, 62_480_414);
+        assert_eq!(fee(dy, 1000), 62_481);
+        assert_eq!(buy_pool_leg(x, y, 1_000_000, Bound::Grid(Price { m: 801, x: -3 }), minx(4)), 624_414);
+    }
+
+    #[test]
+    fn rounding_back() {
+        // 100.2 lies between (801, -3) = 100.125 and (802, -3) = 100.25.
+        let l = Ratio { quote: 1002, base: 10 };
+        assert_eq!(back(true, l), Some(Price { m: 801, x: -3 }));
+        assert_eq!(back(false, l), Some(Price { m: 802, x: -3 }));
+        // On a grid price exactly.
+        let on = Ratio { quote: 801, base: 8 };
+        assert_eq!(back(true, on), Some(Price { m: 801, x: -3 }));
+        assert_eq!(back(false, on), Some(Price { m: 801, x: -3 }));
+        // Just under a power of two a sell rounds up into the next exponent.
+        let under = Ratio { quote: 2047, base: 2 };
+        assert_eq!(back(false, under), Some(Price { m: 512, x: 1 }));
+        assert_eq!(back(true, under), Some(Price { m: 1023, x: 0 }));
+        // Out of range.
+        assert_eq!(back(true, Ratio { quote: 1, base: u64::MAX }), None);
+        assert_eq!(back(false, Ratio { quote: 1, base: u64::MAX }), Some(Price { m: 512, x: -64 }));
+        assert_eq!(back(false, Ratio { quote: u64::MAX, base: 1 }).map(|p| p.x), Some(55));
+        for (buy, l) in [(true, l), (false, l), (true, under), (false, under)] {
+            let p = back(buy, l).unwrap();
+            assert!(p.valid() && within(buy, p, l));
+        }
+    }
+
+    #[test]
+    fn the_minimum_order() {
+        assert_eq!(minb(4, Price { m: 801, x: -3 }), 13);
+        assert_eq!(minb(0, Price { m: 801, x: -3 }), 1);
+        assert!(too_small(12, Price { m: 801, x: -3 }, 4));
+        assert!(!too_small(13, Price { m: 801, x: -3 }, 4));
+        // One base atom is worth less than one quote atom here.
+        assert!(too_small(1, Price { m: 512, x: -10 }, 0));
+        assert_eq!(minx(4), 10_000);
+        assert_eq!(minx(0), 2048);
+    }
+}

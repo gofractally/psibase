@@ -1,0 +1,29 @@
+[package]
+name = "ex"
+description = "The exchange on chain (ex stage 1): pool, pooled price levels, custody in the token service's rows"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-ex"
+postinstall = [
+    # The public root is for everybody, signed in or not. The personal root
+    # is refused by the query service itself.
+    { sender = "ex", service = "http", method = "setPublic", data = { isPublic = true } },
+]
+
+[dependencies]
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+psio = { workspace = true, features = ["pjson"] }
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+ex-pkg = { path = "..", version = "0.29.0" }

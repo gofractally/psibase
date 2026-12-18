@@ -1,0 +1,1392 @@
+//! THE RULES of `ex`, stage 1 (`actions.md`), over a [`World`]: the
+//! service's rows, the token service, the clock and the sender. On the
+//! chain the world is `chain::OnChain`; the query service runs the same
+//! rules over a copy to say what an action would do.
+//!
+//! A rule answers `Err(text)` with the refusal's exact text; the service
+//! aborts with it, so whatever the rule had already written is undone.
+//!
+//! CUSTODY (`tokens-contract.md` A): every amount is in a row of the token
+//! service. [`debit_spot`] is the ONE function that takes from a person's
+//! spot row (rule S1).
+
+use crate::math::{self, Bound, Price, Ratio, ASK, BID};
+use crate::tables::*;
+use core::cmp::Ordering;
+use psibase::services::tokens::{Address, Kind, Tag};
+use psibase::AccountNumber;
+
+pub type R<T> = Result<T, &'static str>;
+
+pub const OVERFLOW: &str = "overflow";
+pub const NO_FUNDS: &str = "insufficient funds";
+pub const TOO_SMALL: &str = "order too small";
+pub const CROSS: &str = "would cross";
+pub const NOTHING: &str = "nothing done";
+pub const NO_MARKET: &str = "no market";
+pub const MARGIN: &str = "margin not open";
+
+/// The kinds of `ex`'s rows in the token service, and their terms.
+pub const KIND_SPOT: u8 = 16;
+pub const KIND_MARGIN: u8 = 17;
+pub const KIND_POOL: u8 = 18;
+pub const KIND_LEVEL: u8 = 19;
+pub const KIND_PAID: u8 = 22;
+pub const TERMS_SPOT: u8 = 0x23;
+pub const TERMS_POOL: u8 = 0x21;
+pub const TERMS_LEVEL: u8 = 0x01;
+pub const TERMS_PAID: u8 = 0x21;
+/// The issuer's own balance states no terms.
+pub const TERMS_OWN: u8 = 0;
+
+pub fn spot(ex: AccountNumber, a: AccountNumber) -> Address {
+    Address { trustee: ex, beneficiary: a, kind: Kind(KIND_SPOT), tag: Tag(0) }
+}
+pub fn pool_row(ex: AccountNumber, market: u32) -> Address {
+    Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_POOL), tag: Tag(market as u64) }
+}
+pub fn level_row(ex: AccountNumber, market: u32, side: u8, rank: u32) -> Address {
+    Address {
+        trustee: ex,
+        beneficiary: ex,
+        kind: Kind(KIND_LEVEL),
+        tag: Tag((market as u64) << 32 | (side as u64) << 24 | rank as u64),
+    }
+}
+pub fn paid_row(ex: AccountNumber, market: u32) -> Address {
+    Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_PAID), tag: Tag(market as u64) }
+}
+
+/// What a row of the token service holds, as `ex` reads it.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Look {
+    pub amount: u64,
+    pub exists: bool,
+    pub frozen: bool,
+}
+
+/// A token, as far as `createMarket` asks.
+#[derive(Clone, Copy, Debug)]
+pub struct TokenInfo {
+    pub precision: u8,
+    pub listable: bool,
+}
+
+/// The `data` of one of `ex`'s transfers (`tokens-contract.md` M). The
+/// world packs it as pjson; absent members are not written.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Leg {
+    pub w: &'static str,
+    pub mk: u32,
+    pub s: Option<u8>,
+    pub p: Option<Price>,
+    pub o: Option<u64>,
+    pub bq: Option<(u64, u64)>,
+    pub f: Option<u64>,
+}
+
+impl Leg {
+    /// The memo: a label for people.
+    pub fn memo(&self) -> &'static str {
+        match self.w {
+            "place" => "Order placed",
+            "fill" => "Order filled",
+            "pay" => "Payment for a trade",
+            "claim" => "Proceeds of an order",
+            "cancel" => "Order cancelled",
+            "enter" => "Pool entry",
+            "exit" => "Pool exit",
+            "dust" => "Rounding to the pool",
+            _ => "",
+        }
+    }
+}
+
+/// The UI events (`actions.md` section 5).
+#[derive(Clone, Debug)]
+pub enum Event {
+    MarketCreated(MarketRow),
+    PoolChanged(PoolRow),
+    LevelChanged(GenRow),
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32 },
+    /// `open`: false when the order is gone.
+    OrderChanged(OrderRow, bool),
+}
+
+pub trait World {
+    fn ex(&self) -> AccountNumber;
+    fn sender(&self) -> AccountNumber;
+    fn now(&self) -> u32;
+
+    fn config(&mut self) -> ConfigRow;
+    fn put_config(&mut self, c: &ConfigRow);
+    fn market(&mut self, id: u32) -> Option<MarketRow>;
+    fn put_market(&mut self, m: &MarketRow);
+    fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool;
+    fn pool(&mut self, id: u32) -> Option<PoolRow>;
+    fn put_pool(&mut self, p: &PoolRow);
+    /// Whether `ex` has accepted the token.
+    fn accepted(&mut self, token: u32) -> bool;
+    fn set_accepted(&mut self, token: u32, share_of: u32);
+
+    fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
+    fn put_head(&mut self, h: &LevelRow);
+    fn gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<GenRow>;
+    fn put_gen(&mut self, g: &GenRow);
+    fn del_gen(&mut self, g: &GenRow);
+    /// The book: the levels whose open generation has shares.
+    fn book_add(&mut self, market: u32, side: u8, rank: u32);
+    fn book_del(&mut self, market: u32, side: u8, rank: u32);
+    /// The best level of a side: the highest bid, the lowest ask.
+    fn best(&mut self, market: u32, side: u8) -> Option<u32>;
+
+    fn order(&mut self, id: u64) -> Option<OrderRow>;
+    fn put_order(&mut self, o: &OrderRow);
+    fn del_order(&mut self, o: &OrderRow);
+    /// An account's orders of a market, lowest id first.
+    fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow>;
+
+    // The token service, asked as `ex`.
+    fn token(&mut self, id: u32) -> Option<TokenInfo>;
+    fn accept(&mut self, token: u32);
+    fn look(&mut self, token: u32, at: &Address) -> Look;
+    fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, terms: u8, leg: &Leg);
+    fn open_row(&mut self, token: u32, at: &Address, terms: u8);
+    fn new_share_token(&mut self, precision: u8) -> u32;
+    fn mint(&mut self, token: u32, amount: u64);
+    fn burn(&mut self, token: u32, amount: u64);
+
+    fn emit(&mut self, e: Event);
+}
+
+fn add(a: u64, b: u64) -> R<u64> {
+    a.checked_add(b).ok_or(OVERFLOW)
+}
+
+fn amount(v: u128) -> R<u64> {
+    math::narrow(v).ok_or(OVERFLOW)
+}
+
+/// One transfer by `ex`. A transfer of nothing is not made.
+fn send<W: World>(w: &mut W, token: u32, from: &Address, to: &Address, amount: u64, terms: u8, leg: &Leg) {
+    if amount != 0 {
+        w.transfer(token, from, to, amount, terms, leg);
+    }
+}
+
+/// RULE S1, THE ONE DEBIT OF A SPOT ROW. `ex` takes funds out of
+/// SPOT(owner) only inside an action whose sender is `owner`. No other
+/// function of this build names a spot row as `from`.
+fn debit_spot<W: World>(w: &mut W, owner: AccountNumber, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
+    if w.sender() != owner {
+        return Err("fault: spot");
+    }
+    let from = spot(w.ex(), owner);
+    send(w, token, &from, to, amount, terms, leg);
+    Ok(())
+}
+
+/// E6: everything `ex` pays a person goes to that person's spot row.
+fn pay_person<W: World>(w: &mut W, token: u32, from: &Address, person: AccountNumber, amount: u64, leg: &Leg) {
+    let to = spot(w.ex(), person);
+    send(w, token, from, &to, amount, TERMS_SPOT, leg);
+}
+
+/// E2: what the action takes from SPOT(sender) of a token must be there.
+fn need<W: World>(w: &mut W, token: u32, amount: u64) -> R<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let at = spot(w.ex(), w.sender());
+    if w.look(token, &at).amount < amount {
+        return Err(NO_FUNDS);
+    }
+    Ok(())
+}
+
+fn accept_once<W: World>(w: &mut W, token: u32, share_of: u32) {
+    if !w.accepted(token) {
+        w.accept(token);
+        w.set_accepted(token, share_of);
+    }
+}
+
+/// Rule 0.
+pub fn open<W: World>(w: &mut W, token: u32) -> R<()> {
+    if w.token(token).is_none() {
+        return Err("no token");
+    }
+    accept_once(w, token, 0);
+    let at = spot(w.ex(), w.sender());
+    if !w.look(token, &at).exists {
+        w.open_row(token, &at, TERMS_SPOT);
+    }
+    Ok(())
+}
+
+/// Rule 11.
+pub fn set_max_levels<W: World>(w: &mut W, n: u32) -> R<()> {
+    if w.sender() != w.ex() {
+        return Err("not owner");
+    }
+    if n == 0 || n > math::MAX_MAX_LEVELS {
+        return Err("bad number");
+    }
+    let mut c = w.config();
+    c.max_levels = n;
+    w.put_config(&c);
+    Ok(())
+}
+
+/// Rule 3.
+pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> R<u32> {
+    if base == quote {
+        return Err("same token");
+    }
+    let tb = w.token(base).ok_or("no token")?;
+    let tq = w.token(quote).ok_or("no token")?;
+    if !tb.listable || !tq.listable {
+        return Err("token not listable");
+    }
+    let (ex, sender) = (w.ex(), w.sender());
+    let mine = spot(ex, sender);
+    let (has_base, has_quote) = (w.look(base, &mine), w.look(quote, &mine));
+    if has_base.frozen || has_quote.frozen {
+        return Err("token frozen");
+    }
+    if fee_ppm > math::MAX_FEE_PPM {
+        return Err("bad fee");
+    }
+    if w.market_of_pair(base.min(quote), base.max(quote), fee_ppm) {
+        return Err("market exists");
+    }
+    let bp = tb.precision;
+    if base_amount < math::minx(bp) || quote_amount < math::MINY {
+        return Err("pool too small");
+    }
+    if has_base.amount < base_amount || has_quote.amount < quote_amount {
+        return Err(NO_FUNDS);
+    }
+    accept_once(w, base, 0);
+    accept_once(w, quote, 0);
+    let mut c = w.config();
+    let id = c.next_market;
+    c.next_market += 1;
+    w.put_config(&c);
+    let leg = Leg { w: "enter", mk: id, bq: Some((base_amount, quote_amount)), ..Default::default() };
+    let to = pool_row(ex, id);
+    debit_spot(w, sender, base, &to, base_amount, TERMS_POOL, &leg)?;
+    debit_spot(w, sender, quote, &to, quote_amount, TERMS_POOL, &leg)?;
+    let share_token = w.new_share_token(bp);
+    accept_once(w, share_token, id);
+    let shares = base_amount;
+    w.mint(share_token, shares);
+    pay_person(w, share_token, &Address::own(ex), sender, shares, &leg);
+    let m = MarketRow { id, base, quote, bp, fee_ppm, share_token, lo: base.min(quote), hi: base.max(quote) };
+    let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0 };
+    w.put_market(&m);
+    w.put_pool(&p);
+    w.emit(Event::MarketCreated(m));
+    w.emit(Event::PoolChanged(p));
+    Ok(id)
+}
+
+/// What the legs of a take did.
+#[derive(Default, Debug)]
+pub struct Legs {
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    /// The base and the quote of the pool legs.
+    pub pool_base: u64,
+    pub pool_quote: u64,
+    /// What the levels are paid, all together (into PAID).
+    pub level_pay: u64,
+    /// Each level's delivery to the taker, in leg order: (rank, amount).
+    pub fills: Vec<(u32, u64)>,
+    pub levels: u32,
+    pub passed: u32,
+    pub left: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct TakeOut {
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub levels: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PlaceOut {
+    pub order: u64,
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub rests_at: Option<Price>,
+    pub rested: u64,
+    pub returned: u64,
+    pub levels: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct EnterOut {
+    pub shares: u64,
+    pub sold: (u64, u64),
+    pub bought: (u64, u64),
+    pub fee: u64,
+    pub paid_in: (u64, u64),
+    pub returned: (u64, u64),
+    pub levels: u32,
+    /// False: the level limit or a level stopped the conversion.
+    pub whole: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OrderIn {
+    pub market: u32,
+    pub mode: u8,
+    pub side: u8,
+    pub amount: u64,
+    pub limit: Ratio,
+    pub kind: u8,
+}
+
+/// A resting order that has passed every check and is not yet written.
+struct Rest {
+    side: u8,
+    price: Price,
+    offered: u64,
+    base: u64,
+    stale: Option<GenRow>,
+    gen: GenRow,
+    shares: u128,
+}
+
+/// What is left of an order in its generation and what it can claim
+/// now: (remaining, claimable). Also what the queries answer.
+pub fn order_figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
+    let left = if g.open { math::remaining(o.s, g.r, g.s) } else { math::remaining(o.s, g.r0, g.s).min(g.r) };
+    let earned = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
+    let claimable = earned - o.taken;
+    if claimable > g.due {
+        // A level never draws on another's proceeds (D 1.4).
+        return Err("fault: due");
+    }
+    Ok((left, claimable))
+}
+
+/// ONE ACTION ON ONE MARKET: the market's rows in hand, written once when
+/// the action is done, with its events and the PAID check.
+pub struct Act<'a, W: World> {
+    pub w: &'a mut W,
+    ex: AccountNumber,
+    sender: AccountNumber,
+    now: u32,
+    pub m: MarketRow,
+    pub p: PoolRow,
+    before: PoolRow,
+    max_levels: u32,
+    paid_touched: bool,
+    /// `levelChanged`: one per generation, its final figures.
+    levels: Vec<GenRow>,
+    /// Without funds, PAID check or transfers: the query's "what would it do".
+    pub dry: bool,
+}
+
+impl<'a, W: World> Act<'a, W> {
+    pub fn new(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
+        let m = w.market(market).ok_or(NO_MARKET)?;
+        let p = w.pool(market).ok_or(NO_MARKET)?;
+        let max_levels = w.config().max_levels;
+        Ok(Act {
+            ex: w.ex(),
+            sender: w.sender(),
+            now: w.now(),
+            w,
+            m,
+            before: p.clone(),
+            p,
+            max_levels,
+            paid_touched: false,
+            levels: Vec::new(),
+            dry: false,
+        })
+    }
+
+    fn id(&self) -> u32 {
+        self.m.id
+    }
+
+    /// The token a side offers, and the token its proceeds are in.
+    fn offered(&self, side: u8) -> u32 {
+        if side == BID {
+            self.m.quote
+        } else {
+            self.m.base
+        }
+    }
+    fn proceeds(&self, side: u8) -> u32 {
+        if side == BID {
+            self.m.base
+        } else {
+            self.m.quote
+        }
+    }
+    fn fee(&self, a: u64) -> u64 {
+        math::fee(a, self.m.fee_ppm)
+    }
+    fn level(&self, side: u8, rank: u32) -> Address {
+        level_row(self.ex, self.id(), side, rank)
+    }
+    fn pool_at(&self) -> Address {
+        pool_row(self.ex, self.id())
+    }
+    fn paid_at(&self) -> Address {
+        paid_row(self.ex, self.id())
+    }
+
+    fn note(&mut self, g: &GenRow) {
+        match self.levels.iter_mut().find(|l| l.side == g.side && l.rank == g.rank && l.g == g.g) {
+            Some(l) => *l = g.clone(),
+            None => self.levels.push(g.clone()),
+        }
+    }
+
+    fn unclaimed(&mut self, side: u8) -> &mut u64 {
+        if side == BID {
+            &mut self.p.unclaimed_base
+        } else {
+            &mut self.p.unclaimed_quote
+        }
+    }
+    fn pot(&mut self, token: u32) -> &mut u64 {
+        if token == self.m.base {
+            &mut self.p.fx
+        } else {
+            &mut self.p.fy
+        }
+    }
+
+    /// E5: the last order of a closed generation went. What is left of
+    /// its `R` and of its `due` goes to the pool's fee pot.
+    fn sweep(&mut self, g: &GenRow) -> R<()> {
+        let leg = Leg { w: "dust", mk: self.id(), ..Default::default() };
+        let to = self.pool_at();
+        if g.r != 0 {
+            let token = self.offered(g.side);
+            let from = self.level(g.side, g.rank);
+            send(self.w, token, &from, &to, g.r, TERMS_POOL, &leg);
+            let pot = self.pot(token);
+            *pot = add(*pot, g.r)?;
+        }
+        if g.due != 0 {
+            let token = self.proceeds(g.side);
+            let from = self.paid_at();
+            send(self.w, token, &from, &to, g.due, TERMS_POOL, &leg);
+            let pot = self.pot(token);
+            *pot = add(*pot, g.due)?;
+            *self.unclaimed(g.side) -= g.due;
+            self.paid_touched = true;
+        }
+        self.w.del_gen(g);
+        Ok(())
+    }
+
+    /// Takes a level's open generation out of the book as it is: it is
+    /// closed, frozen (TS A5) and kept while an order of it exists.
+    fn close(&mut self, mut g: GenRow) -> R<()> {
+        g.open = false;
+        g.r0 = g.r;
+        self.w.book_del(g.market, g.side, g.rank);
+        self.w.put_head(&LevelRow { market: g.market, side: g.side, rank: g.rank, g: g.g, open: false });
+        self.note(&g);
+        if g.n == 0 {
+            self.sweep(&g)
+        } else {
+            self.w.put_gen(&g);
+            Ok(())
+        }
+    }
+
+    /// A generation after an order of it went (cancel, claim): written,
+    /// closed or swept.
+    fn settle(&mut self, g: GenRow) -> R<()> {
+        if g.open {
+            if g.s == 0 && g.r != 0 {
+                // TS 7: dust nobody has a share of.
+                return self.close(g);
+            }
+            if g.s == 0 {
+                // Open and empty: off the book, joined again under the
+                // same number.
+                self.w.book_del(g.market, g.side, g.rank);
+            }
+            self.note(&g);
+            self.w.put_gen(&g);
+            Ok(())
+        } else if g.n == 0 {
+            self.sweep(&g)
+        } else {
+            self.w.put_gen(&g);
+            Ok(())
+        }
+    }
+
+    fn gen_of(&mut self, o: &OrderRow) -> R<GenRow> {
+        self.w.gen(o.market, o.side, o.rank, o.g).ok_or("fault: generation")
+    }
+
+    /// What a LIVE order has left in its generation and has earned and
+    /// not been paid: (remaining, claimable).
+    fn figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
+        order_figures(o, g)
+    }
+
+    /// `offered` of a side's own asset and `proceeds` of the other, as
+    /// (base, quote).
+    fn as_pair(&self, side: u8, offered: u64, proceeds: u64) -> (u64, u64) {
+        if side == BID {
+            (proceeds, offered)
+        } else {
+            (offered, proceeds)
+        }
+    }
+
+    /// The action is done: the pool's row and `poolChanged` if it
+    /// changed, the levels' events, and E4.
+    pub fn done(mut self) -> R<()> {
+        if self.p != self.before {
+            self.w.put_pool(&self.p);
+            if (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy) != (self.before.x, self.before.y, self.before.t, self.before.fx, self.before.fy) {
+                self.w.emit(Event::PoolChanged(self.p.clone()));
+            }
+        }
+        for g in core::mem::take(&mut self.levels) {
+            self.w.emit(Event::LevelChanged(g));
+        }
+        if self.paid_touched && !self.dry {
+            // E4: PAID holds exactly what is unclaimed, or the action is refused.
+            let at = self.paid_at();
+            if self.w.look(self.m.base, &at).amount != self.p.unclaimed_base || self.w.look(self.m.quote, &at).amount != self.p.unclaimed_quote {
+                return Err("fault: paid");
+            }
+        }
+        Ok(())
+    }
+
+    fn need(&mut self, token: u32, amount: u64) -> R<()> {
+        if self.dry {
+            return Ok(());
+        }
+        need(self.w, token, amount)
+    }
+
+    /// The best level of a side, with its open generation.
+    fn best(&mut self, side: u8) -> R<Option<(Price, GenRow)>> {
+        let Some(rank) = self.w.best(self.id(), side) else { return Ok(None) };
+        let head = self.w.head(self.id(), side, rank).ok_or("fault: book")?;
+        let g = self.w.gen(self.id(), side, rank, head.g).ok_or("fault: book")?;
+        Ok(Some((Price::from_rank(rank), g)))
+    }
+
+    /// The best bid that can buy; those that cannot are closed as they
+    /// are and passed over (TS G1), each counting toward the level limit.
+    fn best_for(&mut self, buy: bool, levels: u32, passed: &mut u32) -> R<Option<(Price, GenRow)>> {
+        loop {
+            let side = if buy { ASK } else { BID };
+            let Some((p, g)) = self.best(side)? else { return Ok(None) };
+            if !buy && !math::can_buy(g.r, p) {
+                self.close(g)?;
+                *passed += 1;
+                if levels + *passed >= self.max_levels {
+                    return Ok(None);
+                }
+                continue;
+            }
+            return Ok(Some((p, g)));
+        }
+    }
+
+    /// A fill of a level: `out` of what it offers leaves it and it is
+    /// paid `paid`. Closed when it can offer no more.
+    fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
+        g.r -= out;
+        g.acc = g.acc.checked_add(math::acc_step(paid, g.s)).ok_or(OVERFLOW)?;
+        g.due = add(g.due, paid)?;
+        let side = g.side;
+        let u = self.unclaimed(side);
+        *u = add(*u, paid)?;
+        let closed = if side == ASK { g.r == 0 } else { !math::can_buy(g.r, p) };
+        if closed {
+            self.close(g)
+        } else {
+            self.note(&g);
+            self.w.put_gen(&g);
+            Ok(())
+        }
+    }
+
+    /// Rule 9: the legs of a take of `amount` base within `limit`.
+    fn legs(&mut self, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
+        let mut l = Legs { left: amount, ..Default::default() };
+        let minx = math::minx(self.m.bp);
+        while l.left > 0 && l.levels + l.passed < self.max_levels {
+            let level = self.best_for(buy, l.levels, &mut l.passed)?;
+            if l.levels + l.passed >= self.max_levels {
+                break;
+            }
+            let level = level.filter(|(p, _)| math::within(buy, *p, limit));
+            let (x, y) = (self.p.x, self.p.y);
+            let pool_within = if buy { math::pool_cheaper_than_limit(x, y, limit) } else { math::pool_better_than_limit(x, y, limit) };
+            if level.is_none() && !pool_within {
+                break;
+            }
+            let pool_beats = match &level {
+                None => true,
+                Some((p, _)) => {
+                    if buy {
+                        math::pool_cheaper_than(x, y, *p)
+                    } else {
+                        math::pool_better_than(x, y, *p)
+                    }
+                }
+            };
+            if pool_beats {
+                let bound = match &level {
+                    Some((p, _)) => Bound::Grid(*p),
+                    None => Bound::Exact(limit),
+                };
+                if buy {
+                    let dx = math::buy_pool_leg(x, y, l.left, bound, minx);
+                    if dx > 0 {
+                        let dy = amount_of(math::buy_cost(x, y, dx))?;
+                        let fee = self.fee(dy);
+                        self.p.x -= dx;
+                        self.p.y = add(y, dy)?;
+                        self.p.fy = add(self.p.fy, fee)?;
+                        l.pool_base += dx;
+                        l.pool_quote = add(l.pool_quote, dy)?;
+                        l.quote = add(l.quote, dy)?;
+                        l.fee = add(l.fee, fee)?;
+                        l.left -= dx;
+                        continue;
+                    }
+                } else {
+                    let dx = math::sell_pool_leg(x, y, l.left, bound);
+                    // A pool leg that would pay nothing is not made (TS H2,
+                    // N1): the take goes on with the level.
+                    let dy = math::sell_proceeds(x, y, dx);
+                    if dx > 0 && dy > 0 {
+                        let fee = self.fee(dx);
+                        self.p.x = add(x, dx)?;
+                        self.p.y -= dy;
+                        self.p.fx = add(self.p.fx, fee)?;
+                        l.pool_base += dx;
+                        l.pool_quote += dy;
+                        l.quote = add(l.quote, dy)?;
+                        l.fee = add(l.fee, fee)?;
+                        l.left -= dx;
+                        continue;
+                    }
+                }
+            }
+            // The level leg; a round that makes no leg ends the loop.
+            let Some((p, g)) = level else { break };
+            let rank = p.rank();
+            if buy {
+                let d = l.left.min(g.r);
+                if d == 0 {
+                    break;
+                }
+                let q = math::quote_ceil(d, p).ok_or(OVERFLOW)?;
+                let fee = self.fee(q);
+                self.p.fy = add(self.p.fy, fee)?;
+                self.fill(g, p, d, q)?;
+                l.fills.push((rank, d));
+                l.level_pay = add(l.level_pay, q)?;
+                l.quote = add(l.quote, q)?;
+                l.fee = add(l.fee, fee)?;
+                l.left -= d;
+            } else {
+                let d = l.left.min(math::max_base(g.r, p));
+                let q = math::quote_floor_wide(d, p) as u64;
+                if q == 0 {
+                    // A level leg that would pay nothing is not made and
+                    // the take ends here (TS H2).
+                    break;
+                }
+                let fee = self.fee(d);
+                self.p.fx = add(self.p.fx, fee)?;
+                self.fill(g, p, q, d)?;
+                l.fills.push((rank, q));
+                l.level_pay = add(l.level_pay, d)?;
+                l.quote = add(l.quote, q)?;
+                l.fee = add(l.fee, fee)?;
+                l.left -= d;
+            }
+            l.levels += 1;
+        }
+        l.base = amount - l.left;
+        Ok(l)
+    }
+
+    /// What the legs take from SPOT(sender), in the token paid.
+    fn cost(buy: bool, l: &Legs) -> R<u64> {
+        if buy {
+            add(l.quote, l.fee)
+        } else {
+            add(l.base, l.fee)
+        }
+    }
+
+    /// Rule 9's transfers: one per level, one into PAID, one each way
+    /// for the pool.
+    fn settle_legs(&mut self, buy: bool, l: &Legs, order: u64) -> R<()> {
+        let side = if buy { 0 } else { 1 };
+        let leg = Leg { mk: self.id(), s: Some(side), o: Some(order), bq: Some((l.base, l.quote)), ..Default::default() };
+        let (pays, gets) = if buy { (self.m.quote, self.m.base) } else { (self.m.base, self.m.quote) };
+        let book = if buy { ASK } else { BID };
+        for (rank, out) in &l.fills {
+            let from = self.level(book, *rank);
+            pay_person(self.w, gets, &from, self.sender, *out, &Leg { w: "fill", p: Some(Price::from_rank(*rank)), ..leg });
+        }
+        let pay = Leg { w: "pay", ..leg };
+        let (paid, pool) = (self.paid_at(), self.pool_at());
+        debit_spot(self.w, self.sender, pays, &paid, l.level_pay, TERMS_PAID, &pay)?;
+        if l.level_pay != 0 {
+            self.paid_touched = true;
+        }
+        let (to_pool, from_pool) = if buy { (add(l.pool_quote, l.fee)?, l.pool_base) } else { (add(l.pool_base, l.fee)?, l.pool_quote) };
+        debit_spot(self.w, self.sender, pays, &pool, to_pool, TERMS_POOL, &Leg { f: Some(l.fee), ..pay })?;
+        pay_person(self.w, gets, &pool, self.sender, from_pool, &Leg { w: "fill", ..leg });
+        Ok(())
+    }
+
+    fn traded(&mut self, side: u8, l: &Legs) {
+        if l.base != 0 {
+            let e = Event::Traded { market: self.id(), side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.now };
+            self.w.emit(e);
+        }
+    }
+
+    /// Rule 9.
+    pub fn take(&mut self, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeOut> {
+        let buy = side == math::BUY;
+        let l = self.legs(buy, amount, limit)?;
+        let cost = Self::cost(buy, &l)?;
+        let pays = if buy { self.m.quote } else { self.m.base };
+        self.need(pays, cost)?;
+        if l.base < at_least {
+            return Err("filled too little");
+        }
+        if l.base == 0 {
+            return Err(NOTHING);
+        }
+        if !self.dry {
+            self.settle_legs(buy, &l, 0)?;
+        }
+        self.traded(side, &l);
+        Ok(TakeOut { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels })
+    }
+
+    /// The checks of a resting order of `base` at `price` (TS 6 with A2,
+    /// A4), funds apart. Nothing is written.
+    fn plan(&mut self, side: u8, price: Price, base: u64) -> R<Rest> {
+        let offered = if side == BID { math::quote_ceil(base, price).ok_or(OVERFLOW)? } else { base };
+        let (x, y) = (self.p.x, self.p.y);
+        let other = self.w.best(self.id(), side ^ 1);
+        let rank = price.rank();
+        if side == BID {
+            if math::bid_crosses_pool(x, y, price, math::minx(self.m.bp)) || other.is_some_and(|ask| rank >= ask) {
+                return Err(CROSS);
+            }
+        } else if math::ask_crosses_pool(x, y, price) || other.is_some_and(|bid| rank <= bid) {
+            return Err(CROSS);
+        }
+        let fresh = |g: u32| GenRow { market: self.m.id, side, rank, g, open: true, r: 0, r0: 0, s: 0, acc: 0, due: 0, n: 0 };
+        let mut stale = None;
+        let gen = match self.w.head(self.id(), side, rank) {
+            Some(h) if h.open => {
+                let g = self.w.gen(self.id(), side, rank, h.g).ok_or("fault: book")?;
+                if g.s > g.r as u128 * math::SHARE_RATIO {
+                    // Nearly empty (TS A4): closed as it is, and a new one opened.
+                    let next = fresh(g.g + 1);
+                    stale = Some(g);
+                    next
+                } else {
+                    g
+                }
+            }
+            Some(h) => fresh(h.g + 1),
+            None => fresh(0),
+        };
+        let shares = if gen.s == 0 { offered as u128 } else { math::shares_for(offered, gen.r, gen.s).ok_or(OVERFLOW)? };
+        if shares == 0 {
+            return Err(TOO_SMALL);
+        }
+        if gen.r.checked_add(offered).is_none() || gen.s + shares >= math::SHARE_LIMIT {
+            return Err(OVERFLOW);
+        }
+        Ok(Rest { side, price, offered, base, stale, gen, shares })
+    }
+
+    /// Writes a planned order: the funds go SPOT -> LEVEL.
+    fn rest(&mut self, r: Rest, kind: u8) -> R<u64> {
+        if let Some(old) = r.stale {
+            self.close(old)?;
+        }
+        let mut c = self.w.config();
+        let id = c.next_order;
+        c.next_order += 1;
+        self.w.put_config(&c);
+        let mut g = r.gen;
+        let rank = r.price.rank();
+        let order = OrderRow {
+            id,
+            owner: self.sender,
+            market: self.id(),
+            side: r.side,
+            kind,
+            rank,
+            g: g.g,
+            s: r.shares,
+            acc0: g.acc,
+            taken: 0,
+        };
+        g.r += r.offered;
+        g.s += r.shares;
+        g.n += 1;
+        self.w.put_gen(&g);
+        self.w.put_head(&LevelRow { market: self.id(), side: r.side, rank, g: g.g, open: true });
+        self.w.book_add(self.id(), r.side, rank);
+        self.note(&g);
+        self.w.put_order(&order);
+        if !self.dry {
+            let leg = Leg { w: "place", mk: self.id(), s: Some(r.side), p: Some(r.price), o: Some(id), ..Default::default() };
+            let (to, token) = (self.level(r.side, rank), self.offered(r.side));
+            debit_spot(self.w, self.sender, token, &to, r.offered, TERMS_LEVEL, &leg)?;
+        }
+        self.w.emit(Event::OrderChanged(order, true));
+        Ok(id)
+    }
+
+    /// Rule 6, after its argument checks.
+    pub fn place(&mut self, o: &OrderIn) -> R<PlaceOut> {
+        let buy = o.side == math::BUY;
+        let g = math::back(buy, o.limit).ok_or("bad price")?;
+        if math::too_small(o.amount, g, self.m.bp) {
+            return Err(TOO_SMALL);
+        }
+        let pays = if buy { self.m.quote } else { self.m.base };
+        if o.kind == 1 {
+            // Post only: it rests at `g` or is refused.
+            let offered = if buy { math::quote_ceil(o.amount, g).ok_or(OVERFLOW)? } else { o.amount };
+            self.need(pays, offered)?;
+            let plan = self.plan(o.side, g, o.amount)?;
+            let id = self.rest(plan, o.kind)?;
+            return Ok(PlaceOut { order: id, rests_at: Some(g), rested: o.amount, ..Default::default() });
+        }
+        let l = self.legs(buy, o.amount, o.limit)?;
+        // The remainder rests back at `g`, or is not placed and nothing
+        // is paid for it (D 1G.3).
+        let mut plan = None;
+        if l.left > 0 && l.levels + l.passed < self.max_levels && !math::too_small(l.left, g, self.m.bp) {
+            plan = self.plan(o.side, g, l.left).ok();
+        }
+        if l.base == 0 && plan.is_none() {
+            return Err(NOTHING);
+        }
+        let cost = add(Self::cost(buy, &l)?, plan.as_ref().map_or(0, |p| p.offered))?;
+        self.need(pays, cost)?;
+        // The order's number is known before the legs are sent: their
+        // data names it.
+        let next = if plan.is_some() { self.w.config().next_order } else { 0 };
+        if !self.dry {
+            self.settle_legs(buy, &l, next)?;
+        }
+        let mut out = PlaceOut { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels, returned: l.left, ..Default::default() };
+        if let Some(plan) = plan {
+            out.rested = plan.base;
+            out.returned = 0;
+            out.rests_at = Some(g);
+            out.order = self.rest(plan, o.kind)?;
+        }
+        self.traded(o.side, &l);
+        Ok(out)
+    }
+
+    /// Rule 7 for a LIVE order of the sender: it leaves its level; what
+    /// is left of it and what it earned are paid.
+    fn remove(&mut self, mut o: OrderRow) -> R<()> {
+        let mut g = self.gen_of(&o)?;
+        let (left, claimable) = Self::figures(&o, &g)?;
+        g.r -= left;
+        if g.open {
+            g.s -= o.s;
+        }
+        g.n -= 1;
+        let leg = Leg { w: "cancel", mk: self.id(), s: Some(o.side), p: Some(Price::from_rank(o.rank)), o: Some(o.id), ..Default::default() };
+        let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
+        pay_person(self.w, token, &from, o.owner, left, &leg);
+        if claimable != 0 {
+            let (from, token) = (self.paid_at(), self.proceeds(o.side));
+            pay_person(self.w, token, &from, o.owner, claimable, &leg);
+            g.due -= claimable;
+            *self.unclaimed(o.side) -= claimable;
+            self.paid_touched = true;
+        }
+        self.w.del_order(&o);
+        o.taken = add(o.taken, claimable)?;
+        self.w.emit(Event::OrderChanged(o, false));
+        self.settle(g)
+    }
+
+    /// Rules 7 and 8 after `no order` and `not owner`.
+    /// `claim`: false for `cancel`.
+    pub fn cancel_or_claim(&mut self, id: u64, claim: bool) -> R<()> {
+        let Some(mut o) = self.w.order(id) else { return Err("no order") };
+        if !claim {
+            return self.remove(o);
+        }
+        // TS 8 with A5, A6.
+        let mut g = self.gen_of(&o)?;
+        let (left, claimable) = Self::figures(&o, &g)?;
+        if g.open && claimable == 0 {
+            return Err(NOTHING);
+        }
+        let leg = Leg {
+            w: "claim",
+            mk: self.id(),
+            s: Some(o.side),
+            p: Some(Price::from_rank(o.rank)),
+            o: Some(o.id),
+            bq: Some(self.as_pair(o.side, if g.open { 0 } else { left }, claimable)),
+            ..Default::default()
+        };
+        if claimable != 0 {
+            let (from, token) = (self.paid_at(), self.proceeds(o.side));
+            pay_person(self.w, token, &from, o.owner, claimable, &leg);
+            g.due -= claimable;
+            *self.unclaimed(o.side) -= claimable;
+            self.paid_touched = true;
+        }
+        o.taken = add(o.taken, claimable)?;
+        if g.open {
+            self.w.put_order(&o);
+            self.w.put_gen(&g);
+            self.w.emit(Event::OrderChanged(o, true));
+            return Ok(());
+        }
+        // A closed generation: what is left of the order is paid too and
+        // the order is gone.
+        let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
+        pay_person(self.w, token, &from, o.owner, left, &leg);
+        g.r -= left;
+        g.n -= 1;
+        self.w.del_order(&o);
+        self.w.emit(Event::OrderChanged(o, false));
+        self.settle(g)
+    }
+
+    /// Rule 7b.
+    pub fn cancel_all(&mut self) -> R<u32> {
+        let mine = self.w.orders_of(self.sender, self.id(), math::CANCEL_ALL_MAX);
+        for o in &mine {
+            self.remove(o.clone())?;
+        }
+        if mine.is_empty() {
+            return Err(NOTHING);
+        }
+        Ok(mine.len() as u32)
+    }
+
+    /// Rule 4, after `zero amount`.
+    pub fn enter(&mut self, base: u64, quote: u64, at_least: u64) -> R<EnterOut> {
+        self.need(self.m.base, base)?;
+        self.need(self.m.quote, quote)?;
+        let minx = math::minx(self.m.bp);
+        // The entrant's holding as the conversion goes.
+        let (mut a, mut b) = (base as u128, quote as u128);
+        let mut out = EnterOut { whole: true, ..Default::default() };
+        // What the pool legs moved and what the levels delivered and are paid.
+        let (mut pool_in, mut pool_out, mut level_pay) = (0u128, 0u128, 0u64);
+        let mut fees = 0u64;
+        let mut deliveries: Vec<(u32, u64)> = Vec::new();
+        let (mut levels, mut passed) = (0u32, 0u32);
+        let rows = |p: &PoolRow| (p.x as u128 + p.fx as u128, p.y as u128 + p.fy as u128);
+        let (rx, ry) = rows(&self.p);
+        let selling = match math::cmp_mul(a, ry, b, rx) {
+            Ordering::Greater => Some(true),
+            Ordering::Less => Some(false),
+            Ordering::Equal => None,
+        };
+        if let Some(selling) = selling {
+            let ppm = self.m.fee_ppm;
+            let fee = |v: u64| math::fee(v, ppm) as u128;
+            loop {
+                if levels + passed >= self.max_levels {
+                    out.whole = false;
+                    break;
+                }
+                let (rx, ry) = rows(&self.p);
+                // 1. In proportion: done.
+                let excess = if selling { math::cmp_mul(a, ry, b, rx) } else { math::cmp_mul(b, rx, a, ry) };
+                if excess != Ordering::Greater {
+                    break;
+                }
+                let level = self.best_for(!selling, levels, &mut passed)?;
+                if levels + passed >= self.max_levels {
+                    out.whole = false;
+                    break;
+                }
+                let (x, y) = (self.p.x, self.p.y);
+                let pool_beats = match &level {
+                    None => true,
+                    Some((p, _)) => {
+                        if selling {
+                            math::pool_better_than(x, y, *p)
+                        } else {
+                            math::pool_cheaper_than(x, y, *p)
+                        }
+                    }
+                };
+                if pool_beats {
+                    let bound = level.as_ref().map_or(Bound::None, |(p, _)| Bound::Grid(*p));
+                    if selling {
+                        // 2. The pool leg, and not past the proportion.
+                        let even = |dx: u64| {
+                            let s = dx as u128 + fee(dx);
+                            let dy = math::sell_proceeds(x, y, dx) as u128;
+                            s <= a && math::cmp_mul(a - s, ry - dy, b + dy, rx + s) != Ordering::Less
+                        };
+                        let hi = u64::MAX - x;
+                        let dx = math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx));
+                        let stopped = dx < hi && !even(dx + 1);
+                        let dy = math::sell_proceeds(x, y, dx);
+                        let made = dx > 0 && dy > 0;
+                        if made {
+                            let f = self.fee(dx);
+                            a -= dx as u128 + f as u128;
+                            b += dy as u128;
+                            self.p.x = add(x, dx)?;
+                            self.p.fx = add(self.p.fx, f)?;
+                            self.p.y -= dy;
+                            pool_in += dx as u128 + f as u128;
+                            pool_out += dy as u128;
+                            out.sold.0 = add(out.sold.0, dx)?;
+                            out.bought.1 = add(out.bought.1, dy)?;
+                            fees = add(fees, f)?;
+                        }
+                        if stopped {
+                            break;
+                        }
+                        if made {
+                            continue;
+                        }
+                    } else {
+                        let even = |dx: u64| {
+                            let dy = math::buy_cost(x, y, dx);
+                            if dy > u64::MAX as u128 {
+                                return false;
+                            }
+                            let s = dy + fee(dy as u64);
+                            s <= b && math::cmp_mul(b - s, rx - dx as u128, a + dx as u128, ry + s) != Ordering::Less
+                        };
+                        let hi = x.saturating_sub(minx);
+                        let dx = math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));
+                        let stopped = dx < hi && !even(dx + 1);
+                        if dx > 0 {
+                            let dy = amount(math::buy_cost(x, y, dx))?;
+                            let f = self.fee(dy);
+                            b -= dy as u128 + f as u128;
+                            a += dx as u128;
+                            self.p.x -= dx;
+                            self.p.y = add(y, dy)?;
+                            self.p.fy = add(self.p.fy, f)?;
+                            pool_in += dy as u128 + f as u128;
+                            pool_out += dx as u128;
+                            out.sold.1 = add(out.sold.1, dy)?;
+                            out.bought.0 = add(out.bought.0, dx)?;
+                            fees = add(fees, f)?;
+                        }
+                        if stopped {
+                            break;
+                        }
+                        if dx > 0 {
+                            continue;
+                        }
+                    }
+                }
+                // 3. The level leg.
+                let Some((p, g)) = level else { break };
+                let rank = p.rank();
+                if selling {
+                    let most = math::max_base(g.r, p);
+                    let d = math::largest(most, |d| {
+                        let f = fee(d);
+                        let s = d as u128 + f;
+                        let q = math::quote_floor_wide(d, p);
+                        s <= a && math::cmp_mul(a - s, ry, b + q, rx + f) != Ordering::Less
+                    });
+                    let q = math::quote_floor_wide(d, p) as u64;
+                    if d == 0 || q == 0 {
+                        out.whole = d != 0;
+                        break;
+                    }
+                    let f = self.fee(d);
+                    a -= d as u128 + f as u128;
+                    b += q as u128;
+                    self.p.fx = add(self.p.fx, f)?;
+                    self.fill(g, p, q, d)?;
+                    deliveries.push((rank, q));
+                    level_pay = add(level_pay, d)?;
+                    pool_in += f as u128;
+                    out.sold.0 = add(out.sold.0, d)?;
+                    out.bought.1 = add(out.bought.1, q)?;
+                    fees = add(fees, f)?;
+                    levels += 1;
+                    if d < most {
+                        break;
+                    }
+                } else {
+                    let most = g.r;
+                    let d = math::largest(most, |d| {
+                        let q = math::quote_ceil_wide(d, p);
+                        if q > u64::MAX as u128 {
+                            return false;
+                        }
+                        let f = fee(q as u64);
+                        let s = q + f;
+                        s <= b && math::cmp_mul(b - s, rx, a + d as u128, ry + f) != Ordering::Less
+                    });
+                    if d == 0 {
+                        break;
+                    }
+                    let q = math::quote_ceil(d, p).ok_or(OVERFLOW)?;
+                    let f = self.fee(q);
+                    b -= q as u128 + f as u128;
+                    a += d as u128;
+                    self.p.fy = add(self.p.fy, f)?;
+                    self.fill(g, p, d, q)?;
+                    deliveries.push((rank, d));
+                    level_pay = add(level_pay, q)?;
+                    pool_in += f as u128;
+                    out.sold.1 = add(out.sold.1, q)?;
+                    out.bought.0 = add(out.bought.0, d)?;
+                    fees = add(fees, f)?;
+                    levels += 1;
+                    if d < most {
+                        break;
+                    }
+                }
+            }
+        }
+        // Minting: the most shares the holding pays for (TS 4 with A1).
+        let (x, y, fx, fy, t) = (self.p.x, self.p.y, self.p.fx, self.p.fy, self.p.t);
+        let price = |sh: u64| {
+            (
+                math::mul_div_ceil64(x, sh, t),
+                math::mul_div_ceil64(fx, sh, t),
+                math::mul_div_ceil64(y, sh, t),
+                math::mul_div_ceil64(fy, sh, t),
+            )
+        };
+        let sh = math::largest(u64::MAX - t, |sh| {
+            let (dx, dfx, dy, dfy) = price(sh);
+            dx + dfx <= a && dy + dfy <= b
+        });
+        if sh == 0 || sh < at_least {
+            return Err("too few shares");
+        }
+        let (dx, dfx, dy, dfy) = price(sh);
+        self.p.x = add(x, amount(dx)?)?;
+        self.p.fx = add(fx, amount(dfx)?)?;
+        self.p.y = add(y, amount(dy)?)?;
+        self.p.fy = add(fy, amount(dfy)?)?;
+        self.p.t = t + sh;
+        let paid_in = (amount(dx + dfx)?, amount(dy + dfy)?);
+        out.shares = sh;
+        out.fee = fees;
+        out.paid_in = paid_in;
+        out.returned = (amount(a - paid_in.0 as u128)?, amount(b - paid_in.1 as u128)?);
+        out.levels = levels;
+        if self.dry {
+            return Ok(out);
+        }
+        // The transfers: each level's delivery to the pool, the payment
+        // for all the levels, the net of each token, the shares.
+        let leg = Leg { w: "enter", mk: self.id(), bq: Some(paid_in), f: Some(fees), ..Default::default() };
+        let (pool, paid) = (self.pool_at(), self.paid_at());
+        let selling = selling.unwrap_or(true);
+        // (sold token, bought token) of the conversion.
+        let (sold, bought) = if selling { (self.m.base, self.m.quote) } else { (self.m.quote, self.m.base) };
+        let book = if selling { BID } else { ASK };
+        let mut delivered = 0u128;
+        for (rank, v) in &deliveries {
+            let from = self.level(book, *rank);
+            send(self.w, bought, &from, &pool, *v, TERMS_POOL, &leg);
+            delivered += *v as u128;
+        }
+        debit_spot(self.w, self.sender, sold, &paid, level_pay, TERMS_PAID, &leg)?;
+        if level_pay != 0 {
+            self.paid_touched = true;
+        }
+        let (in_sold, in_bought) = if selling { (paid_in.0, paid_in.1) } else { (paid_in.1, paid_in.0) };
+        // Of the token sold the pool's row gains the pool legs, every fee
+        // and the entrant's part; of the token bought, the entrant's part
+        // less what the pool paid out and what the levels delivered to it.
+        let net_sold = amount(pool_in + in_sold as u128)?;
+        let owed = pool_out + delivered;
+        let moves = [(sold, net_sold as u128, 0u128), (bought, in_bought as u128, owed)];
+        // Base first, then quote.
+        let order = if selling { [0, 1] } else { [1, 0] };
+        for i in order {
+            let (token, gives, gets) = moves[i];
+            if gives >= gets {
+                debit_spot(self.w, self.sender, token, &pool, amount(gives - gets)?, TERMS_POOL, &leg)?;
+            } else {
+                pay_person(self.w, token, &pool, self.sender, amount(gets - gives)?, &leg);
+            }
+        }
+        self.w.mint(self.m.share_token, sh);
+        pay_person(self.w, self.m.share_token, &Address::own(self.ex), self.sender, sh, &leg);
+        Ok(out)
+    }
+
+    /// Rule 5, after `insufficient shares`.
+    pub fn exit(&mut self, shares: u64, at_least: (u64, u64)) -> R<(u64, u64)> {
+        let (x, y, fx, fy, t) = (self.p.x, self.p.y, self.p.fx, self.p.fy, self.p.t);
+        let dx = math::mul_div_floor64(x, shares, t) as u64;
+        let dy = math::mul_div_floor64(y, shares, t) as u64;
+        let dfx = math::mul_div_floor64(fx, shares, t) as u64;
+        let dfy = math::mul_div_floor64(fy, shares, t) as u64;
+        if x - dx < math::minx(self.m.bp) || y - dy < math::MINY {
+            return Err("pool too small");
+        }
+        let gets = (add(dx, dfx)?, add(dy, dfy)?);
+        if gets.0 < at_least.0 || gets.1 < at_least.1 {
+            return Err("too little");
+        }
+        self.p.x -= dx;
+        self.p.y -= dy;
+        self.p.fx -= dfx;
+        self.p.fy -= dfy;
+        self.p.t -= shares;
+        let leg = Leg { w: "exit", mk: self.id(), bq: Some(gets), ..Default::default() };
+        let own = Address::own(self.ex);
+        debit_spot(self.w, self.sender, self.m.share_token, &own, shares, TERMS_OWN, &leg)?;
+        self.w.burn(self.m.share_token, shares);
+        let pool = self.pool_at();
+        pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg);
+        pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg);
+        Ok(gets)
+    }
+}
+
+fn amount_of(v: u128) -> R<u64> {
+    amount(v)
+}
+
+/// Rule 4.
+pub fn enter_pool<W: World>(w: &mut W, market: u32, base: u64, quote: u64, at_least: u64) -> R<EnterOut> {
+    let mut act = Act::new(w, market)?;
+    if base == 0 && quote == 0 {
+        return Err("zero amount");
+    }
+    let out = act.enter(base, quote, at_least)?;
+    act.done()?;
+    Ok(out)
+}
+
+/// Rule 5.
+pub fn exit_pool<W: World>(w: &mut W, market: u32, shares: u64, at_least: (u64, u64)) -> R<(u64, u64)> {
+    let mut act = Act::new(w, market)?;
+    let mine = spot(act.ex, act.sender);
+    if shares == 0 || act.w.look(act.m.share_token, &mine).amount < shares {
+        return Err("insufficient shares");
+    }
+    let out = act.exit(shares, at_least)?;
+    act.done()?;
+    Ok(out)
+}
+
+/// The argument checks of rule 6, in its order, the market being known.
+/// (T0: no rule reads the time for an order.)
+pub fn place_checks(o: &OrderIn) -> R<()> {
+    if o.mode != 0 {
+        return Err(MARGIN);
+    }
+    if o.side > 1 {
+        return Err("bad side");
+    }
+    if o.kind > 1 {
+        return Err("bad kind");
+    }
+    if o.amount == 0 {
+        return Err("zero amount");
+    }
+    if !o.limit.valid() || math::back(o.side == math::BUY, o.limit).is_none() {
+        return Err("bad price");
+    }
+    Ok(())
+}
+
+/// Rule 6.
+pub fn place_limit<W: World>(w: &mut W, o: &OrderIn) -> R<PlaceOut> {
+    let mut act = Act::new(w, o.market)?;
+    place_checks(o)?;
+    let out = act.place(o)?;
+    act.done()?;
+    Ok(out)
+}
+
+/// The argument checks of rule 9.
+pub fn take_checks(mode: u8, side: u8, amount: u64, worst: Ratio) -> R<()> {
+    if mode != 0 {
+        return Err(MARGIN);
+    }
+    if side > 1 {
+        return Err("bad side");
+    }
+    if amount == 0 {
+        return Err("zero amount");
+    }
+    if !worst.valid() {
+        return Err("bad price");
+    }
+    Ok(())
+}
+
+/// Rule 9.
+pub fn take<W: World>(w: &mut W, market: u32, mode: u8, side: u8, amount: u64, worst: Ratio, at_least: u64) -> R<TakeOut> {
+    let mut act = Act::new(w, market)?;
+    take_checks(mode, side, amount, worst)?;
+    let out = act.take(side, amount, worst, at_least)?;
+    act.done()?;
+    Ok(out)
+}
+
+fn own_order<W: World>(w: &mut W, order: u64) -> R<u32> {
+    let o = w.order(order).ok_or("no order")?;
+    if o.owner != w.sender() {
+        return Err("not owner");
+    }
+    Ok(o.market)
+}
+
+/// Rules 7 and 8.
+pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
+    let market = own_order(w, order)?;
+    let mut act = Act::new(w, market)?;
+    act.cancel_or_claim(order, claim)?;
+    act.done()
+}
+
+/// Rule 7b.
+pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
+    let mut act = Act::new(w, market)?;
+    let n = act.cancel_all()?;
+    act.done()?;
+    Ok(n)
+}
