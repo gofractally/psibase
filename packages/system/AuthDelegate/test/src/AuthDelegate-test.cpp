@@ -265,95 +265,18 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(nftsOf(shop) == 1);
    }
 
-   // FAULT: actAs does not run the actions as the account, or lets
-   // somebody who is not the owner run them.
-   THEN("actAs runs the owner's actions as the account, and refuses anybody else in words")
+   // FAULT: the service has an action by which an owner's key, asked
+   // about as a manager's, runs an owned account's actions under the
+   // owned account's owner's authority (`actAs`, removed: the owner sends
+   // a transaction as the owned account, or several approve a staged one).
+   THEN("There is no actAs: what the owner does as the owned account is sent as that account")
    {
-      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, std::vector<Action>{mintAs(shop)}).succeeded());
+      auto trace =
+          t.pushTransaction(t.makeTransaction({actAsAction(alice, shop, {mintAs(shop)})}), signInKey);
+      CHECK(trace.error.has_value());
+      CHECK(nftsOf(shop) == 0);
+      REQUIRE(t.from(shop).with(signInKey).to<Nft>().mint(std::optional<NID>{}).succeeded());
       CHECK(nftsOf(shop) == 1);
-      CHECK(nftsOf(alice) == 0);
-      REQUIRE(asMallory.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{mintAs(shop)})
-                  .failed("shop0000 is owned by alice"));
-      REQUIRE(asMallory.to<AuthDelegate>()
-                  .actAs(mallory, std::vector<Action>{mintAs(mallory)})
-                  .failed("account does not have an owning account"));
-      // An action of somebody else's is not carried along.
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{mintAs(shop), mintAs(mallory)})
-                  .failed("every action must be sent as shop0000"));
-      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, std::vector<Action>{}).failed("nothing to send"));
-      CHECK(nftsOf(shop) == 1);
-      CHECK(nftsOf(mallory) == 0);
-   }
-
-   // FAULT: the owner's SIGN-IN key does through actAs what, in a
-   // transaction sent as the owned account, only the owner's OWNER key
-   // does (here: move the owned account to another auth service).
-   THEN("The sign-in key reaches through actAs what it reaches without it, and no more")
-   {
-      // Without actAs: refused with the sign-in key.
-      REQUIRE(t.from(shop).with(signInKey).to<Accounts>().setManager(AuthAny::service).failed(""));
-      // Through actAs: refused the same, in words.
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{leaveAs(shop)})
-                  .failed("the owner's authorization does not cover accounts::setmanager"));
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{mintAs(shop), leaveAs(shop)})
-                  .failed("the owner's authorization does not cover accounts::setmanager"));
-      CHECK(nftsOf(shop) == 0);
-      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthDelegate::service);
-      // With the owner key it is done, and then the account is no longer
-      // an owned one: its former owner acts as it no more.
-      REQUIRE(asOwner.to<AuthDelegate>().actAs(shop, std::vector<Action>{leaveAs(shop)}).succeeded());
-      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthAny::service);
-      REQUIRE(asOwner.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{mintAs(shop)})
-                  .failed("shop0000 is no longer an owned account"));
-      CHECK(asAlice.to<AuthDelegate>().mayAct(shop, alice).returnVal() == 0);
-   }
-
-   // FAULT: two deep (alice > shop > kiosk), the inner actAs is refused
-   // though the person owns the way; or the sign-in key reaches there
-   // what needs the owner key.
-   THEN("An account owned by an owned account is acted as through both")
-   {
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{mintAs(kiosk)})})
-                  .succeeded());
-      CHECK(nftsOf(kiosk) == 1);
-      CHECK(nftsOf(shop) == 0);
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{leaveAs(kiosk)})})
-                  .failed("the owner's authorization does not cover accounts::setmanager"));
-      CHECK(asAlice.to<Accounts>().getAuthOf(kiosk).returnVal() == AuthDelegate::service);
-      // alice does not own kiosk herself: only through shop.
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(kiosk, std::vector<Action>{mintAs(kiosk)})
-                  .failed("kiosk000 is owned by shop0000"));
-      REQUIRE(asMallory.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{mintAs(kiosk)})})
-                  .failed("shop0000 is owned by alice"));
-      REQUIRE(asOwner.to<AuthDelegate>()
-                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{leaveAs(kiosk)})})
-                  .succeeded());
-      CHECK(asAlice.to<Accounts>().getAuthOf(kiosk).returnVal() == AuthAny::service);
-      CHECK(nftsOf(kiosk) == 1);
-   }
-
-   // FAULT: actAs takes more actions than the supervisor carries in one
-   // send (16), or fewer.
-   THEN("actAs holds sixteen actions and not seventeen")
-   {
-      std::vector<Action> sixteen(AuthDelegate::maxActAsActions, mintAs(shop));
-      auto                seventeen = sixteen;
-      seventeen.push_back(mintAs(shop));
-      REQUIRE(asAlice.to<AuthDelegate>()
-                  .actAs(shop, seventeen)
-                  .failed("too many actions (at most 16)"));
-      CHECK(nftsOf(shop) == 0);
-      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, sixteen).succeeded());
-      CHECK(nftsOf(shop) == 16);
    }
 
    // FAULT: mayAct says a person may act as an account that is not

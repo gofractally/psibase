@@ -110,21 +110,6 @@ namespace SystemService
       /// The most accounts one `ownedBy` answers.
       static constexpr std::uint16_t maxOwnedAnswered = 64;
 
-      /// The most actions one `actAs` holds: what the supervisor carries in
-      /// one send (`MAX_ACTIONS`, packages/user/Supervisor/ui/src/host/roles-wire.ts).
-      static constexpr std::size_t maxActAsActions = 16;
-
-      /// The owner of `account` (the sender) sends `actions` as `account`, in order.
-      ///
-      /// Each action must name `account` as its sender. Before each one the
-      /// owner's auth service is asked what `checkAuthSys` asks it for a
-      /// transaction sent as `account`: the same sender (the owner), the
-      /// same action, and the claims of the transaction this runs in. So the
-      /// owner's key does through this action what it does by signing a
-      /// transaction whose sender is `account`, and no more. If an action
-      /// aborts, so does this.
-      void actAs(psibase::AccountNumber account, std::vector<psibase::Action> actions);
-
       /// What `person` may do as `role`: 3 (approve) when `person` owns
       /// `role` and `role`'s auth service is this one now; otherwise 0.
       std::uint8_t mayAct(psibase::AccountNumber role, psibase::AccountNumber person);
@@ -150,7 +135,6 @@ namespace SystemService
                 method(newAccount, name, owner, mode),
                 method(getOwner, owner),
                 method(checkOwner, owner),
-                method(actAs, account, actions),
                 method(mayAct, role, person),
                 method(ownedBy, owner, from, most)
                 //
