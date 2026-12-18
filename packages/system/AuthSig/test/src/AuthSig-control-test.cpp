@@ -1113,21 +1113,24 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
                   key)
                .succeeded());
 
+   // The list is in the order of the account numbers, which is not the order
+   // of the names: acct1100 is 0x0b1fc1622a000000, acct1222 0x0b1fc1674e000000
+   // and acct1007 0x0b1fc16ff6000000.
    auto list = waiting(f.partner);
    REQUIRE(list.size() == 3);
-   CHECK(list[0].node.account == paused);
+   CHECK(list[0].node.account == pending);
    CHECK(list[0].node.state == AccountState::paused);
-   CHECK(!list[0].node.pending);
-   CHECK(list[1].node.account == pending);
-   CHECK(list[1].node.state == AccountState::paused);
-   REQUIRE(list[1].node.pending);
-   CHECK(list[1].node.pending->kind == ChangeKind::ownerKeys);
+   REQUIRE(list[0].node.pending);
+   CHECK(list[0].node.pending->kind == ChangeKind::ownerKeys);
    // When it takes effect by itself
-   CHECK(*list[1].node.stateUntil == list[1].node.pending->requested + Seconds{day});
-   CHECK(list[2].node.account == frozen);
-   CHECK(list[2].node.state == AccountState::frozen);
-   REQUIRE(list[2].node.recoveryRequests.size() == 1);
-   CHECK(list[2].node.recoveryRequests[0].owner.key == o.pub);
+   CHECK(*list[0].node.stateUntil == list[0].node.pending->requested + Seconds{day});
+   CHECK(list[1].node.account == frozen);
+   CHECK(list[1].node.state == AccountState::frozen);
+   REQUIRE(list[1].node.recoveryRequests.size() == 1);
+   CHECK(list[1].node.recoveryRequests[0].owner.key == o.pub);
+   CHECK(list[2].node.account == paused);
+   CHECK(list[2].node.state == AccountState::paused);
+   CHECK(!list[2].node.pending);
 
    // WHO IS TOLD (gofractally/psibase#2532): the partner alone. A request
    // with no session, another account's session, and a request made
@@ -1164,7 +1167,7 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
    REQUIRE(f.t.from(f.partner).to<AuthService>().confirm(pending).succeeded());
    REQUIRE(f.t.from(f.partner)
                .to<AuthService>()
-               .unfreeze(frozen, list[2].node.recoveryRequests[0].id)
+               .unfreeze(frozen, list[1].node.recoveryRequests[0].id)
                .succeeded());
    CHECK(waiting(f.partner).empty());
 }
