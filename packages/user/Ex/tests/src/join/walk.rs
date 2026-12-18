@@ -338,7 +338,8 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // ---- history: WHERE THIS CHAIN STOPS. The exchange's history is the token service's transfers of the pair
     // (the person, the exchange), a read that today's token service answers for no party: `ex+1`'s call ends
     // the request in the token service's words (the node's 500), the host fails the plugin's read with them,
-    // and the screen has those words and no rows. (The history's walk over pages is tested on the mock only:
+    // and the screen says the list is not available, with the key that asks again: never "none", and none of
+    // the node's words (the model keeps them). (The history's walk over pages is tested on the mock only:
     // client-plugin/tests.)
     open.keys("Esc Esc 4");
     let reads = open.rig.reads_taken();
@@ -347,7 +348,9 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((status, answer["cause"].as_str(), answer["text"].as_str()), (500, Some("service"), Some(super::wire::NO_PAIR_READ)), "{answer}");
     assert!(open.model.history.is_empty() && !open.model.history_known);
-    assert_eq!(lines(&open.model).last().map(String::as_str), Some(format!("  the node refused the query (500): {}", super::wire::NO_PAIR_READ).as_str()), "{}", open.text());
+    assert_eq!(lines(&open.model).last().map(String::as_str), Some("  Not available   r   Refresh"), "{}", open.text());
+    assert!(!open.text().contains(super::wire::NO_PAIR_READ) && !open.text().contains("No history"), "{}", open.text());
+    assert!(open.model.unread.iter().any(|(_, words)| words.contains(super::wire::NO_PAIR_READ)), "{:?}", open.model.unread);
 
     // ---- the end: every record the exchange handed its index was indexed, and both sides hold the same.
     let indexed = public(&mut open.rig, "indexed(market: 1) { handed done }")["indexed"].clone();

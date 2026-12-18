@@ -139,6 +139,8 @@ thread_local! {
     static HISTORY_VIEWS: Cell<usize> = const { Cell::new(0) };
     /// What is being read now: a second asker waits for the first.
     static READING: RefCell<BTreeSet<Want>> = const { RefCell::new(BTreeSet::new()) };
+    /// The orders whose one permitted cancel is out now: sent to the host, not answered yet.
+    static SENDING: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
     /// The device's records were read into the world (for this person).
     static RESTORED: Cell<Restore> = const { Cell::new(Restore::No) };
     /// The readings of the device's records begun so far (each one's number).
@@ -165,6 +167,7 @@ pub fn start_again_for_tests() {
     INTEREST.with(|i| i.borrow_mut().clear());
     HISTORY_VIEWS.with(|h| h.set(0));
     READING.with(|r| r.borrow_mut().clear());
+    SENDING.with(|s| s.borrow_mut().clear());
     RESTORED.with(|r| r.set(Restore::No));
     WAKE.with(|w| w.set((0, 0)));
     WATCH.with(|w| w.borrow_mut().clear());
@@ -1121,6 +1124,7 @@ impl Drop for PageOut {
     fn drop(&mut self) {
         if self.0 {
             let _ = WORLD.try_with(|w| w.try_borrow_mut().map(|mut w| w.history.failed()));
+            let _ = CHANGED.try_with(Signal::notify_all);
         }
     }
 }
@@ -1330,6 +1334,22 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
         }
         Want::History => {
             history_ready().await?;
+            // A page that somebody else asked for is out (the walk begun beside the views; the person's own
+            // action): its answer is waited for, and then what is still due is walked.
+            let mut waited = false;
+            loop {
+                let changed = CHANGED.with(Signal::wait);
+                if w.borrow().history.asked.is_none() {
+                    break;
+                }
+                waited = true;
+                changed.await;
+            }
+            // (What that walk could not read is the failure: it is not asked for again to say so.)
+            let failed = w.borrow().failed.get(&Want::History).cloned();
+            if let (true, Some(why)) = (waited, failed) {
+                return Err(Error::new(why));
+            }
             walk(user).await?;
         }
         Want::HistoryOlder(_) => {
@@ -1491,6 +1511,24 @@ impl Drop for Reading {
     }
 }
 
+/// An order's one permitted cancel is out, for as long as this lives
+/// (however the sending ends): a view's call waits for it ([`due`]).
+struct Sending(u64);
+
+impl Sending {
+    fn of(order: u64) -> Sending {
+        SENDING.with(|s| s.borrow_mut().insert(order));
+        Sending(order)
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let _ = SENDING.try_with(|s| s.borrow_mut().remove(&self.0));
+        let _ = CHANGED.try_with(Signal::notify_all);
+    }
+}
+
 // ------------------------------------------------------ expirations, stops
 
 /// Looks at what is due (the wake-up, the app's opening, a change of the
@@ -1499,6 +1537,19 @@ impl Drop for Reading {
 /// `asked`: a view's call is being served (`tick`): a host that sends
 /// nothing a plugin starts of its own accord sends in it.
 async fn due(asked: bool) -> Result<bool> {
+    // A VIEW'S CALL THAT ARRIVES WHILE A CANCEL IS OUT WAITS FOR ITS ANSWER. At an order's time the plugin's
+    // own wake-up and the page's call come together. A host that sends nothing a plugin starts refuses the
+    // first; the page's call, in which that host does send, must not look while the record still says
+    // "sent": it would do nothing, and nothing calls again (met on a node, 2026-12-18: the order stayed).
+    if asked {
+        loop {
+            let changed = CHANGED.with(Signal::wait);
+            if SENDING.with(|s| s.borrow().is_empty()) {
+                break;
+            }
+            changed.await;
+        }
+    }
     let now = now_s();
     let w = world();
     let records: Vec<Expiry> = w.borrow().expiries.values().cloned().collect();
@@ -1522,6 +1573,7 @@ async fn due(asked: bool) -> Result<bool> {
                 // THE ONE CANCEL the person permitted when they gave the order its time. The
                 // permission is used BEFORE the transaction leaves (written to the device first):
                 // whatever happens to it once it left, this record never sends a second.
+                let sending = Sending::of(record.order);
                 let sent = Expiry { sent: now, ..record.clone() };
                 w.borrow_mut().expiries.insert(record.order, sent.clone());
                 Table::<Expiry>::new().put(&sent).await?;
@@ -1544,6 +1596,8 @@ async fn due(asked: bool) -> Result<bool> {
                         w.borrow_mut().expiries.insert(record.order, record);
                     }
                 }
+                // (Answered, and the record says what became of it: a view's call that waited looks now.)
+                drop(sending);
             }
         }
     }

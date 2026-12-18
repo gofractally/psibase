@@ -494,6 +494,32 @@ fn what_the_host_did_not_send_leaves_the_permission_unused_and_the_pages_own_cal
     assert_eq!((cancels(&host), host.refused.len(), host.unsent.len()), (vec![id], 0, 1));
 }
 
+/// Met on a node: at the order's time the plugin's own wake-up and the page's call arrive together. The
+/// page's call looked while the plugin's own attempt was out (to be refused by a host that sends nothing a
+/// plugin starts), found the cancel "sent", did nothing; and nothing called again. The order stayed.
+#[test]
+fn the_pages_call_that_arrives_while_the_plugins_own_attempt_is_out_waits_for_it_and_sends_the_one_cancel() {
+    let mut host = Host::with_market();
+    host.gate = Gate::Browser;
+    let (orders, id, _) = placed(&mut host, true);
+    // The host's answer to what the plugin starts by itself is on its way.
+    host.hold = vec!["submit_under"];
+    host.wait(61_000);
+    assert_eq!((host.held_out(), host.unsent.len(), cancels(&host)), (1, 1, Vec::new()), "the plugin's own attempt is out");
+    // THE PAGE'S CALL, meanwhile: not answered before the attempt is.
+    let tick = host.send("ex", VIEW, "tick", psio::to_pssz(&()));
+    assert!(!host.replies.contains_key(&tick) && cancels(&host).is_empty(), "the page's call waits for the attempt's answer");
+    // The host refuses the plugin's own attempt: the page's call sends the ONE cancel, and is answered.
+    host.answer_held();
+    assert_eq!(cancels(&host), vec![id], "the cancel left in the page's call");
+    assert_eq!(host.replies.get(&tick).map(|reply| reply.method.as_str()), Some(psibase_client_plugin::envelope::OK));
+    host.block();
+    assert!(host.latest(&orders)["orders"].as_array().unwrap().is_empty(), "the order is gone");
+    // And never a second.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    assert_eq!((cancels(&host), host.refused.len()), (vec![id], 0));
+}
+
 #[test]
 fn an_overdue_cancel_the_host_did_not_send_at_the_opening_is_sent_in_the_pages_call_once() {
     let mut host = Host::with_market();

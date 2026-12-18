@@ -844,7 +844,12 @@ impl Host {
                         };
                         if let Some((kind, text)) = refusal {
                             self.unsent.push(text.to_string());
-                            broker::reply(plugin, id, ERROR, failure(kind, text));
+                            // (`hold`: the host's answer is on its way; the plugin's attempt is out.)
+                            if self.hold.contains(&envelope.method.as_str()) {
+                                self.held.push((id, ERROR, failure(kind, text)));
+                            } else {
+                                broker::reply(plugin, id, ERROR, failure(kind, text));
+                            }
                             continue;
                         }
                         let steps: Vec<Step> = actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect();

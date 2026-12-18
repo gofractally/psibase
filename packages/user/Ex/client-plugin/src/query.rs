@@ -556,7 +556,10 @@ impl Root {
         self.touched.borrow_mut().history = true;
         let w = self.world.borrow();
         // What is newer than the device holds is asked for when a view opens the history, and then on the person's own events.
-        if !w.history_ready || ((w.history.due || w.history.saved.resume != 0) && w.history.asked.is_none()) {
+        // A WALK THAT IS UNDER WAY IS WAITED FOR like one that is due: the rows held are not said meanwhile as if
+        // they were the answer. Of a history that was never read they are none, and "none" would be said of what
+        // is not known (met on a node, 2026-12-18: "No history" for a moment after every movement of a balance).
+        if !w.history_ready || w.history.due || w.history.saved.resume != 0 || w.history.asked.is_some() {
             let ready = w.history_ready && !w.history.rows.is_empty();
             drop(w);
             // (Records the device holds are shown though the node could not be asked for newer ones.)
