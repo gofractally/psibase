@@ -29,6 +29,7 @@ members = [
     "MultiAuth/test-definer",
     "MultiAuth/test-definer/service",
     "Roles",
+    "Roles/core",
     "Roles/service",
     "Roles/query-service",
     "VerifyP384",
