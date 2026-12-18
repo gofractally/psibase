@@ -157,11 +157,17 @@ namespace SystemService
 
    void Accounts::setManager(psibase::AccountNumber authService)
    {
+      // The owner's to do, however the action reached this service: also
+      // when the account's own code sends it (gofractally/psibase#2593).
+      requireOwnerAuthority();
       assignAuth(getSender(), authService);
    }
 
    void Accounts::setOwner(psibase::AccountNumber authService)
    {
+      // The owner's to do, however the action reached this service: also
+      // when the account's own code sends it (gofractally/psibase#2593).
+      requireOwnerAuthority();
       auto name         = getSender();
       auto accountTable = open<AccountTable>();
       auto account      = accountTable.getIndex<0>().get(name);
