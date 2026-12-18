@@ -558,3 +558,45 @@ fn without_a_payer_storage_is_on_the_curve_alone(chain: Chain) -> Result<(), psi
     let _ = token;
     Ok(())
 }
+
+/// THE ONE ROW A SIMPLE ACTION IS PRICED BY IS THE TOKEN SERVICE'S ADDRESS
+/// ROW AS THE NODE STORES IT. The fuel a new account is given, and so
+/// what an invitation costs (`std_buffer_cost`; the node admin page's
+/// "enough for about N new people" before a chain exists), is made of the
+/// billed size of that row. The two lengths are constants of this service
+/// (`TOKEN_ADDRESS_ROW_KEY`, `TOKEN_ADDRESS_ROW_VALUE`): here they are
+/// held to every address row the token service has written on a chain
+/// (balances of several accounts, and the issuer's), and the billed size
+/// to what the node counts for them.
+///
+/// (The faults: the token service's address or its key changed length,
+/// as when an address's tag became one word, and this service still
+/// pricing the old row; the disk part made of other numbers than the
+/// row's.)
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_simple_action_is_priced_by_the_token_services_address_row_as_it_is_stored(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use crate::tables::{SIMPLE_ACTION_DISK, TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE};
+    use psibase::services::tokens;
+    initial_setup(&chain)?;
+    // The token service's table of addresses, its primary index.
+    let mut prefix = psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE));
+    prefix.push(0);
+    let rows = super::helpers::rows_under(&chain, &prefix);
+    assert!(rows.len() >= 4, "the balances of the set-up: {rows:?}");
+    for (key, value) in &rows {
+        assert_eq!(
+            (key.len() as u64, *value as u64),
+            (TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE),
+            "an address row of the token service: key {key:?}"
+        );
+    }
+    let (key, value) = &rows[0];
+    assert_eq!(
+        SIMPLE_ACTION_DISK,
+        storage_cost(key.len() as u64, *value as u64)
+    );
+    assert_eq!(SIMPLE_ACTION_DISK, 117);
+    Ok(())
+}

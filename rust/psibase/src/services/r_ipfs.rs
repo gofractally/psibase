@@ -10,7 +10,15 @@ pub const SITE_FOLDER: &str = "site";
 #[crate::service(name = "ipfs+1", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use crate::{AccountNumber, HttpReply, HttpRequest};
+    use crate::{AccountNumber, HttpReply, HttpRequest, PackageHandle};
+
+    /// The stored bytes of the file a content id names. None: the store
+    /// does not have that file (nothing under the id, or a folder).
+    /// Answered inside a transaction.
+    #[action]
+    fn fileSize(handle: PackageHandle) -> Option<u64> {
+        unimplemented!()
+    }
 
     /// `request` answered from `folder` of `account`'s files, as that
     /// account's website. None: nothing there.

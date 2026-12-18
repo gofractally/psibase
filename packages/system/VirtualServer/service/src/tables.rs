@@ -689,3 +689,7 @@ mod user_settings;
 
 pub use rate_limit_pricing::*;
 pub use user_settings::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
+#[cfg(test)]
+pub(crate) use user_settings::{
+    SIMPLE_ACTION_DISK, TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE,
+};

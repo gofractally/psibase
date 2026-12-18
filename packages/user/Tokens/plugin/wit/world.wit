@@ -670,10 +670,6 @@ interface issuer {
     /// `issuer-sees-all` is fixed when the token is created and is
     /// refused here.
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
-    /// Takes the token's icon away. (Setting one is the wallet's client
-    /// plugin's `set_icon`, which stores the image in the content store;
-    /// this plugin has no way to store a file there.)
-    remove-icon: func(token-id: u32) -> result<_, error>;
 }
 
 /// Reads that are not part of the live view.
