@@ -60,6 +60,10 @@ written for a newer host can tell.
 - **`submit_under(words)`**, sent by a plugin of its own accord, is what goes in the
   background. `words` say what the transaction is, for a person's eyes and for a log: plain
   words of one line, 1 to 120 characters. Nothing is decided by them; they must be there.
+  **It buys no fuel.** It runs on the fuel the account has; where a refill would be needed
+  it is refused, and the plugin is told: `host: no page asked for this transaction: it
+  needs fuel: a refill is not bought in the background`. The app says so at the person's
+  next look.
   A plain `submit` of a plugin's own accord is refused, as it was.
 
 Failures are of kind `host` (`not-signed-in` where nobody is signed in), and every refusal
@@ -101,15 +105,25 @@ On the bytes about to be signed (the check, made again wherever a key is reached
 
 9. Every action's sender is the account signed in, and the key store has the app entered
    as that account.
-10. Every action but the fuel prefix is the app's OWN service's (a service that names the
-    app as its front counts as the app's, as for a page's own transaction).
+10. Every action is the app's OWN service's (a service that names the app as its front
+    counts as the app's, as for a page's own transaction).
 11. The app is not on the DENYLIST (the account-control services: `accounts`, `staged-tx`,
     `packages`, `transact`, `key-roots`, and any name that begins `auth-`): theirs are sent
     from their own page with the person there, never in the background.
 12. Nothing is published with it (no `key-roots` suffix): a key rides what the person is
     doing.
-13. A fuel prefix, where the broker obtained one, is held to its pinned shape, as
-    everywhere.
+13. **No fuel prefix**: `fuel == 0` (the broker's count of the leading actions it obtained
+    from the fuel app's plugin). One with a prefix is refused whole, in the pinned shape or
+    not. The host refuses it from that field, before the switch is read or anything is
+    prepared or asked of the node; the check refuses it again, before it reads the
+    auto-fill setting or the switch. (The broker has by then asked the fuel app's plugin
+    whether a refill is needed, as for every transaction; what that plugin added goes
+    with the refused transaction, and nothing is bought.)
+
+Why 13: the switch allows the app's own actions. A refill is a transfer of the person's
+tokens, and nothing buys one while nobody is there ("no app drains beyond the user
+limit", #2531; "unasked signing needs pre-approval"). **This changes when an app has a
+fuel budget of its own (#2531):** the prefix is then held to that budget.
 
 The person's "yes" is THE HOST'S OWN RECORD, the switch. It is not the plugin's to say
 (unlike a standing permission, which the keeping plugin decides): a plugin that sends with
@@ -133,6 +147,7 @@ as written here; `<app>`, `<origin>` and `<user>` are the names):
 | 10 | an action of another service is not sent in the background for <app> |
 | 11 | an action of <app> is sent from its own page with the person there, never in the background |
 | 12 | a publication rides a transaction the person is making, never one sent in the background |
+| 13 | it needs fuel: a refill is not bought in the background |
 
 A transaction whose page's call has CLOSED since (`root` not 0) is not this case: it is
 refused as before.
@@ -140,7 +155,7 @@ refused as before.
 ## Where it is, in the browser
 
 - `ui/src/host/host.ts`: `submit` (`inBackground`, `switchedOn`), `background`,
-  `backgroundAsk`, `backgroundAnswered`, `wakeAt`. Conditions 1 to 8.
+  `backgroundAsk`, `backgroundAnswered`, `wakeAt`. Conditions 1 to 8, and 13.
 - `ui/src/host/consent.ts`, branch BACKGROUND of `checkHostTransaction`: conditions 1 to 3
   again and 8 to 13, on the packed transaction. It is made three times, as every branch is:
   by the host, by the `/host.html` frame that signs (`frame.ts`; it also holds 6 and 7),
@@ -265,7 +280,8 @@ rule.
 - **Step two:** Home starting the plugins of the switched-on apps at sign-in, so that an
   app sends with no page of it open. It comes after a fuel budget for each app (#2531);
   until then condition 7 holds, and a wake ends with the app's last page.
-- No limit of fuel or of count on what an app sends in the background.
+- A fuel budget for an app (#2531). Until it is there a background transaction buys no
+  fuel (condition 13), and there is no limit of count on what an app sends.
 - The terminal host.
 - The question for a page at its own address.
 
@@ -285,8 +301,6 @@ in-memory IndexedDB in the tests), Safari, Home's side, a node.
 
 ## Open
 
-- Whether a transaction in the background may carry the fuel prefix (built: yes, in its
-  pinned shape), or must go without until the budget of #2531.
 - Whether the question should hold the page's call open for as long as the sheet is up
   (built: it ends with the call, after a request's two minutes).
 - The switch across several devices (the supervisor's shared bucket, when device sync is

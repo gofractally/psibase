@@ -56,10 +56,10 @@
 //                plugin sent it of its own accord by `submit_under`, with
 //                words). Signed only if the person switched "May send in
 //                the background" ON for `p` (`stores.background`, read
-//                now, for `u`); every non-fuel action's service is `p`
-//                (or a service whose FRONT is `p`); `p` is not on the
-//                DENYLIST; the words are plain and short; nothing is
-//                published with it; never from the terminal page. See
+//                now, for `u`); NO FUEL PREFIX (`fuel` 0); every action's
+//                service is `p` (or a service whose FRONT is `p`); `p` is
+//                not on the DENYLIST; the words are plain and short; nothing
+//                is published with it; never from the terminal page. See
 //                SENT IN THE BACKGROUND, below. Without the mark, `under`
 //                = `p` is refused as it always was.
 //   The branches are exclusive on the broker's fields: `under` with
@@ -80,9 +80,20 @@
 //     plugin's to say: a plugin that sends with no page behind it is
 //     exactly what the person is asked about, so the answer is kept where
 //     no plugin writes (background-store.ts) and read here each time.
-// What it never carries: another service's action (but the pinned FUEL
-// prefix, held to its shape as everywhere), an account-control service's
-// action, evidence, a joined service, a publication, a question.
+// What it never carries: another service's action, a FUEL prefix (below),
+// an account-control service's action, evidence, a joined service, a
+// publication, a question.
+//
+// NO FUEL IN THE BACKGROUND (the owner's rules: "no app drains beyond the
+// user limit", gofractally/psibase#2531, and "unasked signing needs
+// pre-approval"). The switch allows the app's OWN actions. A refill is a
+// transfer of the person's tokens, and nothing buys one while nobody is
+// there: a background transaction runs on the fuel the account has. One the
+// broker put a fuel prefix on (`fuel` > 0: a refill would be needed) is
+// REFUSED whole, in the pinned shape or not, in words the plugin can show
+// (`NEEDS_FUEL`: "it needs fuel: ..."), before the auto-fill setting or the
+// switch is read. This changes when an app has a fuel budget of its own
+// (#2531): the prefix is then held to that budget.
 //
 // WHOSE THE DECISION IS (the owner's ruling). A standing permission is the
 // CLIENT PLUGIN's that keeps it: the plugin of s wrote it down when the
@@ -250,7 +261,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import type { OwnKeys } from "./app-keys";
-import { WORDS_MAX, switchOff, wordsFault } from "./background";
+import { NEEDS_FUEL, WORDS_MAX, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
@@ -688,12 +699,6 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const prefix = actions.slice(0, fuel);
         const rest = actions.slice(fuel, actions.length - published);
         const suffix = actions.slice(actions.length - published);
-        if (fuel > 0) {
-            const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
-            if (wrong) return no(`fuel: ${wrong}`);
-            if (rest.some((a) => a.service === number(FUEL_APP))) return no(`fuel: an action of ${FUEL_APP} follows the fuel prefix`);
-        }
-
         // BACKGROUND IS ONE SHAPE of the broker's fields and no other: nobody is to be asked, the page's app's own
         // plugin built it (`under` is the page's app itself), alone, with no evidence. Said first, in its own
         // words: a transaction nobody asked for is never judged by a branch that is for a page's. (Its refusals
@@ -703,7 +708,16 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (joined.length > 0) return no("a transaction several apps' plugins built is not sent in the background");
             if (evidence.length > 0) return no("a transaction with evidence is not sent in the background");
             if (under !== page) return no(`only ${page}'s own plugin sends ${page}'s transactions in the background`);
+            // AND IT BUYS NO FUEL: one the broker put a fuel prefix on is refused whole, in the pinned shape or not,
+            // before anything is read for it (the auto-fill setting below, the switch). NO FUEL IN THE BACKGROUND, above.
+            if (fuel > 0) return no(NEEDS_FUEL);
         }
+        if (fuel > 0) {
+            const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
+            if (wrong) return no(`fuel: ${wrong}`);
+            if (rest.some((a) => a.service === number(FUEL_APP))) return no(`fuel: an action of ${FUEL_APP} follows the fuel prefix`);
+        }
+
         // The branches, exclusive on the broker's fields.
         if (confirm && under !== undefined) return no("a transaction is under a standing permission or to be confirmed, not both");
         if (joined.length > 0 && (confirm || under !== undefined))

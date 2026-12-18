@@ -51,7 +51,7 @@ import type { Page, TableStore, Write } from "./tables";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
-import { REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, notInBackground, switchOff, wordsFault } from "./background";
+import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, notInBackground, switchOff, wordsFault } from "./background";
 import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
@@ -1671,6 +1671,9 @@ export class ClientHost {
      *     (the broker sets it so for a `submit_under` that no view of the app asked for);
      *   - `from` and `origin` are that app too: its own plugin, on a chain of requests its own plugin started,
      *     not something another app's plugin had it do;
+     *   - `fuel` is 0: the broker put no fuel prefix on it. NO FUEL IS BOUGHT IN THE BACKGROUND (consent.ts, NO FUEL
+     *     IN THE BACKGROUND): where a refill would be needed the transaction is refused here, before the switch is
+     *     read or anything is prepared, and the plugin is told that it needs fuel;
      *   - `permission`: the plugin's words for it, plain, at most `WORDS_MAX` characters;
      * and on what this host knows itself: no role is in use, and A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
      * dock's own channel to the app's plugin is not one, nor is the terminal page).
@@ -1684,6 +1687,8 @@ export class ClientHost {
         if (carried !== undefined && carried !== null && (!Array.isArray(carried) || carried.length > 0)) return "a transaction with evidence is not sent in the background";
         if (call.under !== app) return `it is not ${app}'s own plugin's alone: in the background a plugin sends its own service's actions, with \`submit_under\``;
         if (call.from !== app || call.origin !== app) return `${call.origin} started this: in the background an app sends only what its own plugin started`;
+        // (The broker's count of the leading actions it obtained from the fuel app's plugin: any is a refill.)
+        if ((call.fuel ?? 0) !== 0) return NEEDS_FUEL;
         if (this.deps.told !== undefined) return "nothing is sent in the background while a role is in use";
         const words = wordsFault(call.permission, WORDS_MAX);
         if (words) return `the words it is sent under: ${words}`;

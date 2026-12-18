@@ -129,11 +129,24 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         expect(await check([act("ex", "cancel"), publish])).toMatch(/^a publication rides a transaction the person is making, never one sent in the background$/);
     });
 
-    it("the fuel prefix is held to its pinned shape, as in every branch", async () => {
-        expect(await check([...fuel(), act("ex", "cancel")], { fuel: 2 })).toBe("background");
-        expect(await check([...fuel({ memo: "pay bob" }), act("ex", "cancel")], { fuel: 2 })).toMatch(/^fuel: /);
+    it("REFUSED: A FUEL PREFIX, in its pinned shape or not: nothing buys fuel in the background. Said before the auto-fill setting or the switch is read", async () => {
+        const NEEDS_FUEL = /^it needs fuel: a refill is not bought in the background$/;
+        const refilled = [...fuel(), act("ex", "cancel")];
+        // The pinned shape, which the same transaction is signed with when a page asked for it (no mark, under nothing).
+        expect(await check(refilled, { fuel: 2, under: undefined, background: undefined })).toBe("own");
+        const { stores, asked } = world();
+        let settingRead = 0;
+        const counted: ConsentStores = { ...stores, autoFill: async (user) => (++settingRead, stores.autoFill(user)) };
+        const pinned = await checkHostTransaction(packed(refilled), claims({ fuel: 2 }), counted);
+        expect(!pinned.ok && pinned.why).toMatch(NEEDS_FUEL);
+        // Nothing was read for it: not the person's auto-fill setting, not the switch.
+        expect({ settingRead, switchRead: asked }).toEqual({ settingRead: 0, switchRead: [] });
+        // Not in the pinned shape: the same words (a background transaction's fuel is not judged, it is refused).
+        expect(await check([...fuel({ memo: "pay bob" }), act("ex", "cancel")], { fuel: 2 })).toMatch(NEEDS_FUEL);
+        // One leading action marked as fuel: the same.
+        expect(await check(refilled, { fuel: 1 })).toMatch(NEEDS_FUEL);
         // Unmarked, the two are another service's actions.
-        expect(await check([...fuel(), act("ex", "cancel")])).toMatch(/another service is not sent in the background/);
+        expect(await check(refilled)).toMatch(/another service is not sent in the background/);
     });
 
     it("IN THE DOCK it is signed under the dock's session; from the terminal page, at its own address or in the dock, never", async () => {

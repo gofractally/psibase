@@ -533,8 +533,11 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
   short-lived grant for exactly the bytes about to be signed.
 - **BACKGROUND**: for a transaction NO PAGE ASKED FOR, and for no other (the host's own
   mark, set only where no page's call is at the root): `confirm` false, `under` = `p`
-  itself, nothing joined, no evidence; every non-fuel action's service is `p`; `p` is not
-  on the denylist; nothing is published with it; and the user has "May send in the
+  itself, nothing joined, no evidence; NO fuel prefix (`fuel` 0: nothing buys fuel while
+  nobody is there, until an app has a fuel budget of its own, gofractally/psibase#2531;
+  where a refill would be needed it is refused and the plugin is told it needs fuel);
+  every action's service is `p`; `p` is not on the denylist; nothing is published with
+  it; and the user has "May send in the
   background" switched ON for `p` on this device, read at that moment from the host's own
   record, which no plugin and no page of an app can write. A page of `p` must be open: it
   is signed through that page. The whole rule, the calls an app asks and is woken by, and

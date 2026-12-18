@@ -239,6 +239,22 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.submitted[0].background).toEqual({ words: "w".repeat(WORDS_MAX) });
     });
 
+    it("REFUSED: THE BROKER PUT A FUEL PREFIX ON IT (a refill would be bought): the plugin is told it needs fuel, and nothing is read or prepared for it", async () => {
+        const kept = memoryBackground();
+        let switchRead = 0;
+        const store: BackgroundStore = { ...kept, get: async (...a: Parameters<BackgroundStore["get"]>) => (++switchRead, kept.get(...a)) };
+        const h = await ready(true, { store });
+        const needsFuel = no("it needs fuel: a refill is not bought in the background");
+        // (As the broker hands it out: the fuel app's two actions first, counted in `fuel`.)
+        const two = await h.answerTo(h.call("submit", tx("tokens", "vserver", "ex"), { ...UNDER, fuel: 2 }));
+        const one = await h.answerTo(h.call("submit", tx("vserver", "ex"), { ...UNDER, fuel: 1 }));
+        expect([two, one]).toEqual([needsFuel, needsFuel]);
+        // The host said so itself, at once: the switch was not read, nothing was prepared, nothing went to be signed.
+        expect({ switchRead, prepared: h.publishedWith, signed: h.submitted }).toEqual({ switchRead: 0, prepared: [], signed: [] });
+        // With no prefix the app's own action goes (the account has fuel).
+        expect([(await h.answerTo(h.call("submit", tx("ex"), UNDER))).method, h.submitted.length]).toEqual(["ok", 1]);
+    });
+
     it("REFUSED: AN ACCOUNT-CONTROL SERVICE, though its switch were on and its page open", async () => {
         for (const app of ["accounts", "auth-sig", "staged-tx"]) {
             const h = made();
