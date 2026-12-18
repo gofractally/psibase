@@ -763,7 +763,7 @@ TEST_CASE("TokenName and ContentId: their texts through psibase_types()")
    REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
    // The record's one header byte, then the account's 8 bytes, the name's 8
    // and the content id's 36, inline.
-   CHECK(hex(bytes) == "34" "0092b086d4c58b0a" "ab0ac83d2e133000" + handleHex);
+   CHECK(hex(bytes) == "34" "000000004ca1ba48" "ab0ac83d2e133000" + handleHex);
 
    const std::string typed = ijson(value);
    CHECK(typed == R"({"issuer":"mybank","name":"usd-savings","icon":")" + icon + R"("})");

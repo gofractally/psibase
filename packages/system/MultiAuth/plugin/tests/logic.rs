@@ -274,8 +274,8 @@ fn an_action_is_asked_about_by_the_hash_of_service_method_and_arguments() {
     assert_eq!(action_hash(&act("a", "Not A Service", "credit", &[])), None);
 }
 
-const PINNED_NAMES: &str = "00342d8afa07a40d7ac6160000000000";
-const PINNED_HASH: &str = "cfa3a30f9f8932102eb27975998518787ae4f3e5c767e7e26eeb80fe09e995e7";
+const PINNED_NAMES: &str = "00000000f46aa61f000000000000483b";
+const PINNED_HASH: &str = "d9d2398cd6835e6efdfb0d4c0fc3715e11626c514bc1b2107ebbb8d1edea7ef2";
 
 #[test]
 fn a_working_answer_gives_its_state_line_and_newest_deciding_proposal() {

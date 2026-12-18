@@ -347,7 +347,7 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
     const NAME: u64 = 13531888208054955;
     const PSSZ: &str = concat!(
         "34",
-        "0092b086d4c58b0a",
+        "000000004ca1ba48",
         "ab0ac83d2e133000",
         "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     );
