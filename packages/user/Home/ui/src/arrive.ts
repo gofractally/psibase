@@ -406,6 +406,21 @@ export const askedOnce = <W>() => {
 };
 
 /**
+ * WHERE THE PERSON WAS WHEN AN APP WAS ASKED FOR, kept with the request while the store is asked about the app
+ * (main.ts `show`, `storeAsking`), AND WHETHER THEY ARE STILL THERE when the answer comes (`stillWhereAsked`). An
+ * answer that comes late must not take the person away from where they have gone since.
+ *   another app's page asked (`asker`): that app is still in front;
+ *   the person's own press on the dock ("pressed": a row of its menu, with an app in front or none): the app that
+ *     was in front at the press is in front still (`from.front`; undefined: the desktop);
+ *   anything else (an address): no app is in front.
+ * THE FAULT THIS HOLDS: a press on the dock's own menu was held to "no app is in front", so "Account settings"
+ * pressed with an app in front did nothing the first time (the answer was dropped) and worked the second.
+ */
+export type AskedFrom = { asker?: string; from?: { front: string | undefined } };
+export const askedFrom = (by: { asker?: string; how?: Carried["how"] }, front: string | undefined): AskedFrom => (by.asker ? { asker: by.asker } : by.how === "pressed" ? { from: { front } } : {});
+export const stillWhereAsked = (wanted: AskedFrom, front: string | undefined): boolean => (wanted.asker ? front === wanted.asker : wanted.from ? front === wanted.from.front : !front);
+
+/**
  * THE DOCK'S NOTE WHEN AN APPROVAL WAS REFUSED because the app whose answer is needed is not installed (main.ts
  * `ask`, `refused`). Without it the asking app's call just failed and the person was told nothing. The dock's own
  * words, accounts first; the names are the listings' (`namedApp`), and nothing either app said is in it.
