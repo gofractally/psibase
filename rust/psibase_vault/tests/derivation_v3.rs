@@ -229,7 +229,11 @@ fn a_secret_key_typed_is_the_root_of_the_network_it_is_typed_on() {
         let chain: [u8; 32] = fixed(&case["chainId"]);
         let typed = case["typed"].as_str().unwrap();
         let root = d::typed_secret_key(typed).unwrap_or_else(|| panic!("{name}: a secret key"));
-        assert_eq!(hex(&root), case["root"], "{name}: the typed bytes are the root");
+        assert_eq!(
+            hex(&root),
+            case["root"],
+            "{name}: the typed bytes are the root"
+        );
         assert_eq!(case["root"], case["secretKey"], "{name}");
         // Shown again, it is the key that was typed, as a key is written.
         assert_eq!(
