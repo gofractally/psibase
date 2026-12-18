@@ -2153,3 +2153,8 @@ every legacy plugin call.
   unnecessary. Review whether these command additions can be made generic and auto-generated
   from the plugin's schema reflection data instead of requiring hand-written `cmd_`-prefixed
   methods, to reduce author burden and keep commands consistent with the typed interface.
+- **Research cross-device preference sharing.** The mechanism by which account-wide
+  preferences (such as dark/light mode) are shared across devices via a network-domain cookie
+  set from the dock's Settings needs deeper research—including how the cookie is scoped,
+  secured, and kept consistent across devices and sessions, and whether this approach is
+  sound or should be replaced.
