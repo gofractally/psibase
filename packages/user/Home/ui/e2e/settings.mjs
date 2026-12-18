@@ -20,7 +20,8 @@
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory: its socket and psi-token> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
-//   [WALK_PROXY=http://127.0.0.1:<port>: a proxy that takes the chain's names to the node, where no name server is asked]
+//   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node, where no name
+//   server is asked; Chromium is launched knowing the chain's names as this machine and no other name at all]
 //       node settings.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -104,8 +105,9 @@ const step = async (label, fn) => {
 };
 
 // ------------------------------------------------------------------ the browser
-// (WALK_PROXY: where no name server is to be asked for the chain's names, a proxy on this machine that takes the
-// browser's connections to them to the node. The browser's own TLS goes through it untouched.)
+// (WALK_PROXY, in WebKit: where no name server is to be asked for the chain's names, a proxy on this machine that
+// takes the browser's connections to them to the node. The browser's own TLS goes through it untouched. Chromium is
+// told the names itself, below.)
 const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 if (ENGINE === "webkit") {
     browser = await pw.webkit.launch({ headless: true });
@@ -113,11 +115,14 @@ if (ENGINE === "webkit") {
     await firstContact(context, "webkit");
 } else {
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    // (THE CHAIN'S NAMES ARE THIS MACHINE AND NO OTHER NAME IS ANY ADDRESS, as lib.mjs launches it: what the browser
+    // asks for by itself, of its maker's hosts, is not looked up and goes nowhere.)
+    const only = `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`;
     // (The node's own certificate is pinned: the leaf the CA signed.)
     const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
     const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
-    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
-    context = await browser.newContext({ viewport: { width: W, height: Hh }, ...proxied });
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks", only] });
+    context = await browser.newContext({ viewport: { width: W, height: Hh } });
 }
 soft = await softPasskeys(context, { prf: true });
 let opened;
