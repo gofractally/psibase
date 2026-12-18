@@ -3566,17 +3566,38 @@ fn place(request: u64, draft: &api::Draft) -> Vec<Envelope> {
     sent()
 }
 
+/// The token whose icon these tests set: number 7, which alice issues
+/// (`CAT`, "alice.cat"). The wallet's tables do not hold it.
+const OWN: u32 = 7;
+
+/// The node's answer about one token.
+fn token_answer(token: &str) -> Vec<u8> {
+    psio::to_pssz(&format!(r#"{{"data":{{{token}}}}}"#).into_bytes())
+}
+
+/// A command about token 7 up to what it does once the node has said
+/// what the token is (`token`: the node's record of it).
+fn about_own_token(request: u64, method: &str, args: Vec<u8>, token: &str) -> Vec<Envelope> {
+    broker::request(plugin, VIEW, request, method, args);
+    let asked = one(sent(), "query");
+    assert!(
+        query_of(&asked).contains("token(tokenId: 7)"),
+        "{}",
+        query_of(&asked)
+    );
+    broker::reply(plugin, asked.request, OK, token_answer(token));
+    sent()
+}
+
 /// A command that asks another app's plugin before its own transaction:
-/// the icon of token 1 is set, three bytes of a PNG.
+/// the icon of alice's token 7 is set, three bytes of a PNG.
 fn set_icon(request: u64) -> Vec<Envelope> {
-    broker::request(
-        plugin,
-        VIEW,
+    about_own_token(
         request,
         "set_icon",
-        psio::to_pssz(&(1u32, ICON.to_vec(), "image/png".to_string())),
-    );
-    sent()
+        psio::to_pssz(&(OWN, ICON.to_vec(), "image/png".to_string())),
+        CAT,
+    )
 }
 
 /// The image `set_icon` is given in these tests.
@@ -3625,18 +3646,52 @@ fn icon_room_requested(out: Vec<Envelope>) -> Envelope {
     request
 }
 
-/// The image is written into the wallet's folder of the user's files: one
-/// file for the token, `icons/<token>`, these bytes.
-fn icon_written(out: Vec<Envelope>) -> Envelope {
+/// Before the image is written, the file that is there now is read (the
+/// icon before this one, put back if the token is not given the new one):
+/// `icons/<token>` of the wallet's folder. Nothing is written or sent yet.
+fn icon_before_read(out: Vec<Envelope>) -> Envelope {
+    assert!(
+        out.iter()
+            .all(|e| e.method != "submit" && e.method != "app_write"),
+        "what is there is read before it is replaced: {out:?}"
+    );
+    let read = one(out, "app_read");
+    assert_eq!(read.to, "ipfs", "{read:?}");
+    assert_eq!(read.body, psio::to_pssz(&("icons/7".to_string(),)));
+    read
+}
+
+/// What the Files app answers a read: the file's bytes, or that none is there.
+fn file(bytes: Option<&[u8]>) -> Vec<u8> {
+    psio::to_pssz(&bytes.map(|b| b.to_vec()))
+}
+
+/// A write of `bytes` to the token's icon file, `icons/<token>` of the
+/// wallet's folder of the user's files.
+fn icon_file_written(out: Vec<Envelope>, bytes: &[u8]) -> Envelope {
     assert!(
         out.iter().all(|e| e.method != "submit"),
         "the image is stored before the token is given its handle: {out:?}"
     );
     let write = one(out, "app_write");
     assert_eq!(write.to, "ipfs", "{write:?}");
-    let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&write.body).unwrap();
-    assert_eq!((path.as_str(), bytes), ("icons/1", ICON.to_vec()));
+    let (path, written): (String, Vec<u8>) = psio::from_pssz(&write.body).unwrap();
+    assert_eq!((path.as_str(), written.as_slice()), ("icons/7", bytes));
     write
+}
+
+/// The image is written into the wallet's folder of the user's files: one
+/// file for the token, `icons/<token>`, these bytes.
+fn icon_written(out: Vec<Envelope>) -> Envelope {
+    icon_file_written(out, &ICON)
+}
+
+/// The token's icon file is taken out of the user's files.
+fn icon_file_removed(out: Vec<Envelope>) -> Envelope {
+    let remove = one(out, "app_remove");
+    assert_eq!(remove.to, "ipfs", "{remove:?}");
+    assert_eq!(remove.body, psio::to_pssz(&("icons/7".to_string(),)));
+    remove
 }
 
 /// The last step: the wallet's own transaction of ONE action, the token
@@ -3657,15 +3712,19 @@ fn icon_submitted(out: Vec<Envelope>) -> Envelope {
             .collect::<Vec<_>>(),
         [(
             "seticon".to_string(),
-            tokens::Wrapper::pack().setIcon(1, handle).rawData.to_vec()
+            tokens::Wrapper::pack()
+                .setIcon(OWN, handle)
+                .rawData
+                .to_vec()
         )]
     );
     submit
 }
 
-/// `set_icon` up to its transaction, where the wallet already has room:
-/// asked, written, and the submit returned.
-fn icon_to_submit(request: u64) -> Envelope {
+/// `set_icon` up to its transaction, where the wallet already has room
+/// and `before` is the token's icon file now: asked, read, written, and
+/// the submit returned.
+fn icon_to_submit_over(request: u64, before: Option<&[u8]>) -> Envelope {
     let usage = icon_room_asked(set_icon(request));
     broker::reply(plugin, usage.request, OK, room(true));
     let out = sent();
@@ -3673,9 +3732,16 @@ fn icon_to_submit(request: u64) -> Envelope {
         out.iter().all(|e| e.method != "app_request"),
         "room that is there is not asked for again: {out:?}"
     );
-    let write = icon_written(out);
+    let read = icon_before_read(out);
+    broker::reply(plugin, read.request, OK, file(before));
+    let write = icon_written(sent());
     broker::reply(plugin, write.request, OK, Vec::new());
     icon_submitted(sent())
+}
+
+/// The same where the token has no icon file yet.
+fn icon_to_submit(request: u64) -> Envelope {
+    icon_to_submit_over(request, None)
 }
 
 fn reply_to(out: &[Envelope], request: u64) -> (String, Vec<u8>) {
@@ -3922,9 +3988,12 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         ERROR,
         psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()),
     );
-    let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
+    let out = sent();
+    // (The token may have been given the image: it is left in the files.)
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 80));
     assert_eq!(failure.kind(), "unknown-outcome");
-    assert_eq!(failure.text(), "Icon set for psi (3 bytes); it is not known whether it was applied. Look at the token's activity before trying again.");
+    assert_eq!(failure.text(), "Icon set for alice.cat (3 bytes); it is not known whether it was applied. Look at the token's activity before trying again.");
 
     // APPLIED, the only way to a receipt: with the block the node named, or with none.
     let submit = one(place(90, &draft), "submit");
@@ -3977,6 +4046,8 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     let usage = icon_room_asked(set_icon(72));
     let third = one(place(73, &burn), "submit");
     broker::reply(plugin, usage.request, OK, room(true));
+    let read = icon_before_read(sent());
+    broker::reply(plugin, read.request, OK, file(None));
     let store = icon_written(sent());
     // Answered in the other order.
     broker::reply(plugin, third.request, OK, applied_in(43));
@@ -3997,13 +4068,16 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     broker::reply(plugin, second.request, OK, applied_in(42));
     assert_eq!(
         text(&sent(), 72),
-        "Icon set for psi (3 bytes): applied in block 42"
+        "Icon set for alice.cat (3 bytes): applied in block 42"
     );
 }
 
 /// WHERE SETTING AN ICON CAN END BEFORE IT IS DONE, and what the person
-/// is told each time. The image goes into the user's files first (the
-/// Files app's plugin), then the token is given its handle.
+/// is told each time. What the wallet can know is refused before anything
+/// is stored; then the image goes into the user's files (the Files app's
+/// plugin, in a transaction of its own), then the token is given its
+/// handle; and where that is not applied, the user's files are put back
+/// as they were.
 #[test]
 fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which() {
     let subscription = start();
@@ -4023,18 +4097,56 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
             "{out:?}"
         );
     };
+    let icon_args = || psio::to_pssz(&(OWN, ICON.to_vec(), "image/png".to_string()));
 
     // What is no image is refused before anybody is asked.
+    let out = about_own_token(
+        60,
+        "set_icon",
+        psio::to_pssz(&(OWN, ICON.to_vec(), "text/html".to_string())),
+        CAT,
+    );
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert!(!failure_of(&out, 60).is_empty());
+
+    // NOT THE TOKEN'S ISSUER: refused in the wallet's words, and the Files
+    // app is asked nothing, so nothing is stored. (Token 1 is `psi`'s, and
+    // alice holds it; token 7 with another issuer.)
     broker::request(
         plugin,
         VIEW,
-        60,
+        66,
         "set_icon",
-        psio::to_pssz(&(1u32, ICON.to_vec(), "text/html".to_string())),
+        psio::to_pssz(&(1u32, ICON.to_vec(), "image/png".to_string())),
     );
     let out = sent();
     assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
-    assert!(!failure_of(&out, 60).is_empty());
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 66),
+        "Only a token's issuer sets its icon: psi is issued by @psi."
+    );
+    let bobs = CAT.replace(r#""issuer":"alice""#, r#""issuer":"bob""#);
+    let out = about_own_token(67, "set_icon", icon_args(), &bobs);
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 67),
+        "Only a token's issuer sets its icon: bob.cat is issued by @bob."
+    );
+
+    // A CANCELLED TOKEN: the same, before anything is stored.
+    let cancelled = CAT.replace(
+        r#""name":"cat""#,
+        r#""name":"cat","cancelled":"2026-12-17T00:00:00Z""#,
+    );
+    let out = about_own_token(68, "set_icon", icon_args(), &cancelled);
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 68),
+        "alice.cat is cancelled: its icon cannot be changed."
+    );
 
     // NO ROOM YET, AND THE USER IS TO BE ASKED: the Files app asks in its
     // own page, and this call ends as that one did (`needs-user`); nothing
@@ -4075,11 +4187,14 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
     );
 
     // THE ROOM IS GIVEN, AND THE WRITE FAILS: the Files app's words; the
-    // token service is sent nothing.
+    // token service is sent nothing, and there is nothing to take out
+    // again (a write that fails stores nothing).
     let usage = icon_room_asked(set_icon(63));
     broker::reply(plugin, usage.request, OK, room(false));
     let asked = icon_room_requested(sent());
     broker::reply(plugin, asked.request, OK, room(true));
+    let read = icon_before_read(sent());
+    broker::reply(plugin, read.request, OK, file(None));
     let write = icon_written(sent());
     broker::reply(
         plugin,
@@ -4098,26 +4213,35 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
     // its own is listed for them.
     assert!(requests().is_empty(), "{:?}", requests());
 
-    // THE IMAGE IS STORED AND THE TOKEN'S OWN TRANSACTION FAILS: the chain's
-    // words, as for any command; the request is listed as failed. The file
-    // stays in the user's files (the wallet takes nothing out): the next
-    // icon is written in its place.
+    // THE IMAGE IS STORED AND THE TOKEN'S OWN TRANSACTION FAILS (out of
+    // fuel, say): THE IMAGE IS TAKEN OUT OF THE USER'S FILES AGAIN, and
+    // only then is the person told, in the chain's words as for any
+    // command; the request is listed as failed.
     let submit = icon_to_submit(64);
     broker::reply(
         plugin,
         submit.request,
         ERROR,
-        psio::to_pssz(&"chain: only the issuer sets a token's icon".to_string()),
+        psio::to_pssz(
+            &"chain: the icon's file is not in the file store: store it first".to_string(),
+        ),
     );
     let out = sent();
     assert!(
-        out.iter().all(|e| e.to != "ipfs"),
-        "the stored image is left where it is: {out:?}"
+        out.iter().all(|e| e.in_reply_to != Some(64)),
+        "answered before the file was taken out: {out:?}"
     );
+    let remove = icon_file_removed(out);
+    broker::reply(plugin, remove.request, OK, Vec::new());
+    let out = sent();
+    nothing_more(&out);
     let failure = psibase_client_plugin::Error::new(failure_of(&out, 64));
     assert_eq!(
         (failure.kind(), failure.text()),
-        ("chain", "only the issuer sets a token's icon")
+        (
+            "chain",
+            "the icon's file is not in the file store: store it first"
+        )
     );
     let listed = requests();
     assert_eq!(
@@ -4129,21 +4253,189 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
         (
             1,
             api::status::FAILED,
-            "only the issuer sets a token's icon"
+            "the icon's file is not in the file store: store it first"
         )
     );
 
-    // And where nothing refuses: applied, in the block the node named.
+    // THE SAME WHERE THE TOKEN HAD AN ICON FILE ALREADY: the file that was
+    // there is written back in place of the new one (the token's icon is
+    // still that file). And where the Files app cannot put it back, the
+    // person is told why the command failed all the same, and the Files
+    // app's reason is in the log.
+    const BEFORE: [u8; 4] = [9, 8, 7, 6];
+    let submit = icon_to_submit_over(69, Some(&BEFORE));
+    broker::reply(
+        plugin,
+        submit.request,
+        ERROR,
+        psio::to_pssz(&"declined: you did not sign".to_string()),
+    );
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "app_remove"), "{out:?}");
+    let back = icon_file_written(out, &BEFORE);
+    broker::reply(
+        plugin,
+        back.request,
+        ERROR,
+        psio::to_pssz(&"chain: the quota of tokens is used up".to_string()),
+    );
+    let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 69));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("declined", "you did not sign")
+    );
+    assert!(broker::logged().iter().any(|line| line.contains(
+        "the icon file of token 7 could not be put back as it was: the quota of tokens is used up"
+    )));
+
+    // And where nothing refuses: applied, in the block the node named; the
+    // image stays where it was written.
     let submit = icon_to_submit(65);
     broker::reply(plugin, submit.request, OK, applied_in(44));
-    let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 65).1).unwrap();
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    let receipt: api::Receipt = psio::from_pssz(&reply_to(&out, 65).1).unwrap();
     assert_eq!(
         (receipt.text.as_deref(), receipt.block),
         (
-            Some("Icon set for psi (3 bytes): applied in block 44"),
+            Some("Icon set for alice.cat (3 bytes): applied in block 44"),
             Some(44)
         )
     );
+}
+
+/// REMOVING AN ICON TAKES ITS IMAGE OUT OF THE USER'S FILES TOO, after
+/// the token's own action was applied, and only the file the wallet keeps
+/// for that token while it is still that image.
+#[test]
+fn removing_an_icon_takes_its_file_out_of_the_users_files_once_the_action_is_applied() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    // Token 7 has an icon: the handle the store gives `ICON`.
+    let handle = psibase::package_handle(&ICON);
+    let with_icon = CAT.replace(
+        r#""icon":null"#,
+        &format!(
+            r#""icon":"{}""#,
+            psibase::package_handle_text(&handle.to_bytes())
+        ),
+    );
+    let remove = |request: u64| -> Envelope {
+        let out = about_own_token(request, "remove_icon", psio::to_pssz(&(OWN,)), &with_icon);
+        assert!(
+            out.iter().all(|e| e.to != "ipfs"),
+            "the files are not touched before the action is applied: {out:?}"
+        );
+        let submit = one(out, "submit");
+        let actions = psio::from_pssz::<args::submit>(&submit.body)
+            .unwrap()
+            .actions;
+        assert_eq!(
+            actions
+                .into_iter()
+                .map(|a| (a.method, a.data))
+                .collect::<Vec<_>>(),
+            [(
+                "removeicon".to_string(),
+                tokens::Wrapper::pack().removeIcon(OWN).rawData.to_vec()
+            )]
+        );
+        submit
+    };
+    let read_asked = |out: Vec<Envelope>, request: u64| -> Envelope {
+        assert!(
+            out.iter().all(|e| e.in_reply_to != Some(request)),
+            "answered before the file was looked at: {out:?}"
+        );
+        assert!(out.iter().all(|e| e.method != "app_remove"), "{out:?}");
+        let read = one(out, "app_read");
+        assert_eq!(read.to, "ipfs", "{read:?}");
+        assert_eq!(read.body, psio::to_pssz(&("icons/7".to_string(),)));
+        read
+    };
+    let receipt_of = |out: &[Envelope], request: u64| -> String {
+        psio::from_pssz::<api::Receipt>(&reply_to(out, request).1)
+            .unwrap()
+            .text
+            .unwrap()
+    };
+
+    // REFUSED BY THE CHAIN: the file stays; the Files app is asked nothing.
+    let submit = remove(30);
+    broker::reply(
+        plugin,
+        submit.request,
+        ERROR,
+        psio::to_pssz(&"chain: only the token's owner may do this".to_string()),
+    );
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        psibase_client_plugin::Error::new(failure_of(&out, 30)).text(),
+        "only the token's owner may do this"
+    );
+
+    // APPLIED, AND THE FILE IS THE ICON'S IMAGE: read, then taken out, then
+    // the receipt.
+    let submit = remove(31);
+    broker::reply(plugin, submit.request, OK, applied_in(50));
+    let read = read_asked(sent(), 31);
+    broker::reply(plugin, read.request, OK, file(Some(&ICON)));
+    let out = sent();
+    assert!(out.iter().all(|e| e.in_reply_to != Some(31)), "{out:?}");
+    let removed = icon_file_removed(out);
+    broker::reply(plugin, removed.request, OK, Vec::new());
+    assert_eq!(
+        receipt_of(&sent(), 31),
+        "Icon removed from alice.cat: applied in block 50"
+    );
+
+    // APPLIED, AND ANOTHER FILE IS THERE (the icon was set from somewhere
+    // else, or the person put another file there): it is left alone.
+    let submit = remove(32);
+    broker::reply(plugin, submit.request, OK, applied_in(51));
+    let read = read_asked(sent(), 32);
+    broker::reply(plugin, read.request, OK, file(Some(&[5, 5, 5])));
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        receipt_of(&out, 32),
+        "Icon removed from alice.cat: applied in block 51"
+    );
+
+    // APPLIED, AND NO FILE IS THERE: nothing to take out.
+    let submit = remove(33);
+    broker::reply(plugin, submit.request, OK, applied_in(52));
+    let read = read_asked(sent(), 33);
+    broker::reply(plugin, read.request, OK, file(None));
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        receipt_of(&out, 33),
+        "Icon removed from alice.cat: applied in block 52"
+    );
+
+    // APPLIED, AND THE FILES APP CANNOT TAKE THE FILE OUT: the icon is
+    // removed all the same (the receipt says so); the reason is logged.
+    let submit = remove(34);
+    broker::reply(plugin, submit.request, OK, applied_in(53));
+    let read = read_asked(sent(), 34);
+    broker::reply(plugin, read.request, OK, file(Some(&ICON)));
+    let removed = icon_file_removed(sent());
+    broker::reply(
+        plugin,
+        removed.request,
+        ERROR,
+        psio::to_pssz(&"chain: tokens may not keep files any more".to_string()),
+    );
+    assert_eq!(
+        receipt_of(&sent(), 34),
+        "Icon removed from alice.cat: applied in block 53"
+    );
+    assert!(broker::logged().iter().any(|line| line.contains(
+        "the icon file of token 7 was not taken out of the user's files: tokens may not keep files any more"
+    )));
 }
 
 /// What an issuer records for an account ahead of its accepting the
@@ -5486,6 +5778,109 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
         );
         assert!(!shown.ready, "{typed}");
     }
+}
+
+/// `issuer.#number` names the token of that number ONLY where its issuer
+/// is that issuer: written with another account it is refused in words
+/// that say what the token of that number is, by `find_token` and in a
+/// form's token field alike.
+#[test]
+fn a_number_written_with_an_issuer_is_that_issuers_token_or_it_is_refused() {
+    let subscription = start();
+    answer(subscription, 40);
+    let find = |request: u64, text: &str| {
+        asks_node(request, "find_token", psio::to_pssz(&(text.to_string(),)))
+    };
+    // What the node's answer is replied with, where that is a refusal.
+    let refused = |request: u64, asked: &Envelope, json: &str| -> String {
+        broker::reply(
+            plugin,
+            asked.request,
+            OK,
+            psio::to_pssz(&json.as_bytes().to_vec()),
+        );
+        let reply = sent()
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("a reply");
+        assert_eq!(reply.method, ERROR, "answered, not refused");
+        psio::from_pssz::<String>(&reply.body).unwrap()
+    };
+    let token_3 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(3, "alice", "null")
+    );
+    let token_5 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(5, "mybank", r#""usd-savings""#)
+    );
+    const NOT_BOBS: &str = "bob.#3 is not a token: token 3 is alice.#3.";
+    const NOT_PSIS: &str = "psi.#5 is not a token: token 5 is mybank.usd-savings.";
+
+    // The issuer written is the token's: found, named or not.
+    let asked = find(800, "alice.#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(800, &asked, &token_3);
+    assert_eq!(found.unwrap().label, "alice.#3");
+    let asked = find(801, "Mybank.#5").unwrap();
+    let found: Option<api::TokenInfo> = answered(801, &asked, &token_5);
+    assert_eq!(found.unwrap().label, "mybank.usd-savings");
+    // Another account written before the number: refused, with what the
+    // token of that number is.
+    let asked = find(802, "bob.#3").unwrap();
+    assert!(query_of(&asked).contains("token(tokenId: 3)"));
+    assert_eq!(refused(802, &asked, &token_3), NOT_BOBS);
+    let asked = find(803, "psi.#5").unwrap();
+    assert_eq!(refused(803, &asked, &token_5), NOT_PSIS);
+    // No token of that number: none, as for any number.
+    let asked = find(804, "bob.#9").unwrap();
+    let found: Option<api::TokenInfo> = answered(804, &asked, r#"{"data":{"token":null}}"#);
+    assert!(found.is_none());
+    // The number alone says nothing of the issuer.
+    let asked = find(805, "#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(805, &asked, &token_3);
+    assert_eq!(found.unwrap().id, 3);
+    // The issuer written has to be an account's name.
+    assert_eq!(
+        find(806, "not_an_account.#3").unwrap_err(),
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number."
+    );
+
+    // THE TOKEN FIELD OF A FORM: the same reading, and the refusal is the
+    // field's problem; the form names no token and is not ready.
+    let form = |request: u64, typed: &str| {
+        asks_node(
+            request,
+            "form",
+            psio::to_pssz(&(api::Draft {
+                account: "bob".into(),
+                amount: "1".into(),
+                token_text: typed.into(),
+                ..api::Draft::of(api::draft::SEND)
+            },)),
+        )
+    };
+    let field = |form: &api::Form| {
+        let token = form.fields.iter().find(|f| f.name == "token").unwrap();
+        (form.draft.token, token.problem.clone())
+    };
+    let asked = form(810, "alice.#3").unwrap();
+    let shown: api::Form = answered(810, &asked, &token_3);
+    // (The token is found: what the field says is of the token itself.)
+    assert_eq!(
+        field(&shown),
+        (
+            3,
+            "You have no alice.#3 as of block 40. Choose a token you hold.".to_string()
+        )
+    );
+    let asked = form(811, "bob.#3").unwrap();
+    let shown: api::Form = answered(811, &asked, &token_3);
+    assert_eq!(field(&shown), (0, NOT_BOBS.to_string()));
+    assert!(!shown.ready);
+    let asked = form(812, "psi.#5").unwrap();
+    let shown: api::Form = answered(812, &asked, &token_5);
+    assert_eq!(field(&shown), (0, NOT_PSIS.to_string()));
+    assert!(!shown.ready);
 }
 
 #[test]

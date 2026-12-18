@@ -49,6 +49,11 @@ const CAST: Cast = Cast {
     vserver: VSERVER,
     nobody: NOBODY,
     data: &[1, 2, 3],
+    icons: [
+        crate::model::icon_handle(0),
+        crate::model::icon_handle(1),
+        crate::model::icon_handle(2),
+    ],
 };
 
 /// Kinds the trustee of these tests offers.
@@ -3155,6 +3160,8 @@ enum Key {
     Holder(Tid, Account),
     // Other services.
     AccountExists(Account),
+    /// The question to the content store.
+    FileSize(Handle),
     /// The call to a token's issuer.
     Asks(Account, Tid),
     /// The id of the transaction, for a waiting transfer's tag.
@@ -3168,7 +3175,7 @@ impl Key {
     fn is_row(&self) -> bool {
         !matches!(
             self,
-            Key::AccountExists(_) | Key::Asks(..) | Key::Transaction | Key::Day
+            Key::AccountExists(_) | Key::FileSize(_) | Key::Asks(..) | Key::Transaction | Key::Day
         )
     }
 }
@@ -3227,6 +3234,10 @@ impl Ledger for Counting<'_> {
         self.writes.push(Key::Icon(token));
         self.l.set_icon(token, handle)
     }
+    fn file_size(&self, handle: &Handle) -> Option<u64> {
+        self.read(Key::FileSize(*handle));
+        self.l.file_size(handle)
+    }
     fn name(&self, token: Tid) -> Option<TokenName> {
         self.read(Key::Name(token));
         self.l.name(token)
@@ -3235,7 +3246,7 @@ impl Ledger for Counting<'_> {
         self.read(Key::Named(issuer, *name));
         self.l.named(issuer, name)
     }
-    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+    fn set_name(&mut self, token: Tid, issuer: Account, name: &TokenName) {
         self.writes.push(Key::Name(token));
         self.l.set_name(token, issuer, name)
     }
@@ -3769,9 +3780,44 @@ fn each_case_reads_and_writes_what_the_design_says() {
                     items: rest
                 }
             ),
-            (2 + n + 2, n + 2, 0),
-            "sweep: the rest and the record (its icon and its name are looked for)"
+            (2 + n + 1, n + 2, 0),
+            "sweep: the rest and the record (its icon is looked for; its name's row stays and is not read)"
         );
+    }
+    // The issuer sets an icon: the token's record and the icon's row are
+    // read, THE CONTENT STORE IS ASKED ONCE for the file's size, and the
+    // icon's row is written. The same handle again: the two reads, and
+    // nobody is asked. A file the store does not have, or one too large:
+    // asked once, nothing written.
+    {
+        let mut l = l.clone();
+        let set = |handle| Action::SetIcon { token: p, handle };
+        let counts = |l: &mut MemLedger, action: Action| {
+            let (result, gets, writes, calls) = counted(l, ISSUER, &action);
+            (result, (gets, writes, calls))
+        };
+        use crate::model::{icon_handle, several_handle};
+        assert_eq!(
+            counts(&mut l, set(icon_handle(1))),
+            (Ok(None), (2, 1, 1)),
+            "setIcon"
+        );
+        assert_eq!(
+            counts(&mut l, set(icon_handle(1))),
+            (Ok(None), (2, 0, 0)),
+            "setIcon: the same"
+        );
+        assert_eq!(
+            counts(&mut l, set(icon_handle(7))),
+            (Err(Error::IconNotStored), (2, 0, 1)),
+            "setIcon: not stored"
+        );
+        assert_eq!(
+            counts(&mut l, set(several_handle(1))),
+            (Err(Error::IconTooLarge), (2, 0, 1)),
+            "setIcon: too large"
+        );
+        assert_eq!(l.icon(p), Some(icon_handle(1)));
     }
     // The issuer records something for an account: the token row, the
     // record; the account must exist.

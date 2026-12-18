@@ -58,6 +58,7 @@ export const TokenSelect = ({
                         <TokenIcon
                             tokenId={b.tokenId}
                             icon={tokenOf(wallet, b.tokenId)?.icon}
+                            accepted={b.accepted}
                             className="size-5 text-[9px]"
                         />
                         {tokenName(b.tokenId)}
