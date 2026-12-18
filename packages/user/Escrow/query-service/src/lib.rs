@@ -229,7 +229,10 @@ mod service {
     /// One line of a ticket's history.
     #[derive(SimpleObject)]
     struct Line {
-        /// The event's number in the chain's history: the order of the lines.
+        /// The line's place in history, as decimal digits: the number of
+        /// the chain's sequence its transfer was given by the token
+        /// service, or (a step that moved nothing) the escrow took for
+        /// its own event. The order of the lines, and a page's cursor.
         rowid: String,
         /// The step's number and name; null for a movement that is no
         /// step of the ticket (somebody collecting, the seller adding to
