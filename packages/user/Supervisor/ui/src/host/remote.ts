@@ -197,7 +197,11 @@ export const serveHost = (
      * up); undefined, the node could not be asked. Not given: never checked.
      */
     stillTaken?: (hello: Extract<ToHost, { t: "hello" }>, token: string) => Promise<boolean | undefined>,
+    /** The last frame that was on this host is gone and the host has been ended: see `lastGone`. */
+    whenEmpty?: () => void,
 ) => {
+    /** Frames that have connected and not yet said who they are. */
+    let arriving = 0;
     let host: Promise<ClientHost> | undefined;
     let first: Extract<ToHost, { t: "hello" }> | undefined;
     let token: string | undefined;
@@ -403,9 +407,24 @@ export const serveHost = (
         else start();
     };
 
+    /**
+     * NO FRAME IS ON THIS HOST ANY MORE (the account in front changed in the last frame that was on it, or that frame
+     * is gone): the host ENDS, with every plugin instance it started, and `whenEmpty` is told (a worker closes
+     * itself: worker.ts). Not while a frame has connected and not yet said who it is. What the plugins saved is in
+     * their store; a frame that enters this account again starts them anew.
+     */
+    const lastGone = () => {
+        if (frames.size > 0 || arriving > 0) return;
+        const ending = host;
+        host = undefined;
+        if (ending) void ending.then((h) => h.end(), () => undefined);
+        whenEmpty?.();
+    };
+
     const gone = (frame: Connected) => {
         if (!frames.delete(frame)) return;
         void host?.then((h) => frame.channels.forEach((c) => h.detach(c)));
+        lastGone();
         for (const [n, w] of waiting)
             if (w.frame === frame) {
                 waiting.delete(n);
@@ -427,8 +446,14 @@ export const serveHost = (
     return (port: Port<ToHost, FromHost>) => {
         const frame: Connected = { port, channels: new Map() };
         let greeted = false;
+        let arrived = false;
+        arriving++;
         port.onMessage((message) => {
             if (message.t === "hello") {
+                if (!arrived) {
+                    arrived = true;
+                    arriving--;
+                }
                 if (first && (message.user !== first.user || message.chain !== first.chain))
                     return port.post({ t: "refused", reason: "this host is another account's" });
                 first ??= message;
