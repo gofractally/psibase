@@ -8,6 +8,7 @@
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
@@ -1331,6 +1332,60 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
 
 // The sign-in page builds owner-key transactions itself: it has the query
 // service pack an action's arguments from JSON. This is the JSON it writes.
+// What an account does as an OWNER (gofractally/psibase#2593), of itself or of
+// an account whose ownership it holds, is its owner key's: handing an
+// ownership on, and replacing the manager of an account it owns.
+TEST_CASE("auth-sig: the active key does not act as the owner of an account")
+{
+   Fixture f;
+   auto    app = f.t.addAccount(AccountNumber{"ownedapp"});
+   transactor<Accounts>        asAlice{f.alice, Accounts::service};
+   transactor<Accounts>        asApp{app, Accounts::service};
+   transactor<StagedTxService> staged{f.alice, StagedTxService::service};
+   auto ownerOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getOwner(account).returnVal(); };
+   auto managerOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(account).returnVal(); };
+
+   // app names alice its owner; taking an ownership is an everyday act.
+   REQUIRE(f.unsignedPush(asApp.offerOwner(app, f.alice)).succeeded());
+   REQUIRE(f.push(asAlice.acceptOwner(app), f.active).succeeded());
+   REQUIRE(ownerOf(app) == f.alice);
+
+   SECTION("the manager of an account she owns")
+   {
+      auto replace = asAlice.setManagerOf(app, AuthNone::service);
+      CHECK(f.push(replace, f.active).failed(denied));
+      CHECK(managerOf(app) == AuthAny::service);
+      CHECK(f.push(replace, f.owner).succeeded());
+      CHECK(managerOf(app) == AuthNone::service);
+   }
+   SECTION("the ownership of an account she owns")
+   {
+      auto offer = asAlice.offerOwner(app, f.other);
+      CHECK(f.push(offer, f.active).failed(denied));
+      CHECK(!f.t.from(f.other).to<Accounts>().getOwnerOffer(app).returnVal());
+      CHECK(f.push(offer, f.owner).succeeded());
+   }
+   SECTION("her own ownership")
+   {
+      auto offer = asAlice.offerOwner(f.alice, f.other);
+      CHECK(f.push(offer, f.active).failed(denied));
+      CHECK(!f.t.from(f.other).to<Accounts>().getOwnerOffer(f.alice).returnVal());
+      CHECK(f.push(offer, f.owner).succeeded());
+   }
+   SECTION("staged: an acceptance does not say which key gave it")
+   {
+      for (const Key* key : {&f.active, &f.owner})
+      {
+         auto proposed = f.push(
+             staged.propose(std::vector<Action>{asAlice.setManagerOf(app, AuthNone::service)}, true),
+             *key);
+         CHECK(managerOf(app) == AuthAny::service);
+      }
+   }
+}
+
 TEST_CASE("auth-sig: packing the control actions from JSON")
 {
    Fixture f;

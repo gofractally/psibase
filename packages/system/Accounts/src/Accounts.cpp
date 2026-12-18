@@ -160,6 +160,41 @@ namespace SystemService
       assignAuth(getSender(), authService);
    }
 
+   void Accounts::offerOwner(AccountNumber account, AccountNumber to)
+   {
+      abortMessage("offerOwner is not built");
+   }
+
+   void Accounts::acceptOwner(AccountNumber account)
+   {
+      abortMessage("acceptOwner is not built");
+   }
+
+   void Accounts::declineOwner(AccountNumber account)
+   {
+      abortMessage("declineOwner is not built");
+   }
+
+   void Accounts::withdrawOffer(AccountNumber account)
+   {
+      abortMessage("withdrawOffer is not built");
+   }
+
+   void Accounts::setManagerOf(AccountNumber account, AccountNumber authService)
+   {
+      abortMessage("setManagerOf is not built");
+   }
+
+   std::optional<AccountNumber> Accounts::getOwner(AccountNumber account)
+   {
+      return {};
+   }
+
+   std::optional<AccountNumber> Accounts::getOwnerOffer(AccountNumber account)
+   {
+      return {};
+   }
+
    std::optional<Account> Accounts::getAccount(AccountNumber name)
    {
       Tables tables{getReceiver(), KvMode::read};

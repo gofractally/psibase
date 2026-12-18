@@ -1,11 +1,12 @@
 function(add suffix)
     add_system_service("${suffix}" GetUser GetUser.cpp)
     add_system_service("${suffix}" VerifyFlagsService VerifyFlagsService.cpp)
+    add_system_service("${suffix}" OwnerProbe OwnerProbe.cpp)
 endfunction(add)
 
 if(DEFINED IS_WASM)
     conditional_add()
-    add_system_test(Transact Transact-test.cpp)
+    add_system_test(Transact Transact-test.cpp Ownership-test.cpp)
 endif()
 
 # A callback of r-transact that fails (runs out of memory, traps) leaves

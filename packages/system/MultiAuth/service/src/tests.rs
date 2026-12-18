@@ -323,6 +323,57 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     Ok(())
 }
 
+// FAULT: what a shared account does as the OWNER of an account
+// (gofractally/psibase#2593), replacing that account's manager or handing
+// its ownership on, is counted at `needed`: fewer members than the record
+// asks for a change of control decide who controls the owned account.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn acting_as_an_owner_needs_the_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, b) = (key(61), key(62));
+    keyed_account(&chain, ALICE, &a);
+    keyed_account(&chain, BOB, &b);
+    open_account(&chain, ASKER);
+    let team = account!("holderteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB]), 1, 2, false);
+    // An account on auth-any names the team its owner; the team takes it
+    // with one member's key (taking an ownership is an everyday act).
+    let app = account!("teamowned");
+    open_account(&chain, app);
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(app).offerOwner(app, team)],
+        &[],
+    ));
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(team).acceptOwner(app)],
+        &[&a],
+    ));
+    let manager_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let replace = || accounts::Wrapper::pack_from(team).setManagerOf(app, account!("auth-none"));
+    let offer = || accounts::Wrapper::pack_from(team).offerOwner(app, ALICE);
+
+    refused(push(&chain, vec![replace()], &[&a]), &no_authority(team));
+    refused(push(&chain, vec![offer()], &[&a]), &no_authority(team));
+    assert_eq!(manager_of_app(), account!("auth-any"));
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getOwnerOffer(app).get()?,
+        None
+    );
+
+    ok(push(&chain, vec![offer()], &[&a, &b]));
+    ok(push(&chain, vec![replace()], &[&a, &b]));
+    assert_eq!(manager_of_app(), account!("auth-none"));
+    Ok(())
+}
+
 // FAULT: approvers are counted as accounts (or as members) without
 // regard to the claim that satisfied them, so one key that two members
 // share is two approvals: on the direct path, between a key member and
