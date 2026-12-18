@@ -1,12 +1,13 @@
 //! Stage 2 of `ex` (actions-2.md): what it adds to the state, its actions,
 //! its events, and the places where it changes a stage 1 action.
 //!
-//! THIS BUILD holds the sub-stages 2a (the margin account and the moves, no
-//! debt possible), 2b (the clock and the band) and 2f (the gradual pool
-//! exit). The figures of 2c, 2d and 2e (debt, rate, interest, the weakest
-//! index, lending) are laid out in the state and stay at their starting
-//! values: no rule of this build changes them. `params::bit::BUILT` says so
-//! to rule 20.
+//! THIS FILE holds the sub-stages 2a (the margin account and the moves), 2b
+//! (the clock and the band) and 2f (the gradual pool exit), and the places
+//! where 2c and 2d (src/debt.rs: borrowing, the line, covers) come into an
+//! action. Of 2e only what a trade needs to know of a lend order is here:
+//! its lendable shares and the lend index; nothing is paid to a lender yet
+//! (`LIN`, `A`, `OWED`, `earn_edge` stay 0). `params::bit::BUILT` tells
+//! rule 20 what the build has.
 //!
 //! Stage 1's code calls in here at a handful of marked places (`*2` in
 //! model.rs); nothing of stage 1 is copied.
@@ -15,14 +16,13 @@ use crate::clock::{self, Band};
 use crate::fault::Fault;
 use crate::ledger::{Address, EX};
 use crate::math::{largest, min_x, mul_div_floor, Ratio, BUY, MIN_Y};
-use crate::model::{add, no, Action, Answer, Data, Legs, Model, Run, TakeResult, R};
+use crate::model::{add, no, Action, Answer, Data, Event, LevelKey, Legs, Model, Run, TakeResult, R};
 use crate::params::{bit, MarginParams, PPM};
 use crate::wide::{w, W};
 use std::collections::BTreeMap;
 
 /// Per token of a market (base, quote): what is owed of it, and the two
-/// figures of the exit queue and of losses that I1' counts. Only `exit_due`
-/// moves in this build; `rate` and `stepped` are set at `createMarket`.
+/// figures of the exit queue and of losses that I1' counts.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Debt {
     /// `SD`: total debt in atoms.
@@ -127,7 +127,7 @@ pub struct Market2 {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Position {
     pub held: [u64; 2],
-    /// Debt shares; stays 0 in this build.
+    /// Debt shares.
     pub ds: [u128; 2],
     pub lend_orders: u16,
 }
@@ -150,6 +150,10 @@ pub struct State {
     /// Rule 20: the parts that are open, and the parts this build has.
     pub open: u32,
     pub built: u32,
+    /// NOT rules: candidate amendments of K1 and K2 under measurement
+    /// (`candidate`, tests/k2.rs). 0 everywhere else; no vector, no action
+    /// and no query sets or reads it.
+    pub candidate: u32,
     /// Rule 20 (A2, run 2): the time of the `setOpen` that last opened
     /// BORROW. The rate of a market starts there (C3's gate).
     pub borrow_since: u32,
@@ -160,11 +164,46 @@ pub struct State {
     pub positions: BTreeMap<(String, u32), Position>,
     /// By (account, market).
     pub exits: BTreeMap<(String, u32), Exit>,
+    /// THE LEND INDEX and what a level's open generation gains: by (level, generation), while `SL > 0`.
+    pub lend: BTreeMap<(LevelKey, u32), LendGen>,
+    /// What an order of kind LEND gains, by order.
+    pub lend_orders: BTreeMap<u64, LendOrder>,
+    /// (Model only.) The positions that owe, each with the count of the
+    /// borrow that made it owe: for the planted fault that covers the oldest.
+    pub owing: BTreeMap<(String, u32), u64>,
+    pub borrows: u64,
+}
+
+/// What a level's OPEN generation gains (section 2). Only `sl` moves in this build.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct LendGen {
+    /// `SL`: shares of its lendable orders.
+    pub sl: u128,
+    /// `SN`: of those, shares under notice.
+    pub sn: u128,
+    /// `E`: the sum of `sl * notice_ends` over them.
+    pub e: W,
+    pub gacc: u128,
+    pub snap_a: u128,
+}
+
+/// What an ORDER of kind LEND gains (section 2), with where it rests.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LendOrder {
+    pub owner: String,
+    pub key: LevelKey,
+    pub g: u32,
+    /// Its lendable shares: its `s`, or 0.
+    pub sl: u128,
+    pub gacc0: u128,
+    pub ifix: u64,
+    pub itaken: u64,
+    pub notice_ends: u32,
 }
 
 impl State {
     pub fn new() -> State {
-        State { open: 0, built: bit::BUILT, borrow_since: 0, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new() }
+        State { open: 0, built: bit::BUILT, candidate: 0, borrow_since: 0, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new(), lend: BTreeMap::new(), lend_orders: BTreeMap::new(), owing: BTreeMap::new(), borrows: 0 }
     }
 
     pub fn is_open(&self, part: u32) -> bool {
@@ -237,6 +276,10 @@ pub enum Action2 {
     SetOpen { bits: u32 },
     /// Rule 21; `market = 0`: the defaults.
     SetParams { market: u32, params: MarginParams },
+    /// Rule 14.
+    Cover { market: u32, max: u32 },
+    /// Rule 15.
+    PayBack { market: u32, amount: u64, worst_price: Ratio },
 }
 
 impl Action2 {
@@ -249,12 +292,14 @@ impl Action2 {
             Action2::Poke { .. } => "poke",
             Action2::SetOpen { .. } => "setOpen",
             Action2::SetParams { .. } => "setParams",
+            Action2::Cover { .. } => "cover",
+            Action2::PayBack { .. } => "payBack",
         }
     }
     /// The market the action names.
     pub fn market(&self) -> Option<u32> {
         match self {
-            Action2::OpenMargin { market, .. } | Action2::Credit { market } | Action2::ClaimExit { market } | Action2::CancelExit { market } | Action2::Poke { market } => Some(*market),
+            Action2::OpenMargin { market, .. } | Action2::Credit { market } | Action2::ClaimExit { market } | Action2::CancelExit { market } | Action2::Poke { market } | Action2::Cover { market, .. } | Action2::PayBack { market, .. } => Some(*market),
             Action2::SetParams { market, .. } => (*market != 0).then_some(*market),
             Action2::SetOpen { .. } => None,
         }
@@ -278,6 +323,12 @@ pub enum Event2 {
     ExitChanged { account: String, market: u32, generation: u32, stake: u128, acc0: [W; 2], taken: [u64; 2], owed: [u64; 2], shares_in: u64, burnt: u64 },
     /// 16; `market = 0`: the defaults.
     ParamsChanged { market: u32, params: MarginParams },
+    /// 13: each cover step: the collateral sold, the debt paid.
+    Covered { market: u32, token: u32, sold: u64, raised: u64, penalty: u64, time: u32 },
+    /// A cover step's event 3 (stage 1's `traded`), sent right after its 13.
+    CoverTraded(Event),
+    /// 15.
+    LossBooked { market: u32, token: u32, amount: u64 },
     /// 17.
     /// `borrow_since`: the time BORROW was last opened (C3's gate).
     OpenChanged { open: u32, built: u32, borrow_since: u32 },
@@ -294,6 +345,16 @@ impl Event2 {
             Event2::ExitChanged { .. } => 14,
             Event2::ParamsChanged { .. } => 16,
             Event2::OpenChanged { .. } => 17,
+            Event2::Covered { .. } => 13,
+            Event2::CoverTraded(_) => 3,
+            Event2::LossBooked { .. } => 15,
+        }
+    }
+    /// Its place in the fixed order of one action: a cover step's 3 goes with its 13.
+    pub fn place(&self) -> usize {
+        match self {
+            Event2::CoverTraded(_) => event_place(13),
+            e => event_place(e.number()),
         }
     }
 }
@@ -320,6 +381,8 @@ pub struct TakeMore {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PoolLeg {
     pub market: u32,
+    /// A leg of a cover step: 9b does not bound it.
+    pub cover: bool,
     pub buy: bool,
     pub before: (u64, u64),
     pub after: (u64, u64),
@@ -355,28 +418,68 @@ pub struct More {
     pub pool_legs: Vec<PoolLeg>,
     /// The slices of the exit queue the action ran, in order.
     pub slices: Vec<SliceLeg>,
+    /// The cover steps the action made, in order.
+    pub covers: Vec<CoverLeg>,
+    /// The positions K1 or rule 14 looked at (M1, M2), covered or not.
+    pub looked: Vec<(String, u32)>,
+    /// K6: `(market, token place, L)`.
+    pub losses: Vec<(u32, usize, u64)>,
+}
+
+/// One cover step (K3 to K6), for the checks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CoverLeg {
+    pub market: u32,
+    pub account: String,
+    /// The place of the token owed (0 base, 1 quote).
+    pub t: usize,
+    /// What it owed before, the step's `T`, what the sale raised of `t`.
+    pub debt: u64,
+    pub target: u64,
+    pub raised: u64,
+    /// Collateral: sold without fees, the fees, the penalty, the reward of it, the dust K6 swept.
+    pub sold: u64,
+    pub fee: u64,
+    pub penalty: u64,
+    pub reward: u64,
+    pub dust: u64,
+    /// K6's `L` (0: none).
+    pub loss: u64,
+    /// What the step moved the average by (Q48).
+    pub slow_moved: i64,
 }
 
 /// What an action notes while it runs.
 #[derive(Default)]
 pub struct Scratch {
     /// The action is in margin mode (9m): its legs are paid from and into MARGIN.
-    margin: bool,
-    stopped: u8,
-    take: Option<TakeMore>,
-    pool_legs: Vec<PoolLeg>,
-    slices: Vec<SliceLeg>,
-    /// Markets whose clock step advanced the clock.
-    clock: Vec<u32>,
+    pub(crate) margin: bool,
+    pub(crate) stopped: u8,
+    pub(crate) take: Option<TakeMore>,
+    pub(crate) pool_legs: Vec<PoolLeg>,
+    pub(crate) slices: Vec<SliceLeg>,
+    /// Markets whose clock step advanced the clock, or whose average a cover moved.
+    pub(crate) clock: Vec<u32>,
     /// Queue generations touched, in order.
-    queue: Vec<(u32, u32)>,
+    pub(crate) queue: Vec<(u32, u32)>,
     /// Positions whose event 10 is sent whatever changed (rule 23).
-    said: Vec<(String, u32)>,
+    pub(crate) said: Vec<(String, u32)>,
     /// Markets whose event 16 is sent (0: the defaults).
-    params: Vec<u32>,
-    opened: bool,
+    pub(crate) params: Vec<u32>,
+    pub(crate) opened: bool,
     /// PLANTED (AverageAfterTrade) only: the average waits for the action's own trade.
-    late: Option<(u32, u32)>,
+    pub(crate) late: Option<(u32, u32)>,
+    /// The position K1 or rule 14 is looking at or covering: S2 lets its margin rows be debited.
+    pub(crate) covering: Option<(String, u32)>,
+    /// K1's cover steps of this action.
+    pub(crate) k1_covers: u32,
+    pub(crate) covers: Vec<CoverLeg>,
+    pub(crate) looked: Vec<(String, u32)>,
+    /// Events 13, each with its 3, in the order made.
+    pub(crate) cover_events: Vec<Event2>,
+    pub(crate) losses: Vec<(u32, usize, u64)>,
+    /// K2: the weakest position of the side the action's legs take from, as the legs found it.
+    pub(crate) k2: Option<crate::debt::K2>,
 }
 
 /// Which of rule 12's three moves.
@@ -442,6 +545,11 @@ impl Run {
                 }
                 self.clock_step(*market).err().map(Err)
             }
+            Action::Cancel { order } | Action::Claim { order } => {
+                // 7L: an order of kind LEND does C1 first.
+                let mk = self.m.s2.lend_orders.get(order).and_then(|_| self.m.orders.get(order)).map(|o| o.market)?;
+                self.clock_step(mk).err().map(Err)
+            }
             Action::ExitPool { market, shares, .. } => {
                 if !known(self, market) {
                     return None;
@@ -481,7 +589,7 @@ impl Run {
                 }
             }
             (Action::Take { market, mode: 0, .. }, Answer::Take(_)) => {
-                self.x2.take = Some(TakeMore { stopped: self.x2.stopped, ..TakeMore::default() });
+                self.x2.take = Some(TakeMore { stopped: self.x2.stopped, covers: self.x2.k1_covers, ..TakeMore::default() });
                 if self.f().has(Fault::MakerMarginDebit) {
                     // PLANTED: a charge of one atom from somebody else's margin row.
                     let (mk, base) = (*market, self.m.markets[market].base);
@@ -494,6 +602,7 @@ impl Run {
             }
             _ => {}
         }
+        self.lend_follow();
         if let Some((mk, dt)) = self.x2.late.take() {
             // PLANTED (AverageAfterTrade): the average is fed the price the action left.
             let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
@@ -571,7 +680,7 @@ impl Run {
     /// A pool leg was made.
     pub(crate) fn leg2(&mut self, mk: u32, buy: bool, x: u64, y: u64) {
         let m = &self.m.markets[&mk];
-        self.x2.pool_legs.push(PoolLeg { market: mk, buy, before: (x, y), after: (m.x, m.y) });
+        self.x2.pool_legs.push(PoolLeg { market: mk, cover: false, buy, before: (x, y), after: (m.x, m.y) });
     }
 
     /// Why the legs ended with base left (rule 9's `stopped`).
@@ -580,6 +689,8 @@ impl Run {
             0
         } else if l.capped {
             1
+        } else if l.k2_cut {
+            2
         } else if l.band_cut && !self.f().has(Fault::StoppedNotSaid) {
             3
         } else {
@@ -827,33 +938,52 @@ impl Run {
 
     // ----- M1 -------------------------------------------------------------
 
-    fn position(&self, mk: u32) -> Position {
-        self.m.s2.positions.get(&(self.sender.clone(), mk)).cloned().unwrap_or_default()
+    pub(crate) fn position_of(&self, who: &str, mk: u32) -> Position {
+        self.m.s2.positions.get(&(who.to_string(), mk)).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn put_position_of(&mut self, who: &str, mk: u32, p: Position) {
+        let key = (who.to_string(), mk);
+        let s = &mut self.m.s2;
+        // (Model only.) Since which borrow it owes.
+        if p.ds == [0, 0] {
+            s.owing.remove(&key);
+        } else if !s.owing.contains_key(&key) {
+            s.borrows += 1;
+            s.owing.insert(key.clone(), s.borrows);
+        }
+        if p == Position::default() {
+            s.positions.remove(&key);
+        } else {
+            s.positions.insert(key, p);
+        }
     }
 
     fn put_position(&mut self, mk: u32, p: Position) {
-        let key = (self.sender.clone(), mk);
-        if p == Position::default() {
-            self.m.s2.positions.remove(&key);
-        } else {
-            self.m.s2.positions.insert(key, p);
-        }
+        let who = self.sender.clone();
+        self.put_position_of(&who, mk, p)
     }
 
-    /// M1: before a rule reads the sender's position of `mk`, the two
+    /// M1: before a rule reads the position of `who` in `mk`, the two
     /// MARGIN rows are read; what a row holds above `held` is added to it.
-    /// (M2, a repayment, follows when something is owed: 2c.)
-    fn count(&mut self, mk: u32) -> Position {
+    /// Then M2: what it holds of a token it owes repays.
+    pub(crate) fn count_of(&mut self, who: &str, mk: u32) -> R<Position> {
         let m = &self.m.markets[&mk];
-        let me = Address::margin(&self.sender, mk);
-        let mut p = self.position(mk);
+        let row = Address::margin(who, mk);
+        let mut p = self.position_of(who, mk);
         if !self.f().has(Fault::HeldByAmountNamed) {
             for (t, token) in [m.base, m.quote].into_iter().enumerate() {
-                p.held[t] = p.held[t].max(self.m.ledger.balance(&me, token));
+                p.held[t] = p.held[t].max(self.m.ledger.balance(&row, token));
             }
         }
-        self.put_position(mk, p.clone());
-        p
+        self.m2(who, mk, &mut p)?;
+        self.put_position_of(who, mk, p.clone());
+        Ok(p)
+    }
+
+    fn count(&mut self, mk: u32) -> R<Position> {
+        let who = self.sender.clone();
+        self.count_of(&who, mk)
     }
 
     // ----- the actions ------------------------------------------------------
@@ -874,6 +1004,8 @@ impl Run {
             }
             Action2::SetOpen { bits } => self.set_open(*bits).map(|_| Answer::None),
             Action2::SetParams { market, params } => self.set_params(*market, *params).map(|_| Answer::None),
+            Action2::Cover { market, max } => self.cover(*market, *max).map(Answer::Number),
+            Action2::PayBack { market, amount, worst_price } => self.pay_back(*market, *amount, *worst_price).map(Answer::Take),
         }
     }
 
@@ -911,7 +1043,7 @@ impl Run {
             return no("margin not open");
         }
         self.clock_step(mk)?;
-        self.count(mk);
+        self.count(mk)?;
         self.x2.said.push((self.sender.clone(), mk));
         Ok(())
     }
@@ -923,7 +1055,7 @@ impl Run {
             return no("zero amount");
         }
         self.clock_step(mk)?;
-        let mut p = self.count(mk);
+        let mut p = self.count(mk)?;
         let (spot, margin) = (Address::spot(&self.sender), Address::margin(&self.sender, mk));
         let data = Data::new("move", mk);
         match which {
@@ -933,12 +1065,20 @@ impl Run {
                 }
                 self.send(token, spot, margin, amount, data)?;
                 p.held[t] = add(p.held[t], amount)?;
+                // M2: a deposit of the token owed repays. Never refused for the position.
+                let who = self.sender.clone();
+                self.m2(&who, mk, &mut p)?;
             }
             Move::ToSpot | Move::Withdraw => {
                 if p.held[t] < amount {
                     return no("insufficient funds");
                 }
-                // The position owes nothing in this build: nothing to test (M3 is 2c).
+                // After it the position owes nothing or is inside its line (M3).
+                let mut after = p.clone();
+                after.held[t] -= amount;
+                if !self.m.inside_position(mk, &after) {
+                    return no("over the margin limit");
+                }
                 let to = if which == Move::ToSpot || self.f().has(Fault::WithdrawToSpot) { spot } else { Address::wallet(&self.sender) };
                 // `withdrawMargin`: Tokens may refuse the person's own balance; the action fails with its text.
                 self.send(token, margin, to, amount, data)?;
@@ -951,9 +1091,8 @@ impl Run {
         Ok(())
     }
 
-    /// Rule 9m: a take in margin mode. Without debt: paid from and
-    /// delivered into the margin account; a trade the account cannot pay
-    /// would borrow, and borrowing is not in this build.
+    /// Rule 9m: a take in margin mode: paid from and delivered into the
+    /// margin account; what the account cannot pay is borrowed from the pool.
     fn take_margin(&mut self, mk: u32, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeResult> {
         self.clock_step(mk)?;
         if side > 1 {
@@ -965,9 +1104,12 @@ impl Run {
         if !limit.valid() {
             return no("bad price");
         }
-        // 1. M1. (K1 is 2d.)
-        let mut p = self.count(mk);
-        // 2. The legs exactly as mode 0, with 9b.
+        // 1. M1 (and M2). K1 comes with the first leg (model.rs `legs`).
+        let mut p = self.count(mk)?;
+        let had = p.ds;
+        // M4 (g) asks how the weakest of others stood before the action.
+        let weak_before = [0, 1].map(|t| self.m.weakest_other_inside(mk, t, &self.sender));
+        // 2. The legs exactly as mode 0, with 9b and K2.
         self.x2.margin = true;
         let buy = side == BUY;
         let l = self.legs(mk, buy, amount, limit)?;
@@ -980,19 +1122,32 @@ impl Run {
         // 3. What the legs pay, fees included, against what is held of it.
         let (pays, gets) = if buy { (1, 0) } else { (0, 1) };
         let pay = add(if buy { l.quote } else { l.base }, l.fee)?;
+        let mut borrowed = 0;
         if pay > p.held[pays] {
             if !self.is_open(bit::BORROW) {
                 return no("borrowing not open");
             }
-            // Steps 3 to 5 with a borrow are sub-stage 2c.
-            return no("not built");
+            if p.lend_orders > 0 {
+                return no("lender cannot borrow");
+            }
+            borrowed = pay - p.held[pays];
+            self.borrow(mk, pays, &mut p, borrowed)?;
         }
         self.pay_legs(mk, buy, &l, 0)?;
-        // 4. What the legs deliver is added to `held`.
+        // 4. What the legs deliver is added to `held`; then M2.
         p.held[pays] -= pay;
         p.held[gets] = add(p.held[gets], if buy { l.base } else { l.quote })?;
-        self.put_position(mk, p);
-        self.x2.take = Some(TakeMore { borrowed: 0, repaid: 0, covers: 0, stopped: self.x2.stopped });
+        let who = self.sender.clone();
+        let repaid = self.m2(&who, mk, &mut p)?;
+        self.put_position(mk, p.clone());
+        // 5. New debt meets the creation test (M4); a position that owes
+        // and took no new debt must be inside its line (M3).
+        match (0..2).find(|t| p.ds[*t] > had[*t]) {
+            Some(t) => self.m.creation(mk, t, &p, weak_before[t]).map_err(String::from)?,
+            None if !self.m.inside_position(mk, &p) => return no("over the margin limit"),
+            None => {}
+        }
+        self.x2.take = Some(TakeMore { borrowed, repaid, covers: l.covers, stopped: self.x2.stopped });
         Ok(TakeResult { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels })
     }
 
@@ -1381,10 +1536,19 @@ impl Run {
                 events.push(Event2::DebtChanged { market: *mk, token, debt: d.sd, shares: d.ds, rate_ppm: d.rate, stepped: d.stepped, notice_until: d.notice_until, acc: d.a, lend_in: d.lin, owed: d.owed, earn, weak, time: m2.time });
             }
         }
-        // 10: the positions that changed (others' first: none in this build), then the sender's.
+        // 13 with its 3, per cover step in the order made; then 15.
+        events.extend(self.x2.cover_events.iter().cloned());
+        for (mk, t, amount) in &self.x2.losses {
+            let pool = &self.m.markets[mk];
+            events.push(Event2::LossBooked { market: *mk, token: [pool.base, pool.quote][*t], amount: *amount });
+        }
+        // 10: the covered positions in the order covered, then the sender's (and any other that changed).
+        let covered: Vec<(String, u32)> = self.x2.covers.iter().map(|c| (c.account.clone(), c.market)).collect();
         let mut keys: Vec<&(String, u32)> = was.positions.keys().chain(is.positions.keys()).filter(|k| was.positions.get(*k) != is.positions.get(*k)).collect();
         keys.extend(self.x2.said.iter());
-        keys.sort_by_key(|k| (k.0 == self.sender, (*k).clone()));
+        keys.extend(covered.iter());
+        let place = |k: &(String, u32)| covered.iter().position(|c| c == k).unwrap_or(usize::MAX);
+        keys.sort_by_key(|k| (place(k), k.0 == self.sender, (*k).clone()));
         keys.dedup();
         for key in keys {
             if f.has(Fault::PositionEventMissing) && self.x2.margin {
@@ -1406,6 +1570,14 @@ impl Run {
         if self.x2.opened {
             events.push(Event2::OpenChanged { open: is.open, built: is.built, borrow_since: is.borrow_since });
         }
-        More { events, take: self.x2.take, pool_legs: std::mem::take(&mut self.x2.pool_legs), slices: std::mem::take(&mut self.x2.slices) }
+        More {
+            events,
+            take: self.x2.take,
+            pool_legs: std::mem::take(&mut self.x2.pool_legs),
+            slices: std::mem::take(&mut self.x2.slices),
+            covers: std::mem::take(&mut self.x2.covers),
+            looked: std::mem::take(&mut self.x2.looked),
+            losses: std::mem::take(&mut self.x2.losses),
+        }
     }
 }

@@ -1,13 +1,15 @@
 //! Stage 2's invariants (actions-2.md section 2), as far as the sub-stages
 //! built reach: I1' and I5' (called from check.rs, where I1 and I5 stood),
-//! I7, I9, I10 with S2, I12, I13, I14, I15. `check::check_invariants` runs
-//! them after every step.
+//! I7, I8, I9, I10 with S2, I12, I13, I14, I15. `check::check_invariants`
+//! runs them after every step.
 //!
-//! I8: `walk` is the walk over every position that vectors-2.md asks the
-//! model to run after every step. In THIS build no rule can make a debt, so
-//! the walk has nothing to judge: it holds that no position owes anything
-//! (and fails if one does), and `R[t] >= SD[t]` holds with `SD = 0`. The
-//! line (M3) and the liquidate-all measure come with 2c and 2d.
+//! I8 has two halves. `walk`: every position is inside its line (M3) or its
+//! side's weakest is not; it is part of `check_state`. `walk_short`: what
+//! liquidating every position, weakest first, against the market as it
+//! stands would leave unpaid (`Model::liquidate_all`); the drivers run it
+//! after every step and REPORT the first step at which it is not nothing
+//! (vectors-2.md): whether it can fail under these rules is a measurement,
+//! not an invariant.
 
 use crate::clock;
 use crate::ledger::{kind, Address};
@@ -56,16 +58,35 @@ pub fn named(action: &Action) -> Option<u32> {
     }
 }
 
-/// I8's walk: every position inside its line, or its side's weakest not.
-/// Answers how many positions it looked at. See the head of this file: it
-/// is trivial while nothing can be owed.
+/// I8's walk, first half: every position is inside its line (M3), or its
+/// side's weakest is not. "Inside" of a position that is not the weakest
+/// is taken with its debt one atom less: `debt(t)` rounds up, the index is
+/// kept by shares. Answers how many positions it looked at.
 pub fn walk(m: &Model) -> Result<usize, String> {
-    for ((account, market), p) in &m.s2.positions {
-        if p.ds != [0, 0] {
-            return fail(format!("I8: {account} owes in market {market}, and this build has no rule that lends"));
+    for id in m.s2.markets.keys() {
+        for t in 0..2 {
+            let Some((who, weak)) = m.s2.weakest(*id, t, None) else { continue };
+            if !m.inside_position(*id, weak) {
+                continue;
+            }
+            for ((a, mk), p) in &m.s2.positions {
+                if mk == id && p.ds[t] > 0 && !m.inside_but_an_atom(*id, p) {
+                    return fail(format!("I8: {a} owes token {t} of market {id} and is not inside its line, while the weakest of that side ({who}) is"));
+                }
+            }
         }
     }
     Ok(m.s2.positions.len())
+}
+
+/// I8's walk, second half: the first market and token whose positions, all
+/// covered whole against the market as it stands, would book a loss or
+/// leave a debt the market cannot cover, beyond an atom a position.
+pub fn walk_short(m: &Model) -> Option<crate::debt::Short> {
+    if m.s2.positions.values().all(|p| p.ds == [0, 0]) {
+        return None;
+    }
+    m.liquidate_all().into_iter().find(|s| s.loss + s.stuck > s.positions as u64)
 }
 
 /// What must hold of any state.
@@ -89,13 +110,20 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         if !m2.params.valid(MAX_LEVELS_MOST, Faults::NONE) {
             return fail(format!("rule 21: market {id}: params that `bad params` refuses"));
         }
-        // I7, I8: nothing is owed in this build.
+        // I7, I8, and I11 as far as this build goes (no lender is paid).
         for (t, d) in m2.debt.iter().enumerate() {
-            if (d.sd, d.ds, d.owed, d.a, d.lin, d.lost, d.icarry) != (0, 0, 0, 0, 0, 0, 0) {
-                return fail(format!("I7: market {id} token {t}: a figure of debt moved, and this build has no rule that lends"));
+            let shares: u128 = s.positions.iter().filter(|((_, market), _)| market == id).map(|(_, p)| p.ds[t]).sum();
+            if shares != d.ds {
+                return fail(format!("I7: market {id} token {t}: DS is {}, the positions hold {shares} debt shares", d.ds));
+            }
+            if (d.ds > 0) != (d.sd > 0) {
+                return fail(format!("I7: market {id} token {t}: SD {} with DS {}", d.sd, d.ds));
+            }
+            if (d.owed, d.a, d.lin, d.earn_edge, d.notice_until) != (0, 0, 0, 0, 0) {
+                return fail(format!("I11: market {id} token {t}: a figure of the lenders' interest moved, and this build pays no lender"));
             }
             if [mk.x, mk.y][t] < d.sd {
-                return fail(format!("I8: market {id} token {t}: the reserve is under what is lent"));
+                return fail(format!("I8: market {id} token {t}: the reserve {} is under what is lent, {}", [mk.x, mk.y][t], d.sd));
             }
         }
         // I5', the queue's row.
@@ -194,8 +222,30 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         if p.ds[0] > 0 && p.ds[1] > 0 {
             return fail(format!("I7: {account} owes both tokens of market {market}"));
         }
+        for t in 0..2 {
+            if p.ds[t] > 0 && p.held[t] > 0 {
+                return fail(format!("I7 (M2): {account} holds {} of token {t} of market {market} and owes it", p.held[t]));
+            }
+        }
+        let lends = s.lend_orders.values().filter(|lo| lo.owner == *account && lo.key.0 == *market).count();
+        if lends != p.lend_orders as usize {
+            return fail(format!("I15: {account} has {lends} lend orders in market {market}, counted {}", p.lend_orders));
+        }
         if p.ds != [0, 0] && p.lend_orders > 0 {
             return fail(format!("I15: {account} both owes and lends in market {market}"));
+        }
+    }
+    // I11: `SL` is the sum of `sl` over a generation's lendable orders; the lend index holds open generations only.
+    for ((key, g), lg) in &s.lend {
+        let open = m.levels.get(key).and_then(|l| l.gens.get(g)).is_some_and(|gen| gen.open);
+        let sl: u128 = s.lend_orders.values().filter(|lo| lo.key == *key && lo.g == *g).map(|lo| lo.sl).sum();
+        if !open || lg.sl == 0 || sl != lg.sl {
+            return fail(format!("I11: level {key:?} generation {g}: SL {}, its lend orders hold {sl}, open: {open}", lg.sl));
+        }
+    }
+    for (id, lo) in &s.lend_orders {
+        if !m.orders.get(id).is_some_and(|o| o.kind == 2 && o.owner == lo.owner) {
+            return fail(format!("the lend figures of order {id} have no order of kind LEND"));
         }
     }
     walk(m).map(|_| ())
@@ -204,16 +254,21 @@ pub fn check_state(m: &Model) -> Result<(), String> {
 /// I13: the most transfers an action of stage 2 may send (section 6).
 fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
     let l = before.max_levels as usize;
+    // K1: `k * (Lc + 4)`, and a look's repayment (M2) for each of the two positions a round looks at.
+    let k1 = |market: u32| before.s2.markets.get(&market).filter(|_| before.s2.is_open(bit::COVER)).map_or(0, |m2| m2.params.covers_per_action as usize * (m2.params.cover_levels_max as usize + 6) + 2);
     Some(match action {
         Action::ToMargin { .. } => 2,
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 1,
-        Action::Take { mode, .. } if *mode != 0 => l + 5,
+        Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
         Action::Two(a) => match a {
             Action2::OpenMargin { .. } | Action2::Poke { .. } | Action2::SetOpen { .. } | Action2::SetParams { .. } => 0,
             Action2::Credit { .. } => 2,
             Action2::ClaimExit { .. } => 3,
             Action2::CancelExit { .. } => 4,
+            // Section 6, with a look's repayment (M2) beside each step.
+            Action2::Cover { market, max } => before.s2.markets.get(market).map_or(0, |m2| *max as usize * (m2.params.cover_levels_max as usize + 6)),
+            Action2::PayBack { market, .. } => l + 3 + 1 + k1(*market),
         },
         _ => return None,
     })
@@ -227,12 +282,31 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));
     // S2, I10: by the transfers.
+    // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
+    let looked = |a: &Address| a.is_margin() && out.more.looked.iter().any(|(who, mk)| *who == a.beneficiary && *mk as u64 == a.tag);
+    let covered = |a: &Address| a.is_margin() && out.more.covers.iter().any(|c| c.account == a.beneficiary && c.market as u64 == a.tag);
     for t in &out.transfers {
+        // A cover's reward: MARGIN of the covered position -> SPOT of the sender (K5).
+        let reward = t.data.w == "reward" && covered(&t.from) && t.to == Address::spot(sender);
+        if t.data.w == "reward" && !reward {
+            return fail(format!("I10: a reward {} -> {} that is not a covered position's to the sender", t.from, t.to));
+        }
         if t.from.is_margin() && t.from.beneficiary != sender {
-            return fail(format!("S2: {} was debited in an action of {sender}", t.from));
+            let m2_of_looked = t.data.w == "repay" && looked(&t.from) && t.to.kind == kind::POOL;
+            let of_cover = matches!(t.data.w, "cover" | "reward") && covered(&t.from);
+            if !m2_of_looked && !of_cover {
+                return fail(format!("S2: {} was debited in an action of {sender}", t.from));
+            }
+            continue;
+        }
+        if t.to.is_margin() && t.to.beneficiary != sender && !(t.data.w == "cover" && covered(&t.to) && t.from.kind == kind::POOL) {
+            return fail(format!("I10: {} was paid {} in an action of {sender}", t.to, t.data.w));
         }
         let margin = t.from.is_margin() || t.to.is_margin();
         let spot = t.from.is_spot() || t.to.is_spot();
+        if reward || looked(&t.from) || looked(&t.to) {
+            continue;
+        }
         if margin_mode && spot {
             return fail(format!("I10: a take in margin mode named the spot row {} -> {}", t.from, t.to));
         }
@@ -252,7 +326,7 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
         if was == is {
             continue;
         }
-        if a.is_margin() {
+        if a.is_margin() && !(looked(a) && Some(a.tag as u32) == named) {
             if is < was && (own || a.beneficiary != sender) {
                 return fail(format!("S2: {a} token {token} fell in {action:?} of {sender}"));
             }
@@ -266,7 +340,8 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     }
     // Nothing is done for another's position or exit, nor for a market the action does not name.
     for (key, p) in before.s2.positions.iter().chain(after.s2.positions.iter()) {
-        if (key.0 != sender || Some(key.1) != named) && before.s2.positions.get(key) != after.s2.positions.get(key) {
+        let seen = Some(key.1) == named && out.more.looked.contains(key);
+        if (key.0 != sender || Some(key.1) != named) && !seen && before.s2.positions.get(key) != after.s2.positions.get(key) {
             return fail(format!("I13: the position of {} in market {} changed in {action:?} of {sender} ({p:?})", key.0, key.1));
         }
     }
@@ -287,6 +362,8 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
         // price the earlier block left, for the whole gap, with the old window.
         let pool = &before.markets[id];
         let want = if m2.time > b.time { clock::slow_after(b.slow, pool.x, pool.y, b.params.slow_window, m2.time - b.time) } else { b.slow };
+        // K4: a cover step carries the average by what it moved the pool.
+        let want = want + out.more.covers.iter().filter(|c| c.market == *id).map(|c| c.slow_moved).sum::<i64>();
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
         }
@@ -303,6 +380,26 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
             }
             if is.stepped != was.stepped && is.stepped < after.s2.borrow_since {
                 return fail(format!("C3: market {id} token {t}: the rate stepped from a time before BORROW opened ({})", after.s2.borrow_since));
+            }
+        }
+        // I7: `SD` changes only by C4 (up), a borrow (up), a repayment (down, by at most what was repaid) and K6.
+        let tokens = [pool.base, pool.quote];
+        for t in 0..2 {
+            let (was, is) = (&b.debt[t], &m2.debt[t]);
+            let started = after.s2.is_open(bit::BORROW) && was.stepped < after.s2.borrow_since;
+            let rate = if started { b.params.rate_initial_ppm } else { was.rate };
+            let interest = if m2.time > b.time { crate::debt::interest(was.sd, rate, m2.time - b.time, b.params.accrue_max, was.icarry).0 } else { 0 };
+            let sum = |w: &str, from_pool: bool| out.transfers.iter().filter(|x| x.token == tokens[t] && x.data.w == w && x.data.mk == *id && (x.from.kind == kind::POOL) == from_pool && (x.from.is_margin() || x.to.is_margin())).map(|x| x.amount as u128).sum::<u128>();
+            let borrowed = sum("borrow", true);
+            let covered: u128 = out.more.covers.iter().filter(|c| c.market == *id && c.t == t).map(|c| c.raised.min(c.debt) as u128 + c.loss as u128).sum();
+            let paid_back = match (action, out.more.take) {
+                (Action::Two(Action2::PayBack { market, .. }), Some(take)) if market == id && after.s2.positions.get(&(sender.to_string(), *id)).map_or(0, |p| p.ds[1 - t]) == 0 && before.s2.positions.get(&(sender.to_string(), *id)).is_some_and(|p| p.ds[t] > 0) => take.repaid as u128,
+                _ => 0,
+            };
+            let most = was.sd as u128 + interest as u128 + borrowed;
+            let least = most.saturating_sub(sum("repay", false) + covered + paid_back);
+            if (is.sd as u128) > most || (is.sd as u128) < least {
+                return fail(format!("I7: market {id} token {t}: SD went from {} to {}; interest {interest}, borrowed {borrowed}, repaid at most {}", was.sd, is.sd, most - least));
             }
         }
         if m2.params != b.params && !sets_params {
@@ -336,7 +433,18 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
         }
     }
     // I9: equal after an action of the person that reads the position.
-    let reads = margin_mode || matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } | Action::Two(Action2::Credit { .. }));
+    let reads = margin_mode || matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } | Action::Two(Action2::Credit { .. }) | Action::Two(Action2::PayBack { .. }));
+    // ... and after a cover step, or a look, of a position.
+    for (who, id) in &out.more.looked {
+        let Some(mk) = after.markets.get(id) else { continue };
+        let held = after.s2.positions.get(&(who.clone(), *id)).map_or([0, 0], |p| p.held);
+        for (t, token) in [mk.base, mk.quote].into_iter().enumerate() {
+            let row = after.ledger.balance(&Address::margin(who, *id), token);
+            if row != held[t] {
+                return fail(format!("I9: after a cover looked at {who} in market {id} its margin row holds {row} of token {token}, counted {}", held[t]));
+            }
+        }
+    }
     if let (true, Some(id)) = (reads, named) {
         let Some(mk) = after.markets.get(&id) else {
             return fail(format!("I9: {action:?} of {sender} was accepted for market {id}, which does not exist"));
@@ -393,6 +501,10 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     }
     // I14: no pool leg ends beyond the band on the side it moved to.
     for leg in &out.more.pool_legs {
+        if leg.cover {
+            // A cover's legs are not bounded by 9b (K4).
+            continue;
+        }
         let Some(m2) = after.s2.markets.get(&leg.market) else { continue };
         let ((x0, y0), (x1, y1)) = (leg.before, leg.after);
         if (leg.buy && x1 < m2.debt[0].sd) || (!leg.buy && y1 < m2.debt[1].sd) {

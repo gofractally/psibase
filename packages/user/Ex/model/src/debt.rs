@@ -70,3 +70,998 @@ pub fn debt_of(ds: u128, sd: u64, total: u128) -> u64 {
 pub fn rkey(collateral: u64, ds: u128) -> u128 {
     w(collateral).shl(96).div_floor(w(ds.max(1))).to_u128().unwrap_or(u128::MAX)
 }
+
+// ---------------------------------------------------------------------------
+// The line (M3), the creation test (M4), the walk (W).
+
+use crate::clock::{self, Band};
+use crate::fault::Fault;
+use crate::ledger::Address;
+use crate::math::*;
+use crate::model::{add, narrow, no, Data, Event, LevelKey, Legs, Model, Run, TakeResult, R};
+use crate::params::{bit, candidate};
+use crate::stage2::{CoverLeg, Event2, LendGen, LendOrder, PoolLeg, Position, TakeMore};
+use crate::wide::W;
+
+/// What M3 reads of a market for a token `t`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Line {
+    /// The place of the token owed (0 base, 1 quote).
+    pub t: usize,
+    /// `RR[t]`, and `KR = RR[base] * RR[quote]`.
+    pub rr: u64,
+    pub kr: W,
+    /// `SD[t]`.
+    pub sd: u64,
+    /// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`.
+    pub ff: u64,
+}
+
+impl Line {
+    /// Whether a position with collateral `c` owing `d` REACHES a level of
+    /// the lender side of `t` at price `p`: a bid (t = quote) when
+    /// `C * m * 2^x * PPM >= D * FF`, an ask (t = base) when
+    /// `C * PPM >= D * m * 2^x * FF`.
+    pub fn reaches(&self, c: u64, d: u64, p: Price) -> bool {
+        if self.t == 1 {
+            w(c).mul(p.scaled()).mul(w(PPM)) >= w(d).mul(w(self.ff)).shl(64)
+        } else {
+            w(c).mul(w(PPM)).shl(64) >= w(d).mul(p.scaled()).mul(w(self.ff))
+        }
+    }
+
+    /// INSIDE with depth `b`: `z = RR[t] + B - SD[t] > 0` and
+    /// `C * z^2 * PPM >= D * KR * FF`. Nothing owed: inside.
+    pub fn inside(&self, c: u64, d: u64, b: u128) -> bool {
+        if d == 0 {
+            return true;
+        }
+        let have = self.rr as u128 + b;
+        if have <= self.sd as u128 {
+            return false;
+        }
+        let z = w(have - self.sd as u128);
+        w(c).mul(z).mul(z).mul(w(PPM)) >= w(d).mul(self.kr).mul(w(self.ff))
+    }
+}
+
+/// K2: the weakest position of the side an action's legs take from, as the
+/// legs found it, and the depth it still has.
+#[derive(Clone, Debug)]
+pub struct K2 {
+    line: Line,
+    c: u64,
+    d: u64,
+    b: u128,
+    /// The levels of W it reaches, each with its counted size.
+    counted: Vec<(LevelKey, u32, u64)>,
+    /// Candidate `K2_BACKLOG` only: the weakest was not inside when the legs began.
+    backlog: bool,
+}
+
+impl Model {
+    /// `debt(t)` of `ds` debt shares in a market.
+    pub fn debt(&self, mk: u32, t: usize, ds: u128) -> u64 {
+        let d = &self.s2.markets[&mk].debt[t];
+        debt_of(ds, d.sd, d.ds)
+    }
+
+    /// M3's reading of the market for token `t`: the reference reserves
+    /// from the pool as it stands and the clock's average.
+    pub fn line(&self, mk: u32, t: usize) -> Line {
+        let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
+        let rr = self.s2.reference_reserves(mk, m.x, m.y);
+        let p = &m2.params;
+        Line { t, rr: rr[t], kr: w(rr[0]).mul(w(rr[1])), sd: m2.debt[t].sd, ff: p.maintenance_margin_ppm as u64 + m.fee_ppm as u64 + p.penalty_ppm as u64 }
+    }
+
+    /// W(t): the first `edge_walk_max` entries of the lend index on the
+    /// lender side of `t` (bids for quote, asks for base), best first, each
+    /// with its counted size `floor(counted * R / S)`. (No order is under
+    /// notice in this build: the counted shares are `SL`.)
+    pub fn walk_w(&self, mk: u32, t: usize) -> Vec<(LevelKey, u32, u64)> {
+        let side = if t == 1 { BID } else { ASK };
+        let most = self.s2.markets[&mk].params.edge_walk_max as usize;
+        let size = |key: &LevelKey, g: &u32, lg: &LendGen| {
+            let gen = self.levels.get(key)?.gens.get(g).filter(|gen| gen.open && gen.s > 0)?;
+            let counted = lg.sl - lg.sn.min(lg.sl);
+            Some((*key, *g, w(counted).mul(w(gen.r)).div_floor(w(gen.s)).to_u64()?))
+        };
+        let all = self.s2.lend.range(((mk, side, 0), 0)..=((mk, side, u32::MAX), u32::MAX)).filter(|(_, lg)| lg.sl > 0);
+        if side == BID {
+            all.rev().take(most).filter_map(|((key, g), lg)| size(key, g, lg)).collect()
+        } else {
+            all.take(most).filter_map(|((key, g), lg)| size(key, g, lg)).collect()
+        }
+    }
+
+    /// The levels of W(t) a position `(c, d)` reaches, and `B`, their counted sizes together.
+    fn reached(&self, line: &Line, mk: u32, c: u64, d: u64) -> (Vec<(LevelKey, u32, u64)>, u128) {
+        let f = self.faults;
+        let counted: Vec<_> = self.walk_w(mk, line.t).into_iter().filter(|(key, _, _)| f.has(Fault::DepthNotReached) || line.reaches(c, d, Price::from_rank(key.2))).collect();
+        let b = counted.iter().map(|x| x.2 as u128).sum();
+        (counted, b)
+    }
+
+    /// M3: whether a position is inside its line, for the token it owes.
+    /// `less`: counted size taken out of `B` first (L2).
+    pub fn inside_less(&self, mk: u32, p: &Position, less: u128) -> bool {
+        (0..2).all(|t| {
+            if p.ds[t] == 0 {
+                return true;
+            }
+            let (c, d) = (p.held[1 - t], self.debt(mk, t, p.ds[t]));
+            let line = self.line(mk, t);
+            let (_, b) = self.reached(&line, mk, c, d);
+            line.inside(c, d, b.saturating_sub(less))
+        })
+    }
+
+    pub fn inside_position(&self, mk: u32, p: &Position) -> bool {
+        self.inside_less(mk, p, 0)
+    }
+
+    /// M3 with the position's debt counted one atom less: what I8 can say
+    /// of a position that is not the weakest. (`debt(t)` rounds up and the
+    /// weakest index is kept by shares, so two positions an atom apart may
+    /// stand in the index the other way round than in the line.)
+    pub fn inside_but_an_atom(&self, mk: u32, p: &Position) -> bool {
+        (0..2).all(|t| {
+            if p.ds[t] == 0 {
+                return true;
+            }
+            let (c, d) = (p.held[1 - t], self.debt(mk, t, p.ds[t]).saturating_sub(1));
+            let line = self.line(mk, t);
+            let (_, b) = self.reached(&line, mk, c, d);
+            line.inside(c, d, b)
+        })
+    }
+
+    /// Whether `weakest(t)`, if another account's than `me`, is inside (M4 (g)). None: there is none.
+    pub fn weakest_other_inside(&self, mk: u32, t: usize, me: &str) -> Option<bool> {
+        let (who, p) = self.s2.weakest(mk, t, None)?;
+        (who != me).then(|| self.inside_position(mk, p))
+    }
+
+    /// M4, the creation test of a position that took new debt in `t`, with
+    /// the pool as the action left it. The refusal's text if it fails.
+    pub fn creation(&self, mk: u32, t: usize, p: &Position, weak_before: Option<bool>) -> Result<(), &'static str> {
+        let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
+        let par = &m2.params;
+        let c_t = 1 - t;
+        let (c, d) = (p.held[c_t], self.debt(mk, t, p.ds[t]));
+        let r = [m.x, m.y];
+        let sd = m2.debt[t].sd;
+        let limit = "over the margin limit";
+        // (a) Collateral worth `creation_margin_ppm` of the debt at the pool's price.
+        if w(c).mul(w(r[t])).mul(w(PPM)) < w(d).mul(w(r[c_t])).mul(w(par.creation_margin_ppm)) {
+            return Err(limit);
+        }
+        // (b) The pool alone, as it stands.
+        let line = self.line(mk, t);
+        let alone = if self.faults.has(Fault::CreationAtReference) { Line { sd, ..line.clone() } } else { Line { rr: r[t], kr: w(m.x).mul(w(m.y)), ..line.clone() } };
+        if !alone.inside(c, d, 0) {
+            return Err(limit);
+        }
+        // (c) M3.
+        if !self.inside_position(mk, p) {
+            return Err(limit);
+        }
+        // (d) The debt limit.
+        if sd as u128 * PPM as u128 > par.debt_limit_ppm as u128 * r[t] as u128 {
+            return Err("over the debt limit");
+        }
+        // (e) The least debt.
+        if (d as u128) < mul_div_ceil(r[t], par.min_debt_ppm as u64, PPM) {
+            return Err("debt too small");
+        }
+        // (f) The cap on one position, when set.
+        if par.position_cap_ppm > 0 && d as u128 * PPM as u128 > par.position_cap_ppm as u128 * r[t] as u128 {
+            return Err(limit);
+        }
+        // (g) With `protect_weakest`: the weakest of another account is inside, or was not before.
+        if par.protect_weakest && weak_before == Some(true) {
+            let me = self.s2.positions.iter().find(|(_, q)| *q == p).map(|((a, _), _)| a.clone()).unwrap_or_default();
+            if self.weakest_other_inside(mk, t, &me) == Some(false) {
+                return Err(limit);
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The steps of an action.
+
+/// How K4's sale is made: by a cover step, or by `payBack` (rule 15).
+struct SaleOpts {
+    cover: bool,
+    /// 9b and K2 apply (rule 15).
+    bounded: bool,
+    levels: u32,
+    limit: Option<Ratio>,
+}
+
+/// What K4's sale did.
+#[derive(Default, Debug)]
+struct Sale {
+    base: u64,
+    quote: u64,
+    fee: u64,
+    pool_base: u64,
+    levels: u32,
+    /// Of the token owed: in all, from the levels.
+    raised: u64,
+    raised_levels: u64,
+    /// Of the collateral, without fees: in all, to the levels, to the pool.
+    sold: u64,
+    to_levels: u64,
+    to_pool: u64,
+    fills: Vec<(Price, u64)>,
+    last_level: Option<Price>,
+    /// It ended because what is left of the collateral cannot pay for one more atom.
+    out_of_collateral: bool,
+    /// Rule 9's `stopped`.
+    stopped: u8,
+}
+
+impl Run {
+    fn par(&self, mk: u32) -> crate::params::MarginParams {
+        self.m.s2.markets[&mk].params
+    }
+
+    /// S2: the margin rows of the position K1 or rule 14 is looking at may be debited.
+    pub(crate) fn covers2(&self, from: &Address) -> bool {
+        self.x2.covering.as_ref().is_some_and(|(who, mk)| from.beneficiary == *who && from.tag == *mk as u64)
+    }
+
+    // ----- M2, the borrow ---------------------------------------------------
+
+    /// A repayment of `r` atoms of token `t` by a position's `ds` shares:
+    /// the figures (M2). The caller moves the money.
+    fn repay(&mut self, mk: u32, t: usize, ds: &mut u128, r: u64) -> R<()> {
+        let f = self.f();
+        let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+        let owes = debt_of(*ds, d.sd, d.ds);
+        let burn = if r >= owes { *ds } else { w(*ds).mul(w(r)).div_floor(w(owes)).to_u128().expect("under ds") };
+        let drop = w(burn).mul(w(d.sd)).div_floor(w(d.ds.max(1))).to_u64().expect("at most SD");
+        // PLANTED (RepayLowersByAmount): `SD` falls by `r`, not by `drop`.
+        d.sd -= if f.has(Fault::RepayLowersByAmount) { r.min(d.sd) } else { drop };
+        d.ds -= burn;
+        *ds -= burn;
+        let pot = r.checked_sub(drop).ok_or("fault: repay")?;
+        let m = self.mk(mk);
+        if t == 0 {
+            m.fx = add(m.fx, pot)?;
+        } else {
+            m.fy = add(m.fy, pot)?;
+        }
+        Ok(())
+    }
+
+    /// M2: while a position holds a token it owes, a repayment
+    /// MARGIN -> POOL (`"repay"`). Answers what was repaid.
+    pub(crate) fn m2(&mut self, who: &str, mk: u32, p: &mut Position) -> R<u64> {
+        let tokens = [self.m.markets[&mk].base, self.m.markets[&mk].quote];
+        let mut repaid = 0;
+        for t in 0..2 {
+            if p.ds[t] == 0 {
+                continue;
+            }
+            let owes = self.m.debt(mk, t, p.ds[t]);
+            if owes == 0 {
+                // Shares that owe nothing are removed.
+                let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+                d.ds -= p.ds[t];
+                p.ds[t] = 0;
+                continue;
+            }
+            let r = p.held[t].min(owes);
+            if r == 0 {
+                continue;
+            }
+            self.repay(mk, t, &mut p.ds[t], r)?;
+            p.held[t] -= r;
+            self.send(tokens[t], Address::margin(who, mk), Address::pool(mk), r, Data::new("repay", mk))?;
+            repaid += r;
+        }
+        Ok(repaid)
+    }
+
+    /// 9m step 3: the sender's position borrows `b` of token `t` from the pool.
+    pub(crate) fn borrow(&mut self, mk: u32, t: usize, p: &mut Position, b: u64) -> R<()> {
+        let f = self.f();
+        let token = [self.m.markets[&mk].base, self.m.markets[&mk].quote][t];
+        let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+        // PLANTED (SharesAfterDebt): the shares are worked out after `SD` was raised.
+        let sd = if f.has(Fault::SharesAfterDebt) { d.sd.saturating_add(b) } else { d.sd };
+        let shares = if d.ds == 0 { (b as u128) << 32 } else { w(b).mul(w(d.ds)).div_ceil(w(sd.max(1))).to_u128().ok_or("overflow")? };
+        p.ds[t] = p.ds[t].checked_add(shares).ok_or("overflow")?;
+        d.ds = d.ds.checked_add(shares).ok_or("overflow")?;
+        d.sd = add(d.sd, b)?;
+        p.held[t] = add(p.held[t], b)?;
+        let me = Address::margin(&self.sender, mk);
+        self.send(token, Address::pool(mk), me, b, Data::new("borrow", mk))
+    }
+
+    // ----- K1, K2 -------------------------------------------------------------
+
+    /// K1 and rule 14, one look: `weakest(quote)`, then `weakest(base)`;
+    /// the first that is not inside (M3 after M1) gets one cover step.
+    fn cover_one(&mut self, mk: u32, skip_sender: bool) -> R<bool> {
+        let f = self.f();
+        for t in [1usize, 0] {
+            let skip = skip_sender.then(|| self.sender.clone());
+            let who = if f.has(Fault::CoverOldestFirst) {
+                // PLANTED: the position that has owed longest, not the index's first entry.
+                self.m.s2.owing.iter().filter(|((a, m), _)| *m == mk && Some(a) != skip.as_ref() && self.m.s2.positions.get(&(a.clone(), mk)).is_some_and(|p| p.ds[t] > 0)).min_by_key(|(_, n)| **n).map(|((a, _), _)| a.clone())
+            } else {
+                self.m.s2.weakest(mk, t, skip.as_deref()).map(|(a, _)| a.clone())
+            };
+            let Some(who) = who else { continue };
+            self.x2.covering = Some((who.clone(), mk));
+            if !self.x2.looked.contains(&(who.clone(), mk)) {
+                self.x2.looked.push((who.clone(), mk));
+            }
+            // M1 first: a deposit the row holds counts (and repays, M2).
+            let p = if f.has(Fault::CoverWithoutCount) { self.position_of(&who, mk) } else { self.count_of(&who, mk)? };
+            let covered = p.ds[t] > 0 && !self.m.inside_position(mk, &p);
+            if covered {
+                self.cover_step(&who, mk, t, p)?;
+            }
+            self.x2.covering = None;
+            if covered {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// K1: before a trade, up to `covers_per_action` cover steps; the
+    /// sender's own position is passed over.
+    pub(crate) fn k1(&mut self, mk: u32) -> R<u32> {
+        if !self.m.s2.is_open(bit::COVER) {
+            return Ok(0);
+        }
+        let most = if self.f().has(Fault::K1Unbounded) { u32::MAX } else { self.par(mk).covers_per_action };
+        let mut n = 0;
+        let pass_own = self.m.s2.candidate & candidate::K1_OWN == 0;
+        while n < most && self.cover_one(mk, pass_own)? {
+            n += 1;
+        }
+        self.x2.k1_covers += n;
+        Ok(n)
+    }
+
+    /// Rule 9's legs call this before their first leg: K1, then K2's reading
+    /// of the weakest. Answers whether the market must be read again.
+    pub(crate) fn k1_first2(&mut self, mk: u32, buy: bool, l: &mut Legs) -> R<bool> {
+        if l.k1 || !self.m.s2.is_open(bit::COVER) || !self.m.s2.markets.contains_key(&mk) {
+            return Ok(false);
+        }
+        l.k1 = true;
+        if !self.f().has(Fault::CoversAfterLegs) {
+            l.covers = self.k1(mk)?;
+        }
+        self.k2_start(mk, buy);
+        Ok(true)
+    }
+
+    /// Rule 4: K1 and K2 before a conversion's legs (an entry whose amounts
+    /// are not in the proportion of the pool's rows).
+    pub(crate) fn k1_enter2(&mut self, mk: u32, base: u64, quote: u64) -> R<()> {
+        if !self.m.s2.is_open(bit::COVER) || !self.m.s2.markets.contains_key(&mk) {
+            return Ok(());
+        }
+        let m = &self.m.markets[&mk];
+        let (rx, ry) = (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
+        let excess = w(base).mul(w(ry)).cmp(&w(quote).mul(w(rx)));
+        if excess.is_ne() {
+            self.k1(mk)?;
+            // Too much base: the conversion sells it, into the bids.
+            self.k2_start(mk, excess.is_lt());
+        }
+        Ok(())
+    }
+
+    /// K2, at the start of the action's own legs: `weakest(t)` of the token
+    /// whose lender side the trade takes from (a sell takes bids, quote's
+    /// lenders; a buy takes asks, base's), and its `B`.
+    pub(crate) fn k2_start(&mut self, mk: u32, buy: bool) {
+        self.x2.k2 = None;
+        if !self.m.s2.is_open(bit::COVER) || self.f().has(Fault::K2Off) {
+            return;
+        }
+        let t = if buy { 0 } else { 1 };
+        let Some((_, p)) = self.m.s2.weakest(mk, t, None) else { return };
+        let (c, d) = (p.held[1 - t], self.m.debt(mk, t, p.ds[t]));
+        let line = self.m.line(mk, t);
+        let (counted, b) = self.m.reached(&line, mk, c, d);
+        let backlog = self.m.s2.candidate & candidate::K2_BACKLOG != 0 && !line.inside(c, d, b);
+        self.x2.k2 = Some(K2 { line, c, d, b, counted, backlog });
+    }
+
+    /// K2, before a level leg that takes `q` of the level's `R`: whether
+    /// the weakest would not be inside with `B` lowered by
+    /// `ceil(counted size * q / R)`. If so the legs end before this leg;
+    /// if not, `B` is lowered by it.
+    pub(crate) fn k2_ends2(&mut self, key: LevelKey, g: u32, q: u64) -> bool {
+        let Some(k) = &mut self.x2.k2 else { return false };
+        if k.backlog && self.m.s2.lend.contains_key(&(key, g)) {
+            return true;
+        }
+        let Some(at) = k.counted.iter().position(|(kk, gg, _)| *kk == key && *gg == g) else { return false };
+        let r = self.m.levels[&key].gens[&g].r;
+        let size = k.counted[at].2.min(r);
+        let cut = mul_div_ceil(size, q, r.max(1));
+        let less = k.b.saturating_sub(cut);
+        if !k.line.inside(k.c, k.d, less) {
+            return true;
+        }
+        k.b = less;
+        k.counted[at].2 = size.saturating_sub(cut.min(u64::MAX as u128) as u64);
+        false
+    }
+
+    // ----- K3 to K6 -------------------------------------------------------------
+
+    /// K4's sale: the collateral of a position owing `t` is sold for `t`,
+    /// best price first across the pool and the levels, until `target` of
+    /// `t` is raised (a long sells base and stops at the least amount that
+    /// reaches it; a short buys exactly `target` base), the collateral
+    /// cannot pay for another atom with its fee, or the level bound is met.
+    /// Figures only: the caller sends the transfers.
+    fn sale(&mut self, mk: u32, t: usize, target: u64, held_c: u64, o: &SaleOpts) -> R<Sale> {
+        let f = self.f();
+        let (ppm, bp) = (self.m.markets[&mk].fee_ppm, self.m.markets[&mk].bp);
+        let sell = t == 1;
+        let (side, book) = if sell { (SELL, BID) } else { (BUY, ASK) };
+        let mut s = Sale::default();
+        let mut left = held_c;
+        let mut used = 0u32;
+        // The most that can be paid with its fee on top.
+        let afford = |left: u64| largest(left, |a| a as u128 + fee(a, ppm) as u128 <= left as u128);
+        if o.bounded {
+            self.k2_start(mk, !sell);
+        }
+        loop {
+            let need = target - s.raised.min(target);
+            if need == 0 {
+                break;
+            }
+            if used >= o.levels {
+                s.stopped = 1;
+                break;
+            }
+            let found = self.m.best(mk, book);
+            if let (true, Some((key, g))) = (sell, found) {
+                if !can_buy(self.m.levels[&key].gens[&g].r, Price::from_rank(key.2)) {
+                    self.close(key, g)?;
+                    used += 1;
+                    continue;
+                }
+            }
+            let level = found.filter(|(k, _)| o.limit.is_none_or(|l| within(side, Price::from_rank(k.2), l, f)));
+            let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+            let band = if o.bounded { self.band2(mk, x, y) } else { Band::NONE };
+            let pool_beats_limit = o.limit.is_none_or(|l| {
+                let (yb, xq) = (w(y).mul(w(l.base)), w(x).mul(w(l.quote)));
+                if sell {
+                    yb > xq
+                } else {
+                    yb < xq
+                }
+            });
+            if level.is_none() && !pool_beats_limit {
+                break;
+            }
+            let pool_beats_level = level.is_none_or(|(k, _)| {
+                let p = Price::from_rank(k.2);
+                if sell {
+                    quote_ceil_wide(x, p) < w(y)
+                } else {
+                    quote_floor_wide(x, p) > w(y)
+                }
+            });
+            if pool_beats_level {
+                let mut bounds: Vec<Bound> = o.limit.iter().map(|l| Bound::Ratio(*l)).collect();
+                if let Some((k, _)) = level {
+                    bounds.push(Bound::Price(Price::from_rank(k.2)));
+                }
+                if sell {
+                    // The least `dx` that raises what is needed.
+                    let room = u64::MAX - x;
+                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need).saturating_add(1).min(room);
+                    let free = sell_pool_leg(x, y, reach, &bounds, f, |dx, dy| band.sell(x, y, dx, dy));
+                    let dx = free.min(afford(left));
+                    let dy = sell_proceeds(x, y, dx, f);
+                    if dx > 0 && dy > 0 {
+                        let fe = fee(dx, ppm);
+                        let m = self.mk(mk);
+                        m.x = add(m.x, dx)?;
+                        m.y -= dy;
+                        m.fx = add(m.fx, fe)?;
+                        let after = (m.x, m.y);
+                        s.base += dx;
+                        s.quote = add(s.quote, dy)?;
+                        s.fee = add(s.fee, fe)?;
+                        s.pool_base += dx;
+                        s.raised = add(s.raised, dy)?;
+                        s.sold += dx;
+                        s.to_pool += dx;
+                        left -= dx + fe;
+                        s.last_level = None;
+                        self.x2.pool_legs.push(PoolLeg { market: mk, cover: o.cover, buy: false, before: (x, y), after });
+                        continue;
+                    }
+                    if sell_proceeds(x, y, free, f) > 0 {
+                        // The pool would trade; the collateral cannot pay for it.
+                        s.out_of_collateral = true;
+                        break;
+                    }
+                    if o.bounded && band.bounds() && free < sell_pool_leg(x, y, reach, &bounds, f, |_, _| true) {
+                        s.stopped = 3;
+                    }
+                } else {
+                    // A buy of exactly what is needed.
+                    let free = buy_pool_leg(x, y, need, bp, &bounds, f, |dx, dy| band.buy(x, y, dx, dy));
+                    let dx = largest(free, |dx| {
+                        let dy = buy_cost(x, y, dx, f);
+                        dy <= u64::MAX as u128 && dy + fee(dy as u64, ppm) as u128 <= left as u128
+                    });
+                    if dx > 0 {
+                        let dy = narrow(buy_cost(x, y, dx, f))?;
+                        let fe = fee(dy, ppm);
+                        let m = self.mk(mk);
+                        m.x -= dx;
+                        m.y = add(m.y, dy)?;
+                        m.fy = add(m.fy, fe)?;
+                        let after = (m.x, m.y);
+                        s.base += dx;
+                        s.quote = add(s.quote, dy)?;
+                        s.fee = add(s.fee, fe)?;
+                        s.pool_base += dx;
+                        s.raised += dx;
+                        s.sold = add(s.sold, dy)?;
+                        s.to_pool = add(s.to_pool, dy)?;
+                        left -= dy + fe;
+                        s.last_level = None;
+                        self.x2.pool_legs.push(PoolLeg { market: mk, cover: o.cover, buy: true, before: (x, y), after });
+                        continue;
+                    }
+                    if free > 0 {
+                        s.out_of_collateral = true;
+                        break;
+                    }
+                    if o.bounded && band.bounds() && free < buy_pool_leg(x, y, need, bp, &bounds, f, |_, _| true) {
+                        s.stopped = 3;
+                    }
+                }
+            }
+            // The level leg; a round that makes no leg ends the sale.
+            let Some((key, g)) = level else { break };
+            let p = Price::from_rank(key.2);
+            let gen = self.m.levels[&key].gens[&g].clone();
+            // `free`: what the level and the need allow; `d`: what the collateral can pay of it.
+            let (free, d) = if sell {
+                let cap = max_base(gen.r, p);
+                let reach = largest(cap, |d| quote_floor(d, p).is_some_and(|q| q < need)).saturating_add(1).min(cap);
+                (reach, reach.min(afford(left)))
+            } else {
+                let free = need.min(gen.r);
+                (free, largest(free, |d| quote_ceil(d, p).is_some_and(|q| q as u128 + fee(q, ppm) as u128 <= left as u128)))
+            };
+            let raises = |d: u64| if sell { quote_floor(d, p).unwrap_or(0) } else { d };
+            if d == 0 || raises(d) == 0 {
+                if raises(free) > 0 {
+                    s.out_of_collateral = true;
+                }
+                break;
+            }
+            let (gives, delivers) = if sell { (d, raises(d)) } else { (quote_ceil(d, p).ok_or("overflow")?, d) };
+            if o.bounded && self.k2_ends2(key, g, delivers) {
+                s.stopped = 2;
+                break;
+            }
+            let fe = fee(gives, ppm);
+            let grown = gen.acc.checked_add(acc_step(gives, gen.s)).ok_or("overflow")?;
+            {
+                let due = add(gen.due, gives)?;
+                let gen = self.gen(key, g);
+                gen.r -= delivers;
+                gen.acc = grown;
+                gen.due = due;
+            }
+            let m = self.mk(mk);
+            if sell {
+                m.unclaimed[0] = add(m.unclaimed[0], gives)?;
+                m.fx = add(m.fx, fe)?;
+            } else {
+                m.unclaimed[1] = add(m.unclaimed[1], gives)?;
+                m.fy = add(m.fy, fe)?;
+            }
+            let (b, q) = if sell { (gives, delivers) } else { (delivers, gives) };
+            s.base += b;
+            s.quote = add(s.quote, q)?;
+            s.fee = add(s.fee, fe)?;
+            s.levels += 1;
+            used += 1;
+            s.fills.push((p, delivers));
+            s.last_level = Some(p);
+            s.raised = add(s.raised, delivers)?;
+            s.raised_levels += delivers;
+            s.sold = add(s.sold, gives)?;
+            s.to_levels = add(s.to_levels, gives)?;
+            left -= gives + fe;
+            let r = self.m.levels[&key].gens[&g].r;
+            if (!sell && r == 0) || (sell && !can_buy(r, p)) {
+                self.close(key, g)?;
+            }
+        }
+        Ok(s)
+    }
+
+    /// K3 to K6: one cover step of the position of `who`, which owes `t`
+    /// and is not inside its line.
+    fn cover_step(&mut self, who: &str, mk: u32, t: usize, mut p: Position) -> R<()> {
+        let f = self.f();
+        let c = 1 - t;
+        let par = self.par(mk);
+        let m = self.m.markets[&mk].clone();
+        let tokens = [m.base, m.quote];
+        let d = self.m.debt(mk, t, p.ds[t]);
+        // K3.
+        let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
+        let mut target = d.min((mul_div_ceil(d, par.cover_step_ppm as u64, PPM) as u64).max(least));
+        if d - target < least {
+            target = d;
+        }
+        // K4.
+        let lq0 = clock::lq(m.x, m.y);
+        let s = self.sale(mk, t, target, p.held[c], &SaleOpts { cover: true, bounded: false, levels: par.cover_levels_max, limit: None })?;
+        let slow_moved = {
+            let after = &self.m.markets[&mk];
+            (clock::lq(after.x, after.y) - lq0) << 16
+        };
+        if !f.has(Fault::AverageNotCarried) {
+            // The cover carries the average (D28).
+            self.m.s2.markets.get_mut(&mk).expect("market").slow += slow_moved;
+            if slow_moved != 0 && !self.x2.clock.contains(&mk) {
+                self.x2.clock.push(mk);
+            }
+        }
+        // What was raised repays as M2 without passing through the margin row.
+        let repaid = s.raised.min(d);
+        self.repay(mk, t, &mut p.ds[t], repaid)?;
+        let excess = s.raised - repaid;
+        p.held[t] = add(p.held[t], excess)?;
+        p.held[c] -= s.sold + s.fee;
+        // K5.
+        let penalty = (mul_div_floor(s.sold, par.penalty_ppm as u64, PPM) as u64).min(p.held[c]);
+        let reward = mul_div_floor(penalty, par.cover_reward_ppm as u64, PPM) as u64;
+        p.held[c] -= penalty;
+        // K6: nothing is left that could pay for another atom, and it still owes.
+        let (mut dust, mut loss) = (0, 0);
+        if p.ds[t] > 0 && (p.held[c] == 0 || s.out_of_collateral) {
+            dust = p.held[c];
+            p.held[c] = 0;
+            loss = self.lose(mk, t, &mut p.ds[t])?;
+        }
+        {
+            let to_pot = penalty - reward + dust;
+            let m = self.mk(mk);
+            if c == 0 {
+                m.fx = add(m.fx, to_pot)?;
+            } else {
+                m.fy = add(m.fy, to_pot)?;
+            }
+        }
+        // The transfers, in K4's order.
+        let (book, side) = if t == 1 { (BID, SELL) } else { (ASK, BUY) };
+        let me = Address::margin(who, mk);
+        let deal = |w: &'static str| Data::new(w, mk).deal(s.base, s.quote);
+        for (price, amount) in &s.fills {
+            self.send(tokens[t], Address::level(mk, book, price.rank()), Address::pool(mk), *amount, deal("repay").at(*price))?;
+        }
+        self.send(tokens[c], me.clone(), Address::paid(mk), s.to_levels, deal("cover"))?;
+        self.send(tokens[c], me.clone(), Address::pool(mk), s.to_pool + s.fee + penalty - reward + dust, deal("cover").fee(s.fee))?;
+        self.send(tokens[t], Address::pool(mk), me.clone(), excess, deal("cover"))?;
+        let payer = if f.has(Fault::RewardFromPool) { Address::pool(mk) } else if f.has(Fault::CoverFromSpot) { Address::spot(who) } else { me };
+        let sender = Address::spot(&self.sender);
+        self.send(tokens[c], payer, sender, reward, deal("reward"))?;
+        self.put_position_of(who, mk, p);
+        // Events 13 and its 3 (a cover is a trade: on the tape, with no account).
+        self.x2.cover_events.push(Event2::Covered { market: mk, token: tokens[t], sold: s.sold, raised: s.raised, penalty, time: self.time });
+        if s.base > 0 {
+            let px = self.print(mk, s.last_level, s.base, s.quote);
+            self.x2.cover_events.push(Event2::CoverTraded(Event::Traded { market: mk, side, base: s.base, quote: s.quote, fee: s.fee, pool_base: s.pool_base, levels: s.levels, px, time: self.time, seq: self.seq() }));
+            self.m.trades_in_block += 1;
+        }
+        self.x2.covers.push(CoverLeg { market: mk, account: who.to_string(), t, debt: d, target, raised: s.raised, sold: s.sold, fee: s.fee, penalty, reward, dust, loss, slow_moved });
+        Ok(())
+    }
+
+    /// K6: a position's shares are removed; `L = drop` is taken from the
+    /// pot of `t`, then from its reserve down to its floor, and what still
+    /// remains is added to `LOST`.
+    fn lose(&mut self, mk: u32, t: usize, ds: &mut u128) -> R<u64> {
+        let f = self.f();
+        let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+        let drop = w(*ds).mul(w(d.sd)).div_floor(w(d.ds.max(1))).to_u64().expect("at most SD");
+        d.sd -= drop;
+        d.ds -= *ds;
+        *ds = 0;
+        let mut left = drop;
+        if f.has(Fault::LossFromOwed) {
+            // PLANTED: the lenders' interest pays first.
+            let from = left.min(d.owed);
+            d.owed -= from;
+            left -= from;
+        }
+        let m = self.m.markets.get_mut(&mk).expect("market");
+        let floor = if t == 0 { min_x(m.bp) as u64 } else { MIN_Y };
+        let (pot, reserve) = if t == 0 { (&mut m.fx, &mut m.x) } else { (&mut m.fy, &mut m.y) };
+        let from_pot = left.min(*pot);
+        *pot -= from_pot;
+        left -= from_pot;
+        let from_reserve = left.min(reserve.saturating_sub(floor));
+        *reserve -= from_reserve;
+        left -= from_reserve;
+        let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+        d.lost = add(d.lost, left)?;
+        self.x2.losses.push((mk, t, drop));
+        Ok(drop)
+    }
+
+    /// Rule 14.
+    pub(crate) fn cover(&mut self, mk: u32, max: u32) -> R<u32> {
+        if !self.m.markets.contains_key(&mk) {
+            return no("no market");
+        }
+        if !self.m.s2.is_open(bit::COVER) {
+            return no("not open");
+        }
+        if max == 0 || max > self.par(mk).cover_max {
+            return no("bad number");
+        }
+        self.clock_step(mk)?;
+        let mut n = 0;
+        while n < max && self.cover_one(mk, false)? {
+            n += 1;
+        }
+        if n == 0 {
+            return no("nothing to cover");
+        }
+        Ok(n)
+    }
+
+    /// Rule 15: the borrower sells collateral to pay debt.
+    pub(crate) fn pay_back(&mut self, mk: u32, amount: u64, limit: Ratio) -> R<TakeResult> {
+        if !self.m.markets.contains_key(&mk) {
+            return no("no market");
+        }
+        if !self.m.s2.is_open(bit::MARGIN) {
+            return no("margin not open");
+        }
+        if !limit.valid() {
+            return no("bad price");
+        }
+        self.clock_step(mk)?;
+        let who = self.sender.clone();
+        let p = self.count_of(&who, mk)?;
+        let Some(t) = (0..2).find(|t| p.ds[*t] > 0) else { return no("nothing owed") };
+        let covers = self.k1(mk)?;
+        let mut p = self.position_of(&who, mk);
+        let c = 1 - t;
+        let m = self.m.markets[&mk].clone();
+        let tokens = [m.base, m.quote];
+        let d = self.m.debt(mk, t, p.ds[t]);
+        let target = if amount == 0 { d } else { amount.min(d) };
+        let s = self.sale(mk, t, target, p.held[c], &SaleOpts { cover: false, bounded: true, levels: self.m.max_levels, limit: Some(limit) })?;
+        if s.raised == 0 {
+            return no("nothing done");
+        }
+        let repaid = s.raised.min(d);
+        self.repay(mk, t, &mut p.ds[t], repaid)?;
+        let excess = s.raised - repaid;
+        p.held[t] = add(p.held[t], excess)?;
+        p.held[c] -= s.sold + s.fee;
+        let mut penalty = 0;
+        if self.f().has(Fault::PayBackPenalty) {
+            // PLANTED: K5's penalty on a `payBack`, to the pot.
+            penalty = (mul_div_floor(s.sold, self.par(mk).penalty_ppm as u64, PPM) as u64).min(p.held[c]);
+            p.held[c] -= penalty;
+            let m = self.mk(mk);
+            if c == 0 {
+                m.fx += penalty;
+            } else {
+                m.fy += penalty;
+            }
+        }
+        let (book, side) = if t == 1 { (BID, SELL) } else { (ASK, BUY) };
+        let me = Address::margin(&who, mk);
+        let deal = |w: &'static str| Data::new(w, mk).order(side, 0).deal(s.base, s.quote);
+        for (price, amount) in &s.fills {
+            self.send(tokens[t], Address::level(mk, book, price.rank()), Address::pool(mk), *amount, deal("repay").at(*price))?;
+        }
+        self.send(tokens[c], me.clone(), Address::paid(mk), s.to_levels, deal("pay"))?;
+        self.send(tokens[c], me.clone(), Address::pool(mk), s.to_pool + s.fee + penalty, deal("pay").fee(s.fee))?;
+        self.send(tokens[t], Address::pool(mk), me, excess, deal("repay"))?;
+        let px = self.print(mk, s.last_level, s.base, s.quote);
+        self.traded = Some(Event::Traded { market: mk, side, base: s.base, quote: s.quote, fee: s.fee, pool_base: s.pool_base, levels: s.levels, px, time: self.time, seq: self.seq() });
+        self.put_position_of(&who, mk, p);
+        let stopped = if s.raised >= target { 0 } else { s.stopped };
+        self.x2.take = Some(TakeMore { borrowed: 0, repaid, covers, stopped });
+        Ok(TakeResult { base: s.base, quote: s.quote, fee: s.fee, levels: s.levels })
+    }
+
+    // ----- lend orders, as far as a trade needs them (6L, 7L, L2) ----------------
+
+    /// The kinds `placeLimit` knows: LEND (2) once the build has the part.
+    pub(crate) fn kinds2(&self) -> u8 {
+        if self.m.s2.built & bit::LEND != 0 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// 6L's checks, after stage 1's and before `would cross`.
+    pub(crate) fn lend_checks2(&self, mk: u32, book: u8, offered: u64) -> R<()> {
+        if !self.m.s2.is_open(bit::LEND) {
+            return no("lending not open");
+        }
+        if self.position_of(&self.sender, mk).ds != [0, 0] {
+            return no("borrower cannot lend");
+        }
+        let (m, par) = (&self.m.markets[&mk], self.par(mk));
+        // A bid offers quote, an ask base.
+        let r = if book == BID { m.y } else { m.x };
+        if (offered as u128) < mul_div_ceil(r, par.min_lend_ppm as u64, PPM) {
+            return no("lend too small");
+        }
+        Ok(())
+    }
+
+    /// 6L's effects on the generation the order joined.
+    pub(crate) fn lent2(&mut self, id: u64) -> R<()> {
+        let o = self.m.orders[&id].clone();
+        let key = (o.market, o.side, o.price.rank());
+        let lg = self.m.s2.lend.entry((key, o.g)).or_default();
+        lg.sl += o.s;
+        let gacc0 = lg.gacc;
+        self.m.s2.lend_orders.insert(id, LendOrder { owner: o.owner.clone(), key, g: o.g, sl: o.s, gacc0, ifix: 0, itaken: 0, notice_ends: 0 });
+        let mut p = self.position_of(&o.owner, o.market);
+        p.lend_orders += 1;
+        self.put_position_of(&o.owner, o.market, p);
+        Ok(())
+    }
+
+    /// L2: whether an order may leave now. An order that is not lendable is free.
+    pub(crate) fn free2(&self, id: u64) -> bool {
+        let Some(lo) = self.m.s2.lend_orders.get(&id) else { return true };
+        let mk = lo.key.0;
+        let t = if lo.key.1 == BID { 1 } else { 0 };
+        if self.m.s2.markets[&mk].debt[t].sd == 0 || !self.m.s2.lend.contains_key(&(lo.key, lo.g)) {
+            // Nothing is owed of what it backs, or its generation is closed.
+            return true;
+        }
+        let Some((_, weak)) = self.m.s2.weakest(mk, t, None) else { return true };
+        let (c, d) = (weak.held[1 - t], self.m.debt(mk, t, weak.ds[t]));
+        let line = self.m.line(mk, t);
+        let (counted, b) = self.m.reached(&line, mk, c, d);
+        // The order's counted size, if the weakest counts its level.
+        let mine = if counted.iter().any(|(key, g, _)| *key == lo.key && *g == lo.g) {
+            let gen = &self.m.levels[&lo.key].gens[&lo.g];
+            w(lo.sl).mul(w(gen.r)).div_ceil(w(gen.s.max(1))).to_u128().unwrap_or(u128::MAX)
+        } else {
+            0
+        };
+        line.inside(c, d, b.saturating_sub(mine))
+    }
+
+    /// 7L: `cancel` of a lendable order.
+    pub(crate) fn leave2(&self, id: u64) -> R<()> {
+        if !self.free2(id) {
+            return no("notice needed");
+        }
+        Ok(())
+    }
+
+    /// 7L: `cancelAll` does C1 when the sender has a lendable order in the market.
+    pub(crate) fn lenders_clock2(&mut self, mk: u32) -> R<()> {
+        if self.m.s2.lend_orders.values().any(|lo| lo.key.0 == mk && lo.owner == self.sender) {
+            self.clock_step(mk)?;
+        }
+        Ok(())
+    }
+
+    /// After an action: lend orders that went leave their generation's `SL`
+    /// and their owner's count; a generation that closed or went leaves the
+    /// lend index.
+    pub(crate) fn lend_follow(&mut self) {
+        if self.m.s2.lend.is_empty() && self.m.s2.lend_orders.is_empty() {
+            return;
+        }
+        let gone: Vec<u64> = self.m.s2.lend_orders.keys().filter(|id| !self.m.orders.contains_key(id)).copied().collect();
+        for id in gone {
+            let lo = self.m.s2.lend_orders.remove(&id).expect("lend order");
+            if let Some(lg) = self.m.s2.lend.get_mut(&(lo.key, lo.g)) {
+                lg.sl = lg.sl.saturating_sub(lo.sl);
+            }
+            let mut p = self.position_of(&lo.owner, lo.key.0);
+            p.lend_orders = p.lend_orders.saturating_sub(1);
+            self.put_position_of(&lo.owner, lo.key.0, p);
+        }
+        let levels = &self.m.levels;
+        self.m.s2.lend.retain(|(key, g), lg| lg.sl > 0 && levels.get(key).and_then(|l| l.gens.get(g)).is_some_and(|gen| gen.open));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// I8's walk.
+
+/// What liquidating every position of a market's token would leave unpaid.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Short {
+    pub market: u32,
+    /// The place of the token owed.
+    pub t: usize,
+    /// Positions covered whole.
+    pub positions: u32,
+    /// K6's losses booked on the way.
+    pub loss: u64,
+    /// Debt of positions the market as it stands could not cover.
+    pub stuck: u64,
+}
+
+impl Model {
+    /// I8 ("S2-liquidate-all"): every position covered whole, weakest
+    /// first, quote's side then base's, against the market as it stands (no
+    /// level bound, no reward). Answers, per market and token with debt,
+    /// what that books as a loss and what it could not cover. Works on a copy.
+    pub fn liquidate_all(&self) -> Vec<Short> {
+        let mut out = vec![];
+        for (&mk, m2) in &self.s2.markets {
+            for t in [1usize, 0] {
+                if m2.debt[t].ds == 0 {
+                    continue;
+                }
+                let mut run = self.run(m2.time, crate::ledger::EX);
+                run.m.faults = crate::Faults::NONE;
+                {
+                    let par = &mut run.m.s2.markets.get_mut(&mk).expect("market").params;
+                    par.cover_step_ppm = PPM as u32;
+                    par.cover_levels_max = MAX_LEVELS_MOST;
+                    par.cover_reward_ppm = 0;
+                }
+                let mut short = Short { market: mk, t, ..Short::default() };
+                let mut passed: Vec<String> = vec![];
+                loop {
+                    let next = run.m.s2.positions.iter().filter(|((a, m), p)| *m == mk && p.ds[t] > 0 && !passed.contains(a)).min_by_key(|((a, _), p)| (rkey(p.held[1 - t], p.ds[t]), a.clone())).map(|((a, _), p)| (a.clone(), p.clone()));
+                    let Some((who, p)) = next else { break };
+                    let owed = run.m.debt(mk, t, p.ds[t]);
+                    run.x2.covering = Some((who.clone(), mk));
+                    let made = run.cover_step(&who, mk, t, p);
+                    run.x2.covering = None;
+                    let leg = run.x2.covers.last();
+                    match (made, leg) {
+                        (Ok(()), Some(leg)) if leg.raised > 0 || leg.loss > 0 => {
+                            short.loss += leg.loss;
+                            if run.m.s2.positions.get(&(who.clone(), mk)).is_none_or(|p| p.ds[t] == 0) {
+                                short.positions += 1;
+                            }
+                        }
+                        _ => {
+                            // The market could not take any of it.
+                            short.stuck += owed;
+                            passed.push(who);
+                        }
+                    }
+                }
+                out.push(short);
+            }
+        }
+        out
+    }
+}

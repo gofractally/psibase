@@ -166,6 +166,10 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     // Share value: the pool's size per share, and the pot per share, never fall.
     for (id, a) in &after.markets {
         let Some(b) = before.markets.get(id) else { continue };
+        if out.more.losses.iter().any(|(mk, _, _)| mk == id) {
+            // K6 (stage 2): a debt nobody's collateral paid is the pool's loss, its pot first.
+            continue;
+        }
         let (t0, t1) = (w(b.t), w(a.t));
         if w(a.x).mul(w(a.y)).mul(t0).mul(t0) < w(b.x).mul(w(b.y)).mul(t1).mul(t1) {
             return fail(format!("share value: market {id}: sqrt(X*Y) per share fell"));

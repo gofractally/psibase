@@ -119,7 +119,8 @@ impl Picture {
         }
         let traded = match &out.result {
             Answer::Enter(r) => r.sold.base + r.bought.base > 0,
-            _ => out.transfers.iter().any(|t| t.data.w == "fill"),
+            // A `payBack` (stage 2) is a trade of the borrower's collateral: its legs are marked "pay".
+            _ => out.transfers.iter().any(|t| t.data.w == "fill" || t.data.w == "pay"),
         };
         if self.tape.len() != had + traded as usize {
             return Err(format!("the tape: {sender} {action:?} traded = {traded}, and the tape grew by {}", self.tape.len() - had));

@@ -87,6 +87,13 @@ pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
         "cancelExit" => Action2::CancelExit { market: market()? },
         "poke" => Action2::Poke { market: market()? },
         "setOpen" => Action2::SetOpen { bits: small(a, "bits")? },
+        "cover" => Action2::Cover { market: market()?, max: small(a, "max")? },
+        "payBack" => {
+            let amount = a.get("amount").and_then(Value::as_str).and_then(|t| t.parse().ok()).ok_or("`amount`: not an amount")?;
+            let limit = a.get("worstPrice").ok_or("missing `worstPrice`")?;
+            let part = |name: &str| limit.get(name).and_then(Value::as_str).and_then(|t| t.parse().ok()).ok_or(format!("`worstPrice.{name}`: not an amount"));
+            Action2::PayBack { market: market()?, amount, worst_price: crate::Ratio { quote: part("quote")?, base: part("base")? } }
+        }
         "setParams" => Action2::SetParams { market: market()?, params: params(a.get("params").ok_or("missing `params`")?, MarginParams::default(), true)? },
         _ => return Ok(None),
     })))
@@ -98,6 +105,8 @@ pub fn action_json(a: &Action2) -> (&'static str, Value) {
         Action2::Credit { market } | Action2::ClaimExit { market } | Action2::CancelExit { market } | Action2::Poke { market } => json!({ "market": market }),
         Action2::SetOpen { bits } => json!({ "bits": bits }),
         Action2::SetParams { market, params } => json!({ "market": market, "params": params_json(params) }),
+        Action2::Cover { market, max } => json!({ "market": market, "max": max }),
+        Action2::PayBack { market, amount, worst_price } => json!({ "market": market, "amount": s(amount), "worstPrice": { "quote": s(worst_price.quote), "base": s(worst_price.base) } }),
     };
     (a.name(), args)
 }
@@ -114,6 +123,9 @@ pub fn event2(e: &Event2) -> Value {
             ("exitChanged", json!([account, market, generation, s(stake), s(acc0[0]), s(acc0[1]), s(taken[0]), s(taken[1]), s(owed[0]), s(owed[1]), s(shares_in), s(burnt)]))
         }
         Event2::ParamsChanged { market, params } => ("paramsChanged", json!([market, params_json(params)])),
+        Event2::Covered { market, token, sold, raised, penalty, time } => ("covered", json!([market, token, s(sold), s(raised), s(penalty), time])),
+        Event2::LossBooked { market, token, amount } => ("lossBooked", json!([market, token, s(amount)])),
+        Event2::CoverTraded(_) => unreachable!("a cover's event 3 is written as stage 1's `traded`"),
         Event2::OpenChanged { open, built, borrow_since } => ("openChanged", json!([open, built, borrow_since])),
     };
     json!({ "name": name, "fields": fields })
@@ -135,7 +147,10 @@ fn number(e: &Event) -> u8 {
 /// section 5. Events of one number keep the order they were made in.
 pub fn events(out: &Outcome, one: impl Fn(&Event) -> Value) -> Vec<Value> {
     let mut all: Vec<(usize, Value)> = out.events.iter().map(|e| (event_place(number(e)), one(e))).collect();
-    all.extend(out.more.events.iter().map(|e| (event_place(e.number()), event2(e))));
+    all.extend(out.more.events.iter().map(|e| match e {
+        Event2::CoverTraded(traded) => (e.place(), one(traded)),
+        other => (other.place(), event2(other)),
+    }));
     all.sort_by_key(|(place, _)| *place);
     all.into_iter().map(|(_, v)| v).collect()
 }

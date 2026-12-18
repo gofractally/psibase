@@ -94,6 +94,8 @@ pub struct Picture2 {
     /// Exits whose `waiting` and `claimable` were derived and compared: in
     /// an open generation, in a closed one.
     pub derived: [u32; 2],
+    /// The trades of cover steps (event 13's 3), by `seq`.
+    pub cover_tape: BTreeMap<u64, (u32, u8, u64, u64)>,
 }
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
@@ -139,6 +141,7 @@ impl Picture2 {
             debts: BTreeMap::new(),
             applied: BTreeMap::new(),
             derived: [0, 0],
+            cover_tape: BTreeMap::new(),
         };
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
@@ -202,6 +205,13 @@ impl Picture2 {
                     }
                 }
                 Event2::OpenChanged { open, built, borrow_since } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
+                // 13 and 15 are a history, not a state: counted; a cover's
+                // trade is on the tape by its `seq` (a repeat is dropped).
+                Event2::Covered { .. } | Event2::LossBooked { .. } => {}
+                Event2::CoverTraded(ex_model::Event::Traded { market, side, base, quote, seq, .. }) => {
+                    self.cover_tape.entry(seq).or_insert((market, side, base, quote));
+                }
+                Event2::CoverTraded(_) => unreachable!("a cover's event 3 is a trade"),
             }
         }
         // A market made by this action (event 0): nothing is owed, the rate

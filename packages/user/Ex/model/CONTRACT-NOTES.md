@@ -478,3 +478,149 @@ The coordinator's ruling on run 1's open point (C1, "NOT DECIDED, for 2c"). As l
   `rate`), both seen red; `tests/hand2.rs` `the_rate_starts_when_borrowing_opens` types the
   figures (47,500 is section 7's first C3 pin, from the model).
 - `Faults` is 256 bits wide (the enum passed 128 names).
+
+### The K2 question (WORK-PACKAGES-2.md, A2 "First")
+
+**The answer: K2 as written does not close the shortfall. The run stopped here; 2c "whole", 2d
+and 2e are not built.** `tests/k2.rs` holds every figure below (they are the model's, at the
+defaults of actions-2.md P, a pool of 100,000,000 base and 100,000,000 quote at 0.1%; gains are
+valued at the price outside, 1).
+
+What was built for it, and no more (`src/debt.rs`, with the seams in `model.rs` and `stage2.rs`):
+debt shares, `debt(t)`, M2's repayment, the borrow of 9m, M3 (reach, `B`, the line), M4, the
+weakest index, K1 to K6, rules 14 and 15, lend orders as far as a trade needs them (6L's checks,
+`SL` and the lend index, L2 and 7L's `notice needed`), I8's liquidate-all as a report
+(`Model::liquidate_all`). NOT built: C6 and L1 (no lender is paid: all interest goes to the
+pot), notices, the earning threshold, events' vectors. `bit::BUILT` is still 35: no vector and
+no action of a build reaches any of it; the tests switch the parts on through `s2.built`.
+
+1. **[model rep:L131]'s form** (`the_taker_eats_the_committed_depth`, and its mirror with
+   three shorts on lendable asks and a taker who buys, `the_taker_eats_the_committed_asks`). Three longs of
+   14,600,000 quote each, made against the pool alone; 44,000,000 quote of lendable bids at
+   0.990, 0.980, 0.970; the longs take collateral back until they stand on the bids with 2% to
+   spare. A taker then sells 94,800,000 base in 10 actions (3 s or 600 s apart), or 47,000,000
+   in one.
+   - K2 as written: the first sale goes 491,887 base into the pool and ENDS at the first bid
+     (`stopped = 2`); the nine others are refused (`nothing done`). Unpaid after any step: 0.
+     K6 booked: 0. Covers: 0.
+   - K2 planted off: the bids are eaten; covering everything after the sales would leave
+     8,490,358 (10 x 3 s), 11,894,430 (10 x 600 s), 12,947,037 (one sale) unpaid of 43,843,800
+     lent; K6 then books 8,504,786 / 11,905,835 / 13,037,853. The pool's holders lose 11.7M to
+     19.2M, the three borrowers 4,901,646, the taker 0.9M to 3.7M; whoever buys the pool back
+     to the price outside gains 16.6M to 25.6M. (Longs of 10,000,000: 4,291,399 unpaid.)
+   - The paper model's 1,617,563 is its report's sentence; the run is recorded nowhere, so the
+     figure cannot come out to the atom. What reappears is its kind and its size.
+2. **[model rep:L24]'s form** (`the_lender_sells_into_its_own_bid`; `r4_attacks.rs` a02): Alice
+   owes 20,020,000 with 34,000,000 of collateral; Mallory's second account lends a bid of
+   30,000,000 quote 2% to 20% under the price; Mallory borrows 15,015,000 far above Alice, who
+   is then inside only by that bid; Mallory sells into the book. Best sale for her of 13 tried:
+
+   | bid under | who else trades | K2 as written: attacker (of 20,000,000) / Alice | K2 off: attacker / Alice |
+   |---|---|---|---|
+   | 2% | an arbitrageur every block | -10,734 (-0.054%) / -19 | +46,029 (+0.230%) / -83,552 |
+   | 5% | an arbitrageur | -41,231 (-0.206%) / -19 | +114,792 (+0.574%) / -538,590 |
+   | 8% | an arbitrageur | -41,231 (-0.206%) / -19 | +128,917 (+0.645%) / -522,536 |
+   | 12%, 20% | an arbitrageur | -41,231 (-0.206%) / -19 | -41,231: the band (5% a block) keeps her from the bid |
+   | 2%, 5% | nobody | -2,004, -3,991 / -38 | +3,054,304 (+15.3%), +3,447,600 (+17.2%) / -3.1M, -3.5M |
+   | 8% | nobody | +153,121 (+0.766%) / -178,817 | +6,163,784 (+30.8%) / -6,273,789 |
+   | 12% | nobody | +491,642 (+2.458%) / -524,435 | +6,398,254 (+32.0%) / -6,510,410 |
+   | 20% | nobody | +1,198,190 (+5.991%) / -1,242,467 | +8,039,089 (+40.2%) / -8,161,568 |
+
+   Nothing is left unpaid and K6 books nothing in any of these, K2 on or off (Alice's collateral
+   is ample; she is the one who pays). With one arbitrageur trading, the attack costs the
+   attacker under K2. With NOBODY else trading for the 100 minutes she needs, what is left under
+   K2 is the walk ([model rep:L25]'s row, `adv-walk`): she holds the pool's price down at her
+   bid, takes of her own bid what K2 lets her (the weakest's slack), and one to three cover
+   steps of Alice (10% of the debt each) are then sold at that price. Avoidable by Alice: yes,
+   by holding collateral for the pool-alone line instead of the bid (she was put on the bid by
+   Mallory's borrow, which `protect_weakest` does not refuse because she IS inside, by the bid).
+3. **Where K2 is blind** (`the_weakest_is_the_takers_own_and_out_of_reach`). K2 reads
+   `weakest(t)`. "If the weakest is inside, every position is" says nothing when the weakest is
+   NOT inside, and K2 only speaks of levels the weakest REACHES. Ann and Bea (6,006,000 each)
+   stand on one lendable bid of 20,000,000 quote at 0.990 with 1% to spare. Mallory
+   (3,003,000) takes her collateral back to the atom at which she still reaches that bid
+   (`toSpot`, tested by M3). An hour's interest later she does not reach it: she is the
+   weakest, outside her line, and W holds nothing for her. She sells 21,000,000 base: K1
+   passes over the sender's own position and finds Ann inside; K2 finds no level its `w`
+   reaches. The whole sale goes through and eats the bid.
+   - K2 as written: 1,384,106 unpaid right after the sale; K6 books 1,364,259 when the covers
+     come. Ann and Bea lose 938,116, the pool's holders 1,504,693; the lender gains 197,238.
+     Mallory: +2,245,570 (+10.7% of the 21,000,000 she sold) when nobody else trades;
+     -427,109 when an arbitrageur buys the pool back (he gains 2,672,679).
+   - K2 planted off: the same run TO THE ATOM. On this route the rule does nothing.
+   - Avoidable by the victims: no (short of not counting on the bid). By the pool's holders: no.
+   - The same sale by an account that has no position: K1 covers Mallory one step first, she
+     reaches the bid again, K2 ends the trade at it: 0 unpaid.
+   - Other ways to the same state: the level the weakest stands on leaves after its notice
+     (2e, not built here); a backlog deeper than `covers_per_action` steps; and it comes by
+     itself in the streams below (seed 6 of the first flavour: a borrower's own sale of
+     29,880,412 base, 2,016,244 unpaid after it).
+4. **Two candidates, measured, NOT rules** (`params::candidate`; `s2.candidate`, 0 everywhere
+   but in that test):
+   - (A) while `weakest(t)` is not inside after K1, the action's legs take from no level of
+     that side with `SL > 0` (`stopped = 2`). One more test on what K2 already read.
+   - (B) K1 does not pass over the sender's own position.
+   Either closes route 3 (0 unpaid; Mallory -4,419 under A, -1,154 under B). B alone does not
+   help where two cover steps do not bring the weakest back.
+5. **Streams** (`streams_of_takers`; 300 seeds x 40 steps a rule set, run once with
+   `K2_SEEDS=300`; the test's default is 60): one to four longs back at their line on one to
+   four lendable bids; takers either way (the borrowers among them), waits up to a day, covers,
+   lenders trying to leave, collateral taken back.
+
+   | rules | streams with something unpaid | worst | K6 booked, all streams | takes of a lendable level that left the weakest outside | sells K2 ended | base left unfilled |
+   |---|---|---|---|---|---|---|
+   | K2 as written | 22 of 300 | 2,835,503 | 1,055,682 | 38 | 886 of 5,264 | 94.2% |
+   | K2 planted off | 260 | 7,853,479 | 58,484,631 | 479 | 0 | 85.6% |
+   | candidate A | 8 | 68,935 | 10,764 | 0 | 924 | 94.6% |
+   | candidates A and B | 9 | 68,935 | 10,764 | 0 | 914 | 94.6% |
+
+   With new borrows above the weakest and `payBack`s among the actions (the second flavour,
+   3,994 sells): as written 2 streams with something unpaid, worst 2,082,161, K6 booked 0, 6
+   such takes, 785 sells ended; planted off 173 streams, worst 6,585,890, booked 15,504,251,
+   451 takes; candidate A 1 stream, 8,875, booked 0, 0 takes; A and B 1 stream, 8,873. In NO stream, K2 on or off, was
+   anything unpaid after a step that left the weakest inside its line: the line (M3) keeps its
+   promise; what fails is keeping a trade from putting positions outside it. What is left
+   under candidate A (at most 68,935, one position each time, no lend level in reach, the
+   pool 5% under its average after a sale to the band's edge) is the walk with K1's two steps
+   behind: `adv-walk` and `adv-backlog`'s question, not this one.
+   The sells are of random size up to 60% of the pool, so "94% unfilled" says how the streams
+   were made, not what a market would see; that K2 ENDS a sell at the first lend level any
+   weakest needs is the cost D29 names.
+
+**Not decided here.** Which amendment, if any, is the owner's. Until then nothing of 2d is built
+on K2: the engine is in the crate, behind `built`, held by `tests/k2.rs` and by the checks
+that run after every step of it; its 13 other planted faults WAIT for their families
+(`Fault::family()` says `later:<family>`; `ex-vec faults` prints them as held by nothing yet).
+
+**I8's first half is true up to an atom** (actions-2.md M3, the dated line): `check2::walk`
+reads a position that is not the weakest with its debt one atom less
+(`Model::inside_but_an_atom`). Found by the streams, with the figures in the contract's line.
+
+### What the engine decides where the text did not (to be written at the rules when 2c and 2d land)
+
+Not in actions-2.md yet, because no vector pins them: each is the model's reading in
+`src/debt.rs`, and each needs a dated line and a vector when its family is written.
+
+- M1 and M2 of a position K1 or rule 14 LOOKS AT may debit that position's margin row (I10 and
+  S2 read: an action of `a`, or a look or cover step of (a, M)).
+- K6 also when the sale ended because what is left of the collateral cannot pay for one more
+  atom with its fee: the dust goes to `F[c]` with the pool's collateral transfer, and the loss
+  is booked. (As written, `held[c] = 0` exactly: a position with dust would stay first in the
+  weakest index for ever and K1 would look at nothing else.)
+- K1 runs right before the first leg of the action's own legs (so "`placeLimit` that takes" is
+  exact: an order that only rests covers nobody); for `enterPool`, before the conversion when
+  the amounts are not in the proportion of the pool's rows.
+- K2: read once after K1; `B` lowered by each leg (actions-2.md, the dated line). The weakest
+  itself cannot `payBack` into a lend level it needs.
+- 9m's step 5 is tested on the figures after the transfers (a refusal changes nothing anyway).
+- `data.w`: K4's legs LEVEL -> POOL `"repay"`, MARGIN -> PAID and MARGIN -> POOL `"cover"`, the
+  excess POOL -> MARGIN `"cover"`, the reward `"reward"`; `payBack`: `"repay"`, `"pay"`, `"pay"`,
+  `"repay"`; the borrow `"borrow"`; M2 `"repay"`.
+- Section 6: K1 is `covers_per_action * (cover_levels_max + 4)` transfers plus an M2 repayment
+  for each position a round looks at (the check allows `k * (Lc + 6) + 2`).
+- Lend orders (the part of 2e built): an order's `lend_orders` count falls when the order goes
+  (cancel, claim), not when its generation closes; a closed generation leaves the lend index.
+- A cover step is a trade (event 3 right after its 13, on the tape with no account); events 13
+  and 15 as section 5 has them. `LOST[t]` is in no event and no query: a picture cannot hold it.
+- Faults for 2c that are not written yet: "interest counted after the rate's step",
+  "`toSpot` tested by the creation test", the "after the legs" half of `CoversAfterLegs`.

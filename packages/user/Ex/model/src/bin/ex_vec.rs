@@ -84,8 +84,16 @@ fn main() -> ExitCode {
             let all: Vec<(PathBuf, Value)> = files(rest).into_iter().map(|p| (p.clone(), read(&p))).collect();
             for f in Fault::ALL {
                 let caught: Vec<String> = all.iter().filter(|(_, v)| vector::check(v, Faults::one(*f)).is_err()).map(|(p, _)| p.file_name().unwrap().to_string_lossy().replace(".vec.json", "")).collect();
-                let in_family = caught.iter().filter(|n| !f.family().is_empty() && n.starts_with(&format!("{}-", f.family()))).count();
-                let verdict = if f.family().is_empty() { "no family (held by the crate's tests)" } else if in_family > 0 { "caught" } else { "STILL PASSES" };
+                let in_family = caught.iter().filter(|n| f.has_family() && n.starts_with(&format!("{}-", f.family()))).count();
+                let verdict = if f.family().is_empty() {
+                    "no family (held by the crate's tests)"
+                } else if !f.has_family() {
+                    "WAITS for its family (held by nothing yet)"
+                } else if in_family > 0 {
+                    "caught"
+                } else {
+                    "STILL PASSES"
+                };
                 if verdict == "STILL PASSES" {
                     bad += 1;
                 }

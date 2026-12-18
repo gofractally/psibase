@@ -10,8 +10,11 @@ macro_rules! faults {
         impl Fault {
             pub const ALL: &'static [Fault] = &[$(Fault::$name),*];
             pub fn name(self) -> &'static str { match self { $(Fault::$name => stringify!($name)),* } }
-            /// The vector family that must catch it ("" = caught by a test of the crate only).
+            /// The vector family that must catch it ("" = caught by a test of the crate only;
+            /// "later:x" = waits for the family x of a sub-stage not built, held by nothing yet).
             pub fn family(self) -> &'static str { match self { $(Fault::$name => $family),* } }
+            /// Whether a vector family of this build must catch it.
+            pub fn has_family(self) -> bool { !self.family().is_empty() && !self.family().starts_with("later:") }
             pub fn what(self) -> &'static str { match self { $(Fault::$name => $what),* } }
         }
     };
@@ -139,6 +142,24 @@ faults! {
     // Stage 2, run 2: the rate (C3) and its gate.
     RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
+    // Stage 2, run 2: borrowing and covers (2c, 2d). `K2Off` is held by
+    // tests/k2.rs. The others WAIT for their family's vectors ("later:" and
+    // the family's name): the model has the place they bend, and nothing
+    // holds them yet.
+    K2Off = "", "K2 not applied: a trade takes a lend level the weakest position needs";
+    DepthNotReached = "later:line", "depth counted from a level the position does not reach";
+    CreationAtReference = "later:creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
+    RepayLowersByAmount = "later:repay", "SD lowered by r instead of drop";
+    SharesAfterDebt = "later:borrow", "a borrow's shares worked out after SD was raised";
+    CoverOldestFirst = "later:cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
+    CoverWithoutCount = "later:cover-order", "a cover does not count the rows first (M1)";
+    K1Unbounded = "later:cover-before", "K1 without its limit";
+    CoversAfterLegs = "later:cover-before", "cover steps not made before the action's own legs";
+    AverageNotCarried = "later:cover-step", "the average not moved by the cover";
+    RewardFromPool = "later:cover-penalty", "the reward paid out of the pool's row";
+    CoverFromSpot = "later:wall", "a cover step taking from a SPOT row";
+    LossFromOwed = "later:loss", "the loss taken from OWED";
+    PayBackPenalty = "later:payback", "a penalty charged on payBack";
 }
 
 /// A set of planted faults (the enum has more than 128 of them).
