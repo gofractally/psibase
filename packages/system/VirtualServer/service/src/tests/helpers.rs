@@ -239,6 +239,19 @@ pub(super) fn system_writes(
     )
 }
 
+/// WHAT ONE TRANSFER BY THE BILLING SERVICE ITSELF STORES IN THE TOKEN
+/// SERVICE'S HISTORY LOG, in billed bytes, on the system's account: the
+/// entry of a transfer between two accounts with no memo and no data
+/// (taking an account's escrow, paying fees into a receiver's): the log
+/// row (a key of 19 bytes, a value of 76), and for each of the two
+/// accounts an index row of 27 bytes and one of 31: 316. Billing moves
+/// funds only when an escrow is drained or filled, never for an ordinary
+/// transaction: a test that expects this once fails if billing makes one
+/// transfer more.
+pub(super) const TRANSFER_LOG: i64 = (psibase::storage_cost(19, 76)
+    + 2 * psibase::storage_cost(27, 0)
+    + 2 * psibase::storage_cost(31, 0)) as i64;
+
 /// See [`system_writes`]: the system's net besides the transaction's record.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SystemWrites(pub i64);
