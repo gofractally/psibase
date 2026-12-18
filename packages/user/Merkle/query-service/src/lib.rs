@@ -548,7 +548,10 @@ pub fn descent() -> Result<Proven, String> {
     let last = line.after(line.changes.len()).cloned().unwrap_or_default();
     let verifiers = relay_core::key_services(&last)?
         .into_iter()
-        .map(|(service, codeHash)| relay_core::Verifier { service, codeHash })
+        .map(|(service, code_hash)| relay_core::Verifier {
+            service,
+            codeHash: code_hash,
+        })
         .collect();
     let claim = relay_core::DescentClaim {
         chain: status.chainId,
