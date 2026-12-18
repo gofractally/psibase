@@ -478,6 +478,10 @@ fn producer_cancel_fork_switch() {
     node.send_block(&fork1);
     node.send(make_view_change("b", 5));
     node.send(make_view_change("c", 5));
+    // (fork1 is dated the clock's second: a producer does not date its
+    // own block ahead of its clock, gofractally/psibase#2591, so a second
+    // goes by before "a" can have a block open on it)
+    node.sim.run_for(secs(1));
     // start block production for "a"
     node.send(make_view_change("b", 8));
     node.send(make_view_change("c", 8));

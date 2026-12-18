@@ -170,10 +170,16 @@ pub struct ProductionState {
     /// Set while this node is the leader and cannot start a block; `None`
     /// from where it stops leading ([`Node::drop_deferred_transactions`]).
     pub start_failure: Option<StartFailure>,
-    /// C++ `_block_timer`: when the block being built is finished. `None`:
+    /// C++ `_block_timer`: when the block being built is finished, or,
+    /// with no block open, when the leader tries to start one. `None`:
     /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
     /// one; here a cancelled wait is simply gone).
     pub block_timer: Option<SystemTime>,
+    /// This node is the leader and has no block open because the block
+    /// after its head would be dated ahead of its clock: it starts one
+    /// when the block timer says that time has come
+    /// ([`Node::start_leader`]). Not a failure.
+    pub waits_for_head_time: bool,
     /// C++ `_block_interval`.
     pub block_interval: Duration,
     /// C++ `_trx_loop_running`.
@@ -226,6 +232,7 @@ impl Default for ProductionState {
         ProductionState {
             start_failure: None,
             block_timer: None,
+            waits_for_head_time: false,
             block_interval: BLOCK_INTERVAL,
             trx_loop_running: false,
             held_transaction: None,
@@ -597,7 +604,9 @@ impl Node {
     /// C++ `start_leader`.
     /// \pre state == leader
     /// \pre no pending block
-    /// \post pending block
+    /// \post pending block, or the block timer is set for when one can
+    /// be started (the head is dated at or after this node's clock, or the
+    /// start failed)
     pub(crate) fn start_leader(&mut self) -> ForkResult<()> {
         debug_assert!(self.state == ProducerState::Leader);
         let interval = self.production.block_interval.as_micros() as i64;
@@ -606,6 +615,25 @@ impl Node {
         // - The head block time + the block interval
         let head_time = psinode_native::block_context::block_micros(self.chain.get_head().time);
         let now = micros_since_epoch(crate::clock::system_now());
+        // A producer never dates its own block ahead of its own clock
+        // (gofractally/psibase#2591). A head whose time this node's clock
+        // has not passed (a producer whose clock is ahead made it; within
+        // `blocknet::FUTURE_BLOCK_BOUND`, or it would not be the head)
+        // leaves no time for a block yet: none is started, and the block
+        // timer comes back here when the time after the head's has come.
+        // This is a wait, not a failure to start.
+        if head_time + interval > floor2(now, interval) {
+            self.production.block_timer =
+                Some(UNIX_EPOCH + Duration::from_micros((head_time + interval).max(0) as u64));
+            if !self.production.waits_for_head_time {
+                self.production.waits_for_head_time = true;
+                log::debug!(target: "consensus",
+                    "The block after the head (block {}) would be dated ahead of this node's clock: it is started when its time has come, in {} ms",
+                    self.chain.get_head().blockNum, (head_time + interval - now) / 1000);
+            }
+            return Ok(());
+        }
+        self.production.waits_for_head_time = false;
         let block_start = (head_time + interval).max(floor2(now, interval));
         self.production.block_timer =
             Some(UNIX_EPOCH + Duration::from_micros((block_start + interval).max(0) as u64));
@@ -693,7 +721,8 @@ impl Node {
             return self.stand_down();
         }
         if !self.chain.is_producing() {
-            // The last start_leader failed.
+            // The last start_leader failed, or waited for the time after
+            // the head's.
             return self.start_leader();
         }
         match self.chain.finish_block() {
@@ -746,6 +775,7 @@ impl Node {
     pub(crate) fn stop_leader(&mut self, log_message: &str) {
         if self.state == ProducerState::Leader {
             self.production.block_timer = None;
+            self.production.waits_for_head_time = false;
             log::info!(target: "consensus", "{log_message}");
             self.chain.abort_block();
         }
@@ -761,6 +791,7 @@ impl Node {
     /// failure, counted and logged from its start.
     pub(crate) fn drop_deferred_transactions(&mut self) {
         self.production.start_failure = None;
+        self.production.waits_for_head_time = false;
         self.production.deferred_transactions.clear();
         self.production.retry_transactions.clear();
         self.production.deferred_ids.clear();
@@ -1255,6 +1286,9 @@ impl Node {
         // Catch-up (`blocknet::recv_block`): blocks of the past that wait
         // for more of them, or for the rest of their run.
         take(self.catch_up_deadline());
+        // A block dated ahead of this node's clock waits for its time
+        // (`blocknet::FUTURE_BLOCK_BOUND`).
+        take(self.held_deadline());
         // A block this node could not execute for a cause of its own is
         // tried again (`ForkDb::untaken`).
         take(self.chain.untaken_retry_at());
@@ -1290,6 +1324,8 @@ impl Node {
         {
             self.execute_what_waits()?;
         }
+        // (each only if its time has come)
+        self.take_held()?;
         if self
             .production
             .block_timer
