@@ -632,6 +632,7 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         "an account's entries of a token at {at}"
     );
     assert_eq!(log.by_token, s.by_token, "a token's entries at {at}");
+    assert_eq!(log.heads, s.heads, "the heads of the pairs' chains at {at}");
 
     // A token's days.
     let days: BTreeMap<(Tid, u16), tokens_core::stats::DayTotals> = chain
@@ -665,7 +666,10 @@ pub(crate) struct LogRows {
     pub by_account: BTreeSet<(Account, u64)>,
     pub by_account_token: BTreeSet<(Account, Tid, u64)>,
     pub by_token: BTreeSet<(Tid, u64)>,
-    /// Every row of the four tables: (table number, key, value).
+    /// The heads of the pairs' chains: (a, b), a < b, and the number of
+    /// the pair's newest transfer.
+    pub heads: BTreeMap<(Account, Account), u64>,
+    /// Every row of the five tables: (table number, key, value).
     pub raw: Vec<(u16, Vec<u8>, Vec<u8>)>,
 }
 
@@ -702,9 +706,17 @@ impl LogRows {
                             be64(&rest[12..]),
                         ));
                     }
-                    _ => {
+                    103 => {
                         assert!(value.is_empty(), "an index entry has a value");
                         rows.by_token.insert((be32(&rest[..4]), be64(&rest[4..])));
+                    }
+                    _ => {
+                        // (A pair's head: the number of its newest
+                        // transfer, 8 bytes little-endian.)
+                        rows.heads.insert(
+                            (be64(&rest[..8]), be64(&rest[8..])),
+                            u64::from_le_bytes(value[..].try_into().unwrap()),
+                        );
                     }
                 }
             }

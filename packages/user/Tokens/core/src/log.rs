@@ -88,6 +88,35 @@ impl Change {
     }
 }
 
+/// ONE LINK OF A PAIR'S CHAIN, kept in a transfer's log entry: the pair
+/// (`a` < `b`: one chain for the two accounts, whichever of them reads
+/// it) and the number of the pair's transfer before this one (0: this is
+/// the first of the chain, or the one before it has expired). A transfer
+/// is on the chain of the pair (X, Y) where it touched a row whose terms
+/// have `terms::LINKS` and whose trustee is X, and Y is another account
+/// of the transfer. The pair's HEAD row holds the number of its newest
+/// transfer (`LogStore::head`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Link {
+    pub a: Account,
+    pub b: Account,
+    pub prev: Seq,
+}
+
+/// The pair of two accounts as a chain is kept under: the smaller first.
+pub const fn pair(x: Account, y: Account) -> (Account, Account) {
+    if x < y {
+        (x, y)
+    } else {
+        (y, x)
+    }
+}
+
+/// The most links one transfer has: two linked rows of two trustees, and
+/// the accounts of the two addresses (four at most), give at most five
+/// distinct pairs; six is the number of pairs of four accounts.
+pub const MAX_LINKS: usize = 6;
+
 /// ONE ENTRY OF THE LOG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -105,6 +134,9 @@ pub enum Entry {
         by: Account,
         memo: String,
         data: Vec<u8>,
+        /// The chains this transfer is on ([`Link`]): empty unless it
+        /// touched a row whose trustee links its transfers.
+        links: Vec<Link>,
     },
     /// A change to a token, by its issuer.
     Change {
@@ -172,6 +204,19 @@ pub trait LogStore {
     /// Removes the entry and every index entry it has (the token's list
     /// entry blind: whether it was listed for the issuer is not stored).
     fn remove(&mut self, seq: Seq, entry: &Entry);
+    /// THE HEAD OF A PAIR'S CHAIN (`a` < `b`): the number of the newest
+    /// transfer on it. `None`: the pair has no chain.
+    fn head(&self, a: Account, b: Account) -> Option<Seq>;
+    /// Writes a pair's head; `None` removes the row.
+    fn set_head(&mut self, a: Account, b: Account, head: Option<Seq>);
+}
+
+/// The links of an entry: a transfer's, none for any other.
+pub fn links(entry: &Entry) -> &[Link] {
+    match entry {
+        Entry::Transfer { links, .. } => links,
+        _ => &[],
+    }
 }
 
 /// The first number that is NOT expired at `now` (seconds): an entry is
@@ -206,6 +251,15 @@ pub fn prune<S: LogStore + ?Sized>(s: &mut S, now: u32, n: u32, retention: u32) 
     }
     let gone = s.oldest(first_kept(now, retention), n);
     for (seq, entry) in &gone {
+        // NO PAIR'S HEAD OUTLIVES ITS RECORDS: where the entry that goes
+        // is the newest of a chain (its head points at it), the head row
+        // goes with it. (Entries go oldest first, so the rest of that
+        // chain is gone already.)
+        for link in links(entry) {
+            if s.head(link.a, link.b) == Some(*seq) {
+                s.set_head(link.a, link.b, None);
+            }
+        }
         s.remove(*seq, entry);
     }
     gone.len() as u32

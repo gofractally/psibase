@@ -1947,7 +1947,13 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         kept_at_zero: true,
         all_or_nothing: true,
     };
-    assert_eq!(terms_bits(&every).unwrap(), terms::OFFERABLE);
+    // (Every term a person sets in the wallet: the bit by which a trustee
+    // SERVICE links its rows' transfers by counterparty, `terms::LINKS`,
+    // is no choice of a form, and is not said of a row either.)
+    assert_eq!(
+        terms_bits(&every).unwrap(),
+        terms::OFFERABLE & !terms::LINKS
+    );
     assert_eq!(terms_of(terms::OFFERABLE), every);
 
     // Setting an escrow up: the trustee's own kinds only, and nothing

@@ -80,6 +80,9 @@ fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8, tag: u64) 
 
 /// A query written as text, asked as `user` at the token service's host.
 fn ask(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value {
+    // (A query is answered as of the head block: what the test pushed is
+    // in a block of its own first.)
+    chain.finish_block();
     let login = chain.login(user, Wrapper::SERVICE).unwrap();
     chain
         .graphql_auth(Wrapper::SERVICE, query, &login)
@@ -436,7 +439,7 @@ fn history_is_the_only_writer_of_the_log() {
             "a table is declared with the log's number {number}"
         );
     }
-    assert_eq!(crate::history::TABLES, [100, 101, 102, 103]);
+    assert_eq!(crate::history::TABLES, [100, 101, 102, 103, 104]);
 }
 
 /// EVERY PARTY OF A MOVE FINDS IT IN ITS HISTORY, IN ORDER: funds go from
@@ -1279,5 +1282,210 @@ fn a_transfer_takes_the_number_after_whatever_else_took_numbers_in_its_block(
         let next = *LogRows::read(&chain).entries.keys().last().unwrap();
         assert_eq!(next, first + 2_000 + 1);
     }
+    Ok(())
+}
+
+/// THE CHAIN OF A PAIR ON A CHAIN (`Terms::LINKS`, 8): a trustee whose
+/// rows are linked reads its transfers with one account newest first,
+/// from the pair's head and then record by record; what a linked leg
+/// stores and is billed is measured against the 316 billed bytes of a
+/// transfer that is not linked, which do not move; and a head goes with
+/// the last record of its chain.
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
+fn a_linked_rows_transfers_are_read_by_counterparty_newest_first_and_cost_this(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [alice, bob, carol] = accounts(&chain, &["alice", "bob", "carol"])[..] else {
+        unreachable!()
+    };
+    let hold = account!("ti-hold");
+    let (gold, silver) = (
+        token(&chain, alice, TokenSettings::NONE),
+        token(&chain, alice, TokenSettings::NONE),
+    );
+    // `ti-hold` offers rows of kind 16 that anyone deposits into, kept at
+    // zero, WITH ITS TRANSFERS LINKED BY COUNTERPARTY (8).
+    let linked = Terms(1 | 2 | 4 | 8 | 32);
+    for token in [gold, silver] {
+        Wrapper::push_from(&chain, hold).accept(token).get()?;
+        Wrapper::push_from(&chain, hold)
+            .setOffer(token, Kind(16), Some(linked))
+            .get()?;
+        for account in [bob, carol] {
+            lands(&chain, account, token);
+            pay(
+                &chain,
+                alice,
+                token,
+                Address::own(alice),
+                Address::own(account),
+                500,
+                "",
+            );
+        }
+    }
+    let billed = |result: ChainResult<Seq>| -> (Seq, i64) {
+        let seq = result.get().unwrap();
+        let stored = result.trace.storage_settled().expect("settled").user;
+        (
+            seq,
+            stored.objectiveAdded as i64 - stored.objectiveRemoved as i64,
+        )
+    };
+    let send = |sender: AccountNumber, token: u32, from: Address, to: Address, text: &str| {
+        billed(Wrapper::push_from(&chain, sender).transfer(
+            token,
+            from,
+            to,
+            1.into(),
+            memo(text),
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        ))
+    };
+    // The rows of one number in the log's tables: (table, key, value).
+    let rows_of = |seq: Seq| -> Vec<(u16, usize, usize)> {
+        let mut rows: Vec<(u16, usize, usize)> = LogRows::read(&chain)
+            .raw
+            .iter()
+            .filter(|(table, key, _)| *table != 104 && key.ends_with(&seq.0.to_be_bytes()))
+            .map(|(table, key, value)| (*table, key.len(), value.len()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    let heads = || LogRows::read(&chain).heads;
+    let pair = |x: AccountNumber, y: AccountNumber| tokens_core::log::pair(x.value, y.value);
+    let bobs = held(hold, bob, 16, 0);
+
+    // NOT LINKED: 316 billed bytes, no head, as ever.
+    let (plain, plain_billed) = send(bob, gold, Address::own(bob), Address::own(carol), "");
+    assert_eq!(plain_billed, 316);
+    assert_eq!(rows_of(plain)[0], (100, 19, 76));
+    assert!(heads().is_empty());
+
+    // Bob deposits with `ti-hold`: the row opens, and the pair's chain
+    // begins. Then again: the pair's head is there.
+    let (d1, _) = send(bob, gold, Address::own(bob), bobs, "d1");
+    assert_eq!(heads().get(&pair(bob, hold)), Some(&d1.0));
+    let (d2, one_link) = send(bob, gold, Address::own(bob), bobs, "");
+    // Carol deposits into bob's row: `ti-hold` with bob (a pair that is
+    // there) and with carol (A NEW PAIR: one head row more). Then again:
+    // both pairs are there.
+    let (c1, two_links_one_new) = send(carol, gold, Address::own(carol), bobs, "");
+    let (c2, two_links) = send(carol, gold, Address::own(carol), bobs, "");
+    // One of another token, on the same chain.
+    let (s1, _) = send(bob, silver, Address::own(bob), bobs, "silver");
+    assert_eq!(
+        heads(),
+        [(pair(bob, hold), s1.0), (pair(carol, hold), c2.0)]
+            .into_iter()
+            .collect()
+    );
+    // WHAT A LINK COSTS, measured. The head row: a key of 27 bytes and
+    // the 8 bytes of a number.
+    let head_rows: Vec<(usize, usize)> = LogRows::read(&chain)
+        .raw
+        .iter()
+        .filter(|(table, _, _)| *table == 104)
+        .map(|(_, key, value)| (key.len(), value.len()))
+        .collect();
+    assert_eq!(head_rows, [(27, 8), (27, 8)]);
+    let (log_one, log_two) = (rows_of(d2)[0].2, rows_of(c2)[0].2);
+    println!(
+        "MEASURE link unlinked_log_row=76 unlinked_billed={plain_billed} one_link_log_row={log_one} one_link_existing_pair_billed={one_link} two_links_log_row={log_two} two_links_existing_pairs_billed={two_links} two_links_one_new_pair_billed={two_links_one_new} new_pair_adds={}",
+        two_links_one_new - two_links
+    );
+    // (The node's curve: cost(n) = n + min(136, 12 + n*n/256) for a row
+    // of n bytes of key and value.)
+    let cost = |n: usize| (n + (12 + n * n / 256).min(136)) as i64;
+    // An existing pair: only the log row is larger (the head is rewritten
+    // in place); the index rows are those of two accounts, as unlinked.
+    assert_eq!(one_link - plain_billed, cost(19 + log_one) - cost(19 + 76));
+    // A new pair: the head row besides.
+    assert_eq!(two_links_one_new - two_links, cost(27 + 8));
+    // (Carol's deposit names three accounts: one more pair of index rows.)
+    assert_eq!(
+        two_links - plain_billed,
+        cost(19 + log_two) - cost(19 + 76) + cost(27) + cost(31)
+    );
+
+    // THE CHAIN, READ BY THE TRUSTEE'S OWN QUERY SERVICE: newest first.
+    let door = |more: &str| -> serde_json::Value {
+        let reply = chain
+            .get(hold, &format!("/transfers?trustee=ti-hold{more}"))
+            .unwrap();
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        serde_json::from_slice(&reply.body).unwrap()
+    };
+    let seqs = |page: &serde_json::Value| -> Vec<u64> {
+        page["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["seq"].as_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    let with_bob = door("&counterparty=bob&limit=100");
+    assert_eq!(seqs(&with_bob), [s1.0, c2.0, c1.0, d2.0, d1.0]);
+    assert_eq!(with_bob["more"], false);
+    assert_eq!(with_bob["last"].as_str(), Some(d1.0.to_string().as_str()));
+    // With carol: her two, and none of bob's own.
+    assert_eq!(seqs(&door("&counterparty=carol&limit=100")), [c2.0, c1.0]);
+    // A page of two, and the next from where it stopped.
+    let first = door("&counterparty=bob&limit=2");
+    assert_eq!(seqs(&first), [s1.0, c2.0]);
+    assert_eq!(first["more"], true);
+    let last = first["last"].as_str().unwrap();
+    assert_eq!(last, c2.0.to_string());
+    let rest = door(&format!("&counterparty=bob&limit=100&before={last}"));
+    assert_eq!(seqs(&rest), [c1.0, d2.0, d1.0]);
+    // One token of the chain: the other token's record is walked and
+    // left out.
+    assert_eq!(
+        seqs(&door(&format!("&counterparty=bob&token={gold}&limit=100"))),
+        [c2.0, c1.0, d2.0, d1.0]
+    );
+    assert_eq!(
+        seqs(&door(&format!(
+            "&counterparty=bob&token={silver}&limit=100"
+        ))),
+        [s1.0]
+    );
+    // An account `ti-hold` has no chain with (alice only ever paid own
+    // balances): an empty page, nothing refused.
+    let none = door("&counterparty=alice&limit=100");
+    assert!(seqs(&none).is_empty());
+    assert_eq!(
+        (none["more"].as_bool(), none["last"].as_str()),
+        (Some(false), Some("0"))
+    );
+    // THE SAME CHAIN SERVES THE OTHER ACCOUNT OF THE PAIR; and nobody
+    // reads another party's.
+    let his = r_tokens::Wrapper::push_from(&chain, bob)
+        .transfersIn(bob, None, Some(hold), Seq::NONE, 100)
+        .get()?;
+    assert_eq!(
+        his.transfers.iter().map(|t| t.seq).collect::<Vec<_>>(),
+        [s1, c2, c1, d2, d1]
+    );
+    let refused = r_tokens::Wrapper::push_from(&chain, bob)
+        .transfersIn(hold, None, Some(bob), Seq::NONE, 100)
+        .get();
+    assert!(format!("{:#}", refused.unwrap_err())
+        .contains("read by the party and its own sub-accounts"));
+
+    // 548 DAYS ON, the log is cleaned: the heads go with the records they
+    // point at, and the chain is empty.
+    chain.start_block_after(MicroSeconds::from_ticks(549 * DAY_MICROS));
+    while Wrapper::push_from(&chain, carol).cleanLog(64).get()? != 0 {}
+    assert!(heads().is_empty(), "{:?}", heads());
+    assert!(seqs(&door("&counterparty=bob&limit=100")).is_empty());
     Ok(())
 }
