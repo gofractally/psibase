@@ -437,10 +437,10 @@ TEST_CASE("auth-delg UI events: an owner that was set is told to the account, th
    take();
    CHECK(seen() == Events{uiEvent(OwnerSet{alice, carol}, {alice, carol, bob})});
 
-   // The same owner again: each is named once
+   // THE OWNER IT HAS ALREADY: the action succeeds, nobody is told
    REQUIRE(delg(alice).setOwner(carol).succeeded());
    take();
-   CHECK(seen() == Events{uiEvent(OwnerSet{alice, carol}, {alice, carol})});
+   CHECK(seen() == Events{});
 
    // Refused: nobody is told
    REQUIRE(delg(carol).setOwner(alice).failed("circular ownership"));
@@ -489,8 +489,10 @@ TEST_CASE("auth-delg queries: the owners of a list of accounts, a miss none at i
          R"({"data":{"owners":[{"account":"carol","owner":"alice"},null,)"
          R"({"account":"alice","owner":"bob"},{"account":"carol","owner":"alice"}]}})");
    // The accounts an owner holds are read through the index by owner
-   CHECK(graphql(R"(query { owned(account: "alice") { edges { node { account owner } } } })") ==
-         R"({"data":{"owned":{"edges":[{"node":{"account":"carol","owner":"alice"}}]}}})");
+   // (carol set her owner here and kept her own auth service: this
+   // service holds neither of her slots)
+   CHECK(graphql(R"(query { owned(account: "alice") { edges { node { account owner slots } } } })") ==
+         R"({"data":{"owned":{"edges":[{"node":{"account":"carol","owner":"alice","slots":"none"}}]}}})");
    CHECK(graphql(R"(query { owned(account: "carol") { edges { node { account } } } })") ==
          R"({"data":{"owned":{"edges":[]}}})");
 
@@ -499,4 +501,42 @@ TEST_CASE("auth-delg queries: the owners of a list of accounts, a miss none at i
       names += R"("alice",)";
    CHECK(graphql("query { owners(accounts: [" + names + "]) { owner } }")
              .find("atmost64accountsinonequery") != std::string::npos);
+}
+
+TEST_CASE("auth-delg queries: the accounts an owner holds, each with the slots this service holds")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             names = std::vector{"both0000"_a, "manager0"_a, "none0000"_a, "owner000"_a};
+   for (auto name : names)
+      REQUIRE(t.from(alice)
+                  .to<AuthDelegate>()
+                  .newAccount(name, alice, NewAccountMode::requireNew)
+                  .succeeded());
+   auto accounts = [&](AccountNumber name) { return t.from(name).to<Accounts>(); };
+   // manager0: this service manages it, another is its owner
+   REQUIRE(accounts("manager0"_a).setOwner(AuthAny::service).succeeded());
+   // owner000: this service is in its owner row, another manages it
+   REQUIRE(accounts("owner000"_a).setOwner(AuthDelegate::service).succeeded());
+   REQUIRE(accounts("owner000"_a).setManager(AuthAny::service).succeeded());
+   // none0000: it left with both slots; its row here stays
+   REQUIRE(accounts("none0000"_a).setOwner(AuthAny::service).succeeded());
+   REQUIRE(accounts("none0000"_a).setManager(AuthAny::service).succeeded());
+   t.startBlock();
+   auto graphql = [&](std::string query)
+   {
+      auto res  = t.post(AuthDelegate::service, "/graphql", GraphQLBody{query});
+      auto body = std::string(res.body.begin(), res.body.end());
+      std::erase_if(body, [](char c) { return c == ' ' || c == '\n'; });
+      return body;
+   };
+   CHECK(graphql(R"(query { owned(account: "alice") { edges { node { account slots } } } })") ==
+         R"({"data":{"owned":{"edges":[{"node":{"account":"both0000","slots":"both"}},)"
+         R"({"node":{"account":"manager0","slots":"manager"}},)"
+         R"({"node":{"account":"none0000","slots":"none"}},)"
+         R"({"node":{"account":"owner000","slots":"owner"}}]}}})");
+   // A page of it
+   CHECK(graphql(
+             R"(query { owned(account: "alice", first: 1, gt: "both0000") { edges { node { account slots } } } })") ==
+         R"({"data":{"owned":{"edges":[{"node":{"account":"manager0","slots":"manager"}}]}}})");
 }

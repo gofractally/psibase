@@ -441,6 +441,78 @@ pub enum Change {
     RecoveryRejected,
 }
 
+/// The change that is pending, without the keys of an owner-key change
+/// (C++ `SystemService::AuthSig::Ui::PendingNote`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct PendingNote {
+    pub kind: ChangeKind,
+    /// When it was requested
+    pub requested: crate::TimePointSec,
+    /// partner: the partner to be, or nothing for none
+    pub partner: Option<crate::AccountNumber>,
+    /// delays: the delays to be
+    pub pauseSeconds: Option<u32>,
+    pub freezeSeconds: Option<u32>,
+}
+
+/// The recovery request an event is about, without its keys (C++
+/// `Ui::RequestNote`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct RequestNote {
+    pub id: u32,
+    pub time: crate::TimePointSec,
+}
+
+/// A record as of `time`, without its keys (C++ `Ui::Snapshot`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct Snapshot {
+    /// The time of the block the action ran in: what `stateUntil` is
+    /// compared with
+    pub time: crate::TimePointSec,
+    pub state: AccountState,
+    pub pauseSeconds: u32,
+    pub freezeSeconds: u32,
+    pub partner: Option<crate::AccountNumber>,
+    pub stateSince: Option<crate::TimePointSec>,
+    pub stateUntil: Option<crate::TimePointSec>,
+    pub pending: Option<PendingNote>,
+    /// `RecoveryProposed`: the request made; `RecoveryRejected`: the one
+    /// dropped
+    pub request: Option<RequestNote>,
+}
+
 /// THE SERVICE'S UI EVENTS (gofractally/psibase#2593): declarations only
 /// (C++ `SystemService::AuthSig::Ui`, `services/system/AuthSigUi.hpp`: the
 /// same numbers and bytes).
@@ -448,20 +520,29 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthSigUi {
     /// An action changed the record of `account`; `what` says which. Sent
-    /// to the account and to its recovery partner, the one before the
-    /// action and the one after it, where it has one: the accounts the
-    /// `accountsByPartner` and `requestsForPartner` queries answer the
-    /// partner with.
+    /// to the account, to its recovery partner and to the partner a
+    /// pending change names, each as it is after the action and as it was
+    /// before it: the accounts the `accountsByPartner` and
+    /// `requestsForPartner` queries answer the partner with, and the
+    /// partner to be, which no later event tells when the change takes
+    /// effect by time. An action that sets what is there already
+    /// (`setActive` with the active key) emits nothing.
     ///
     /// What time alone does (a pause that runs out, the change that takes
     /// effect with it, a replaced key's window ending) is no action and
     /// has no event: the record a query answers says when (`stateUntil`,
     /// `expires`). `refresh` changes nothing a query reports and emits
     /// nothing.
+    ///
+    /// `now` is the record after the action, without its keys: a page
+    /// shows the account's state from it and asks nothing. The keys are
+    /// read with the `account` query (after `Keys`, `Active`, `Unfrozen`,
+    /// and a `ChangeConfirmed` of an owner-key change).
     #[bit(0)]
     Changed {
         account: crate::AccountNumber,
         what: Change,
+        now: Option<Snapshot>,
     },
 }
 

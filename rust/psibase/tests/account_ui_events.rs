@@ -9,8 +9,10 @@
 
 use psibase::services::accounts::AccountsUi;
 use psibase::services::auth_delegate::AuthDelegateUi;
-use psibase::services::auth_sig::{AuthSigUi, Change};
-use psibase::{account, UiEvents};
+use psibase::services::auth_sig::{
+    AccountState, AuthSigUi, Change, ChangeKind, PendingNote, RequestNote, Snapshot,
+};
+use psibase::{account, TimePointSec, UiEvents};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -94,7 +96,8 @@ fn auth_sig_events_their_numbers_and_bytes() {
         assert_eq!(
             seen(AuthSigUi::Changed {
                 account: account!("alice"),
-                what
+                what,
+                now: None
             }),
             (0, format!("0900b82a1b83aedf04{number:02x}"))
         );
@@ -103,8 +106,85 @@ fn auth_sig_events_their_numbers_and_bytes() {
     let mut data = AuthSigUi::Changed {
         account: account!("alice"),
         what: Change::RecoveryRejected,
+        now: None,
     }
     .into_data();
     *data.last_mut().unwrap() += 1;
     assert_eq!(AuthSigUi::decode(1, &data), None);
+}
+
+/// The record an event carries, without keys: a pause with a change of
+/// partner pending, as `requestPartnerChange` tells it.
+fn partner_change_requested() -> Snapshot {
+    Snapshot {
+        time: TimePointSec::from_ticks(1000),
+        state: AccountState::Paused,
+        pauseSeconds: 86400,
+        freezeSeconds: 604800,
+        partner: Some(account!("bob")),
+        stateSince: Some(TimePointSec::from_ticks(1000)),
+        stateUntil: Some(TimePointSec::from_ticks(87400)),
+        pending: Some(PendingNote {
+            kind: ChangeKind::Partner,
+            requested: TimePointSec::from_ticks(1000),
+            partner: Some(account!("carol")),
+            pauseSeconds: None,
+            freezeSeconds: None,
+        }),
+        request: None,
+    }
+}
+
+#[test]
+fn auth_sig_events_carry_the_record_without_its_keys() {
+    let changed = |what: Change, now: Snapshot| {
+        seen(AuthSigUi::Changed {
+            account: account!("alice"),
+            what,
+            now: Some(now),
+        })
+        .1
+    };
+    // A new account with no partner: the smallest
+    let smallest = changed(
+        Change::Keys,
+        Snapshot {
+            time: TimePointSec::from_ticks(1000),
+            state: AccountState::Normal,
+            pauseSeconds: 86400,
+            freezeSeconds: 604800,
+            partner: None,
+            stateSince: None,
+            stateUntil: None,
+            pending: None,
+            request: None,
+        },
+    );
+    assert_eq!(
+        smallest,
+        "0a00b82a1b83aedf04000a11e8030000000000000080510100803a0900"
+    );
+    let requested = changed(Change::PartnerChangeRequested, partner_change_requested());
+    assert_eq!(requested, "0a00b82a1b83aedf04030a15e8030000000000000180510100803a0900151d252d0029a41b0b345e05e80300000000000068550100000000000a01e8030000000000000a0023359cc3b7a805");
+    // Every member there (no action makes this one): the largest
+    let mut all = partner_change_requested();
+    all.state = AccountState::Frozen;
+    all.pending = Some(PendingNote {
+        kind: ChangeKind::Delays,
+        requested: TimePointSec::from_ticks(1000),
+        partner: Some(account!("carol")),
+        pauseSeconds: Some(7200),
+        freezeSeconds: Some(172800),
+    });
+    all.request = Some(RequestNote {
+        id: 7,
+        time: TimePointSec::from_ticks(2000),
+    });
+    let largest = changed(Change::RecoveryProposed, all);
+    assert_eq!(largest, "0a00b82a1b83aedf04070a16e8030000000000000280510100803a0900161e262e4b0029a41b0b345e05e80300000000000068550100000000000c02e8030000000000000c14180023359cc3b7a805201c000000a302000c07000000d007000000000000");
+    // Bytes: 2 hex digits each. Far under the 2048 a UI event carries.
+    assert_eq!(
+        (smallest.len() / 2, requested.len() / 2, largest.len() / 2),
+        (29, 76, 100)
+    );
 }

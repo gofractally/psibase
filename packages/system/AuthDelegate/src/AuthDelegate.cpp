@@ -86,8 +86,10 @@ namespace SystemService
       // (read for the event: the owner that sees the account go)
       auto before = table.getIndex<0>().get(sender);
       table.put(AuthDelegateRecord{.account = sender, .owner = owner});
-      emitUi(AuthDelegateUi::OwnerSet{.account = sender, .owner = owner},
-             eachOnce({sender, owner, before ? before->owner : AccountNumber{}}));
+      // (the owner it has already: counted, nobody told)
+      if (!before || before->owner != owner)
+         emitUi(AuthDelegateUi::OwnerSet{.account = sender, .owner = owner},
+                eachOnce({sender, owner, before ? before->owner : AccountNumber{}}));
    }
 
    std::optional<psibase::AccountNumber> AuthDelegate::getOwner(psibase::AccountNumber owner)

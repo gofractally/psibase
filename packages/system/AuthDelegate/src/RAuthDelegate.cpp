@@ -10,15 +10,67 @@ using namespace std;
 
 namespace SystemService
 {
+   /// An account of `owned`: its row, and which of its slots auth-delg
+   /// holds now.
+   struct OwnedAccount
+   {
+      AccountNumber account;
+      AccountNumber owner;
+      /// "manager": auth-delg is the account's manager, and it set
+      /// another owner. "owner": auth-delg is in its owner row, and
+      /// another service is its manager. "both": auth-delg is its manager
+      /// and its owner (it set no other owner, or set auth-delg as both).
+      /// "none": neither; `owner` no longer speaks for the account.
+      std::string slots;
+   };
+   PSIO_REFLECT(OwnedAccount, account, owner, slots)
+
+   namespace
+   {
+      // The most accounts of one page of `owned`: two reads of the
+      // accounts service for each
+      constexpr std::size_t maxOwnedPage = 64;
+
+      OwnedAccount ownedAccount(AuthDelegateRecord row)
+      {
+         bool manager = false;
+         bool owner   = false;
+         if (auto account = to<Accounts>().getAccount(row.account))
+         {
+            manager       = account->authService == AuthDelegate::service;
+            auto ownerRow = to<Accounts>().getOwnerRow(row.account);
+            owner         = ownerRow ? *ownerRow == AuthDelegate::service : manager;
+         }
+         return OwnedAccount{row.account, row.owner,
+                             manager && owner ? "both"
+                             : manager        ? "manager"
+                             : owner          ? "owner"
+                                              : "none"};
+      }
+   }  // namespace
+
    struct Query
    {
-      /// Get the accounts that are owned by the specified account
-      auto owned(AccountNumber account) const
+      /// The accounts whose row here names `account` as their owner, in
+      /// order of name: read through the table's index by (owner,
+      /// account), a page at a time (at most 64 to a page). A row stays
+      /// when its account moves a slot to another auth service, so each
+      /// account is shown with the slots this service holds for it NOW
+      /// (`slots`), from the accounts service's two rows of it, read by
+      /// key: "none" is an account `account` owned and no longer speaks
+      /// for.
+      auto owned(AccountNumber                           account,
+                 psio::graphql::key_range<AccountNumber> range,
+                 psio::graphql::page_args                page) const
       {
-         return AuthDelegate::Tables{AuthDelegate::service}
-             .open<AuthDelegateTable>()
-             .getIndex<1>()
-             .subindex<AccountNumber>(account);
+         return psio::graphql::paginate(
+             psio::graphql::transform(IndexView{AuthDelegate::Tables{AuthDelegate::service}
+                                                    .open<AuthDelegateTable>()
+                                                    .getIndex<1>()
+                                                    .subindex<AccountNumber>(account)},
+                                      [](psio::shared_pssz<AuthDelegateRecord> row)
+                                      { return ownedAccount(row.unpack()); }),
+             range, page, psio::graphql::page_limits{maxOwnedPage});
       }
 
       /// Get the owner of the specified account
@@ -61,7 +113,7 @@ namespace SystemService
       }
    };
    PSIO_REFLECT(Query,                        //
-                method(owned, account),       //
+                method(owned, account, range, page),  //
                 method(owner, account),       //
                 method(owners, accounts),     //
                 method(mayAct, role, person), //

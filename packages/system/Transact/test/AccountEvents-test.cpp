@@ -88,13 +88,18 @@ TEST_CASE("accounts UI events: a manager and an owner that were set are told to 
           "[account-events]")
 {
    Chain c;
+   auto  bob = c.t.addAccount("bob"_a);
    c.seen();
 
+   // THE MANAGER IT HAS ALREADY: the action succeeds, nobody is told
    REQUIRE(c.accounts(c.alice).setManager(AuthAny::service).succeeded());
-   CHECK(c.seen() == Events{uiEvent(AccountsUi::ManagerSet{c.alice, AuthAny::service}, {c.alice})});
+   CHECK(c.seen() == Events{});
 
    REQUIRE(c.accounts(c.alice).setOwner(AuthAny::service).succeeded());
    CHECK(c.seen() == Events{uiEvent(AccountsUi::OwnerSet{c.alice, AuthAny::service}, {c.alice})});
+   // THE OWNER IT HAS ALREADY: the action succeeds, nobody is told
+   REQUIRE(c.accounts(c.alice).setOwner(AuthAny::service).succeeded());
+   CHECK(c.seen() == Events{});
 
    // The auth service does not take the account: neither slot changes,
    // nobody is told
@@ -104,6 +109,14 @@ TEST_CASE("accounts UI events: a manager and an owner that were set are told to 
    REQUIRE(c.accounts(c.alice)
                .setOwner(AuthDelegate::service)
                .failed("account does not have an owning account"));
+   CHECK(c.seen() == Events{});
+
+   // Another manager, and the same again
+   REQUIRE(c.t.from(c.alice).to<AuthDelegate>().setOwner(bob).succeeded());
+   REQUIRE(c.accounts(c.alice).setManager(AuthDelegate::service).succeeded());
+   CHECK(c.seen() ==
+         Events{uiEvent(AccountsUi::ManagerSet{c.alice, AuthDelegate::service}, {c.alice})});
+   REQUIRE(c.accounts(c.alice).setManager(AuthDelegate::service).succeeded());
    CHECK(c.seen() == Events{});
 }
 

@@ -165,7 +165,10 @@ pub mod service {
                 owner,
             })
             .unwrap();
-        owner_set(sender, owner, before);
+        // (the owner it has already: counted, nobody told)
+        if before != Some(owner) {
+            owner_set(sender, owner, before);
+        }
     }
 
     // cases to consider:

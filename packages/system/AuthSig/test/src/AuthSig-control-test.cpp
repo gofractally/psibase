@@ -1449,31 +1449,127 @@ TEST_CASE("auth-sig UI events: their numbers and bytes")
    CHECK(static_cast<unsigned>(Change::recoveryRejected) == 12);
 }
 
-TEST_CASE("auth-sig UI events: each change is told to the account and its recovery partner")
+// The same vectors as rust/psibase/tests/account_ui_events.rs: the record
+// an event carries, without keys, and what it weighs.
+TEST_CASE("auth-sig UI events: the record they carry, its bytes and its size")
+{
+   using AuthSig::Ui::PendingNote;
+   using AuthSig::Ui::RequestNote;
+   using AuthSig::Ui::Snapshot;
+   auto at = [](std::int64_t seconds) { return TimePointSec{Seconds{seconds}}; };
+   auto changed = [](Change what, Snapshot now)
+   { return uiEvent(Changed{AccountNumber{"alice"}, what, now}, {}).data; };
+
+   // A new account with no partner: the smallest
+   auto smallest = changed(Change::keys, Snapshot{.time          = at(1000),
+                                                  .state         = AccountState::normal,
+                                                  .pauseSeconds  = 86400,
+                                                  .freezeSeconds = 604800});
+   CHECK(smallest ==
+         "0a00b82a1b83aedf04000a11e8030000000000000080510100803a0900");
+
+   // A pause with a change of partner pending
+   Snapshot paused{.time          = at(1000),
+                   .state         = AccountState::paused,
+                   .pauseSeconds  = 86400,
+                   .freezeSeconds = 604800,
+                   .partner       = AccountNumber{"bob"},
+                   .stateSince    = at(1000),
+                   .stateUntil    = at(87400),
+                   .pending       = PendingNote{.kind      = ChangeKind::partner,
+                                                .requested = at(1000),
+                                                .partner   = AccountNumber{"carol"}}};
+   auto     requested = changed(Change::partnerChangeRequested, paused);
+   CHECK(requested ==
+         "0a00b82a1b83aedf04030a15e8030000000000000180510100803a0900151d252d0029a41b0b345e"
+         "05e80300000000000068550100000000000a01e8030000000000000a0023359cc3b7a805");
+
+   // Every member there (no action makes this one): the largest
+   auto all    = paused;
+   all.state   = AccountState::frozen;
+   all.pending = PendingNote{.kind          = ChangeKind::delays,
+                             .requested     = at(1000),
+                             .partner       = AccountNumber{"carol"},
+                             .pauseSeconds  = 7200,
+                             .freezeSeconds = 172800};
+   all.request = RequestNote{7, at(2000)};
+   auto largest = changed(Change::recoveryProposed, all);
+   CHECK(largest ==
+         "0a00b82a1b83aedf04070a16e8030000000000000280510100803a0900161e262e4b0029a41b0b34"
+         "5e05e80300000000000068550100000000000c02e8030000000000000c14180023359cc3b7a80520"
+         "1c000000a302000c07000000d007000000000000");
+   CHECK(smallest.size() / 2 == 29);
+   CHECK(requested.size() / 2 == 76);
+   CHECK(largest.size() / 2 == 100);
+   CHECK(largest.size() / 2 < maxUiEventData / 16);
+}
+
+TEST_CASE("auth-sig UI events: each change is told to the account and its recovery partners")
 {
    Fixture f;
+   using AuthSig::Ui::RequestNote;
+   using Names = std::vector<AccountNumber>;
    // What the service emitted since this was last asked
    auto seen = [&]
    {
       f.t.startBlock();
       return uiEventsOf(AuthService::service, f.t.takeEvents());
    };
-   using Names = std::vector<AccountNumber>;
-   auto told   = [&](Change what, Names readers)
-   { return Events{uiEvent(Changed{f.alice, what}, std::move(readers))}; };
+   auto byOther = f.t.from(f.other).to<AuthService>();
+   auto partner = [&] { return f.t.from(f.partner).to<AuthService>(); };
+   // The one event of the action that just ran: `what`, to `readers` in
+   // this order, carrying the record as it is now (without keys) and the
+   // time of the action's block. (Before `seen`, which starts a block.)
+   // (`when`: the time of the action's block, where the test has asked a
+   // query since, which also starts a block)
+   auto told = [&](AccountNumber account, Change what, Names readers,
+                   std::optional<RequestNote>  request = std::nullopt,
+                   std::optional<TimePointSec> when    = std::nullopt)
+   {
+      auto at     = when.value_or(f.now());
+      auto record = byOther.getRecord(account).returnVal().value();
+      // (written out here, not with the service's own function: what a
+      // page is to read is each member of the record, and the time)
+      AuthSig::Ui::Snapshot now{.time          = at,
+                                .state         = record.state,
+                                .pauseSeconds  = record.pauseSeconds,
+                                .freezeSeconds = record.freezeSeconds,
+                                .partner       = record.partner,
+                                .stateSince    = record.stateSince,
+                                .stateUntil    = record.stateUntil,
+                                .pending       = std::nullopt,
+                                .request       = request};
+      if (record.pending)
+         now.pending = AuthSig::Ui::PendingNote{.kind          = record.pending->kind,
+                                                .requested     = record.pending->requested,
+                                                .partner       = record.pending->partner,
+                                                .pauseSeconds  = record.pending->pauseSeconds,
+                                                .freezeSeconds = record.pending->freezeSeconds};
+      return Events{uiEvent(Changed{account, what, now}, std::move(readers))};
+   };
+   // (the two sides of == are not evaluated in a fixed order)
+   auto sees = [&](Change what, Names readers, std::optional<RequestNote> request = std::nullopt,
+                   std::optional<TimePointSec> when = std::nullopt)
+   {
+      auto expected = told(f.alice, what, std::move(readers), request, when);
+      auto got      = seen();
+      CHECK(got == expected);
+      return got == expected;
+   };
    const Names both{f.alice, f.partner};
-   auto        byOther = f.t.from(f.other).to<AuthService>();
-   auto        partner = [&] { return f.t.from(f.partner).to<AuthService>(); };
 
    // newAccount (the fixture's), among whatever the chain's start emitted
    {
-      auto first = seen();
-      CHECK(std::ranges::count(first, told(Change::keys, both)[0]) == 1);
+      auto expected = told(f.alice, Change::keys, both);
+      CHECK(std::ranges::count(seen(), expected[0]) == 1);
    }
 
    Key a2, o3, a3, o4, a4, o5, a5;
    REQUIRE(f.push(f.as.setActive(a2.spec()), f.owner).succeeded());
-   CHECK(seen() == told(Change::active, both));
+   CHECK(sees(Change::active, both));
+   // THE KEY THAT IS THERE ALREADY: the action succeeds, nobody is told
+   REQUIRE(f.push(f.as.setActive(a2.spec()), f.owner).succeeded());
+   CHECK(seen() == Events{});
 
    // REFUSED, each a different way: by checkAuthSys (the active key may
    // not), by the action's own check after its record was read (not the
@@ -1485,64 +1581,92 @@ TEST_CASE("auth-sig UI events: each change is told to the account and its recove
    CHECK(seen() == Events{});
 
    REQUIRE(f.push(f.as.pause(), f.owner).succeeded());
-   CHECK(seen() == told(Change::paused, both));
+   CHECK(sees(Change::paused, both));
    REQUIRE(partner().endPause(f.alice).succeeded());
-   CHECK(seen() == told(Change::pauseEnded, both));
+   CHECK(sees(Change::pauseEnded, both));
 
    REQUIRE(f.push(f.as.requestDelays(2 * hour, 2 * day), f.owner).succeeded());
-   CHECK(seen() == told(Change::delaysRequested, both));
+   CHECK(sees(Change::delaysRequested, both));
    REQUIRE(partner().reject(f.alice).succeeded());
-   CHECK(seen() == told(Change::changeRejected, both));
+   CHECK(sees(Change::changeRejected, both));
 
    REQUIRE(f.push(f.as.requestOwnerChange(o3.spec(), a3.spec()), f.owner).succeeded());
-   CHECK(seen() == told(Change::ownerChangeRequested, both));
+   CHECK(sees(Change::ownerChangeRequested, both));
    REQUIRE(partner().confirm(f.alice).succeeded());
-   CHECK(seen() == told(Change::changeConfirmed, both));
+   CHECK(sees(Change::changeConfirmed, both));
 
-   // A CHANGE OF PARTNER: asked of the partner in place; when it takes
-   // effect, the partner that confirmed it and the new one are both told
+   // A CHANGE OF PARTNER. The partner to be is told when it is asked for
+   // (nothing tells it when the change takes effect by time), and is told
+   // when it is dropped
+   const Names three{f.alice, f.partner, f.other};
    REQUIRE(f.push(f.as.requestPartnerChange(f.other), o3).succeeded());
-   CHECK(seen() == told(Change::partnerChangeRequested, both));
+   CHECK(sees(Change::partnerChangeRequested, three));
+   REQUIRE(partner().reject(f.alice).succeeded());
+   CHECK(sees(Change::changeRejected, three));
+   // When it takes effect, the partner that confirmed it is told too
+   REQUIRE(f.push(f.as.requestPartnerChange(f.other), o3).succeeded());
+   CHECK(sees(Change::partnerChangeRequested, three));
    REQUIRE(partner().confirm(f.alice).succeeded());
-   CHECK(seen() == told(Change::changeConfirmed, Names{f.alice, f.partner, f.other}));
+   CHECK(sees(Change::changeConfirmed, Names{f.alice, f.other, f.partner}));
    // From here the partner is `other`, and the one before is told nothing
    const Names now{f.alice, f.other};
 
    REQUIRE(f.push(f.as.freeze(), o3).succeeded());
-   CHECK(seen() == told(Change::frozen, now));
+   CHECK(sees(Change::frozen, now));
+   // A recovery request: the event says which, and when it was made
+   auto proposedAt = [&]
+   {
+      auto made = f.status().recoveryRequests.at(0);
+      return RequestNote{made.id, made.time};
+   };
    REQUIRE(f.push(f.as.proposeRecovery(o4.spec(), a4.spec()), o3).succeeded());
-   CHECK(seen() == told(Change::recoveryProposed, now));
-   auto id = f.status().recoveryRequests.at(0).id;
-   CHECK(partner().rejectRecovery(f.alice, id).failed(notPartner));
-   CHECK(byOther.rejectRecovery(f.alice, id + 1).failed("recovery request not found"));
+   auto at      = f.now();
+   auto request = proposedAt();
+   CHECK(request.time == at);
+   CHECK(sees(Change::recoveryProposed, now, request, at));
+   CHECK(partner().rejectRecovery(f.alice, request.id).failed(notPartner));
+   CHECK(byOther.rejectRecovery(f.alice, request.id + 1).failed("recovery request not found"));
    CHECK(seen() == Events{});
-   REQUIRE(byOther.rejectRecovery(f.alice, id).succeeded());
-   CHECK(seen() == told(Change::recoveryRejected, now));
+   REQUIRE(byOther.rejectRecovery(f.alice, request.id).succeeded());
+   CHECK(sees(Change::recoveryRejected, now, request));
 
    REQUIRE(f.push(f.as.proposeRecovery(o4.spec(), a4.spec()), o3).succeeded());
-   CHECK(seen() == told(Change::recoveryProposed, now));
-   id = f.status().recoveryRequests.at(0).id;
-   REQUIRE(byOther.unfreeze(f.alice, id).succeeded());
-   CHECK(seen() == told(Change::unfrozen, now));
+   at      = f.now();
+   request = proposedAt();
+   CHECK(sees(Change::recoveryProposed, now, request, at));
+   REQUIRE(byOther.unfreeze(f.alice, request.id).succeeded());
+   CHECK(sees(Change::unfrozen, now));
 
    REQUIRE(f.push(f.as.freeze(), o4).succeeded());
-   CHECK(seen() == told(Change::frozen, now));
+   CHECK(sees(Change::frozen, now));
    REQUIRE(byOther.unfreezeWith(f.alice, o5.spec(), a5.spec()).succeeded());
-   CHECK(seen() == told(Change::unfrozen, now));
+   CHECK(sees(Change::unfrozen, now));
 
    // WHAT TIME ALONE DOES has no event, and neither has writing it down:
    // a pause runs out, `refresh` stores the record as it is now
    REQUIRE(f.push(f.as.pause(), o5).succeeded());
-   CHECK(seen() == told(Change::paused, now));
+   CHECK(sees(Change::paused, now));
    f.advance(day + 60);
    CHECK(f.status().state == AccountState::normal);
    REQUIRE(byOther.refresh(f.alice).succeeded());
    CHECK(seen() == Events{});
 
-   // An account with no partner: it alone is told. (`other` keeps its own
-   // auth service: setKeys only stores its keys.)
+   // A RECORD THAT IS REPLACED: alice leaves this service and stores new
+   // keys. The partner her record had is told; the new record has none.
+   REQUIRE(f.push(transactor<Accounts>{f.alice, Accounts::service}.setManager(AuthAny::service),
+                  o5)
+               .succeeded());
+   REQUIRE(f.t.from(f.alice).to<AuthService>().setKeys(o3.spec(), a3.spec()).succeeded());
+   CHECK(sees(Change::keys, now));
+   CHECK(!f.status().partner);
+
+   // An account with no record and no partner: it alone is told. (`other`
+   // keeps its own auth service: setKeys only stores its keys.)
    REQUIRE(byOther.setKeys(o5.spec(), a5.spec()).succeeded());
-   CHECK(seen() == Events{uiEvent(Changed{f.other, Change::keys}, Names{f.other})});
+   {
+      auto expected = told(f.other, Change::keys, Names{f.other});
+      CHECK(seen() == expected);
+   }
 }
 
 TEST_CASE("auth-sig queries: the accounts of a list of names, a miss none at its place")

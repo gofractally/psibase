@@ -188,11 +188,28 @@ namespace SystemService
             return transact.getTransaction().claims;
          }
 
+         // Who is told of a record's changes besides its account: its
+         // recovery partner and the partner a pending change names (the
+         // null account: none)
+         struct Told
+         {
+            AccountNumber partner;
+            AccountNumber pending;
+         };
+         Told toldOf(const AuthRecord& r)
+         {
+            Told result{r.partner.value_or(AccountNumber{}), AccountNumber{}};
+            if (r.pending && r.pending->kind == ChangeKind::partner)
+               result.pending = r.pending->partner.value_or(AccountNumber{});
+            return result;
+         }
+
          struct Loaded
          {
             AuthSig::AuthTable table;
             AuthRecord         record;  // as of now
             TimePointSec       now;
+            Told               before;  // of the record as it was loaded
          };
 
          Loaded load(AccountNumber account, const char* missing = "account has no keys")
@@ -201,7 +218,9 @@ namespace SystemService
             auto row   = table.getIndex<0>().get(account);
             check(row.has_value(), missing);
             auto now = currentTime();
-            return Loaded{std::move(table), effective(std::move(*row), now), now};
+            Loaded result{std::move(table), effective(std::move(*row), now), now, {}};
+            result.before = toldOf(result.record);
+            return result;
          }
 
          // The sender's record and the key the transaction was signed with
@@ -245,20 +264,24 @@ namespace SystemService
          // record of `account`. Told to the account and to its recovery
          // partner, the one before the action and the one after it (each
          // once). Called after the rows were written.
-         void changed(AccountNumber                account,
-                      std::optional<AccountNumber> before,
-                      std::optional<AccountNumber> after,
-                      Change                       what)
+         void changed(const AuthRecord&              r,
+                      TimePointSec                   now,
+                      Told                           before,
+                      Change                         what,
+                      std::optional<Ui::RequestNote> request = std::nullopt)
          {
-            emitUi(Ui::Changed{.account = account, .what = what},
-                   eachOnce({account, before.value_or(AccountNumber{}),
-                             after.value_or(AccountNumber{})}));
+            auto after = toldOf(r);
+            emitUi(Ui::Changed{.account = r.account,
+                               .what    = what,
+                               .now     = Ui::snapshot(r, now, request)},
+                   eachOnce({r.account, after.partner, after.pending, before.partner,
+                             before.pending}));
          }
-
-         // `changed` for an action that leaves the partner as it is
-         void changed(const AuthRecord& r, Change what)
+         void changed(const Loaded&                  a,
+                      Change                         what,
+                      std::optional<Ui::RequestNote> request = std::nullopt)
          {
-            changed(r.account, r.partner, r.partner, what);
+            changed(a.record, a.now, a.before, what, request);
          }
 
          // A pending change pauses the account.
@@ -282,7 +305,7 @@ namespace SystemService
             own.record.pending = std::move(change);
             beginPause(own.record, own.now);
             own.table.put(own.record);
-            changed(own.record, what);
+            changed(own, what);
          }
 
          void install(Loaded& account, AuthKey owner, AuthKey active)
@@ -297,7 +320,7 @@ namespace SystemService
             r.stateUntil.reset();
             account.table.put(r);
             eraseRecoveryRequests(r.account);
-            changed(r, Change::unfrozen);
+            changed(account, Change::unfrozen);
          }
       }  // namespace
 
@@ -356,17 +379,18 @@ namespace SystemService
             check(*partner != name, "an account cannot be its own recovery partner");
             check(to<Accounts>().exists(*partner), "recovery partner does not exist");
          }
-         auto authTable = open<AuthTable>(KvMode::readWrite);
-         authTable.put(AuthRecord{
+         auto       authTable = open<AuthTable>(KvMode::readWrite);
+         AuthRecord record{
              .account = name,
              .owner   = resolve(std::move(owner)),
              .active  = resolve(std::move(active)),
              .partner = partner,
-         });
+         };
+         authTable.put(record);
          // Aborts, and with it the record above, if the account exists.
          to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);
          eraseRecoveryRequests(name);
-         changed(name, partner, partner, Change::keys);
+         changed(record, currentTime(), Told{}, Change::keys);
       }
 
       void AuthSig::setKeys(KeySpec owner, KeySpec active)
@@ -377,13 +401,20 @@ namespace SystemService
          check(to<Accounts>().getAuthOf(sender) != AuthSig::service,
                "account already uses auth-sig: use setActive or requestOwnerChange");
          auto authTable = open<AuthTable>(KvMode::readWrite);
-         authTable.put(AuthRecord{
+         // (read for the event: a record that is replaced had a partner,
+         // who sees the account go)
+         auto now = currentTime();
+         Told before;
+         if (auto old = authTable.getIndex<0>().get(sender))
+            before = toldOf(effective(std::move(*old), now));
+         AuthRecord record{
              .account = sender,
              .owner   = resolve(std::move(owner)),
              .active  = resolve(std::move(active)),
-         });
+         };
+         authTable.put(record);
          eraseRecoveryRequests(sender);
-         changed(sender, std::nullopt, std::nullopt, Change::keys);
+         changed(record, now, before, Change::keys);
       }
 
       void AuthSig::setActive(KeySpec active)
@@ -391,9 +422,13 @@ namespace SystemService
          auto own = loadOwn();
          requireOwner(own);
          requireNormal(own.record);
-         own.record.active = resolve(std::move(active));
+         auto next = resolve(std::move(active));
+         // (the key that is there already: written, nobody told)
+         bool same         = next == own.record.active;
+         own.record.active = std::move(next);
          own.table.put(own.record);
-         changed(own.record, Change::active);
+         if (!same)
+            changed(own, Change::active);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
@@ -451,7 +486,7 @@ namespace SystemService
             requireOwner(own);
          beginPause(own.record, own.now);
          own.table.put(own.record);
-         changed(own.record, Change::paused);
+         changed(own, Change::paused);
       }
 
       void AuthSig::freeze()
@@ -468,7 +503,7 @@ namespace SystemService
          r.stateSince = own.now;
          r.stateUntil.reset();
          own.table.put(r);
-         changed(r, Change::frozen);
+         changed(own, Change::frozen);
       }
 
       std::uint32_t AuthSig::proposeRecovery(KeySpec owner, KeySpec active)
@@ -495,6 +530,7 @@ namespace SystemService
             requests.remove(existing[i]);
 
          auto id = r.nextRequestId++;
+         Ui::RequestNote made{id, own.now};
          requests.put(RecoveryRequest{
              .account  = r.account,
              .id       = id,
@@ -504,7 +540,7 @@ namespace SystemService
              .time     = own.now,
          });
          own.table.put(r);
-         changed(r, Change::recoveryProposed);
+         changed(own, Change::recoveryProposed, made);
          return id;
       }
 
@@ -514,12 +550,10 @@ namespace SystemService
          requirePartner(a.record);
          check(a.record.state == AccountState::paused && a.record.pending.has_value(),
                "account has no pending change");
-         // (a change of partner: the one that confirms it is told too)
-         auto before = a.record.partner;
          applyPending(a.record, a.now, true);
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
-         changed(a.record.account, before, a.record.partner, Change::changeConfirmed);
+         changed(a, Change::changeConfirmed);
       }
 
       void AuthSig::reject(psibase::AccountNumber account)
@@ -531,7 +565,7 @@ namespace SystemService
          a.record.pending.reset();
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
-         changed(a.record, Change::changeRejected);
+         changed(a, Change::changeRejected);
       }
 
       void AuthSig::endPause(psibase::AccountNumber account)
@@ -543,7 +577,7 @@ namespace SystemService
                "account has a pending change: confirm or reject it");
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
-         changed(a.record, Change::pauseEnded);
+         changed(a, Change::pauseEnded);
       }
 
       void AuthSig::unfreeze(psibase::AccountNumber account, std::uint32_t requestId)
@@ -565,7 +599,7 @@ namespace SystemService
          auto request  = requests.getIndex<0>().get(std::tuple(account, requestId));
          check(request.has_value(), "recovery request not found");
          requests.remove(*request);
-         changed(a.record, Change::recoveryRejected);
+         changed(a, Change::recoveryRejected, Ui::RequestNote{request->id, request->time});
       }
 
       void AuthSig::unfreezeWith(psibase::AccountNumber account, KeySpec owner, KeySpec active)
