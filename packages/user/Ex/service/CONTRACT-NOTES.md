@@ -1,9 +1,10 @@
 # `ex` (Rust service, package B): what the contract did not decide, and what the service does
 
-The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `tokens-contract.md`,
-`vectors/README.md`). This build follows change lists (1) to (3). Lists (8) and (9) (live events,
-`report`, the index service's aggregates) are NOT in this build yet: they follow once the model's
-vectors are regenerated for them.
+The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `live.md`,
+`tokens-contract.md`, `vectors/README.md`). This build follows change lists (1) to (10) for the
+service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables. NOT BUILT: the
+index service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
+`indexBlock`) and `me.transfers`; see "The queries".
 
 The model's notes are `../model/CONTRACT-NOTES.md`; its numbers are cited as "model N". Where
 both builds had to choose, they chose the same, and the shared vectors hold the choice.
@@ -26,8 +27,32 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 8. **E5** (dust to the pool) only when the last order leaves a CLOSED generation (model 10).
 9. **Check order**: `filled too little` before `nothing done` (model 13); `overflow` of a post
    only bid's quote before `insufficient funds` (model 14).
-10. **Events**: `enterPool` emits no `traded` (model 15; list (8) reverses this); `orderChanged`
-    only for the sender's own order (model 16).
+10. **Events** (lists 8 and 10). Within an action: 0, 1, 2 (generations in the order first
+    touched), 4, 3, 5 (base, quote, share token), 6. `orderChanged` only for the sender's own
+    order (model 16). `levelChanged` of a CLOSED generation carries its frozen `R` and `S`, is
+    repeated when an order leaves it, and is not sent when the last order leaves and it is swept.
+    `enterPool` emits `traded` when its conversion traded: `base` and `quote` are the
+    conversion's, `poolBase` the base its pool legs moved.
+11. **The most events of one action.** Every action but `cancelAll`: at most `max_levels + 6`.
+    `cancelAll`: at most `2 * CANCEL_ALL_MAX + 3` = 67 (32 generations, 32 orders, the pool, two
+    balances).
+12. **A cost beyond a u64** (quote plus fee of a take or of a standard order) is `insufficient
+    funds`: the sum is only compared with a balance, never paid as one amount (TS A3; vector
+    `rounding-grid-top`). The service answered `overflow` before the vector showed the model's
+    reading; the model's is the contract's.
+
+## Choices of this build for list (8)
+
+- **`traded.seq`**: block number << 32 | the trade's number in its block, counted over the whole
+  service in one row (`SeqTable`: the block and the next number), rewritten by each trade.
+- **E8** reads SPOT(sender) once per token moved, at the very end of the action, after the PAID
+  check. `open` emits the balance always (0 for a row it has just opened); `report` only for an
+  open row.
+- **Indexes for the queries**: the pair index (lower token, higher token, fee) for `marketsOf`;
+  (base, market) and (quote, market) for `sidePoolsOf`, merged by id (two seeks, not one index
+  (token, market): the row is the market's own, so nothing extra is written at `createMarket`);
+  the accepted-token row of a share token names its market for `sidePoolOf`; the book index
+  holds only levels whose open generation has shares.
 
 ## Internal refusals the contract does not name
 
@@ -66,8 +91,9 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 - The tester starts a new block, a second on, after every push (reads too). A step's block is at
   the vector's time (plus a fixed shift) or a few seconds later; `traded.time` must be that
   block's time. Nothing else reads time (T0).
-- Vectors that cannot be set up on the real Tokens (precision 18; more than a u64 funded; see
-  above) are reported as such, by name, and fail the run until the model's ledger is corrected.
+- A vector marked `modelOnly` holds something the real Tokens does not make and is not played
+  (the run names it). `seq` is compared as the README says: the trade's number in its block, and
+  the block being the step's own.
 - A vector token with `mayProxy != 0` is made with none of the three settings and with issuer-sees-all (see above).
 
 ## The queries (`ex+1`)
@@ -80,12 +106,17 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   away (the vectors expect closed ones, `open: false`).
 - `audit` pages by level: `first` is the most generations walked before the page ends at the end
   of a level; `summed` is the page's own; the cursor is `side.rank`.
-- NOT BUILT, and answering an explicit error rather than something made up: `trades`,
-  `tradesAfter`, `candles` (the index service `ex+2`), `me.transfers` (Tokens' range read, R3).
+- `marketsOf` (cursor: the fee) and `sidePoolsOf` (cursor: the market's id) are connections;
+  `reach` is gone from the public root (`Quote.reach` stays).
+- NOT BUILT, and answering an explicit error rather than something made up: `indexBlock`,
+  `trades`, `tradesAfter`, `candles`, `poolPoints` (the index service `ex+2`) and `me.transfers`
+  (Tokens' range read, R3). `Market.last`, `prevClose` and `day` are not in the schema served
+  yet for the same reason: null would say "no trade yet". `ratePoints` is always empty (stage 2).
 
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
   tester's host functions are made by the `psibase::service` macro for the crate that holds the
   service only. `service/build.rs` lists the vector files (the tester has no folder listing).
-- `tests/run.sh [filter]` after `build/env.sh`.
+- `tests/run.sh [filter]` after `build/env.sh`. There is one generated test per vector file:
+  `vector_<name>` (dashes as underscores), so a vector runs alone.

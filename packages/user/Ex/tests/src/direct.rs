@@ -1,7 +1,7 @@
 //! Direct tests: what a vector cannot express.
 
 use super::bench::*;
-use crate::rules::paid_row;
+use crate::rules::{level_row, paid_row, pool_row};
 use crate::OrderInput;
 use psibase::*;
 
@@ -226,5 +226,46 @@ fn markets_are_found_by_pair_and_by_share_token(chain: Chain) -> Result<(), Erro
     assert_eq!(p["s"]["edges"][1]["node"]["sidePoolOf"], first);
     assert_eq!((ids(&p["t"]), &p["t"]["pageInfo"]["hasNextPage"]), (vec![on_base], &serde_json::json!(true)));
     assert_eq!(ids(&p["none"]), Vec::<u32>::new());
+    Ok(())
+}
+
+/// E5 for what is left in a LEVEL row: three equal bids are sold down to
+/// two quote atoms, which buy nothing and of which no order has a whole
+/// atom; the level is closed and passed over; when the last order has
+/// gone, the two atoms go to the pool's pot (and the pot says so).
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    // The pool's price down to the bids'.
+    b.take(alice, market, 0, 1, 5_000_000, ratio(799, 8), 0).ok();
+    let orders: Vec<u64> = (0..3).map(|_| b.post(bob, market, 0, 13, ratio(799, 8)).u64("order")).collect();
+    let level = level_row(EX, market, 0, crate::math::Price { m: 799, x: -3 }.rank());
+    assert_eq!(b.at(quote, level), 3 * 1299);
+    // 39 atoms for floor(39 * 99.875) = 3895: two atoms are left.
+    let t = b.take(alice, market, 0, 1, 39, ratio(799, 8), 39);
+    assert_eq!((t.u64("base"), t.u64("quote"), t.u64("levels")), (39, 3895, 1));
+    assert_eq!(b.at(quote, level), 2);
+    b.sound();
+    // A lower bid; the sell that reaches it closes the level above and passes it over.
+    b.post(bob, market, 0, 1000, ratio(798, 8)).ok();
+    b.take(alice, market, 0, 1, 2_000_000, ratio(798, 8), 0).ok();
+    assert_eq!(b.at(quote, level), 2);
+    b.sound();
+    let pot = b.pool(market).fy;
+    for (i, order) in orders.iter().enumerate() {
+        let c = b.claim(bob, *order);
+        let dust: Vec<&Sent> = c.ok().sent.iter().filter(|s| s.from == level).collect();
+        if i < 2 {
+            assert!(dust.is_empty(), "the level paid out before its last order went: {dust:#?}");
+        } else {
+            assert_eq!(dust.len(), 1);
+            assert_eq!((dust[0].to, dust[0].amount, dust[0].data["w"].as_str()), (pool_row(EX, market), 2, Some("dust")));
+        }
+        b.sound();
+    }
+    assert_eq!(b.at(quote, level), 0);
+    assert_eq!(b.pool(market).fy, pot + 2);
+    assert!(b.gens().iter().all(|g| g.rank != crate::math::Price { m: 799, x: -3 }.rank()), "the swept generation is still stored");
     Ok(())
 }
