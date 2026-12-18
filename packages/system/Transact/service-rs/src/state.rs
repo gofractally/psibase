@@ -465,11 +465,14 @@ pub struct RunningAuthority {
     pub by: ApprovedBy,
 }
 
-static mut RUNNING_AUTHORITY: RunningAuthority = RunningAuthority {
+/// No action runs: nobody's authority is in force.
+pub const NOBODY: RunningAuthority = RunningAuthority {
     sender: AccountNumber::new(0),
     service: AccountNumber::new(0),
     by: ApprovedBy::Other,
 };
+
+static mut RUNNING_AUTHORITY: RunningAuthority = NOBODY;
 
 pub fn running_authority() -> RunningAuthority {
     unsafe { RUNNING_AUTHORITY }
@@ -911,7 +914,11 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
 
     for (index, act) in trx.actions.iter().enumerate() {
-        // (No check of authority: every action runs as its sender's owner.)
+        // WHILE AN ACTION'S AUTHORITY IS CHECKED, AND BETWEEN ACTIONS, NOBODY
+        // IS ANYBODY'S OWNER: the authority is in force for the action's
+        // own run and no longer. (No check of authority: every action runs
+        // as its sender's owner.)
+        set_running_authority(NOBODY);
         let mut by = ApprovedBy::Owner;
         if enforce_auth {
             let first = index == 0;
@@ -923,11 +930,6 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
                 if first { first_auth_service } else { None },
             );
         }
-        set_running_authority(RunningAuthority {
-            sender: act.sender,
-            service: act.service,
-            by,
-        });
         if enforce_auth {
             let first = index == 0;
 
@@ -941,7 +943,13 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
             }
         }
 
+        set_running_authority(RunningAuthority {
+            sender: act.sender,
+            service: act.service,
+            by,
+        });
         let result = call_action(act);
+        set_running_authority(NOBODY);
         if !result.is_empty() {
             results.resize(index + 1, Vec::new());
             results[index] = result;
