@@ -12,7 +12,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { memoryBackground } from "./background-store";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import type { SubmitRequest } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
@@ -232,6 +234,158 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
         h.host.call(board.channel, 3, "turned", JSON.stringify({ image: [0, 1, 255], name: "numbers" }));
         await turns();
         expect(board.of("reply").find((r) => r.id === 3)).toMatchObject({ ok: false, code: "bad-arguments" });
+        h.host.end();
+    });
+});
+
+// SENDING IN THE BACKGROUND THROUGH THE SAME TWO REAL MODULES (../../../BACKGROUND-SEND.md). The board's plugin asks
+// the person once (`host::background_ask`), asks for one wake (`host::wake_at`) and, when the wake comes, sends its
+// own action under its words with nobody's call behind it (`submit_under`). What the broker stamps on that
+// transaction and hands on beside it (`permission`: rust/psibase_broker/src/wasm.rs, `host_call`) is the real one
+// here, and so is the JSON of the three calls and of their answers.
+// The clock and every wait of a second or more are the test's own; each wait here is for the thing itself.
+describe.skipIf(!built)("sending in the background through the real supervisor.wasm and a real plugin", () => {
+    /** The host's clock at the start (ms), and the board's time: an hour on (unix seconds). */
+    const T0 = 1_800_000_000_000;
+    const AT = T0 / 1000 + 3600;
+    const WORDS = "stamp the board at its time";
+    const REASON = "Stamp the board when its time comes";
+    const OFF = `host: no page asked for this transaction: "May send in the background" is not switched on for board as alice on this device`;
+    type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
+
+    /** A host for alice (no fuel app, no node) whose app `board` has the plugin, with a page of it open in the dock. */
+    const signedIn = async () => {
+        const clock = { now: T0 };
+        const timers: Timer[] = [];
+        const submitted: SubmitRequest[] = [];
+        const store = memoryBackground();
+        /** Looked at again each time the host says, sets or sends something. */
+        const looks: (() => void)[] = [];
+        const happened = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        const host = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => undefined,
+            session: 1,
+            broker: () => WebAssembly.compile(readFileSync(SUPERVISOR)),
+            loadPlugin: async (app: string) => (app === "board" ? WebAssembly.compile(readFileSync(PLUGIN)) : undefined),
+            subscribed: memorySubscribed(),
+            backgroundStore: store,
+            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { id: "tx1", block: 12 }),
+            headStamp: async () => 12,
+            query: async () => {
+                throw new Error("no node is asked here");
+            },
+            now: () => clock.now,
+            // A wait of a second or more is the test's to end (a wake); the host's own short turns run as they are.
+            setTimeout: (run: () => void, ms: number) => {
+                const timer: Timer = { run, ms, cleared: false };
+                if (ms < 1000) timer.real = setTimeout(run, ms);
+                timers.push(timer);
+                happened();
+                return timer;
+            },
+            clearTimeout: (handle: unknown) => {
+                const timer = handle as Timer | undefined;
+                if (!timer) return;
+                timer.cleared = true;
+                clearTimeout(timer.real);
+            },
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const got: Payload[] = [];
+        const channel: Channel = { app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) };
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
+        let last = 100;
+        /** A call of the board's page to the board's plugin, answered. */
+        const call = async (method: string, args: object = {}) => {
+            const id = ++last;
+            host.call(channel, id, method, JSON.stringify(args));
+            const reply = await until(() => of("reply").find((r) => r.id === id));
+            if (!reply.ok) throw new Error(`${method}: ${JSON.stringify(reply)}`);
+            return JSON.parse(reply.json) as unknown;
+        };
+        /** The waits of a second or more that are set and not ended. */
+        const waits = () => timers.filter((t) => !t.cleared && t.ms >= 1000);
+        return { host, clock, timers, waits, submitted, store, until, channel, of, call };
+    };
+
+    it("the board asks the person once, is woken at its time and not before, and what it then sends of its own accord is signed under its words; switched off, its next is refused and told why", async () => {
+        const h = await signedIn();
+        // Never asked: not on.
+        expect(await h.call("may")).toBe(false);
+        // The board's page has its plugin ask: the dock is asked on that page's channel, in the board's own words,
+        // and the dock's answer is the call's.
+        const asking = h.call("ask", { reason: REASON });
+        const asked = await h.until(() => h.of("dock-background-ask")[0]);
+        expect(asked).toEqual({ kind: "dock-background-ask", session: 1, ask: asked.ask, app: "board", reason: REASON });
+        h.host.backgroundAnswered(h.channel, asked.ask, "allow");
+        expect(await asking).toBe(true);
+        expect(await h.store.get("c0ffee", "alice", "board")).toMatchObject({ on: true, reason: REASON });
+        expect(await h.call("may")).toBe(true);
+        // One wake, an hour on: the call that asked for it is answered at once, and the host waits the hour.
+        await h.call("arm", { at: AT, words: WORDS });
+        const hour = await h.until(() => h.waits().find((t) => t.ms === 3_600_000));
+        expect(h.waits().filter((t) => t.ms === 3_600_000)).toEqual([hour]);
+        // The timer comes a second early: the board is not woken; the host waits the second that is left.
+        h.clock.now = AT * 1000 - 1000;
+        const before = h.timers.length;
+        hour.run();
+        expect(h.timers.slice(before).map((t) => t.ms)).toEqual([1000]);
+        expect(h.submitted).toEqual([]);
+        // At its time the board is woken, and sends.
+        const second = h.timers[before];
+        h.clock.now = AT * 1000;
+        second.run();
+        expect(await h.call("sent", { count: 1 })).toEqual(["applied tx1"]);
+        // What was signed: the board's own action, as the board's own (nobody's call at its root, nothing to
+        // confirm, no other app's part), through the board's open page, marked with the words it was sent under.
+        expect(h.submitted).toEqual([
+            {
+                actions: [{ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) }],
+                confirm: false,
+                app: "board",
+                origin: "board",
+                under: "board",
+                fuel: 0,
+                background: { words: WORDS },
+                channel: h.channel,
+            },
+        ]);
+        // The person switches it off: the board's next (its time is past: woken at once) is refused, and is told why.
+        await h.store.set("c0ffee", "alice", "board", false);
+        expect(await h.call("may")).toBe(false);
+        await h.call("arm", { at: AT - 60, words: WORDS });
+        expect(await h.call("sent", { count: 2 })).toEqual(["applied tx1", OFF]);
+        expect(h.submitted).toHaveLength(1);
+        h.host.end();
+    });
+
+    it("a wake that a later one replaces ends in words; and what the board sends without words is refused in words", async () => {
+        const h = await signedIn();
+        await h.store.set("c0ffee", "alice", "board", true, REASON);
+        await h.call("arm", { at: AT, words: WORDS });
+        const first = await h.until(() => h.waits().find((t) => t.ms === 3_600_000));
+        // A second wake, for a time that is past: the first ends, told so; the second comes at once, and its
+        // transaction (no words) is refused.
+        await h.call("arm", { at: AT - 7200, words: "" });
+        expect(await h.call("sent", { count: 2 })).toEqual([
+            "wake: host: wake_at: replaced by a later wake",
+            "host: no page asked for this transaction: the words it is sent under: no words",
+        ]);
+        expect(first.cleared).toBe(true);
+        expect(h.submitted).toEqual([]);
         h.host.end();
     });
 });
