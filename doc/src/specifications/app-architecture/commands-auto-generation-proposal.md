@@ -396,3 +396,10 @@ to the plugin macros.
 10. **Migration.** When generated commands exist, should todo's `cmd_add`,
     `cmd_done` and `cmd_remove` be removed, keeping only overrides that add
     something?
+11. **Opt-in vs. opt-out markers for non-user-facing methods.** Some exported
+    methods—such as internal helpers, cross-plugin plumbing, and lifecycle
+    hooks—should not be exposed as CLI commands, while user-facing methods
+    should be. Should command exposure use an explicit opt-in or opt-out
+    marker—for example, a `psio` schema attribute or Rust macro annotation
+    marking methods as internal or excluded, or an explicit allowlist or
+    denylist convention?
