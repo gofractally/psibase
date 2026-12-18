@@ -919,8 +919,8 @@ after every cover: 22 steps, founder and borrower -642,366, the long -1,022,254,
 +1,647,733. Avoidable by her: yes, by `payBack` while the queue pays out (5% a day, in event 12).
 
 **adv-weakest** (D25). `protect_weakest` OFF (the default): a borrow of 25% of the reserve above
-a long at her line is accepted and puts her far outside (`z` falls from 80 to 55 millions: only
-collateral 2.2 times the debt would have stayed inside). 16 cover steps: she loses 3,217,726
+a long at her line is accepted and puts her far outside (`z` falls from 80 to 55 millions: her
+line asked collateral 1.65 times the debt before it and asks 3.5 times after). 16 cover steps: she loses 3,217,726
 of a position owing 20,000,000. The attacker's second account covers her and he buys the pool
 back in the same block: he +3,131,849 (pool members +85,876). If an arbitrageur gets the buy
 instead: attacker -15,530, arbitrageur +3,147,379; she loses the same. If the attacker holds the
@@ -1005,4 +1005,28 @@ Two things, and they are not the same size:
 
 Not decided here: whether K1's purpose includes a market nobody arbitrages for minutes; whether
 the band should be narrower; whether a cover step should have a worst price (it has none: K4).
+
+### Contract upkeep (run 3)
+
+The readings of "What the engine decides where the text did not" (run 2, above) are now dated
+"A2 2026-12-18 (run 3)" lines at the rules, each with the vector or test that holds it:
+
+| reading | where it is written now | held by |
+|---|---|---|
+| K6 with dust collateral; the order pot, reserve, `LOST` | actions-2.md K6 | `loss-pot-then-reserve`; the hand test of `LOST` |
+| K1 right before the first leg; before an entry's conversion; a refused action undoes its covers and its clock step | actions-2.md K1 | `cover-before-take`, `cover-before-enter` |
+| a look may debit the looked-at margin row | actions-2.md I10 and M1 | `cover-order-weakest`, `wall-cover-step`, `adv-deposit` |
+| the `data.w` words (`payBack` uses stage 1's `"pay"`; no new value) | actions-2.md K4; service-2.schema | every cover and `payBack` vector (transfers are compared) |
+| `LOST[t]` in no event and no query | actions-2.md K6; service-2.schema at `DebtPool` (proposed `lost`, not in the model's answer) | nothing: a proposal |
+| M3's "up to one atom" | actions-2.md M3 (run 2) and I8 | `tests/common/world.rs` `short` (what is unpaid is counted less one atom a position) |
+| the walk | actions-2.md K1 (3) | `adv_walk_residual` |
+
+**A query should carry `LOST`.** I1' subtracts it, event 15 gives only `L`, and what of `L` the
+pot and the reserve paid can be worked out only by a picture that held both before the step.
+A picture that loads after a loss cannot check the pool's row at all. The model does not answer
+it yet (the answer's shape is the schema's to decide).
+
+Still only here, not in the contract: 9m's step 5 is tested on the figures after the transfers;
+an order's `lend_orders` count falls when the order goes, not when its generation closes; a
+cover step is on the tape as a trade with no account (event 3 right after its 13).
 
