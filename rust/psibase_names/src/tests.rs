@@ -170,3 +170,171 @@ fn generated_names_and_arbitrary_wire_values() {
         assert_eq!(account_number_from_str(&decoded), raw);
     }
 }
+
+// The shared rows every reader of account names checks: this crate, the C++
+// coder (libraries/psibase/common/tests/name.cpp), the browser's coder
+// (packages/shared-ui/lib/account-codec.ts) and the Python tools. The file is
+// doc/consensus/vectors/account-names.json. This test writes it when
+// PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 and otherwise fails when the file is
+// not, byte for byte, what this coder gives.
+//
+// THE FAULT it keeps out: one language's coder differing from another's for
+// some class of name (a hashed name, a sub-account, a number with no
+// spelling), which would be two different accounts under one name.
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn shared_vectors() -> String {
+    let mut state = 0x243f_6a88_85a3_08d3u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    // Spellings: the fixed ones first (the limits of each class), then
+    // generated ones of every length.
+    let mut names: Vec<String> = [
+        "a", "z", "0", "9", "a0", "0a", "a-0", "alice", "bob", "tokens", "exchange",
+        "auth-rcovr", "0ff1cia1", "0ff1ciai", "abcdefghijklmnopqrstuvwx",
+        "zzzzzzzzzzzzzzzzzzzzzzzz", "000000000000000000000000", "a-b-c-d-e-f-g-h-i-j-k-l",
+        "eeeeeeeeeeeeeeeeeeeeeeee", "prod", "psibase", "accounts", "transact", "verify-sig",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for i in 0..360 {
+        let mut name = String::new();
+        let len = i % 24 + 1;
+        for pos in 0..len {
+            let symbols = if pos > 0 && pos + 1 < len && !name.ends_with('-') {
+                37
+            } else {
+                36
+            };
+            name.push(
+                b"0123456789abcdefghijklmnopqrstuvwxyz-"[(next() % symbols) as usize] as char,
+            );
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut out = String::from("{\n \"version\": 1,\n");
+    out.push_str(" \"_\": \"Account names and their numbers. Written by rust/psibase_names (PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 cargo test -p psibase_names). names: reading `name` gives `number`; writing `number` gives `text` (the name, or #hex when the name is hashed: the spelling of a hashed name is not in its number); reading `text` gives `number`. A row with `sub` is the same for name+sub. numbers: writing `number` gives `text` and reading `text` gives `number`, for numbers that are no name's code as well. refused: reading gives 0 (no account). Numbers are decimal strings.\",\n");
+    out.push_str(" \"names\": [\n");
+    let mut rows = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let subs: &[u64] = match i % 8 {
+            0 => &[0, 1, 255],
+            3 => &[0, 7],
+            _ => &[0],
+        };
+        for &sub in subs {
+            let spelled = if sub == 0 {
+                name.clone()
+            } else {
+                format!("{name}+{sub}")
+            };
+            assert!(is_account_name(name), "{name}");
+            let id = account_number_from_str(&spelled);
+            assert_ne!(id, 0, "{spelled}");
+            assert_eq!(id & 0xff, sub);
+            let text = account_number_to_string(id);
+            assert_eq!(account_number_from_str(&text), id);
+            let hashed = id >> 63 == 1;
+            assert_eq!(hashed, text != spelled);
+            rows.push(format!(
+                "  {{\"name\": {}, \"number\": \"{}\", \"hex\": \"{:016x}\", \"hashed\": {}, \"text\": {}}}",
+                json_string(&spelled),
+                id,
+                id,
+                hashed,
+                json_string(&text)
+            ));
+        }
+    }
+    out.push_str(&rows.join(",\n"));
+    out.push_str("\n ],\n \"numbers\": [\n");
+    let mut numbers: Vec<u64> = vec![
+        1,
+        255,
+        256,
+        0x0917_8f00_0000_0000,
+        0x0917_8f00_0000_0007,
+        0x0917_8f00_0000_0100,
+        0x0917_8f00_0000_0107,
+        (1 << 63) - 1,
+        1 << 63,
+        (1 << 63) | 0xff,
+        u64::MAX,
+        u64::MAX - 0xff,
+    ];
+    for _ in 0..120 {
+        numbers.push(next());
+    }
+    for _ in 0..40 {
+        // Arithmetic side with an empty sub-account byte: mostly no name's code.
+        numbers.push((next() >> 1) & !0xff);
+    }
+    let mut rows = Vec::new();
+    for n in numbers {
+        let text = account_number_to_string(n);
+        assert!(!text.is_empty());
+        assert_eq!(account_number_from_str(&text), n, "{text}");
+        rows.push(format!(
+            "  {{\"number\": \"{}\", \"hex\": \"{:016x}\", \"text\": {}}}",
+            n,
+            n,
+            json_string(&text)
+        ));
+    }
+    out.push_str(&rows.join(",\n"));
+    out.push_str("\n ],\n \"refused\": [\n");
+    let refused = [
+        "A", "Z9", "A-bc", "a--b", "a-", "-a", "0x_", "a\n", "あ", "😄", "a\0b", "a b", " a", "a ",
+        "abcdefghijklmnopqrstuvwxy", "-", "+1", "a+0", "a+01", "a+256", "a+-2", "a++1", "a+1+1",
+        "a+999999999999999999999999", "a+\u{0661}", "a+", "#", "#8", "#0000000000000000",
+        "#ffffffffffffffff", "#f0000000000000000", "#FFFFFFFFFFFFFF00", "#8000000000000001",
+        "#ffffffffffffff00+0", "#ffffffffffffff00+01", "#ffffffffffffff00+256",
+        "#09178f0000000000", "#09178f0000000000+7", "#0300000000000000", "a.b", "a_b", "alice/1",
+    ];
+    let mut rows = Vec::new();
+    for s in refused {
+        assert!(!is_account_name(s), "{s}");
+        assert_eq!(account_number_from_str(s), 0, "{s}");
+        rows.push(format!("  {}", json_string(s)));
+    }
+    out.push_str(&rows.join(",\n"));
+    out.push_str("\n ]\n}\n");
+    out
+}
+
+#[test]
+fn the_shared_vector_file_is_what_this_coder_gives() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../doc/consensus/vectors/account-names.json"
+    );
+    let made = shared_vectors();
+    if std::env::var_os("PSIBASE_WRITE_ACCOUNT_NAME_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+        return;
+    }
+    let stored = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        stored == made,
+        "{path} is not what this coder gives; run with PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 if the change is meant"
+    );
+}
