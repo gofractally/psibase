@@ -7,7 +7,7 @@
 // payer's fuel up (see FUEL in ./consent.ts). They are verified against
 // bytes the Rust types packed (transaction.test.ts). Reading is STRICT:
 // bytes that are not exactly one such record are an error, never a part.
-import { accountNumber as encodeAccount } from "../account-number";
+import { accountNumber as encodeAccount } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod } from "../method-number";
 

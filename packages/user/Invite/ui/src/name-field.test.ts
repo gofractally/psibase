@@ -45,7 +45,7 @@ describe("the field where a new account's name is chosen", () => {
         expect(asTyped("9-alice-1")).toBe("alice-1");
         expect(asTyped("-")).toBe("");
         expect(asTyped("alice-1-")).toBe("alice-1-");
-        expect(asTyped("a".repeat(30))).toBe("a".repeat(18));
+        expect(asTyped("a".repeat(30))).toBe("a".repeat(24));
         expect(asTyped("")).toBe("");
     });
 });

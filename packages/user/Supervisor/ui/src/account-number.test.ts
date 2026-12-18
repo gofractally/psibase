@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { accountResolver } from "../../../../shared-ui/lib/account-resolver";
-import { accountName, accountNumber, accountNumberFromString } from "./account-number";
+import { accountName, accountNumber, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
 describe("AccountNumber", () => {
     it("shares the arithmetic and raw SeaHash wire vectors, through all 255 subaccounts", () => {

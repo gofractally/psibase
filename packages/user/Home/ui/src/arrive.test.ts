@@ -414,8 +414,10 @@ describe("the dock's line and press for an address it frames nothing for (strayW
     it("A NAME NO ACCOUNT CAN HAVE, by the chain's own rule (the library's codec): too long, or not a name; a name an account can have is one", async () => {
         const { mayBeAccount } = await import("./arrive");
         const { accountNumber } = await import("../../../CommonApi/common/packages/common-lib/src/account-number");
-        // (The dock's own pattern for an address lets 18 characters through; the chain's names are shorter.)
-        expect(mayBeAccount("nosuchappwwwg", accountNumber)).toBe(false);
+        // (A name is at most 24 characters, of labels joined by single hyphens.)
+        expect(mayBeAccount("a".repeat(25), accountNumber)).toBe(false);
+        expect(mayBeAccount("no--such", accountNumber)).toBe(false);
+        expect(mayBeAccount("nosuchappwwwg", accountNumber)).toBe(true);
         expect(mayBeAccount("genesis", accountNumber)).toBe(true);
         expect(mayBeAccount("nosuch12", accountNumber)).toBe(true);
         expect(mayBeAccount("x-admin", accountNumber)).toBe(true);

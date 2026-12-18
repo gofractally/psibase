@@ -2,7 +2,7 @@
 // answer. Only these account-valued members in their view APIs are names.
 // In particular, never interpret a title, label, group name, memo, error,
 // arbitrary GraphQL alias or another app's records as account numbers.
-import { accountNumberFromString } from "../account-number";
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { accountResolver } from "../../../../../shared-ui/lib/account-resolver";
 
 const fields = new Map([
