@@ -1487,12 +1487,74 @@ namespace psibase::net
          }
          return result;
       }
+      // Whether the prepares of a view change are those of a quorum of
+      // the block's producers, and of the next set's too where the block
+      // has a BFT next set; what validate_view_change asks of it at the
+      // peers, without the signatures (they were verified when the
+      // prepares arrived).
+      static bool proves_prepared(const BlockHeaderState*  state,
+                                  const ViewChangeMessage& view_change)
+      {
+         // (sorted by producer: make_view_change(state))
+         auto distinct = [](const std::vector<ProducerConfirm>& confirms)
+         {
+            std::size_t n = 0;
+            for (std::size_t i = 0; i < confirms.size(); ++i)
+            {
+               if (i == 0 || confirms[i - 1].producer != confirms[i].producer)
+               {
+                  ++n;
+               }
+            }
+            return n;
+         };
+         if (distinct(view_change.prepares) < state->producers->threshold())
+         {
+            return false;
+         }
+         bool next_bft =
+             state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft;
+         if (next_bft && view_change.nextPrepares)
+         {
+            return distinct(*view_change.nextPrepares) >= state->nextProducers->threshold();
+         }
+         return !next_bft && !view_change.nextPrepares;
+      }
       ViewChangeMessage make_view_change()
       {
          auto id = orderToXid(best_prepared);
          if (auto* state = chain().get_state(id.id()); state && state->blockId() != Checksum256{})
          {
-            return make_view_change(state);
+            auto view_change = make_view_change(state);
+            if (proves_prepared(state, view_change))
+            {
+               return view_change;
+            }
+            // best_prepared is also raised by a quorum of commits
+            // (on_commit, and the proof a later block carries,
+            // validate_aux_consensus_data), and a node that is sent the
+            // commits is not always sent the prepares: a node that was no
+            // producer holds those the peer that sent it the block had by
+            // then. A view change that names a block must carry the
+            // prepares of a quorum (validate_view_change at the peers), so
+            // this one names no block: a producer signs only what it can
+            // prove. Nothing is lost by that. The block is irreversible,
+            // so a quorum has seen it prepared and no view becomes ready
+            // below it without one of them; and every node starts a view
+            // from its own irreversible block at least. If this producer
+            // leads the view it takes the prepares from the first view
+            // change that proves them and announces again (set_root).
+            // (gofractally/psibase#2679)
+            //
+            // This is never a block this producer has itself seen
+            // prepared (and may have signed a commit for): it holds those
+            // prepares as long as it holds the block, in confirmations
+            // (dropped with the block, on_erase_block) or, after a
+            // restart, in its record (make_view_change(state) takes them
+            // from there). The test is made on that list, both halves of
+            // it, as the peers make it. And only the message is changed:
+            // best_prepared and the record stay as they are.
+            return ViewChangeMessage{.term = current_term, .producer = self};
          }
          else
          {
