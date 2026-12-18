@@ -22,11 +22,6 @@ fn header_bytes_of(block: u32) -> Option<Vec<u8>> {
     )
 }
 
-/// The same, decoded: to read a member. Never packed again.
-fn header_of(block: u32) -> Option<psibase::BlockHeader> {
-    psio::from_pssz::<psibase::BlockHeader>(&header_bytes_of(block)?).ok()
-}
-
 /// The most events one answer names.
 pub const MAX_LIST: usize = 100;
 
