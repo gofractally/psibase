@@ -673,11 +673,19 @@ namespace SystemService
    // all the way down a chain, so nowhere along it does a manager decide
    // what is an owner's. (`isAuthSys` carries no level: the level is in
    // which service is asked, and about whom.)
+   //
+   // THE ACTION ASKED ABOUT IS PUT TO EVERY ACCOUNT ALONG THE CHAIN, as an
+   // auth service that forwards a top-level question passes it on: a
+   // service that has two thresholds of its own (auth-sig's keys,
+   // auth-multi's numbers) tells them by the action. A vertex is therefore
+   // an account at a level FOR ONE ROOT'S ACTION.
    struct AuthKey
    {
       psibase::AccountNumber account;
       bool                   owner = false;
-      friend auto            operator<=>(const AuthKey&, const AuthKey&) = default;
+      // The root's action (by its place: one root, one action)
+      const ServiceMethod* action = nullptr;
+      friend auto          operator<=>(const AuthKey&, const AuthKey&) = default;
    };
    struct AuthVertex;
    using AuthItem = std::pair<const AuthKey, AuthVertex>;
@@ -693,6 +701,15 @@ namespace SystemService
       std::vector<std::uint8_t> childService;
       // The services above were looked up
       bool resolved = false;
+      // Made for one action of one account (a root): its level is told
+      // from the action. Any other vertex has the level of its key.
+      bool root = false;
+      // The account stands behind the question itself, but only as a
+      // manager does, and is asked about as an owner, and set no owner:
+      // its own service is asked whether the account suffices
+      // (`isAuthSys(account, [account, ...], action)`), not taken at its
+      // word.
+      bool selfStands = false;
       // Asked about as an owner: the key's level, or, for a vertex made
       // for one action, whether the action is owner-level
       bool ownerLevel = false;
@@ -709,9 +726,13 @@ namespace SystemService
       bool decref() { return !authorized && --refs == 0; }
       bool incref() { return !authorized && refs++ == 0; }
       // The authorized delegates that auth service `which` named
-      void getArgs(std::vector<AccountNumber>& out, std::uint8_t which) const
+      void getArgs(std::vector<AccountNumber>& out,
+                   std::uint8_t                which,
+                   AccountNumber               account) const
       {
          out.clear();
+         if (selfStands)
+            out.push_back(account);
          for (std::size_t i = 0; i < children.size(); ++i)
          {
             if (childService[i] == which && children[i]->second.authorized)
@@ -742,7 +763,7 @@ namespace SystemService
       // Safe to call multiple times
       AuthItem* addRoot(AccountNumber account, bool owner)
       {
-         auto [iter, _] = authorized.try_emplace(AuthKey{account, owner});
+         auto [iter, _] = authorized.try_emplace(AuthKey{account, owner, nullptr});
          ++iter->second.refs;
          if (!iter->second.queued && !iter->second.authorized)
          {
@@ -755,6 +776,7 @@ namespace SystemService
       // item must be an external item, and can only be added once
       void addRoot(AuthItem* item)
       {
+         item->second.root = true;
          stack.push_back(item);
          ++item->second.refs;
          item->second.queued = true;
@@ -818,17 +840,24 @@ namespace SystemService
          self.second.resolved    = true;
          self.second.noOwnerRow  = !owner;
          self.second.ownerLevel =
-             self.second.action
+             self.second.root && self.second.action
                  ? isOwnerLevel(manager, self.second.action->service, self.second.action->method)
                  : self.first.owner;
          if (auto it = direct.find(account); it != direct.end())
          {
-            bool asOwner = it->second || !owner;
-            if (asOwner || !self.second.ownerLevel)
+            // In full, or as a manager where a manager is asked for: it
+            // stands. (As a manager, a manager's standing is an owner's
+            // for an account that set no owner, as at the top level.)
+            if (it->second || !self.second.ownerLevel)
             {
-               self.second.byOwner = asOwner;
+               self.second.byOwner = it->second || !owner;
                return true;
             }
+            // As a manager where an owner is asked for: an account that
+            // set an owner is not its owner, and its owner's service is
+            // asked below; one that set none has its own service asked
+            // whether the account is enough for THIS action.
+            self.second.selfStands = !owner;
          }
          if (self.second.ownerLevel)
          {
@@ -851,7 +880,9 @@ namespace SystemService
          bool asOwner = self.second.ownerLevel || which == 1;
          for (auto child : delegates)
          {
-            auto [iter, inserted] = authorized.try_emplace(AuthKey{child, asOwner});
+            auto [iter, inserted] =
+                authorized.try_emplace(AuthKey{child, asOwner, self.second.action});
+            iter->second.action = self.second.action;
             if (!iter->second.queued && !iter->second.authorized)
             {
                stack.push_back(&*iter);
@@ -872,7 +903,7 @@ namespace SystemService
          {
             if (self.second.authService[which] == psibase::AccountNumber{})
                break;
-            self.second.getArgs(accounts, which);
+            self.second.getArgs(accounts, which, self.first.account);
             if (to<AuthInterface>(self.second.authService[which])
                     .isAuthSys(self.first.account, accounts, self.second.getAction()))
             {
