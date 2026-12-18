@@ -603,3 +603,28 @@ describe("the token ledger's numbers, by the schema: their digits in a string, a
         }
     });
 });
+
+// A transfer's number (`Seq`): the same value, bytes and text as the Rust test
+// `a_seq_is_its_digits_in_a_string_through_a_schema` (rust/psibase/tests/service_schema.rs, which holds
+// NUMBERED as the schema Rust derives for `Numbered { seq: Seq }`) and the C++ test "Seq: its digits in a
+// string through psibase_types()". The value is above 2^63: a reader that took the 8 bytes for a signed
+// number, or for a float, would write another number.
+describe("a transfer's number, by the schema: its digits in a string", () => {
+    const NUMBERED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}';
+    const PSSZ = "0807000000000000f0";
+    const TEXT = '{"seq":"17293822569102704647"}';
+    const numbered = psio.PsszSchema.fromJson(NUMBERED, "ijson", { handlers: leafTypes, requireHandlers: true }).type("Numbered");
+
+    it("it is its decimal digits in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(numbered.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(numbered.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+        }
+    });
+    it("a bare number, a leading zero, a sign and 2^64 are no Seq", () => {
+        for (const bad of ['{"seq":7}', '{"seq":"07"}', '{"seq":""}', '{"seq":"-1"}', '{"seq":"18446744073709551616"}']) {
+            for (const format of ["ijson", "json"] as const) expect(() => numbered.jsonToPssz(bad, format), `${format}: ${bad}`).toThrow();
+        }
+    });
+});

@@ -3,7 +3,7 @@
   "service": "tokens",
   "what": "the emit site: every UI event of the service leaves here; the audience is the caller's argument",
   "path": "packages/user/Tokens/service/src/chain.rs",
-  "line": 456,
+  "line": 484,
   "symbol": "fn emit(&mut self, audience: Audience, event: Event)",
   "calls": "self\\.emit\\("
  },
@@ -11,7 +11,7 @@
   "service": "tokens",
   "what": "the events (one variant each, with its fields)",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 24,
+  "line": 27,
   "symbol": "pub enum Event {",
   "max": 170
  },
@@ -19,14 +19,14 @@
   "service": "tokens",
   "what": "the number of each event",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 306,
+  "line": 309,
   "symbol": "pub fn index(&self) -> u8"
  },
  {
   "service": "tokens",
   "what": "the bytes of each event, as the packer writes them",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 339,
+  "line": 332,
   "symbol": "pub fn data(&self) -> Vec<u8>",
   "max": 120
  },
@@ -34,7 +34,7 @@
   "service": "tokens",
   "what": "the record given to the node: readers, then the body",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 627,
+  "line": 622,
   "symbol": "pub fn pack(audience: &Audience, event: &Event) -> Vec<u8>"
  },
  {

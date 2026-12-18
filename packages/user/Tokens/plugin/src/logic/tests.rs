@@ -35,6 +35,7 @@ fn world() -> (MemLedger, u32) {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         n("alice"),
@@ -188,6 +189,7 @@ fn a_view_survives_the_query_and_its_answer() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         n("alice"),
@@ -1023,30 +1025,46 @@ fn history_names_each_movement_by_where_it_went() {
         "neither"
     );
 
-    // Tags as the node writes them: decimal digits, "0" for none. One is
-    // past what a JSON number holds exactly.
+    // THE HISTORY AS THE SERVICE ANSWERS IT: newest first, each entry by
+    // its number (64 bits, past what a JSON number holds exactly: decimal
+    // digits in a string), a movement as `transfer` with its two addresses.
+    // A waiting transfer's tag is the number of the transfer that sent it.
     let tag: u64 = 0xab00_0000_0000_00ab;
     let older: u64 = 0xcd;
+    let (last, mid, changed) = (tag + 3, tag + 2, tag + 1);
     let json = format!(
         r#"{{"data":{{"history":{{"edges":[
-        {{"cursor":"7","node":{{"block":{{"blockTime":"2026-11-30T01:00:00Z"}},"tokenId":1,
-          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"0","toTag":"{tag}","amount":"2550","flags":2,"memo":"rent","by":"alice"}}}},
-        {{"cursor":8,"node":{{"block":null,"tokenId":1,
-          "a":"carol","b":"bob","c":"carol","d":"carol","fromKind":1,"toKind":0,"fromTag":{older},"toTag":0,"amount":"100","flags":0,"memo":"not mine","by":"carol"}}}},
-        {{"cursor":9,"node":{{"block":null,"tokenId":1,
-          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"{tag}","toTag":"0","amount":"2550","flags":0,"memo":"thanks","by":"bob"}}}}
-      ],"pageInfo":{{"hasPreviousPage":true}}}},"headBlock":412}}}}"#
+        {{"cursor":"{last}","node":{{"seq":"{last}","transfer":{{"time":"2026-11-30T03:00:00Z","tokenId":1,
+          "from":{{"trustee":"alice","beneficiary":"bob","kind":1,"tag":"{tag}"}},"to":{{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"}},
+          "amount":"2550","flags":0,"memo":"thanks","by":"bob","waited":{{"memo":"rent"}}}}}}}},
+        {{"cursor":"{mid}","node":{{"seq":"{mid}","transfer":{{"time":"2026-11-30T02:00:00Z","tokenId":1,
+          "from":{{"trustee":"carol","beneficiary":"bob","kind":1,"tag":{older}}},"to":{{"trustee":"carol","beneficiary":"carol","kind":0,"tag":0}},
+          "amount":"100","flags":0,"memo":"not mine","by":"carol","waited":{{"memo":"lunch"}}}}}}}},
+        {{"cursor":"{changed}","node":{{"seq":"{changed}","transfer":null}}}},
+        {{"cursor":"{tag}","node":{{"seq":"{tag}","transfer":{{"time":"2026-11-30T01:00:00Z","tokenId":1,
+          "from":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"to":{{"trustee":"alice","beneficiary":"bob","kind":1,"tag":"{tag}"}},
+          "amount":"2550","flags":2,"memo":"rent","by":"alice","waited":null}}}}}}
+      ],"pageInfo":{{"hasPreviousPage":true,"endCursor":"{tag}"}}}},"headBlock":412}}}}"#
     );
     let raw = history_from_json(&json).unwrap();
     assert_eq!(raw.token_ids(), vec![1]);
-    let mut page = raw.page("bob", &BTreeMap::from([(1, 2)])).unwrap();
-    // Newest first, and more to come after the oldest shown.
+    let page = raw.page("bob", &BTreeMap::from([(1, 2)])).unwrap();
+    // Newest first, as answered; an entry that is no movement of funds (a
+    // token's change) is no line; and more to come after the last read.
     assert_eq!(
         page.items
             .iter()
             .map(|i| i.kind.as_str())
             .collect::<Vec<_>>(),
         vec!["debited", "returned", "credited"]
+    );
+    // A line's cursor is its entry's number, every digit of it.
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|i| i.cursor.clone())
+            .collect::<Vec<_>>(),
+        vec![last.to_string(), mid.to_string(), tag.to_string()]
     );
     // As bob reads it: it arrived when he accepted it, not when it was sent.
     assert_eq!(
@@ -1070,8 +1088,8 @@ fn history_names_each_movement_by_where_it_went() {
         (kind::WAITING, kind::NONE)
     );
     // A WAITING TRANSFER THAT ENDED IS TWO ENTRIES WITH A MEMO EACH: the
-    // acceptance has bob's own and, from the entry that sent it (the same
-    // token, sender, receiver and tag), what alice said.
+    // acceptance has bob's own and, from the service's `waited` (the
+    // transfer whose number is the tag), what alice said.
     assert_eq!(
         (
             accepted.memo.as_str(),
@@ -1080,59 +1098,82 @@ fn history_names_each_movement_by_where_it_went() {
         ),
         ("thanks", "rent", tag)
     );
+    // The page continues before the last entry the service READ.
     assert_eq!(
         (
             page.items[2].amount.as_str(),
             page.items[2].memo.as_str(),
-            page.next.as_str()
+            page.next.clone()
         ),
-        ("25.50", "rent", "7")
+        ("25.50", "rent", tag.to_string())
     );
     assert_eq!(
         (page.items[2].sent_memo.as_str(), page.items[2].waiting_tag),
         ("", tag)
     );
     assert_eq!(page.items[2].time, "2026-11-30T01:00:00Z");
-    // One that was sent before this page has its sender's memo asked for:
-    // one query for all such, each the first event of its own address.
-    let carol_sent = (1, Addr::tagged(n("carol"), n("bob"), kind::WAITING, 0xcd));
-    assert_eq!(page.unpaired(), vec![carol_sent]);
-    let query = sent_memos_query("bob", &page.unpaired()).unwrap().unwrap();
-    assert!(
-        query.contains(&format!(
-            r#"m0: history(user: "bob", tokenId: 1, trustee: "carol", beneficiary: "bob", kind: 1, tag: "{older}", first: 1)"#
-        )),
-        "{query}"
-    );
-    let answer = format!(
-        r#"{{"data":{{"m0":{{"edges":[{{"node":{{"toKind":1,"toTag":"{older}","memo":"lunch"}}}}]}}}}}}"#
-    );
-    let memos = sent_memos_from_json(&answer, &page.unpaired()).unwrap();
-    assert_eq!(memos, Memos::from([(carol_sent, "lunch".to_string())]));
-    page.supply_sent_memos(&memos);
+    // ONE THAT WAS SENT BEFORE THIS PAGE has its sender's memo too, with
+    // the entry that ended it: no second query is made for it.
     assert_eq!(
         (
             page.items[1].memo.as_str(),
-            page.items[1].sent_memo.as_str()
+            page.items[1].sent_memo.as_str(),
+            page.items[1].waiting_tag
         ),
-        ("not mine", "lunch")
+        ("not mine", "lunch", older)
     );
-    // An answer that has no sending event for a transfer (the history
-    // does not reach back to it), or another address's, gives no memo.
-    assert!(
-        sent_memos_from_json(r#"{"data":{"m0":{"edges":[]}}}"#, &[carol_sent])
-            .unwrap()
-            .is_empty()
-    );
-    let other = format!(
-        r#"{{"data":{{"m0":{{"edges":[{{"node":{{"toKind":1,"toTag":"{tag}","memo":"x"}}}}]}}}}}}"#
-    );
-    assert!(sent_memos_from_json(&other, &[carol_sent])
+    // The history's own query asks for it, and no query is built of one
+    // aliased read for each waiting transfer.
+    let asked = history_query("bob", 0, 0, "", true).unwrap();
+    assert!(asked.contains("waited { memo }"), "{asked}");
+    assert!(!asked.contains("m0:"), "{asked}");
+    // THE MEMOS OF THE TRANSFERS THAT STILL WAIT (rows, not history) are
+    // read by their numbers, which are the rows' tags: one query, the
+    // service's list form.
+    let carol_sent = (1, Addr::tagged(n("carol"), n("bob"), kind::WAITING, older));
+    let alice_sent = (1, Addr::tagged(n("alice"), n("bob"), kind::WAITING, tag));
+    let query = sent_memos_query("bob", &[carol_sent, alice_sent])
         .unwrap()
-        .is_empty());
+        .unwrap();
+    assert_eq!(
+        query,
+        format!(
+            r#"query {{ transfers(user: "bob", seqs: ["{older}", "{tag}"]) {{ seq tokenId to memo }} }}"#
+        )
+    );
+    assert!(!query.contains("m0:"));
+    let sent = |seq: u64, token: u32, to_kind: u8, to_tag: u64, memo: &str| {
+        format!(
+            r#"{{"seq":"{seq}","tokenId":{token},"to":{{"trustee":"x","beneficiary":"bob","kind":{to_kind},"tag":"{to_tag}"}},"memo":"{memo}"}}"#
+        )
+    };
+    let answer = format!(
+        r#"{{"data":{{"transfers":[{},null]}}}}"#,
+        sent(older, 1, 1, older, "lunch")
+    );
+    // (The second has expired from the log: null in its place, no memo.)
+    let memos = sent_memos_from_json(&answer, &[carol_sent, alice_sent]).unwrap();
+    assert_eq!(memos, Memos::from([(carol_sent, "lunch".to_string())]));
+    // An entry that is not the transfer that made THAT row wait gives no
+    // memo: another number, another token, a destination that is no
+    // waiting address, or one whose tag is not the number.
+    for wrong in [
+        sent(tag, 1, 1, tag, "x"),
+        sent(older, 2, 1, older, "x"),
+        sent(older, 1, 0, older, "x"),
+        sent(older, 1, 1, tag, "x"),
+    ] {
+        let other = format!(r#"{{"data":{{"transfers":[{wrong}]}}}}"#);
+        assert!(
+            sent_memos_from_json(&other, &[carol_sent])
+                .unwrap()
+                .is_empty(),
+            "{wrong}"
+        );
+    }
     assert_eq!(sent_memos_query("bob", &[]).unwrap(), None);
     assert!(sent_memos_from_json(
-        r#"{"errors":[{"message":"the index is being built"}]}"#,
+        r#"{"errors":[{"message":"permission denied"}]}"#,
         &[carol_sent]
     )
     .is_err());
@@ -1252,6 +1293,7 @@ fn the_tokens_an_account_issues_are_asked_for_and_read_a_page_at_a_time() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     let bobs = l
         .push(
@@ -1264,6 +1306,7 @@ fn the_tokens_an_account_issues_are_asked_for_and_read_a_page_at_a_time() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     let answer = |me: &str, limit: usize| {
         use tokens_core::ledger::{LedgerRead, Slice};
@@ -1738,11 +1781,18 @@ fn a_live_wallet_keeps_what_senders_said_between_calls() {
     assert_eq!(Live::from_bytes(&longer), None);
     // The waiting transfers of a wallet opened later are what the one
     // query for their memos is asked about.
-    assert_eq!(waiting_in(&live.view).len(), 2);
-    assert!(sent_memos_query("bob", &waiting_in(&live.view))
-        .unwrap()
-        .unwrap()
-        .contains("m1: history("));
+    // (By their numbers, which are the tags of their rows: both in the
+    // one list.)
+    let waits = waiting_in(&live.view);
+    assert_eq!(waits.len(), 2);
+    let asked = sent_memos_query("bob", &waits).unwrap().unwrap();
+    assert!(
+        asked.contains(&format!(
+            r#"transfers(user: "bob", seqs: ["{}", "{}"])"#,
+            waits[0].1.tag, waits[1].1.tag
+        )),
+        "{asked}"
+    );
 
     // Bob accepts one: its memo is forgotten with its row.
     let (key, _) = live
@@ -1945,7 +1995,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
     .unwrap();
     assert!(
         query.contains(&format!(
-            r#"history(trustee: "alice", beneficiary: "bob", kind: 1, tag: "167", user: "bob", last: 10, tokenId: {t})"#
+            r#"history(address: {{trustee: "alice", beneficiary: "bob", kind: 1, tag: "167"}}, user: "bob", last: 10, tokenId: {t})"#
         )),
         "{query}"
     );
@@ -1998,6 +2048,7 @@ fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recor
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         n("alice"),
@@ -2114,6 +2165,7 @@ fn another_app_is_told_one_of_three_things_about_the_user_and_a_token() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     let told = |l: &MemLedger, who: &str| {
         let found = acceptance_from_json(&acceptance_json(l, who, t)).unwrap();
@@ -2295,6 +2347,7 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         n("alice"),
@@ -2395,13 +2448,19 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
     assert!(older.contains(r#"last: 20, before: "41")"#), "{older}");
     assert!(token_history_query("alice", t, 20, "x").is_err());
     assert!(token_history_query("alice", 0, 20, "").is_err());
+    // (With the token's own entries beside its movements: a change of
+    // it is an entry of its history and no line of a wallet's activity.)
     let answer = serde_json::json!({ "data": { "headBlock": 9, "tokenHistory": {
-        "pageInfo": { "hasPreviousPage": false },
-        "edges": [{ "cursor": "5", "node": {
-            "block": { "blockTime": "2026-12-05T00:00:00Z" }, "tokenId": t,
-            "a": "bob", "b": "bob", "c": "carol", "d": "carol", "fromKind": 0, "toKind": 0,
-            "fromTag": "0", "toTag": "0", "amount": "150", "flags": 0, "memo": "between holders", "by": "bob",
-        }}],
+        "pageInfo": { "hasPreviousPage": false, "endCursor": "4" },
+        "edges": [
+            { "cursor": "5", "node": { "seq": "5", "transfer": {
+                "time": "2026-12-05T00:00:00Z", "tokenId": t,
+                "from": { "trustee": "bob", "beneficiary": "bob", "kind": 0, "tag": "0" },
+                "to": { "trustee": "carol", "beneficiary": "carol", "kind": 0, "tag": "0" },
+                "amount": "150", "flags": 0, "memo": "between holders", "by": "bob", "waited": null,
+            }}},
+            { "cursor": "4", "node": { "seq": "4", "transfer": null }},
+        ],
     }}})
     .to_string();
     let page = history_from_json(&answer)
@@ -2410,7 +2469,10 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
         .unwrap();
     assert_eq!(page.block, 9);
     assert_eq!(page.items.len(), 1);
+    // (Nothing older: the last cursor is not a page to ask for.)
+    assert_eq!(page.next, "");
     let line = &page.items[0];
+    assert_eq!(line.time, "2026-12-05T00:00:00Z");
     // A movement between two holders, neither of them the issuer who reads it.
     assert_eq!(
         (line.kind.as_str(), line.effect, line.amount.as_str()),
@@ -2523,13 +2585,13 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
 #[test]
 fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
     let query = first_fuel_query("vserver", "bob", 1).unwrap();
-    assert!(query.contains(r#"history(trustee: "vserver", beneficiary: "bob", kind: 31, tag: "0", user: "bob", first: 1, tokenId: 1)"#), "{query}");
+    assert!(query.contains(r#"history(address: {trustee: "vserver", beneficiary: "bob", kind: 31, tag: "0"}, user: "bob", first: 1, tokenId: 1)"#), "{query}");
     assert!(!query.contains("last:"), "{query}");
     assert!(first_fuel_query("vserver", "bob", 0).is_err());
     assert!(first_fuel_query("vserver", "Not An Account", 1).is_err());
     let row = |c: &str, d: &str, to_kind: u8, token: u32| {
         format!(
-            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":{token},"a":"invite","b":"alice","c":"{c}","d":"{d}","fromKind":16,"toKind":{to_kind},"fromTag":"0","toTag":"0","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
+            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"seq":"7","transfer":{{"time":"2026-12-05T00:00:00Z","tokenId":{token},"from":{{"trustee":"invite","beneficiary":"alice","kind":16,"tag":"0"}},"to":{{"trustee":"{c}","beneficiary":"{d}","kind":{to_kind},"tag":"0"}},"amount":"1000000","flags":0,"memo":"","by":"invite","waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"7"}}}},"headBlock":9}}}}"#
         )
     };
     assert_eq!(
@@ -2557,11 +2619,20 @@ fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
     // trustee, and a row another trustee holds is not told to it.
     let query = first_fuel_query("exchange", "bob", 1).unwrap();
     assert!(
-        query.contains(r#"history(trustee: "exchange", beneficiary: "bob""#),
+        query.contains(
+            r#"history(address: {trustee: "exchange", beneficiary: "bob", kind: 31, tag: "0"}"#
+        ),
         "{query}"
     );
     assert_eq!(
         first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "exchange", "bob", 1).unwrap(),
+        None
+    );
+    // The address's oldest entry is no movement of funds (a sweep of it):
+    // nothing.
+    let swept = r#"{"data":{"history":{"edges":[{"cursor":"7","node":{"seq":"7","transfer":null}}],"pageInfo":{"hasPreviousPage":false,"endCursor":"7"}},"headBlock":9}}"#;
+    assert_eq!(
+        first_fuel_from_json(swept, "vserver", "bob", 1).unwrap(),
         None
     );
     // No movement kept: nothing, and no error.

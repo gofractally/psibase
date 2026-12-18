@@ -409,6 +409,7 @@ errors! {
     BadName => "not a token name",
     NameTaken => "the issuer has used this name before",
     Named => "the token is named already",
+    EmptyNeedsKeepZero => "an escrow opened empty needs the term that keeps it at zero (32)",
     HistoryBySetHistory => "this setting is turned on and off with setHistory",
     HistoryNeedsSeesAll => "only a token created to let its issuer see all keeps a history for its issuer",
 }
@@ -448,6 +449,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(test)]
 mod cancel;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod proxies;
 #[cfg(test)]

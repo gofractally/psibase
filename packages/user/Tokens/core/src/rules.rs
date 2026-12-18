@@ -2735,6 +2735,70 @@ fn the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_by_ordering_it_
     l.check(t);
 }
 
+/// A TRUSTEE OPENS A ROW EMPTY AND LEAVES NO ORDER ON IT: `SetOrder` with
+/// `on` false and terms that keep the row at zero. The row is there, at
+/// zero, with those terms and no order; it takes a deposit; and nobody
+/// has a proof order to clear.
+#[test]
+fn a_trustee_opens_a_row_empty_with_no_order_to_clear() {
+    let (mut l, t) = world();
+    // (A kind the trustee has no offer for: the terms are its to state.)
+    let addr = Addr::tagged(TRUSTEE, BEN, 200, 9);
+    let kept = terms::DEFAULT | terms::KEEP_ZERO;
+    let open = |terms| Action::SetOrder {
+        token: t,
+        addr,
+        on: false,
+        terms,
+    };
+    // With no terms stated: nothing, as ever.
+    l.push(TRUSTEE, &open(None)).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    // The beneficiary opens nothing.
+    l.push(BEN, &open(Some(kept))).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    // Terms that would not keep an empty row: refused.
+    assert_eq!(
+        l.push(TRUSTEE, &open(Some(terms::DEFAULT))),
+        Err(Error::EmptyNeedsKeepZero)
+    );
+    assert_eq!(l.row(t, &addr), None);
+    l.take_events();
+    // The trustee, with terms that keep it: the row, empty, no order.
+    l.push(TRUSTEE, &open(Some(kept))).unwrap();
+    assert_eq!(
+        l.row(t, &addr),
+        Some(Row {
+            amount: 0,
+            terms: kept,
+            orders: 0
+        })
+    );
+    assert_eq!(
+        l.take_events(),
+        vec![(
+            Audience::of(&[TRUSTEE, BEN]),
+            Event::OrdersSet {
+                token: t,
+                addr,
+                terms: kept,
+                orders: 0
+            }
+        )]
+    );
+    // Again: nothing new.
+    l.push(TRUSTEE, &open(Some(kept))).unwrap();
+    assert!(l.take_events().is_empty());
+    // It is funded and emptied, and stays; no transfer out of it is proven.
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 10, 0))
+        .unwrap();
+    l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 10, 0))
+        .unwrap();
+    assert_eq!(l.row(t, &addr).map(|r| (r.amount, r.orders)), Some((0, 0)));
+    assert!(l.proofs.is_empty());
+    l.check(t);
+}
+
 /// TWO TRANSFERS ALIKE IN EVERYTHING, in one transaction, WAIT AS TWO
 /// ROWS: each is kept at the address whose tag is its own number, to be
 /// taken or sent back by itself.

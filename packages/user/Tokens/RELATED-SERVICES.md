@@ -13,7 +13,7 @@ What stands beside `tokens` today, and what each has to do with it. This file wa
 
 ## What a token needs from other services
 
-Little. The action service calls `accounts` (does an account exist), `transact` (the transaction, for the tag of a transfer that waits) and, for a proxied action, the token's issuer (`service/src/chain.rs`). It calls neither `nft` nor `sites`, and no service has a say over a token but its issuer's.
+Little. The action service calls `accounts` (does an account exist), the content store's query service (the size of an icon's file, where an icon is set), `merkle` (a proven transfer) and, for a proxied action, the token's issuer (`service/src/chain.rs`). It no longer calls `transact` or `events`: a transfer's number, which is also the tag of a transfer that waits, is the chain's sequence (the native `getSequence`), and history is the service's own log. It calls neither `nft` nor `sites`, and no service has a say over a token but its issuer's.
 
 | A token's | Where it is | Who sets it |
 |---|---|---|

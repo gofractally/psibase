@@ -176,7 +176,9 @@ pub enum Action {
     /// row and the sender is the address's trustee, setting the order
     /// OPENS the row, empty: this is how an escrow is set up before it
     /// is funded. `terms`: the terms it opens with, if the trustee
-    /// gives them.
+    /// gives them. THE TRUSTEE ALSO OPENS A ROW EMPTY WITH NO ORDER ON
+    /// IT: `on` false with terms stated, which must keep the row at zero
+    /// (`terms::KEEP_ZERO`).
     SetOrder {
         token: Tid,
         addr: Addr,
@@ -1517,8 +1519,10 @@ fn set_order<L: Ledger>(
             )?;
             row
         }
-        // Clearing where there is no row is nothing.
-        None if !on => return Ok(Done::Nothing),
+        // Clearing where there is no row is nothing: unless the trustee
+        // states terms, which OPENS THE ROW EMPTY WITH NO ORDER ON IT
+        // (below).
+        None if !on && !(given.is_some() && sender == addr.trustee) => return Ok(Done::Nothing),
         None => {
             require(!addr.is_pending(), Error::ReservedType)?;
             // (An own balance is opened by accepting the token, and by
@@ -1561,7 +1565,14 @@ fn set_order<L: Ledger>(
     } else {
         row.orders & !mine
     };
-    if orders != row.orders {
+    // OPENED EMPTY, WITH NO ORDER (`on` false, terms stated, by the
+    // trustee, no row before): the row is written as it is, and it must be
+    // one that stays when it is empty, or nothing would be stored.
+    let opened_empty = !on && slot_at(&mut w.rows, i).now.is_none();
+    if opened_empty {
+        require(row.terms & terms::KEEP_ZERO != 0, Error::EmptyNeedsKeepZero)?;
+    }
+    if orders != row.orders || opened_empty {
         row.orders = orders;
         slot_at(&mut w.rows, i).now = Some(row);
         w.finish();

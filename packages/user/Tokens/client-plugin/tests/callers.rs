@@ -742,7 +742,7 @@ fn a_refill_is_the_resource_apps_plugin_for_its_own_page() {
 fn oldest_movement(trustee: &str, beneficiary: &str, kind: u8) -> Vec<u8> {
     psio::to_pssz(
         &format!(
-            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":1,"a":"invite","b":"alice","c":"{trustee}","d":"{beneficiary}","fromKind":16,"toKind":{kind},"fromTag":"0","toTag":"0","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
+            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"seq":"7","transfer":{{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{{"trustee":"invite","beneficiary":"alice","kind":16,"tag":"0"}},"to":{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"0"}},"amount":"1000000","flags":0,"memo":"","by":"invite","waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"7"}}}},"headBlock":9}}}}"#
         )
         .into_bytes(),
     )
@@ -773,7 +773,7 @@ fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
             let text = query_of(&asked);
             assert!(
                 text.contains(&format!(
-                    r#"history(trustee: "{fuel}", beneficiary: "alice", kind: {kind}, tag: "0", user: "alice", first: 1, tokenId: 1)"#
+                    r#"history(address: {{trustee: "{fuel}", beneficiary: "alice", kind: {kind}, tag: "0"}}, user: "alice", first: 1, tokenId: 1)"#
                 )),
                 "{text}"
             );
@@ -1513,7 +1513,7 @@ mod through_the_broker {
         let first = calls.iter().find(|c| c.method == "query").unwrap();
         assert!(
             text(first).contains(&format!(
-                r#"history(trustee: "{fuel}", beneficiary: "alice""#
+                r#"history(address: {{trustee: "{fuel}", beneficiary: "alice""#
             )),
             "{}",
             text(first)

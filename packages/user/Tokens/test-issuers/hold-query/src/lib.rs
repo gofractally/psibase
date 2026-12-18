@@ -100,16 +100,14 @@ mod service {
                     .collect();
                 serde_json::json!({ "rows": rows, "more": page.more }).to_string()
             }
-            // The trustee's own transfers after a number, ascending
-            // (`transfersIn`), with the filters a caller may give.
+            // The trustee's own transfers before a number, newest first
+            // (`transfersIn`).
             "/transfers" => {
                 let page = r_tokens::Wrapper::call().transfersIn(
                     trustee,
                     number(&q, "token"),
                     q.get("counterparty").map(|_| account(&q, "counterparty")),
-                    number(&q, "kind").map(tokens::Kind),
-                    number(&q, "tagprefix"),
-                    tokens::Seq(number(&q, "after").unwrap_or(0)),
+                    tokens::Seq(number(&q, "before").unwrap_or(0)),
                     limit,
                 );
                 let rows: Vec<serde_json::Value> =

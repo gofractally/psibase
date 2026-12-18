@@ -1752,6 +1752,45 @@ mod address_tests {
         assert_eq!(Address::own(account("alice")).tag, Tag::NONE);
     }
 
+    /// A TRANSFER'S NUMBER: 8 bytes in binary (little-endian packed,
+    /// big-endian in a key, so that keys are in the order things
+    /// happened), its digits in a string as text; its high half is its
+    /// block's time and it is the tag a waiting transfer is kept under.
+    /// The value is above 2^63, as every number is from 2038.
+    #[test]
+    fn a_seq_is_its_number_in_binary_and_its_digits_in_text() {
+        const N: u64 = 0xf000_0000_0000_0007;
+        let seq = Seq(N);
+        assert_eq!(psio::to_pssz(&seq), N.to_le_bytes());
+        assert_eq!(psio::to_key(&seq), N.to_be_bytes());
+        // (Keys sort as the numbers do, across the sign bit too.)
+        assert!(psio::to_key(&Seq(i64::MAX as u64)) < psio::to_key(&seq));
+        for (number, text) in [
+            (0u64, "\"0\""),
+            (7, "\"7\""),
+            (N, "\"17293822569102704647\""),
+        ] {
+            assert_eq!(psio::to_json(&Seq(number)), text);
+            assert_eq!(psio::to_ijson(&Seq(number)), text);
+            assert_eq!(serde_json::to_string(&Seq(number)).unwrap(), text);
+            assert_eq!(psio::from_json::<Seq>(text).unwrap(), Seq(number));
+        }
+        for bad in [
+            "\"\"",
+            "\"0x7\"",
+            "\"-1\"",
+            "\"007\"",
+            "7",
+            "\"18446744073709551616\"",
+        ] {
+            assert!(psio::from_json::<Seq>(bad).is_err(), "{bad}");
+        }
+        assert_eq!(seq.seconds(), 0xf000_0000);
+        assert_eq!(seq.tag(), Tag(N));
+        assert_eq!(seq.value(), N);
+        assert!(Seq::NONE.is_none() && Seq::default() == Seq::NONE && !seq.is_none());
+    }
+
     #[test]
     fn a_tag_of_a_name_is_the_names_code_and_shows_as_the_name() {
         let savings = Tag::of_name("savings").unwrap();
