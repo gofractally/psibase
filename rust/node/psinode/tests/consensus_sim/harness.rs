@@ -85,6 +85,9 @@ thread_local! {
     static HOST: RefCell<String> = const { RefCell::new(String::new()) };
     /// The last lines logged, for the report of a failure.
     static RECENT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    /// Every line the nodes logged as a warning or an error since the
+    /// simulation was made ([`warnings`]).
+    static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 const RECENT_LINES: usize = 300;
@@ -109,6 +112,9 @@ impl log::Log for SimLog {
         if std::env::var_os("SIM_LOG").is_some() {
             eprintln!("{line}");
         }
+        if record.level() <= log::Level::Warn {
+            WARNINGS.with(|warnings| warnings.borrow_mut().push(line.clone()));
+        }
         RECENT.with(|recent| {
             let mut recent = recent.borrow_mut();
             if recent.len() == RECENT_LINES {
@@ -129,6 +135,20 @@ fn install_log() {
         _ => log::LevelFilter::Info,
     });
     RECENT.with(|recent| recent.borrow_mut().clear());
+    WARNINGS.with(|warnings| warnings.borrow_mut().clear());
+}
+
+/// The warnings and errors of this thread's simulation that contain
+/// `text`, each with its virtual time and the node that logged it.
+pub fn warnings(text: &str) -> Vec<String> {
+    WARNINGS.with(|warnings| {
+        warnings
+            .borrow()
+            .iter()
+            .filter(|line| line.contains(text))
+            .cloned()
+            .collect()
+    })
 }
 
 fn set_host(name: &str) {
@@ -1834,8 +1854,14 @@ pub struct SingleNode {
 
 impl SingleNode {
     pub fn new(producers: &[&str]) -> SingleNode {
+        SingleNode::named("a", producers)
+    }
+
+    /// The same with another name for the node: one that is not among
+    /// `producers` follows the chain it boots.
+    pub fn named(name: &str, producers: &[&str]) -> SingleNode {
         let mut sim = Sim::new(seed_or(1));
-        sim.add("a");
+        sim.add(name);
         let puppet = sim.add_puppet("main");
         let link = sim.connect_puppet(puppet, 0);
         sim.boot(0, &bft(producers));
