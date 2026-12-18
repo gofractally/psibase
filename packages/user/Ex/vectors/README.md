@@ -229,6 +229,10 @@ wrote the families of sub-stages 2a (the margin account, no debt), 2b (the clock
 sub-stages, the vector that reaches it, then the texts no action can reach until a later
 sub-stage is built, then what is not built.
 
+- **Where.** The stage 2 files are in `stage2/` beside this file, not in the folder itself: the
+  stage 1 service's tests and its chain driver play EVERY `.vec.json` of the folder itself and
+  stop at an action they do not know. `ex-vec` and the model's tests read both folders; a stage 2
+  build plays both (the stage 1 files with every part closed).
 - **Stage 1 or stage 2.** A file WITHOUT `config.open` is a stage 1 vector: play it with every
   part closed and leave what stage 2 adds out of the comparison (events 7 to 17; `borrowed`,
   `repaid`, `covers`, `stopped` of a take's result). A file WITH `config.open` (0 counts) is a

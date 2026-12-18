@@ -8,10 +8,12 @@ pub fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vectors")
 }
 
-/// Every vector file: `(name, text)`.
+/// Every vector file: `(name, text)`. Stage 2's are in `stage2/` beside
+/// stage 1's (a stage 1 driver plays every file of the folder itself).
 pub fn files() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = std::fs::read_dir(dir())
         .expect("the vectors folder")
+        .chain(std::fs::read_dir(dir().join("stage2")).expect("the folder vectors/stage2"))
         .map(|e| e.unwrap().path())
         .filter(|p| p.to_string_lossy().ends_with(".vec.json"))
         .map(|p| (p.file_name().unwrap().to_string_lossy().replace(".vec.json", ""), std::fs::read_to_string(&p).unwrap()))
@@ -25,7 +27,8 @@ pub fn all() -> Vec<(String, Value)> {
 }
 
 pub fn file(name: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(dir().join(format!("{name}.vec.json"))).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap()
+    let text = std::fs::read_to_string(dir().join(format!("{name}.vec.json"))).or_else(|_| std::fs::read_to_string(dir().join(format!("stage2/{name}.vec.json"))));
+    serde_json::from_str(&text.unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap()
 }
 
 /// The vector of that name as the MODEL answers it now (not as the file says).

@@ -313,6 +313,11 @@ and the four new fields of a take's result ride in `Outcome.more`.
 `check_step` end in `check2`'s. `vector.rs`: `setup`, `action`, `expect`, `write_as` and
 `uncovered` each fall through to `vector2`. `fault.rs`: 37 faults appended (103 of 128 used).
 
+**Where the files are.** `vectors/stage2/`, not `vectors/` itself: the stage 1 service's tests
+(`service/build.rs`, one test per file of the folder) and the chain driver (`tests/src/driver.rs`,
+which stops at an action it does not know) play every file of `vectors/`; those crates are not
+this package's to change. `ex-vec` and `tests/common` read both folders.
+
 **A stage 1 vector and a stage 2 vector.** A file without `config.open` is played with every part
 closed and is written without what stage 2 adds: the 76 stage 1 files are byte for byte what
 they were. A file with `config.open` (0 counts) gets events 8, 10, 12, 14, 16, 17 merged in the
