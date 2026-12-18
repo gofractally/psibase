@@ -221,14 +221,18 @@ impl World for OnChain {
         Tokens::call().burn(token, Quantity::from(amount), memo("Pool shares"));
     }
 
+    fn index(&mut self, r: crate::index::Record) {
+        psibase::index_event(crate::index::GAS, crate::index::THREAD, crate::index::SERVICE, &[], &psio::to_pssz(&r));
+    }
+
     fn emit(&mut self, e: Event) {
         match e {
             Event::MarketCreated(m, side_pool) => {
                 let e = ui::MarketCreated { market: m.id, base: m.base, quote: m.quote, feePpm: m.fee_ppm, shareToken: m.share_token, basePrecision: m.bp, sidePoolOf: side_pool };
                 stream(&Audience::Public, ui::MARKET_CREATED, &psio::to_pssz(&e));
             }
-            Event::PoolChanged(p) => {
-                let e = ui::PoolChanged { market: p.id, base: p.x, quote: p.y, shares: p.t, feeBase: p.fx, feeQuote: p.fy };
+            Event::PoolChanged(p, time) => {
+                let e = ui::PoolChanged { market: p.id, base: p.x, quote: p.y, shares: p.t, feeBase: p.fx, feeQuote: p.fy, time };
                 stream(&Audience::Public, ui::POOL_CHANGED, &psio::to_pssz(&e));
             }
             Event::LevelChanged(g) => {

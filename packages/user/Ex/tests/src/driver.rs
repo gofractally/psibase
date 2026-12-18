@@ -328,6 +328,13 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                         *q = json!(((i as u64 + 1) << 32 | (seq & 0xffff_ffff)).to_string());
                     }
                 }
+                if e["name"] == "poolChanged" {
+                    // Its last field is the block's time, as `traded.time` is.
+                    let t = &mut e["fields"][6];
+                    if num(t) == block_time as u64 {
+                        *t = json!(time);
+                    }
+                }
                 if e["name"] == "balanceChanged" {
                     let t = &mut e["fields"][1];
                     *t = json!(run.named(num(t) as u32));

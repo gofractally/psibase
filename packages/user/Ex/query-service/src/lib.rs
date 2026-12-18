@@ -48,8 +48,53 @@ mod service {
     use psibase::*;
 
     const EX: AccountNumber = ex::Wrapper::SERVICE;
+
+    /// A table of the index service `ex+2`, read where its index thread
+    /// keeps it: the thread's own database, which the `db` service opens
+    /// read only for the other accounts of the same app.
+    fn indexed<R: TableRecord, T: Table<R>>() -> T {
+        let db = DbId::events(ex::index::THREAD).expect("an index thread");
+        let prefix = psio::to_key(&(ex::index::SERVICE, T::TABLE_INDEX));
+        // Asked of the `db` service by name: the library's own open sends
+        // only the chain's databases there and asks the node itself for an
+        // index thread's, which the node gives a privileged service only
+        // (CONTRACT-NOTES, "ex+2").
+        let handle = psibase::services::db::Wrapper::call().open(db, prefix, KvMode::Read as u8);
+        T::from_handle(KvHandle::import(handle))
+    }
+
+    /// The head block's time, in seconds.
+    fn now() -> u32 {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten().map_or(0, |status| status.current.time.ticks())
+    }
+
+    fn seconds(interval: Interval) -> u32 {
+        ex_index::INTERVALS[interval as usize]
+    }
+
+    fn candle_of(c: &ex_index::tables::CandleRow) -> Candle {
+        Candle {
+            start: c.start,
+            open: Ratio { quote: c.open_quote, base: c.open_base },
+            high: Ratio { quote: c.high_quote, base: c.high_base },
+            low: Ratio { quote: c.low_quote, base: c.low_base },
+            close: Ratio { quote: c.close_quote, base: c.close_base },
+            base: c.base,
+            quote: c.quote,
+            trades: c.trades as i32,
+        }
+    }
+
+    fn trade_of(t: &ex_index::tables::TradeRow) -> Trade {
+        Trade { seq: t.seq, market: t.market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, pool_base: t.pool_base, levels: t.levels as i32, time: t.time }
+    }
+
+    /// How many rows of a list of at most `most` were asked for.
+    fn last_of(last: Option<i32>, most: usize) -> usize {
+        last.map_or(most, |n| (n.max(0) as usize).min(most))
+    }
     const NOT_A_CURSOR: &str = "not a cursor of this list";
-    const NOT_BUILT_INDEX: &str = "not built: the index service ex+2 keeps the trades and the candles";
     const NOT_BUILT_TRANSFERS: &str = "not built: the token service's range read of transfers";
 
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -173,6 +218,12 @@ mod service {
         share_token: u32,
         side_pool_of: Option<u32>,
         pool: Pool,
+        /// The newest trade's (quote, base); null: no trade yet.
+        last: Option<Ratio>,
+        /// The price of the last trade before today 00:00 UTC.
+        prev_close: Option<Ratio>,
+        /// Today's candle; null: no trade today.
+        day: Option<Candle>,
         best_bid: Option<Price>,
         best_ask: Option<Price>,
         minimum_at_bid: Option<u64>,
@@ -327,6 +378,12 @@ mod service {
         let tokens = TokenTable::with_service(EX);
         let share_of = |t: u32| tokens.get_index_pk().get(&t).map(|r| r.share_of).filter(|s| *s != 0);
         let (bid, ask) = (best(m.id, BID), best(m.id, ASK));
+        // What the index service keeps of the market: one row, and today's candle.
+        let kept = indexed::<_, ex_index::tables::MarketTable>().get_index_pk().get(&m.id).filter(|k| k.last_time != 0);
+        let today = now() / ex_index::DAY;
+        let traded_today = kept.as_ref().is_some_and(|k| k.last_time / ex_index::DAY == today);
+        let prev_close = kept.as_ref().and_then(|k| if traded_today { (k.prev_base != 0).then_some(Ratio { quote: k.prev_quote, base: k.prev_base }) } else { Some(Ratio { quote: k.last_quote, base: k.last_base }) });
+        let day = if traded_today { indexed::<_, ex_index::tables::CandleTable>().get_index_pk().get(&(m.id, ex_index::DAY, today * ex_index::DAY)).map(|c| candle_of(&c)) } else { None };
         Market {
             id: m.id,
             base: m.base,
@@ -344,6 +401,9 @@ mod service {
                 per_share_base: Ratio { quote: p.x.saturating_add(p.fx), base: p.t },
                 per_share_quote: Ratio { quote: p.y.saturating_add(p.fy), base: p.t },
             },
+            last: kept.as_ref().map(|k| Ratio { quote: k.last_quote, base: k.last_base }),
+            prev_close,
+            day,
             best_bid: bid.map(price),
             best_ask: ask.map(price),
             minimum_at_bid: bid.map(|b| math::minb(m.bp, b)),
@@ -515,13 +575,22 @@ mod service {
             Ok(connection)
         }
 
-        async fn index_block(&self) -> Result<i32> {
-            Err(Error::new(NOT_BUILT_INDEX))
+        /// The last block a trade or a pool change of which the index holds.
+        async fn index_block(&self) -> u32 {
+            indexed::<_, ex_index::tables::HeadTable>().get_index_pk().get(&()).map_or(0, |h| h.block)
         }
 
-        async fn pool_points(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Result<Vec<PoolPoint>> {
-            let _ = (market, interval, last, before);
-            Err(Error::new(NOT_BUILT_INDEX))
+        /// A pool's points of one interval, newest first, at most 500.
+        async fn pool_points(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<PoolPoint> {
+            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
+            let iv = seconds(interval);
+            indexed::<_, ex_index::tables::PointTable>()
+                .get_index_pk()
+                .range((market, iv, 0)..=(market, iv, top))
+                .rev()
+                .take(last_of(last, 500))
+                .map(|p| PoolPoint { start: p.start, base: p.base, quote: p.quote, shares: p.shares, fee_base: p.fee_base, fee_quote: p.fee_quote })
+                .collect()
         }
 
         /// STAGE 2: always empty.
@@ -530,19 +599,33 @@ mod service {
             Vec::new()
         }
 
-        async fn trades(&self, market: u32, last: Option<i32>, before: Option<u64>) -> Result<Vec<Trade>> {
-            let _ = (market, last, before);
-            Err(Error::new(NOT_BUILT_INDEX))
+        /// The tape, newest first, at most 100 of the 500 kept.
+        async fn trades(&self, market: u32, last: Option<i32>, before: Option<u64>) -> Vec<Trade> {
+            let Some(top) = before.map_or(Some(u64::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
+            indexed::<_, ex_index::tables::TradeTable>().get_index_pk().range((market, 0)..=(market, top)).rev().take(last_of(last, MAX_ROWS)).map(|t| trade_of(&t)).collect()
         }
 
-        async fn trades_after(&self, market: u32, after: u64) -> Result<TradeTail> {
-            let _ = (market, after);
-            Err(Error::new(NOT_BUILT_INDEX))
+        /// Everything after a seq the asker holds, oldest first, at most
+        /// 500. `known`: that seq is still a record here (if not, the
+        /// asker's tape has a gap and it reads `trades` afresh).
+        async fn trades_after(&self, market: u32, after: u64) -> TradeTail {
+            let table = indexed::<_, ex_index::tables::TradeTable>();
+            let index = table.get_index_pk();
+            let known = index.get(&(market, after)).is_some();
+            let mut rows: Vec<Trade> = match after.checked_add(1) {
+                Some(from) => index.range((market, from)..=(market, u64::MAX)).take(501).map(|t| trade_of(&t)).collect(),
+                None => Vec::new(),
+            };
+            let more = rows.len() > 500;
+            rows.truncate(500);
+            TradeTail { known, rows, more }
         }
 
-        async fn candles(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Result<Vec<Candle>> {
-            let _ = (market, interval, last, before);
-            Err(Error::new(NOT_BUILT_INDEX))
+        /// A market's candles of one interval, newest first, at most 500.
+        async fn candles(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<Candle> {
+            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
+            let iv = seconds(interval);
+            indexed::<_, ex_index::tables::CandleTable>().get_index_pk().range((market, iv, 0)..=(market, iv, top)).rev().take(last_of(last, 500)).map(|c| candle_of(&c)).collect()
         }
 
         /// What an order would do now: the action's own rules, funds

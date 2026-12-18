@@ -108,7 +108,8 @@ pub enum Event {
     /// The market, and the market whose share token is its base or its
     /// quote (base first; 0: none).
     MarketCreated(MarketRow, u32),
-    PoolChanged(PoolRow),
+    /// With the block's time (list 11).
+    PoolChanged(PoolRow, u32),
     LevelChanged(GenRow),
     Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
     /// `open`: false when the order is gone.
@@ -169,6 +170,27 @@ pub trait World {
     fn burn(&mut self, token: u32, amount: u64);
 
     fn emit(&mut self, e: Event);
+    /// Hands a record to the index service `ex+2`.
+    fn index(&mut self, r: crate::index::Record);
+}
+
+/// The record of a pool as an action left it, for the index service.
+fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
+    crate::index::Record {
+        kind: crate::index::POOL,
+        market: p.id,
+        side: 0,
+        traded_base: 0,
+        traded_quote: 0,
+        fee: 0,
+        pool_base: 0,
+        levels: 0,
+        seq: 0,
+        base: p.x.saturating_add(p.fx),
+        quote: p.y.saturating_add(p.fy),
+        shares: p.t,
+        time,
+    }
 }
 
 fn add(a: u64, b: u64) -> R<u64> {
@@ -338,7 +360,9 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     w.put_market(&m);
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
-    w.emit(Event::PoolChanged(p));
+    let now = w.now();
+    w.index(pool_record(&p, now));
+    w.emit(Event::PoolChanged(p, now));
     balances(w, &[base, quote, share_token]);
     Ok(id)
 }
@@ -617,10 +641,13 @@ impl<'a, W: World> Act<'a, W> {
     /// The action is done: the pool's row and `poolChanged` if it
     /// changed, the levels' events, and E4.
     pub fn done(mut self) -> R<()> {
+        let mut pool_changed = false;
         if self.p != self.before {
             self.w.put_pool(&self.p);
             if (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy) != (self.before.x, self.before.y, self.before.t, self.before.fx, self.before.fy) {
-                self.w.emit(Event::PoolChanged(self.p.clone()));
+                pool_changed = true;
+                let now = self.w.now();
+                self.w.emit(Event::PoolChanged(self.p.clone(), now));
             }
         }
         for g in core::mem::take(&mut self.levels) {
@@ -632,6 +659,15 @@ impl<'a, W: World> Act<'a, W> {
         if let Some(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, .. }) = self.tape.take() {
             let seq = self.w.next_seq();
             self.w.emit(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq });
+            // One record for the index service: the trade, and the pool as
+            // the action left it.
+            if !self.dry {
+                let r = crate::index::Record { kind: crate::index::TRADED, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
+                self.w.index(r);
+            }
+        } else if pool_changed && !self.dry {
+            let r = pool_record(&self.p, self.w.now());
+            self.w.index(r);
         }
         if self.paid_touched && !self.dry {
             // E4: PAID holds exactly what is unclaimed, or the action is refused.
@@ -1532,6 +1568,7 @@ mod tests {
         fn mint(&mut self, _: u32, _: u64) { unimplemented!() }
         fn burn(&mut self, _: u32, _: u64) { unimplemented!() }
         fn emit(&mut self, _: Event) { unimplemented!() }
+        fn index(&mut self, _: crate::index::Record) { unimplemented!() }
     }
 
     /// S1: the one debit of a spot row refuses any owner but the sender,

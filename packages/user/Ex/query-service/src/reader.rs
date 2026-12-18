@@ -142,4 +142,5 @@ impl World for Reader {
     fn burn(&mut self, _: u32, _: u64) {}
 
     fn emit(&mut self, _: Event) {}
+    fn index(&mut self, _: ex::index::Record) {}
 }

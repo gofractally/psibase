@@ -9,4 +9,5 @@ mod bench;
 mod direct;
 mod driver;
 mod events;
+mod indexed;
 mod queries;

@@ -17,6 +17,7 @@
 #![allow(non_snake_case)]
 
 pub mod chain;
+pub mod index;
 pub mod math;
 pub mod rules;
 #[cfg(test)]
@@ -135,6 +136,8 @@ pub mod ui {
         pub shares: u64,
         pub feeBase: u64,
         pub feeQuote: u64,
+        /// The block's time, seconds: `traded.time` of the same block.
+        pub time: u32,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]

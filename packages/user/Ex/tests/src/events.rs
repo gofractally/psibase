@@ -25,7 +25,7 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
             }
             ui::POOL_CHANGED => {
                 let e: ui::PoolChanged = psio::from_pssz(data).unwrap();
-                ("poolChanged", vec![json!(e.market), s(e.base), s(e.quote), s(e.shares), s(e.feeBase), s(e.feeQuote)])
+                ("poolChanged", vec![json!(e.market), s(e.base), s(e.quote), s(e.shares), s(e.feeBase), s(e.feeQuote), json!(e.time)])
             }
             ui::LEVEL_CHANGED => {
                 let e: ui::LevelChanged = psio::from_pssz(data).unwrap();
