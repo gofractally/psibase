@@ -1,0 +1,356 @@
+//! THE WALK: a person trades on the chain through the exchange's terminal
+//! view, key by key, with no browser.
+//!
+//! What runs: the terminal view's own model (`ex_cli_view::model`: the
+//! keys, the forms, the lines it draws), its prepared queries opened on
+//! the exchange's real client plugin, and the plugin over the played host
+//! of [`rig`] — whose chain is the tester's, with the real `tokens`, `ex`,
+//! `ex+1` and `ex+2`. Every transaction the plugin builds is pushed to that
+//! chain as the person's own; every event the plugin folds is the chain's,
+//! and the mock is kept beside it only as the second opinion it is in the
+//! other join tests.
+//!
+//! WHERE IT STOPS (this tree has a tester and no node, no supervisor and
+//! no clpsi):
+//! - the two modules the package carries are not what runs here: the same
+//!   crates are linked into the test;
+//! - the wallet's plugin is PLAYED (`played::wallet_answer`): it answers
+//!   the exchange's `request_payment` as the wallet's rules W1 and W3 say
+//!   and adds the person's own `tokens.transfer` to the exchange's
+//!   transaction, which the REAL token service then does. The wallet's own
+//!   question to the person, its plugin's code and the supervisor's
+//!   consent for a call between two apps' plugins are not walked;
+//! - signing: the tester pushes the person's transaction unsigned.
+//! - the second account (the taker) has no view: its actions are pushed as
+//!   its own transactions.
+
+use super::super::bench::acct;
+use super::played::{take, Step};
+use super::rig::Rig;
+use super::*;
+use ex_cli_view::model::{lines, Ask, Model, Screen, Slot};
+use ex_client_plugin::api::state;
+use psibase::*;
+use serde_json::{json, Value};
+
+/// The terminal view open on the rig's plugin (as cli-view/tests/screen.rs
+/// opens it on the mock's host).
+pub struct Open {
+    pub rig: Rig,
+    pub model: Model,
+    watches: Vec<(Slot, Vec<u8>, u64)>,
+    /// How many intents the view asked of its plugin.
+    pub asked: usize,
+}
+
+impl Open {
+    pub fn over(mut rig: Rig, user: &str) -> Open {
+        rig.sign_in(user);
+        let mut open = Open { rig, model: Model::default(), watches: Vec::new(), asked: 0 };
+        open.model.signed_in(user);
+        open.sync();
+        open
+    }
+
+    /// What the terminal does after every key and every answer: the queries
+    /// the screen needs are opened, the others withdrawn, the answers drawn.
+    pub fn sync(&mut self) {
+        for _ in 0..20 {
+            let wanted = self.model.wanted();
+            let mut moved = false;
+            let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watches).into_iter().partition(|(slot, request, _)| wanted.iter().any(|(s, r)| s == slot && r == request));
+            self.watches = keep;
+            for (_, _, id) in gone {
+                self.rig.unwatch(id);
+                moved = true;
+            }
+            for (slot, request) in wanted {
+                if !self.watches.iter().any(|(s, _, _)| *s == slot) {
+                    let id = self.rig.watch(request.clone());
+                    self.watches.push((slot, request, id));
+                    moved = true;
+                }
+            }
+            for (slot, _, id) in self.watches.clone() {
+                for item in self.rig.watched(id) {
+                    self.model.item(slot, Ok(item));
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+        panic!("the view never came to rest");
+    }
+
+    /// Every ask there is: none of them reads.
+    fn run(&mut self, asks: Vec<Ask>) {
+        for ask in asks {
+            self.asked += 1;
+            let receipt = match ask {
+                Ask::PlaceLimit(order) => self.rig.intent("place_limit", psio::to_pssz(&(order,))),
+                Ask::Take { market, side, amount, worst_price, at_least } => self.rig.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
+                Ask::Cancel(order) => self.rig.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::Claim(order) => self.rig.intent("claim", psio::to_pssz(&(order,))),
+                Ask::Deposit { token, amount } => self.rig.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
+                Ask::Withdraw { token, amount } => self.rig.intent("withdraw", psio::to_pssz(&(token, amount))),
+                Ask::EnterPool { market, base, quote, at_least } => self.rig.intent("enter_pool", psio::to_pssz(&(market, base, quote, at_least))),
+                Ask::ExitPool { market, shares } => self.rig.intent("exit_pool", psio::to_pssz(&(market, shares, 0u64, 0u64))),
+                Ask::Refresh => {
+                    self.rig.view("refresh", psio::to_pssz(&())).unwrap();
+                    continue;
+                }
+                Ask::Leave => continue,
+            };
+            self.model.heard(Ok(receipt));
+        }
+    }
+
+    pub fn press(&mut self, key: &str) -> &mut Open {
+        let asks = self.model.press(key);
+        self.sync();
+        self.run(asks);
+        self.sync();
+        self
+    }
+
+    pub fn keys(&mut self, keys: &str) -> &mut Open {
+        for key in keys.split(' ') {
+            self.press(key);
+        }
+        self
+    }
+
+    pub fn typed(&mut self, text: &str) -> &mut Open {
+        for c in text.chars() {
+            self.press(&c.to_string());
+        }
+        self
+    }
+
+    /// The chain makes a block `seconds` later; the plugin hears its
+    /// events; the view is handed what changed. No key is pressed.
+    pub fn block_after(&mut self, seconds: u32) -> &mut Open {
+        self.rig.roll_after(seconds);
+        self.sync();
+        self
+    }
+
+    pub fn block(&mut self) -> &mut Open {
+        self.block_after(1)
+    }
+
+    pub fn text(&self) -> String {
+        lines(&self.model).join("\n")
+    }
+
+    pub fn line(&self, with: &str) -> String {
+        lines(&self.model).into_iter().find(|l| l.contains(with)).unwrap_or_else(|| panic!("no line says {with:?}:\n{}", self.text()))
+    }
+
+    /// The methods of the transactions the plugin had applied since last asked, one list a transaction.
+    pub fn sent(&mut self) -> Vec<Vec<String>> {
+        std::mem::take(&mut self.rig.applied)
+            .iter()
+            .map(|steps| {
+                steps
+                    .iter()
+                    .map(|s| match s {
+                        Step::Ex(method, _) => method.clone(),
+                        Step::Pay { .. } => "pay".to_string(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+pub fn cells(line: &str) -> Vec<&str> {
+    line.split_whitespace().collect()
+}
+
+/// The real query service's public root, asked by nobody.
+fn public(rig: &mut Rig, selection: &str) -> Value {
+    let body = rig.ask(None, &format!("{{ public {{ {selection} }} }}"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v.get("errors").is_none(), "{selection}: {body}");
+    v["data"]["public"].clone()
+}
+
+/// Nothing was read of the node and nothing subscribed to since last asked.
+fn quiet(open: &mut Open, when: &str) {
+    let (reads, subscribed) = (open.rig.reads_taken(), open.rig.subscribed_taken());
+    assert!(reads.is_empty() && subscribed.is_empty(), "{when}: read {reads:?}, subscribed {subscribed:?}");
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Result<(), Error> {
+    let mut rig = Rig::new(chain);
+    rig.person(ALICE);
+    rig.person(BOB);
+    // Two tokens, made in the token service by their issuer (a token is made in the wallet, not here).
+    let (base, quote) = (rig.token(4), rig.token(2));
+    for person in [ALICE, BOB] {
+        rig.give(person, base, 5_000_0000);
+        rig.give(person, quote, 900_000_00);
+    }
+    // The second account puts its tokens in the exchange with its own three actions.
+    rig.deposit(BOB, base, 1_000_0000);
+    rig.deposit(BOB, quote, 300_000_00);
+
+    // ---- the view opens: no market, and nothing of the person's in the exchange
+    let mut open = Open::over(rig, ALICE);
+    assert!(open.text().starts_with("Exchange   [Markets]  Orders   Balances   History "), "{}", open.text());
+    assert!(open.model.markets_known && open.model.markets.is_empty());
+    open.press("3");
+    assert!(open.model.mine_known && open.model.balances.is_empty(), "a token no market has is on no screen of the terminal: {}", open.text());
+
+    // ---- the first deposit and the market. No screen of the terminal names a token no market has, and none
+    // makes a market (the page has both in one dialog): the two are asked of the plugin as that dialog asks.
+    // THE DEPOSIT IS THE WALLET'S: the exchange's plugin asks the wallet's for a payment into the person's row
+    // here and sends `open`, that payment and `report` as ONE transaction of the person's.
+    for (token, amount) in [(base, 2_000_0000u64), (quote, 400_000_00u64)] {
+        let receipt = open.rig.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false)));
+        assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    }
+    let receipt = open.rig.intent("create_market", psio::to_pssz(&(base, quote, 1_000_0000u64, 200_000_00u64, 3000u32)));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(open.sent(), [vec!["open", "pay", "report"], vec!["open", "pay", "report"], vec!["createMarket"]]);
+    let asked: Vec<(u32, String, String)> = open.rig.wallet.payments.iter().map(|p| (p.token, p.amount.clone(), p.memo.clone())).collect();
+    assert_eq!(asked, [(base, "2000.0000".to_string(), "deposit".to_string()), (quote, "400000.00".to_string(), "deposit".to_string())], "what the wallet was asked for");
+    open.block();
+    // The market's two tokens and its pool's shares, by the chain's events: what is in the exchange, what is in the wallet.
+    let rows: Vec<Vec<String>> = lines(&open.model).iter().filter(|l| l.contains(".#")).map(|l| cells(l.trim_start_matches('›')).into_iter().map(String::from).collect()).collect();
+    assert_eq!(rows, [["mint1.#1", "1,000", "0", "0", "3,000"], ["mint1.#2", "200,000", "0", "0", "500,000"], ["ex.#3", "1,000", "0", "0", "0"]], "{}", open.text());
+    // The list of markets was read once more for the load (the index was a block behind the head), and no more.
+    let reads = open.rig.reads_taken();
+    assert!(reads.len() <= 1 && reads.iter().all(|r| r.contains("markets(first: 100)")), "{reads:?}");
+    open.rig.subscribed_taken();
+
+    // ---- a deposit by keys, through the wallet again
+    open.press("d");
+    assert!(open.text().contains("Deposit mint1.#1") && open.line("In wallet").contains("3,000 mint1.#1"), "{}", open.text());
+    open.typed("250.5").press("Enter");
+    assert_eq!((open.model.screen, open.model.message.as_str()), (Screen::Balances, "Deposited"));
+    assert_eq!(open.sent(), [["open", "pay", "report"]]);
+    open.block();
+    assert_eq!(cells(&open.line("mint1.#1 ")), ["›", "mint1.#1", "1,250.5", "0", "0", "2,749.5"]);
+    let alice = acct(ALICE);
+    assert_eq!((open.rig.b.spot(alice, base), open.rig.b.wallet(alice, base)), (1_250_5000, 2_749_5000), "the token service's own rows");
+    quiet(&mut open, "a deposit");
+
+    // ---- the market, and a sell order that rests
+    open.keys("1 Enter");
+    assert_eq!(open.model.screen, Screen::Market);
+    for words in ["mint1.#1/mint1.#2", "Order book", "No orders", "No trades yet"] {
+        assert!(open.text().contains(words), "{words}\n{}", open.text());
+    }
+    open.press("s").typed("4").press("Tab").typed("205");
+    assert_eq!(cells(&open.line("Rests at")), ["Rests", "at", "205.078125"]);
+    assert!(open.line("Available").contains("1,250.5 mint1.#1") && open.line("You get").contains("820.31 mint1.#2"), "{}", open.text());
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order placed");
+    assert_eq!(open.sent(), [["placeLimit"]]);
+    open.press("Esc").block();
+    let sellers = lines(&open.model).iter().position(|l| l.trim() == "Sellers").unwrap();
+    assert_eq!(cells(&lines(&open.model)[sellers + 1]), ["205.08", "4", "mint1.#1"]);
+    // The page's candles of the market, open on the same plugin beside the terminal's screen.
+    let candles = open.rig.open(include_str!("../../../ui/src/queries/candles.graphql"), r#"{"market":1,"interval":60,"last":5}"#);
+    assert_eq!(open.rig.latest(&candles)["data"]["candles"], json!([]));
+    // (What a market shown for the first time is loaded with: its trades since the index's block, its candles.)
+    let reads = open.rig.reads_taken();
+    assert!(reads.len() <= 2 && reads.iter().all(|r| r.contains("tradesAfter(") || r.contains("candles(")), "{reads:?}");
+    open.rig.subscribed_taken();
+
+    // ---- THE SECOND ACCOUNT BUYS THROUGH IT, AND THE PERSON PRESSES NOTHING
+    open.rig.act(BOB, &take(1, 0, 14_0000, 1_000, 1)).unwrap();
+    open.sync();
+    let (remaining, claimable) = open.rig.mock.model.order_figures(1).expect("alice's order");
+    let claimable = claimable.expect("what the order earned");
+    assert!(remaining > 0 && remaining < 4_0000 && claimable > 0, "the buy took the pool to the order's price and a part of the order");
+    // The tape, the last price, the day and the book:
+    assert_eq!(cells(&open.line("Price ")), ["Price", "205.08", "mint1.#2", "High", "205.08", "Low", "205.08", "Volume", "14", "mint1.#1"]);
+    assert_eq!(cells(&open.line("  Buy "))[1..], ["Buy", "205.08", "14"]);
+    assert_eq!(cells(&lines(&open.model)[sellers + 1]), ["205.08", &model_amount(remaining, 4), "mint1.#1"]);
+    // her order and her balances:
+    let order = open.model.orders[0].clone();
+    assert_eq!((order.remaining, order.claimable), (remaining, claimable));
+    let held = |open: &Open, token: u32| open.model.balances.iter().find(|b| b.token.id == token).map(|b| (b.spot, b.in_orders, b.claimable)).unwrap();
+    assert_eq!((held(&open, base), held(&open, quote)), ((1_246_5000, remaining, 0), (200_000_00, 0, claimable)));
+    // the candle:
+    let candle = open.rig.latest(&candles)["data"]["candles"].clone();
+    let traded = open.rig.mock.model.markets[&1].clone();
+    assert_eq!(candle.as_array().map(Vec::len), Some(1), "{candle}");
+    assert_eq!((candle[0]["base"].as_u64(), candle[0]["close"]["m"].as_u64(), candle[0]["close"]["x"].as_i64()), (Some(14_0000), traded.last.map(|p| p.m as u64), traded.last.map(|p| p.x as i64)), "{candle}");
+    // ALL OF IT BY THE CHAIN'S EVENTS: the node was not read and nothing was subscribed to again.
+    quiet(&mut open, "another's trade");
+    // The list of markets too, and the orders tab: what the plugin holds, shown.
+    open.press("Esc");
+    assert_eq!(cells(&open.line("mint1.#1/mint1.#2"))[..3], ["›", "mint1.#1/mint1.#2", "205.08"]);
+    open.press("2");
+    assert_eq!(cells(&open.line("Sell")), ["›", "mint1.#1/mint1.#2", "Sell", "205.08", &model_amount(remaining, 4), "mint1.#1", &model_amount(claimable, 2), "mint1.#2", "—"]);
+
+    // ---- collect what it earned, cancel what is left
+    open.press("l");
+    assert_eq!(open.model.message, "Collected");
+    open.block().press("c");
+    assert_eq!(open.model.message, "Order cancelled");
+    assert_eq!(open.sent(), [["claim"], ["cancel"]]);
+    open.block();
+    assert!(open.text().contains("No open orders"), "{}", open.text());
+    assert_eq!((held(&open, base), held(&open, quote)), ((1_246_5000 + remaining, 0, 0), (200_000_00 + claimable, 0, 0)));
+    assert_eq!((open.rig.b.spot(alice, base), open.rig.b.spot(alice, quote)), (1_246_5000 + remaining, 200_000_00 + claimable), "the token service's own rows");
+
+    // ---- the pool: in with the shares the preview says, out by shares
+    open.keys("1 Enter p");
+    assert_eq!(open.model.screen, Screen::Pool);
+    let m = open.rig.mock.model.markets[&1].clone();
+    assert_eq!(open.line("Pool size").trim(), format!("Pool size    {} mint1.#1 + {} mint1.#2", model_amount(m.x + m.fx, 4), model_amount(m.y + m.fy, 2)), "the pool's reserves with the fees it holds");
+    assert_eq!(cells(&open.line("Your shares")), ["Your", "shares", "10,000,000"]);
+    open.press("e").typed("10").press("Tab").typed("2000");
+    let preview = open.model.pool.entered.clone().expect("the plugin's preview");
+    open.press("Enter");
+    assert_eq!(open.model.message, "Entered");
+    open.block();
+    let shares = |open: &Open| open.rig.mock.model.ledger.balance(&model::Address::spot(ALICE), 3);
+    assert_eq!(shares(&open), 10_000_000 + preview.shares, "what the preview said is what the service gave");
+    assert_eq!(open.rig.b.spot(alice, 3), shares(&open), "the token service's own row of the pool's shares");
+    open.press("x").typed("1000").press("Enter");
+    assert_eq!(open.model.message, "Exited");
+    assert_eq!(open.sent(), [["enterPool"], ["exitPool"]]);
+    open.block();
+    assert_eq!(open.rig.b.spot(alice, 3), 10_000_000 + preview.shares - 1000);
+    assert_eq!(cells(&open.line("Your shares"))[2], model_amount(10_000_000 + preview.shares - 1000, 0));
+    quiet(&mut open, "collecting, cancelling, the pool");
+
+    // ---- history: WHERE THIS CHAIN STOPS. The exchange's history is the token service's transfers with the
+    // exchange, which this tree's token service cannot yet list: the query service says so, and the screen has
+    // no rows. (The history's walk over pages is tested on the mock only: client-plugin/tests.)
+    open.keys("Esc Esc 4");
+    let reads = open.rig.reads_taken();
+    assert!(reads.len() == 1 && reads[0].contains("transfers(limit: 100)"), "{reads:?}");
+    let answer: Value = serde_json::from_str(&open.rig.ask(Some(ALICE), &reads[0])).unwrap();
+    assert!(answer["errors"][0]["message"].as_str().is_some_and(|m| m.starts_with("not built: the token service's range read of transfers")), "{answer}");
+    assert!(open.model.history.is_empty());
+
+    // ---- the end: every record the exchange handed its index was indexed, and both sides hold the same.
+    let indexed = public(&mut open.rig, "indexed(market: 1) { handed done }")["indexed"].clone();
+    assert!(indexed["handed"].as_u64().is_some_and(|n| n > 0) && indexed["handed"] == indexed["done"], "{indexed}");
+    // (A read of the token service is a transaction of the tester's: the same one twice needs a new block.)
+    open.block();
+    for person in [ALICE, BOB] {
+        for token in [base, quote, 3] {
+            let ledger = &open.rig.mock.model.ledger;
+            let model = (ledger.balance(&model::Address::wallet(person), token), ledger.balance(&model::Address::spot(person), token));
+            assert_eq!((open.rig.b.wallet(acct(person), token), open.rig.b.spot(acct(person), token)), model, "{person}'s token {token}: own balance, exchange balance");
+        }
+    }
+    open.rig.b.sound();
+    Ok(())
+}
+
+/// An amount as the terminal says it (its own function).
+fn model_amount(atoms: u64, precision: u32) -> String {
+    ex_cli_view::model::amount(atoms, precision, precision)
+}

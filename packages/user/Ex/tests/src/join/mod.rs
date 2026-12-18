@@ -16,6 +16,8 @@
 //!
 //! - [`package`]: the package as the tester installs it: the page, the
 //!   client plugin and the terminal view answered from Files by `ex+1`.
+//! - [`walk`]: a person trades on the chain through the terminal view,
+//!   key by key.
 //!
 //! Run: `tests/run.sh join::` (the suite "ex join").
 
@@ -26,6 +28,7 @@ pub mod rig;
 
 mod fold;
 mod package;
+mod walk;
 mod wire;
 
 use ex_model as model;
