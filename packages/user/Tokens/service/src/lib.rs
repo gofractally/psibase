@@ -1617,6 +1617,8 @@ pub mod service {
 
 /// Writes a history event to the stored history.
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod issuer_tests;
 /// Measurements (query times, stored bytes); they run only when asked for.
 #[cfg(test)]
