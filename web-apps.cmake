@@ -193,6 +193,7 @@ set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchan
 find_program(PSIBASE_NPM npm)
 set(PSIO_JS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/external/psio/js)
 set(PSIO_JS_DIR ${CMAKE_CURRENT_BINARY_DIR}/psio-js)
+file(MAKE_DIRECTORY ${PSIO_JS_DIR})
 set(PSIO_PQL_PREPARE ${PSIO_JS_DIR}/tools/pql-prepare.mjs)
 set(PSIO_PQL_RUNTIME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/psio-pql-runtime)
 file(GLOB_RECURSE psio-js-inputs LIST_DIRECTORIES false ${PSIO_JS_SOURCE}/src/*.ts ${PSIO_JS_SOURCE}/tools/*.mjs)
