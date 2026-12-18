@@ -63,6 +63,7 @@ import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
+import { hostSet } from "./host-set";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
@@ -194,8 +195,11 @@ const SEALED_NAME = /^[0-9a-f]{64}$/;
  */
 export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>) => {
     const pages = new Map<string, Page>();
-    /** One host per user ("": nobody). */
-    const hosts = new Map<string, HostLike>();
+    /**
+     * One host for each (user, told) A PAGE OF THIS FRAME IS ON, and no other (./host-set.ts): a host left by its
+     * last page (the account in front changed, or the page closed) is ended here and let go.
+     */
+    const hosts = hostSet<HostLike, Page>((host) => host.end());
     /** THE ROLE IN USE, as the dock said it on its own channel (`roles-use`); none: undefined. (./acting.ts) */
     let acting: Acting | undefined;
 
@@ -335,6 +339,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // loaded only here: a frame that relays to the worker does not need it.
         const [{ makeDeps }, { ClientHost }] = await Promise.all([import("./deps"), import("./host")]);
         const ports = memoryPorts();
+        let letGo: (() => void) | undefined;
         serveHost(
             async (hello, services) =>
                 new ClientHost(
@@ -352,10 +357,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
-            // This frame is gone when its host is.
-            () => undefined,
+            // This frame is "gone" for its host when it lets the host go (./host-set.ts): the host ends then, with its plugins.
+            (_lock, run) => void (letGo = run),
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        const host = remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        return {
+            ...host,
+            end() {
+                host.end();
+                letGo?.();
+            },
+        };
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -368,15 +380,18 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
         // (its pages would be told their state and then nothing more).
+        // It is GIVEN UP when this frame lets the host go (./host-set.ts: no page of it is on that account any more):
+        // to the host that is this frame gone, and a host no frame is on ends itself (remote.ts, worker.ts).
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
+        let giveUp: () => void = () => undefined;
         await new Promise<void>((held) => {
             void navigator.locks.request(lock, () => {
                 held();
-                return new Promise<void>(() => undefined);
+                return new Promise<void>((given) => (giveUp = given));
             });
         });
         worker.port.start();
-        return remoteHost(
+        const host = remoteHost(
             {
                 post: (message: ToHost) => worker.port.postMessage(message),
                 onMessage: (handler) => worker.port.addEventListener("message", (e: MessageEvent<FromHost>) => handler(e.data)),
@@ -388,6 +403,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             outside,
             legacy.appKeys,
         );
+        return {
+            ...host,
+            end() {
+                host.end();
+                giveUp();
+                worker.port.close();
+            },
+        };
     };
 
     const useWorker =
@@ -395,11 +418,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         !!navigator.locks?.request &&
         new URLSearchParams(window.location.search).get("host") !== "frame";
 
-    const hostFor = async (user: string, origin: string, told?: string): Promise<HostLike> => {
-        // (One host for each account the plugins are told: a role's is another start of every plugin than the person's.)
-        const key = hostKey(user, told);
-        const existing = hosts.get(key);
-        if (existing) return existing;
+    /** A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it. */
+    const makeHost = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         let host: HostLike;
         if (useWorker) {
             try {
@@ -409,13 +429,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 host = await local(user, origin, told);
             }
         } else host = await local(user, origin, told);
-        // Made while this one waited.
-        const raced = hosts.get(key);
-        if (raced) {
-            host.end();
-            return raced;
-        }
-        hosts.set(key, host);
         return host;
     };
 
@@ -453,8 +466,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const as = user ?? (await who(page));
         // WHILE A ROLE IS IN USE the plugin of an app the dock shows is told the role account (./acting.ts).
         const told = toldAs(acting, as, page.channel);
-        const host = await hostFor(as, page.origin, told);
         if (page.closed) return;
+        // (One host for each account the plugins are told: a role's is another start of every plugin than the person's.
+        // The page is on it from here, and on no other: the one it was on is let go if no page is left on it.)
+        const host = await hosts.enter(hostKey(as, told), page, () => makeHost(as, page.origin, told));
+        if (page.closed) return hosts.leave(page);
         page.host = host;
         page.user = as;
         if (told) page.told = told;
@@ -538,6 +554,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             pages.delete(key);
             entering.delete(key);
             page.host?.detach(page.channel);
+            hosts.leave(page);
             return;
         }
         if (request.action === "session") {
@@ -820,11 +837,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const now = await who(page);
         if (page.closed || page.host !== host) return;
         const told = toldAs(acting, now, page.channel);
-        if (!host || hosts.get(hostKey(now, told)) === host) {
+        if (!host || hosts.keyOf(page) === hostKey(now, told)) {
             if (page.seen !== before) page.channel.send({ kind: "session-changed" });
             return;
         }
         host.detach(page.channel);
+        // (The account in front changed: the page is on no host until it is entered as the new one, and the host of
+        // the account before ends if this was its last page.)
+        hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
         page.channel.send({
