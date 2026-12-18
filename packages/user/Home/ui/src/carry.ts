@@ -73,6 +73,13 @@
 // channel can be (`<app>:<number>:<name>`). A state the supervisor sends
 // on one is who the dock is entered as, like on the others.
 //
+// AND WHAT THE DOCK WATCHES FOR ITSELF, on those same channels (`live`): a
+// LIVE QUERY of the app's plugin, opened as that app's own view would open
+// it, answered now and again whenever what it selects changes. The query
+// and every answer are bytes, handed on as they came. Nothing here waits
+// on a clock for one and nothing asks again: a query is open until it is
+// stopped, its plugin ends it, or its channel is closed.
+//
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
@@ -95,6 +102,13 @@ const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-n
 export const LIVE_QUERY_MAX_BYTES = 64 * 1024;
 export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
 const isBytes = (value: unknown, most: number): value is Uint8Array => Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
+/** One answer of a live query: the block it is of, whether it holds what is not confirmed yet, whether it is kept current, and the answer's BYTES as the plugin wrote them. */
+export type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
+/** Whether what came is one answer of a live query as it is carried (common-lib messaging `isLiveItem`): for a page's query and for the dock's own. */
+const isLiveItem = (item: { block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown }): item is LiveItem =>
+    Number.isInteger(item.block) && (item.block as number) >= 0 && typeof item.pending === "boolean" && typeof item.followed === "boolean" && isBytes(item.answer, LIVE_ITEM_MAX_BYTES);
+/** What a query is told that was sent an answer which is none. */
+const NOT_A_LIVE_ITEM = "what came for the live query is not an answer of one (or is more than 8 MiB)";
 /**
  * THE BYTE VALUES OF A PAGE'S CALL AND OF ITS RESULT (common-lib messaging `Beside`) are carried as a live query's
  * bytes are: `beside.bytes`, a list of `Uint8Array`, goes on as it came, both ways, and the dock reads neither it
@@ -178,11 +192,27 @@ export interface Carrier {
      * with the plugin's answer; rejects with its words, when the session ended, or when no answer came in time.
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
-    /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
-    on(app: string, event: string, handler: (block: number | undefined) => void): void;
+    /**
+     * `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`, `live` or `listen`).
+     * `block`: the block the host says the event is of. `record`: what the plugin said with it (the event's own
+     * record, read from the JSON the host carries it as); undefined where it said nothing that can be read.
+     */
+    on(app: string, event: string, handler: (block: number | undefined, record: unknown) => void): void;
+    /**
+     * THE DOCK'S OWN LIVE QUERY of `app`'s client plugin, on the dock's channel to it (opened as `ask` opens it):
+     * `query` is the prepared query's BYTES and goes on as it is; each answer is handed to `onItem` with its bytes
+     * as they came. `onEnd` is told ONCE when the query is over other than by its own stop: the plugin or the host
+     * ended it (their words), what came was no answer, the channel's host became another session's (a role entered
+     * or left), or the dock closed its channels (`forgetOwn`: another account). A query that cannot be opened
+     * (nobody signed in, an app the dock does not ask, a query that is not bytes or is too long) is told its end
+     * the same way, after this call has returned. Returns the stop: the supervisor is told nobody waits, and
+     * nothing more is handed over. NOTHING HERE RUNS ON A CLOCK: no time limit and no asking again; whoever
+     * opened the query opens it again when it wants it again.
+     */
+    live(app: string, query: Uint8Array, onItem: (item: LiveItem) => void, onEnd: (reason?: string) => void): () => void;
     /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
     listen(app: string): void;
-    /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
+    /** The dock's account changed: what was asked for the last one is void, its channels are closed, and every live query open on them is told its end. */
     forgetOwn(): void;
     /**
      * THE DOCK'S OWN DATA, sealed or opened by the vault for `as` (its settings: common-lib settings.ts), on the dock's
@@ -352,9 +382,36 @@ export const carrier = (deps: {
         ownOpen = true;
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
-    const asks = new Map<string, { app: string; waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>; session: number | undefined }>();
-    const listeners = new Map<string, Map<string, Set<(block: number | undefined) => void>>>();
+    type Own = {
+        app: string;
+        waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>;
+        /** The live queries open on it, by the id each was asked with (the ids of `ask`: one sequence). */
+        lives: Map<number, { onItem(item: LiveItem): void; onEnd(reason?: string): void }>;
+        session: number | undefined;
+        /** The session the channel's host last said, 0 ("starting": on no host yet) included; undefined: it has said none. */
+        said: number | undefined;
+    };
+    const asks = new Map<string, Own>();
+    const listeners = new Map<string, Map<string, Set<(block: number | undefined, record: unknown) => void>>>();
     let askId = 0;
+    /** The dock's channel to `app`'s plugin, opened if it is not: as that app's view (the dock's own plugin: as the dock's page, which it is). */
+    const ownChannel = (app: string): { channel: string; of: Own } => {
+        const channel = `dock/${app}`;
+        let of = asks.get(channel);
+        if (!of) {
+            asks.set(channel, (of = { app, waiting: new Map(), lives: new Map(), session: undefined, said: undefined }));
+            // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
+            // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
+            deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
+        }
+        return { channel, of };
+    };
+    /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
+    const endLives = (of: Own, why: string) => {
+        const ended = [...of.lives.values()];
+        of.lives.clear();
+        for (const query of ended) query.onEnd(why);
+    };
     const endAsks = (of: { waiting: Map<number, { reject(why: Error): void; timer: ReturnType<typeof setTimeout> }> }, why: string) => {
         for (const w of of.waiting.values()) {
             clearTimeout(w.timer);
@@ -451,14 +508,7 @@ export const carrier = (deps: {
         ask(app, method, args) {
             return new Promise((resolve, reject) => {
                 if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
-                const channel = `dock/${app}`;
-                let of = asks.get(channel);
-                if (!of) {
-                    asks.set(channel, (of = { app, waiting: new Map(), session: undefined }));
-                    // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
-                    // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
-                    deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
-                }
+                const { channel, of } = ownChannel(app);
                 const id = ++askId;
                 const mine = of;
                 const timer = setTimeout(() => {
@@ -471,10 +521,27 @@ export const carrier = (deps: {
         },
         listen(app) {
             if (!APP.test(app) || app === DOCK || !deps.who() || !deps.asks(app)) return;
-            const channel = `dock/${app}`;
-            if (asks.has(channel)) return;
-            asks.set(channel, { app, waiting: new Map(), session: undefined });
-            deps.post({ type: REQUEST, channel, action: "open", view: app });
+            ownChannel(app);
+        },
+        live(app, query, onItem, onEnd) {
+            // (Not opened: told as its end, once this call has returned, so that whoever asked holds its stop by then.)
+            const refused = (why: string) => {
+                let stopped = false;
+                void Promise.resolve().then(() => void (stopped || onEnd(why)));
+                return () => void (stopped = true);
+            };
+            if (!APP.test(app) || !deps.who() || !deps.asks(app)) return refused("not asked");
+            // (Its bytes as they are; what is not bytes, or is more than a query may be, is not sent: as for a page's.)
+            if (!isBytes(query, LIVE_QUERY_MAX_BYTES)) return refused(`a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them`);
+            const { channel, of } = ownChannel(app);
+            const id = ++askId;
+            of.lives.set(id, { onItem, onEnd });
+            deps.post({ type: REQUEST, channel, action: "live", id, query });
+            return () => {
+                // (Over already: nothing to stop. On a channel the dock has closed: the supervisor let go of it there.)
+                if (!of.lives.delete(id)) return;
+                if (asks.get(channel) === of) deps.post({ type: REQUEST, channel, action: "live-stop", id });
+            };
         },
         on(app, event, handler) {
             let of = listeners.get(app);
@@ -484,11 +551,14 @@ export const carrier = (deps: {
             set.add(handler);
         },
         forgetOwn() {
-            for (const [channel, of] of [...asks]) {
+            const closed = [...asks];
+            for (const [channel, of] of closed) {
                 endAsks(of, "the account changed");
                 asks.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
             }
+            // (Told once every channel is closed: a query opened again from its end goes on a channel opened anew.)
+            for (const [, of] of closed) endLives(of, "the account changed");
         },
         networkName() {
             return (naming ??= new Promise<string | undefined>((resolve) => {
@@ -652,6 +722,15 @@ export const carrier = (deps: {
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
                     if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
                     if (session) mine.session = session;
+                    // THE LIVE QUERIES OF THE SESSION THAT IS OVER END WITH IT (the host that answered them let go of
+                    // them: Supervisor host.ts `detach`, `end`), each told once. The rule is the page library's
+                    // (common-lib client-plugin.ts): a session's number changed. "Starting" (0) after a number ends
+                    // them; the next host's first number after "starting" does not, so that a query opened again in
+                    // between, which that next host serves, stays open.
+                    if (session !== undefined) {
+                        if (mine.said !== undefined && mine.said !== 0 && mine.said !== session) endLives(mine, SESSION_ENDED);
+                        mine.said = session;
+                    }
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);
                     if (!waits) return;
@@ -666,7 +745,33 @@ export const carrier = (deps: {
                 } else if (said.kind === "event" && typeof said.name === "string") {
                     // (`block`: the block the host says the event is of; a handler that reads because of it reads at that block or after.)
                     const block = eventBlockOf(said.block);
-                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block));
+                    // (THE EVENT'S RECORD, as its plugin said it: the host carries it as JSON text, Supervisor host.ts `event`.)
+                    let record: unknown;
+                    try {
+                        record = typeof said.json === "string" ? JSON.parse(said.json) : undefined;
+                    } catch {
+                        record = undefined;
+                    }
+                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block, record));
+                } else if (said.kind === "live" && typeof said.id === "number") {
+                    // ONE ANSWER OF A LIVE QUERY OF THE DOCK'S OWN: handed on with its bytes as they came. What is not
+                    // an answer as it is carried, or is more than one may be, ends the query: whoever opened it is
+                    // told in words, and the supervisor that nobody waits. (The checks are a page's query's, below.)
+                    const query = mine.lives.get(said.id);
+                    if (!query) return;
+                    const item = m.payload as { block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
+                    if (!isLiveItem(item)) {
+                        mine.lives.delete(said.id);
+                        deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: said.id });
+                        return query.onEnd(NOT_A_LIVE_ITEM);
+                    }
+                    query.onItem({ block: item.block, pending: item.pending, followed: item.followed, answer: item.answer });
+                } else if (said.kind === "live-end" && typeof said.id === "number") {
+                    // (Over at the supervisor's word: its plugin ended it, or the host says why. Nothing is asked again here.)
+                    const query = mine.lives.get(said.id);
+                    if (!query) return;
+                    mine.lives.delete(said.id);
+                    query.onEnd(typeof said.message === "string" ? said.message.slice(0, 200) : undefined);
                 }
                 return;
             }
@@ -712,12 +817,13 @@ export const carrier = (deps: {
                 // What is not an answer as it is carried, or is more than one may be, ends the query: the page is
                 // told in words, and the supervisor that nobody waits.
                 const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
-                if (typeof item.id !== "number") return;
-                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || typeof item.followed !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
-                    deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: item.id });
-                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id: item.id, message: "what came for the live query is not an answer of one (or is more than 8 MiB)" } });
+                const id = item.id;
+                if (typeof id !== "number") return;
+                if (!isLiveItem(item)) {
+                    deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id });
+                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id, message: NOT_A_LIVE_ITEM } });
                 }
-                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
             }
             if (kind === "reply" && (m.payload as { beside?: unknown }).beside !== undefined) {
                 // A REPLY WITH ITS RESULT'S BYTE VALUES: they go on as they came, handed over to the page's window.
