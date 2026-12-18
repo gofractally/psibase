@@ -3079,9 +3079,14 @@ dependencies = [
 name = "key-roots-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
+ "key-roots",
  "key-roots-client-api",
+ "key-roots-core",
+ "psibase",
  "psibase_client_plugin",
  "psio",
+ "serde",
  "serde_json",
 ]
 
