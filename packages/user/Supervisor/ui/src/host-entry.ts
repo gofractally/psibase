@@ -144,7 +144,8 @@ const host = createClientPluginHost(
             return (await legacySupervisor()).hostIdentity(origin);
         },
         submit: async (origin, user, transaction, told) => {
-            // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
+            // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts): an
+            // app's transaction never reaches the vault under a role by itself. Only the dock's own `roles-send` does.
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
             // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
@@ -193,14 +194,15 @@ const host = createClientPluginHost(
                 // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`.)
                 const answer = callAnswer ? callAnswer(said) : { sent: false as const, message: "Nothing was sent" };
                 if (!answer.sent) throw new Error(answer.message);
-                // (No block of this frame's: the transaction that went out is the dock's, as the person.)
+                // (No block of this frame's: the transaction that went out is the dock's own send, by the account in
+                // use where one person's key was enough, else the person's proposal. host/roles-wire.ts `whyNotSent`)
                 return { block: 0, floor: 0 };
             }
             return (await legacySupervisor()).hostSubmit(origin, user, transaction);
         },
         // A send in a role, unwound by the dock (supervisor.ts `rolesWrap`, `rolesSend`): calls of the legacy kind.
         rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
-        rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
+        rolesSend: async (origin, person, account, actions, acting) => (await legacySupervisor()).rolesSend(origin, person, account, actions, acting),
         rolesRender: async (origin, action) => (await legacySupervisor()).rolesRender(origin, action),
         rolesWorking: async (origin, account, action) => (await legacySupervisor()).rolesWorking(origin, account, action),
         rolesAuthOf: async (origin, account) => (await legacySupervisor()).rolesAuthOf(origin, account),

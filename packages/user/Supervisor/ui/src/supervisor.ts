@@ -1,6 +1,6 @@
 import { entryFloor } from "./host/read-at-least";
-import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
-import { answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
+import { type Leaving, type WireAction, type WireAnswer, answerOf, whyNotLeaving, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
+import { type Acting, answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
@@ -461,15 +461,23 @@ export class Supervisor implements AppInterface {
     //
     // THE DOCK UNWINDS A SEND IN A ROLE (Home; agents/app/notes/roles/auth-plugin-contract.wit). Two things it asks
     // of this frame, and only the dock's own page may (host/frame.ts): the `wrap` of an account's own auth plugin,
-    // and the sending of what the bottom layer signs. Both are calls of the legacy kind, made as the dock's page:
-    // the plugin sees `home` as its caller, and what is sent is signed as the signed-in person by the path every
-    // legacy plugin's transaction takes (start-tx ... finish-tx). host/consent.ts is not part of that path and is
-    // not changed.
+    // and the sending of what the layer that answered keys signs. Both are calls of the legacy kind, made as the
+    // dock's page: the plugin sees `home` as its caller, and what is sent goes by the path every legacy plugin's
+    // transaction takes (start-tx ... finish-tx), SENT BY THE ONE ACCOUNT THE RULE ALLOWS (host/roles-wire.ts
+    // `whyNotSent`: the person, or an account the person entered) and signed with the person's own key.
+    // host/consent.ts is not part of that path and is not changed: with no role, a client plugin's transaction is
+    // the person's and nobody else's.
 
     /** The answers of calls this frame made for itself and waits for (`ownCall`). */
     private ownResults = new Map<string, any>();
-    /** What `rolesSend` is adding to the transaction of the call that is running. */
-    private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
+    /**
+     * What `rolesSend` is adding to the transaction of the call that is running, and WHO SENDS IT. `as`: set where
+     * the sender is an account the person entered and not the person: the transaction's own plugin is then answered
+     * that account when it asks who is signed in (`call`; host/acting.ts `legacySaid`). `why`: the door where the
+     * transaction leaves (`checkOutgoing`; host/roles-wire.ts `whyNotLeaving`). Set by `rolesSend` alone, for its one
+     * call, after its check.
+     */
+    private rolesSending: (Leaving & { as: string | undefined; why(signed: Uint8Array): string | undefined; left: number }) | undefined;
     /**
      * WHO THE PLUGINS OF THE CALL THAT RUNS ARE TOLD IS SIGNED IN, where that is not the person (a role in use): set
      * for one entry, from the dock's word for the page's app (`entry`) or from what the dock's own call names
@@ -504,7 +512,7 @@ export class Supervisor implements AppInterface {
     /** Set while an own call runs: told by the plugins' host that a request went unanswered by the node. */
     requestUnanswered?: () => void;
 
-    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: Supervisor["rolesSending"], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         let unanswered = false;
         const run = async () => {
@@ -534,7 +542,7 @@ export class Supervisor implements AppInterface {
         return result;
     }
 
-    private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
+    private rolesAdd(actions: Leaving["actions"]): undefined {
         assertTruthy(this.context, "Uninitialized call context");
         for (const action of actions) {
             // (The service of an action the transact plugin is given is its caller's: the host's own stack says it.)
@@ -657,18 +665,39 @@ export class Supervisor implements AppInterface {
     }
 
     /**
-     * WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person: actions of the auth service of `account` (the
-     * layer that answered them), and of no other service (host/roles-wire.ts `whyNotSent`).
+     * WHAT THE LAYER THAT ANSWERED KEYS SIGNS IS SENT. WHO SENDS IT is the rule's to allow (host/roles-wire.ts
+     * `whyNotSent`): the person (actions of the auth service of `account`, the layer that answered them), or an
+     * account on the stack this frame confirmed for the person (`acting`), sending what its app asked for as it is.
+     * Never a mix, never anybody else. What leaves is compared with what was named here (`checkOutgoing`).
+     *
+     * AS AN ACCOUNT THE PERSON ENTERED: the legacy `transact` plugin makes the account it is told is signed in the
+     * sender of every action, and asks THAT account's own auth plugin for the claim and the proof; so for this one
+     * call it is told the sender (`call`). The auth plugins of the stack are loaded first: the claim is asked of the
+     * sender's, which passes the question to its owner's. The key that signs is one the vault holds, or nothing is sent.
      */
-    async rolesSend(callerOrigin: string, person: string, account: string, actions: WireAction[]): Promise<void> {
+    async rolesSend(callerOrigin: string, person: string, account: string, actions: WireAction[], acting?: Acting): Promise<void> {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
-        const no = whyNotSent(person, await this.rolesAuthService(callerOrigin, account), actions);
+        const no = whyNotSent(person, acting, account, await this.rolesAuthService(callerOrigin, account), actions);
         if (no) throw new Error(`roles: ${no}`);
-        await this.ownCall(
-            callerOrigin,
-            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []),
-            actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
-        );
+        const sender = actions[0].sender;
+        const as = sender === person ? undefined : sender;
+        if (as !== undefined && acting) {
+            const plugins = await Promise.all([...new Set(acting.auth)].map((service) => toHomeAlias({ service, plugin: "plugin" })));
+            // (In the one queue of entries, as every call is: a load never runs beside a call.)
+            const load = async () => {
+                this.setParentOrigination(callerOrigin);
+                await this.preload(plugins);
+            };
+            const loaded = this.entryQueue.then(load, load);
+            this.entryQueue = loaded.catch(() => undefined);
+            await loaded;
+        }
+        const { accountNumber, actionsOf, methodNumber, transactionOfSigned } = await import("./host/transaction");
+        const leaving: Leaving = { sender, actions: actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })) };
+        const sending = { ...leaving, as, left: 0, why: (signed: Uint8Array) => whyNotLeaving(leaving, () => actionsOf(transactionOfSigned(signed)), { account: accountNumber, method: methodNumber }) };
+        await this.ownCall(callerOrigin, getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []), sending);
+        // (A send that pushed nothing was not sent: the legacy plugin answers as if all went well where nothing was added.)
+        if (sending.left < 1) throw new Error("roles: nothing was sent");
     }
 
     getServiceStack(): string[] {
@@ -880,9 +909,11 @@ export class Supervisor implements AppInterface {
         const { service, plugin, intf, method, params } = args;
         // WHO IS SIGNED IN, ASKED BY A PLUGIN WHILE A ROLE IS IN USE: the account the page's app is told, never the
         // person (host/acting.ts `legacySaid`). The supervisor's own reads (`supervisorCall`) are the person's, as ever.
-        if (this.legacyTold && service === "host" && plugin === "accounts") {
+        // (And the transaction's own plugin, in the dock's own send as an account the person entered: that account.)
+        const sendAs = this.rolesSending?.as;
+        if ((this.legacyTold || sendAs !== undefined) && service === "host" && plugin === "accounts") {
             const stack = this.context.stack.export();
-            const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method);
+            const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method, sendAs);
             if (said.do === "answer") return said.value;
             if (said.do === "refuse") {
                 // (Said where somebody looking can read it: which plugin asked for what.)
@@ -1558,6 +1589,21 @@ export class Supervisor implements AppInterface {
             if (at.endsWith("/push_transaction")) {
                 this.roleCapture.stopped = true;
                 throw new RoleSignal();
+            }
+        }
+        // A SEND OF THE DOCK'S (`rolesSend`): what leaves is exactly what it named, by the sender the rule allowed.
+        const leaving = this.rolesSending;
+        if (leaving) {
+            let at: string;
+            try {
+                at = new URL(req.uri, window.location.href).pathname;
+            } catch {
+                at = req.uri;
+            }
+            if (at.endsWith("/push_transaction")) {
+                const why = leaving.why(bytesOf(req.body?.val));
+                if (why !== undefined) throw new Error(`roles: ${why}`);
+                leaving.left++;
             }
         }
         const guard = this.hostTx;
@@ -2357,7 +2403,7 @@ export class Supervisor implements AppInterface {
                             //   preloaded.
                             // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each as its own service's.)
                             if (this.roleCapture) this.roleCapture.actions = [];
-                            const result = this.rolesSending ? this.rolesAdd(this.rolesSending) : this.call(args);
+                            const result = this.rolesSending ? this.rolesAdd(this.rolesSending.actions) : this.call(args);
                             if (this.roleCapture) this.roleCapture.result = result;
 
                             // Closes the current tx context. If actions were added, tx is submitted.
