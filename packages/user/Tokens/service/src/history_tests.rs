@@ -1203,6 +1203,10 @@ fn a_block_issues_a_number_for_each_looped_transfer(
     );
     // ONE NUMBER FOR EACH LOOPED TRANSFER, in a row, all of one block.
     assert_eq!(made.len() as u32, done);
+    if made.is_empty() {
+        // (A run by hand that asked for more than one action may do.)
+        return Ok(());
+    }
     assert!(made.windows(2).all(|pair| pair[1] == pair[0] + 1));
     assert_eq!(Seq(made[0]).seconds(), Seq(*made.last().unwrap()).seconds());
     if std::env::var("TOKENS_CHURN").is_err() {
