@@ -1820,6 +1820,7 @@ dependencies = [
  "psibase",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "serde",
  "serde_json",
  "tokens-client-api",
