@@ -510,7 +510,7 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
 pub fn create_boot_transactions_with<R: Read + Seek>(
     block_signing_key: &Option<AnyPublicKey>,
     producer_account: ProducerAccount,
-    initial_producer: AccountNumber,
+    initial_producer: impl Into<AccountName>,
     install_ui: bool,
     expiration: TimePointSec,
     service_packages: &mut [PackagedService<R>],
@@ -558,7 +558,7 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
             subjectiveData: None,
         })
     });
-    let initial_producer = initial_producer.into();
+    let initial_producer: AccountName = initial_producer.into();
     get_initial_actions(
         producer_account,
         initial_producer,
