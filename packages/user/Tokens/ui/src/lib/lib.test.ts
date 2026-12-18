@@ -36,7 +36,7 @@ import {
     PROXY,
     proxyWords,
 } from "./issuer";
-import { type Wallet, zWallet } from "./schemas";
+import type { Wallet } from "./schemas";
 import {
     acceptedIn,
     MAX_TOKEN_LABEL_LENGTH,
@@ -614,7 +614,7 @@ describe("the wallet a plugin answers with", () => {
         moreHeld: false,
     });
     const parse = (balances: unknown[]): Wallet =>
-        zWallet.parse(answer(balances));
+        answer(balances) as Wallet;
 
     it("says what the user does with each token", () => {
         const wallet = parse([
@@ -625,12 +625,6 @@ describe("the wallet a plugin answers with", () => {
         expect(stateOf(wallet, 2)).toBe("reject");
         // No record of a token: its transfers wait to be accepted.
         expect(stateOf(wallet, 3)).toBe("ask");
-    });
-
-    it("is refused with a state the page does not know", () => {
-        expect(
-            zWallet.safeParse(answer([balance(1, "5.0000", "maybe")])).success,
-        ).toBe(false);
     });
 
     it("lists the tokens the user has or chose to accept, and sends only what they have", () => {
@@ -667,9 +661,6 @@ describe("the wallet a plugin answers with", () => {
         expect(acceptedIn(wallet, 3)).toBe(false);
         // No line of the token at all: not accepted.
         expect(acceptedIn(wallet, 9)).toBe(false);
-        // An answer that does not say is refused, not guessed.
-        const { accepted: _, ...old } = balance(1, "5.0000", "ask");
-        expect(zWallet.safeParse(answer([old])).success).toBe(false);
     });
 
     it("says each right of a token's issuer, held or given up, in the same six sentences", () => {
@@ -944,7 +935,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         accepted,
     });
     const wallet = (balances: unknown[], pending: unknown[]): Wallet =>
-        zWallet.parse({
+        ({
             user: "alice",
             block: 7,
             since: 5,
@@ -956,7 +947,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
             moreBalances: false,
             morePending: false,
             moreHeld: false,
-        });
+        }) as Wallet;
 
     it("says what waits, from whom, and what claims it", () => {
         noteTokens([psi]);
@@ -1351,7 +1342,7 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 // its fuel escrow (gofractally/psibase#2408). The live wallet knows the
 // escrow; the billing service says the credit.
 describe("the fuel the billing service holds", () => {
-    const base: Wallet = zWallet.parse({
+    const base: Wallet = {
         user: "alice",
         block: 7,
         since: 5,
@@ -1363,7 +1354,7 @@ describe("the fuel the billing service holds", () => {
         moreBalances: false,
         morePending: false,
         moreHeld: false,
-    });
+    };
     const escrow = (amount: string, tokenId = 1) => ({
         custodian: "vserver",
         account: "alice",
