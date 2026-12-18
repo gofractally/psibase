@@ -98,25 +98,27 @@ fn norm(v: &Value) -> Value {
 }
 
 /// Every place where two answers part, field by field: `out` gets the
-/// path (list positions as `[]`) and what each side has there.
+/// path (list positions as `[]`) and what each side has there. The first
+/// is the real service's; the second the mock's (or, where a test says so,
+/// the plugin's own figure).
 pub fn parted(path: &str, real: &Value, mock: &Value, out: &mut Vec<(String, String)>) {
     match (real, mock) {
         (Value::Object(r), Value::Object(m)) => {
             for (key, value) in r {
                 match m.get(key) {
                     Some(other) => parted(&format!("{path}.{key}"), value, other, out),
-                    None => out.push((format!("{path}.{key}"), format!("the service has {value}, the mock has no such field"))),
+                    None => out.push((format!("{path}.{key}"), format!("the service has {value}, the other has no such field"))),
                 }
             }
             for (key, value) in m {
                 if !r.contains_key(key) {
-                    out.push((format!("{path}.{key}"), format!("the mock has {value}, the service has no such field")));
+                    out.push((format!("{path}.{key}"), format!("the other has {value}, the service has no such field")));
                 }
             }
         }
         (Value::Array(r), Value::Array(m)) => {
             if r.len() != m.len() {
-                out.push((format!("{path}[]"), format!("the service has {} rows, the mock {}: {real} != {mock}", r.len(), m.len())));
+                out.push((format!("{path}[]"), format!("the service has {} rows, the other {}: {real} != {mock}", r.len(), m.len())));
                 return;
             }
             for (a, b) in r.iter().zip(m) {
@@ -125,7 +127,7 @@ pub fn parted(path: &str, real: &Value, mock: &Value, out: &mut Vec<(String, Str
         }
         _ => {
             if norm(real) != norm(mock) {
-                out.push((path.to_string(), format!("the service says {real}, the mock {mock}")));
+                out.push((path.to_string(), format!("the service says {real}, the other {mock}")));
             }
         }
     }

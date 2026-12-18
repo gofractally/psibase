@@ -8,6 +8,11 @@
 //!   query service and by the mock for the same state; every event as the
 //!   chain emitted it against the mock's bytes; the service's `quote`
 //!   against the plugin's.
+//! - [`fold`]: the plugin over the real chain: its picture kept by the
+//!   chain's events against a fresh read; every intent's bytes accepted and
+//!   doing what the intent means; the page's queries as the plugin answers
+//!   them over the chain and over the mock; the service's `quote` against
+//!   the plugin's own.
 //!
 //! Run: `tests/run.sh join::` (the suite "ex join").
 
@@ -16,6 +21,7 @@
 pub mod played;
 pub mod rig;
 
+mod fold;
 mod wire;
 
 use ex_model as model;

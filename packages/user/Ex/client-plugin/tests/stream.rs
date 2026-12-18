@@ -81,61 +81,6 @@ fn fresh(host: &Host, chain_time: u32) -> Picture {
     Picture { base: Some(base), open: [(1, open)].into(), mine: Some(mine) }
 }
 
-/// The first place where what is held and a fresh read part.
-fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
-    let (hb, fb) = (held.base.as_ref().ok_or("no list")?, fresh.base.as_ref().unwrap());
-    if hb.max_levels != fb.max_levels {
-        return Err("maxLevels".into());
-    }
-    if hb.markets.keys().ne(fb.markets.keys()) {
-        return Err("which markets exist".into());
-    }
-    for (id, f) in &fb.markets {
-        let h = &hb.markets[id];
-        if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
-            return Err(format!("the list: the pool of market {id}: {:?} != {:?}", (h.x, h.y, h.t, h.fx, h.fy), (f.x, f.y, f.t, f.fx, f.fy)));
-        }
-        // (Until a block after the load is heard, what comes of trades waits for the handover: live.md 2.4.)
-        if !hb.behind && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
-            return Err(format!("the list: last, prevClose, day of market {id}: {:?} != {:?}", (h.last, h.prev_close, h.day), (f.last, f.prev_close, f.day)));
-        }
-    }
-    let (ho, fo) = (held.open.get(&1).ok_or("market 1 is not open")?, &fresh.open[&1]);
-    let (h, f) = (&ho.market, &fo.market);
-    if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
-        return Err("the open market's pool".into());
-    }
-    if ho.caught_up && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
-        return Err(format!("the open market's last, prevClose, day: {:?} != {:?}", (h.last, h.prev_close, h.day), (f.last, f.prev_close, f.day)));
-    }
-    for side in 0..2 {
-        if ho.sides[side] != fo.sides[side] {
-            return Err(format!("the book, side {side}: {:?} != {:?}", ho.sides[side], fo.sides[side]));
-        }
-        if ho.best(side as u8) != [f.best_bid, f.best_ask][side] {
-            return Err(format!("the best price of side {side}"));
-        }
-    }
-    // The tape: the plugin holds the newest 500, the fresh read the newest 100.
-    let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
-    if ho.caught_up && newest != fo.tape.values().collect::<Vec<_>>() {
-        return Err(format!("the tape: {} held, {} fresh", ho.tape.len(), fo.tape.len()));
-    }
-    let (hm, fm) = (held.mine.as_ref().ok_or("no person's part")?, fresh.mine.as_ref().unwrap());
-    if hm.unknown != 0 {
-        return Err("an order arrived before its level's figures".into());
-    }
-    if hm.orders != fm.orders {
-        let odd = fm.orders.iter().find(|(id, o)| hm.orders.get(id) != Some(o)).map(|(id, o)| format!("{:?} != {o:?}", hm.orders.get(id)));
-        let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
-        return Err(format!("the person's orders: {odd:?}; held and not there: {gone:?}"));
-    }
-    if hm.spot != fm.spot {
-        return Err(format!("the person's balances: {:?} != {:?}", hm.spot, fm.spot));
-    }
-    Ok(())
-}
-
 /// The world the stream starts in: two markets, a trade in the head block
 /// (so the index is behind the load), and alice's four views open.
 fn opened() -> (Host, Vec<Query>) {

@@ -103,8 +103,8 @@ const EXPECTED: [(&str, &str); 4] = [
     // (false for 0 and for the plugin's own mark, a block's last seq); the
     // mock answers whether nothing after it left the tape. The plugin does
     // not read `known`. Contract list (16) settles it (in flight elsewhere).
-    ("tradesAfter 0.public.tradesAfter.known", "the service says false, the mock true"),
-    ("tradesAfter a block's end.public.tradesAfter.known", "the service says false, the mock true"),
+    ("tradesAfter 0.public.tradesAfter.known", "the service says false, the other true"),
+    ("tradesAfter a block's end.public.tradesAfter.known", "the service says false, the other true"),
     // `me.transfers` is not built on this tree's token service: the real
     // one says so, the mock answers from its own log. The history walk is
     // therefore tested on the mock only.
