@@ -1,0 +1,93 @@
+//! THE PAGE'S OWN QUERIES (ui/src/queries/*.graphql, prepared when the page
+//! is built) against the plugin: every one of them fits the published
+//! schema with the variables the page's hooks give it, and is answered from
+//! the picture without an error. The answers are kept as a file
+//! (ui/src/queries/answers.fixture.json) that the page's test reads with
+//! the page's own prepared queries: the bytes the page reads are the bytes
+//! the plugin writes.
+
+mod common;
+use common::*;
+use serde_json::{json, Value};
+
+const QUERIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/queries");
+
+/// Every query file, with variables as hooks-live.ts gives them.
+fn cases() -> Vec<(&'static str, Value)> {
+    vec![
+        ("markets", json!({ "first": 100, "after": null })),
+        ("market", json!({ "id": 1 })),
+        ("side-pools-of", json!({ "market": 1, "first": 100, "after": null })),
+        ("book", json!({ "market": 1 })),
+        ("trades", json!({ "market": 1, "last": 10, "before": null })),
+        ("candles", json!({ "market": 1, "interval": 60, "last": 10, "before": null })),
+        ("pool-history", json!({ "market": 1, "interval": 60, "last": 10, "before": null })),
+        ("rate-history", json!({ "market": 1, "token": 1, "interval": 60, "last": 10, "before": null })),
+        ("stamp", json!({})),
+        ("orders", json!({ "market": null })),
+        ("stops", json!({ "market": 1 })),
+        ("auto-permission", json!({})),
+        ("balances", json!({ "tokens": null })),
+        ("history", json!({ "market": null, "what": null, "order": null, "last": 20, "before": null })),
+        ("has-permission", json!({ "token": 1 })),
+        ("quote", json!({ "market": 1, "mode": "SPOT", "side": "BUY", "amount": "15000", "limitQuote": "19", "limitBase": "10", "kind": "STANDARD", "atLeast": null })),
+        ("pool-entry", json!({ "market": 1, "base": "100000", "quote": "0" })),
+        ("parse-price", json!({ "market": 1, "side": "SELL", "text": "205.5" })),
+    ]
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
+    let files: Vec<String> = std::fs::read_dir(QUERIES).unwrap().filter_map(|f| f.unwrap().file_name().to_str().and_then(|n| n.strip_suffix(".graphql").map(String::from))).collect();
+    let mut named: Vec<&str> = cases().iter().map(|c| c.0).collect();
+    let mut found: Vec<&str> = files.iter().map(String::as_str).collect();
+    named.sort();
+    found.sort();
+    assert_eq!(named, found, "a query file the page has and this test does not answer (or the other way round)");
+
+    // A market with a resting order of alice's partly bought, a trade, a deposit of hers.
+    let mut host = Host::with_market();
+    host.intent("deposit", psio::to_pssz(&(BASE, 12_3456u64, "SPOT".to_string(), None::<u32>, false)));
+    host.block();
+    host.act("alice", limit(1, 1, 400_000, 205, 100)).unwrap();
+    host.block();
+    host.act("bob", take(1, 0, 300_000, 1_000, 1)).unwrap();
+    host.block_after(2 * 3600);
+    host.block();
+
+    let mut fixture = serde_json::Map::new();
+    for (name, variables) in cases() {
+        let text = std::fs::read_to_string(format!("{QUERIES}/{name}.graphql")).unwrap();
+        let prepared = Prepared::new(&text);
+        let request = prepared.request(&variables.to_string());
+        let watch = host.watch(request.clone());
+        let item = host.watched(watch).pop().unwrap_or_else(|| panic!("{name}: no answer"));
+        host.unwatch(watch);
+        let read = prepared.read(&item.answer);
+        assert!(read.get("errors").is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())), "{name}: {read}");
+        let data = read["data"].as_object().unwrap_or_else(|| panic!("{name}: {read}"));
+        assert!(data.values().all(|v| !v.is_null()), "{name}: a field is not answered: {read}");
+        fixture.insert(name.to_string(), json!({ "variables": variables, "request": hex(&request), "answer": hex(&item.answer), "data": read["data"] }));
+    }
+    // What the page's test expects, said by the model.
+    let m = &host.chain.model.markets[&1];
+    let order = host.chain.model.orders.iter().find(|(_, o)| o.owner == "alice").map(|(id, _)| *id).unwrap();
+    let last = m.last.unwrap();
+    fixture.insert(
+        "model".into(),
+        json!({
+            "last": { "m": last.m, "x": last.x }, "pool": { "base": m.x.to_string(), "quote": m.y.to_string() }, "order": order.to_string(),
+            "spot": host.chain.model.ledger.balance(&Address::spot("alice"), BASE).to_string(),
+        }),
+    );
+    let text = serde_json::to_string_pretty(&Value::Object(fixture)).unwrap() + "\n";
+    let file = format!("{QUERIES}/answers.fixture.json");
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, &text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&file).expect("answers.fixture.json (PSIO_WRITE_FIXTURES=1 writes it)"), text, "the plugin answers the page's queries otherwise than the fixture: write it again and run the page's tests");
+}

@@ -1,0 +1,260 @@
+// THE LIVE HOOKS over a plugin played here. What the plugin answers is NOT made up: it is the bytes the real
+// plugin answered each of the page's own query files with (../client-plugin/tests/page.rs writes
+// queries/answers.fixture.json, and fails when the plugin answers otherwise), read here with the queries as the
+// page's build prepares them. So: the request bytes the hooks send are the ones the plugin was asked with, and
+// the shapes the page gets (hooks.ts) are made from the plugin's own bytes.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@psibase/common-lib", () => ({
+    clientPlugin: () => {
+        throw new Error("the test hands in its plugin");
+    },
+    account: { signIn: vi.fn() },
+    preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
+}));
+
+import type * as H from "./hooks";
+import { hooks } from "./hooks-live";
+import { type Plugin, pxRatio, shape, setPlugin } from "./plugin-live";
+import fixture from "./queries/answers.fixture.json";
+
+type Case = { variables: Record<string, unknown>; request: string; answer: string; data: Record<string, unknown> };
+const cases = fixture as unknown as Record<string, Case> & { model: { last: { m: number; x: number }; pool: { base: string; quote: string }; order: string; spot: string } };
+const bytes = (hex: string) => new Uint8Array((hex.match(/../g) ?? []).map((b) => parseInt(b, 16)));
+const hex = (b: Uint8Array) => Array.from(b, (v) => v.toString(16).padStart(2, "0")).join("");
+
+type State = { status: string; reason: string; user: string };
+type Opened = { request: string; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void; stopped: boolean };
+
+const play = (user = "alice") => {
+    let state: State = { status: "live", reason: "", user };
+    const states = new Set<(s: State) => void>(), sessions = new Set<(s: State) => void>(); // prettier-ignore
+    const opened: Opened[] = [];
+    const calls: [string, unknown][] = [];
+    const answers: { next: unknown } = { next: { state: "APPLIED", id: "7" } };
+    const plugin = {
+        live(prepared: Uint8Array, onItem: Opened["onItem"]) {
+            const query = { request: hex(prepared), onItem, stopped: false };
+            opened.push(query);
+            return () => void (query.stopped = true);
+        },
+        call(method: string, args: unknown) {
+            calls.push([method, args]);
+            return answers.next instanceof Error ? Promise.reject(answers.next) : Promise.resolve(answers.next);
+        },
+        state: () => state,
+        onState(handler: (s: State) => void) {
+            states.add(handler);
+            handler(state);
+            return () => void states.delete(handler);
+        },
+        onSession(handler: (s: State) => void) {
+            sessions.add(handler);
+            return () => void sessions.delete(handler);
+        },
+    };
+    setPlugin(plugin as unknown as Plugin);
+    return {
+        opened, calls, answers,
+        /** The plugin's own answer to the query file `name`, handed to the newest open query. */
+        answer: (name: string) => opened[opened.length - 1].onItem({ block: 9, pending: false, answer: bytes(cases[name].answer) }),
+        state: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of states) h(state); },
+        session: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of sessions) h(state); },
+    }; // prettier-ignore
+};
+
+/** One hook opened, answered with the plugin's bytes for its query file: what the page is handed. */
+const answered = <T>(name: string, open: H.Live<T>): { value: T; request: string } => {
+    const host = play();
+    let value: T | undefined;
+    const stop = open((v) => (value = v));
+    expect(host.opened.length).toBe(1);
+    host.answer(name);
+    stop();
+    expect(host.opened[0].stopped).toBe(true);
+    if (value === undefined) throw new Error(`${name}: nothing was handed on`);
+    return { value, request: host.opened[0].request };
+};
+
+const keys = (value: unknown, out: string[] = []): string[] => {
+    if (Array.isArray(value)) value.forEach((v) => keys(v, out));
+    else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) {
+            out.push(k);
+            keys(v, out);
+        }
+    return out;
+};
+
+beforeEach(() => setPlugin(undefined));
+
+describe("each query of the contract is one prepared live query, and its answer is the contract's shape", () => {
+    const big = (v: unknown) => BigInt(v as string | number);
+    const opens: Record<string, () => H.Live<unknown>> = {
+        markets: () => hooks.markets(100, null),
+        market: () => hooks.market(1),
+        "side-pools-of": () => hooks.side_pools_of(1, 100, null),
+        book: () => hooks.book(1),
+        trades: () => hooks.trades(1, 10, null),
+        candles: () => hooks.candles(1, 60, 10, null),
+        "pool-history": () => hooks.pool_history(1, 60, 10, null),
+        "rate-history": () => hooks.rate_history(1, 1, 60, 10, null),
+        stamp: () => hooks.stamp,
+        orders: () => hooks.orders(null),
+        stops: () => hooks.stops(1),
+        "auto-permission": () => hooks.auto_permission,
+        balances: () => hooks.balances(null),
+        history: () => hooks.history(null, null, null, 20, null),
+        "has-permission": () => hooks.has_permission(1),
+        quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
+        "pool-entry": () => hooks.pool_entry(1, 100000n, 0n),
+        "parse-price": () => hooks.parse_price(1, "SELL", "205.5"),
+    };
+
+    it("answers every query file there is", () => {
+        expect(Object.keys(opens).sort()).toEqual(Object.keys(cases).filter((name) => name !== "model").sort());
+    });
+
+    for (const [name, open] of Object.entries(opens)) {
+        it(`${name}: asks what the plugin was asked, and hands on its answer in the contract's names`, () => {
+            const { value, request } = answered(name, open());
+            expect(request).toBe(cases[name].request);
+            const names = keys(value);
+            expect(names.filter((k) => /[A-Z]/.test(k))).toEqual([]);
+            // (Every name the plugin answered is there, in the contract's spelling.)
+            const said = keys(Object.values(cases[name].data)[0]).map((k) => k.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()));
+            // (A printed price's `m`, `x` are the contract's exact fraction: no name of its own.)
+            const plain = (list: string[]) => [...new Set(list)].filter((k) => k !== "m" && k !== "x").sort();
+            expect(plain(names)).toEqual(plain(said));
+        });
+    }
+
+    it("a market: amounts are whole numbers (bigint), the last price is the exact fraction the plugin printed", () => {
+        const market = answered("market", hooks.market(1)).value!;
+        const { m, x } = cases.model.last;
+        expect(x).toBeLessThan(0);
+        expect(market.last).toEqual({ quote: BigInt(m), base: 1n << BigInt(-x) });
+        expect(market.pool.base).toBe(big(cases.model.pool.base));
+        expect(market.pool.quote).toBe(big(cases.model.pool.quote));
+        expect(market.day!.close).toEqual(market.last);
+        expect([typeof market.id, typeof market.base.id, typeof market.fee_ppm]).toEqual(["number", "number", "number"]);
+        expect(answered("markets", hooks.markets(100, null)).value[0].last).toEqual(market.last);
+    });
+
+    it("the person's orders, balances and history: 64-bit keys and amounts are bigint, a state is its word", () => {
+        const order = answered("orders", hooks.orders(null)).value[0];
+        expect(order.id).toBe(big(cases.model.order));
+        expect([typeof order.remaining, typeof order.claimable, typeof order.market, order.side, order.auto]).toEqual(["bigint", "bigint", "number", "SELL", "NONE"]);
+        expect(order.claimable).toBeGreaterThan(0n);
+        const base = answered("balances", hooks.balances(null)).value.find((b) => b.token.id === 1)!;
+        expect(base.spot).toBe(big(cases.model.spot));
+        expect(typeof base.in_orders).toBe("bigint");
+        const entry = answered("history", hooks.history(null, null, null, 20, null)).value.find((e) => e.what === "DEPOSIT")!;
+        expect([entry.amount, typeof entry.seq, entry.incoming, entry.final]).toEqual([123456n, "bigint", true, true]);
+        const trade = answered("trades", hooks.trades(1, 10, null)).value[0];
+        expect([typeof trade.seq, typeof trade.base, typeof trade.time]).toEqual(["bigint", "bigint", "number"]);
+    });
+
+    it("a preview: where it rests is a grid price, the typed price an exact fraction", () => {
+        const quote = answered("quote", opens.quote() as H.Live<H.Quote>).value;
+        expect([typeof quote.rests, typeof quote.at_most, typeof quote.levels, quote.refused]).toEqual(["bigint", "bigint", "number", null]);
+        expect(Object.keys(quote.rests_at!).sort()).toEqual(["m", "x"]);
+        const parsed = answered("parse-price", hooks.parse_price(1, "SELL", "205.5")).value!;
+        expect(parsed.limit.quote * 1000n).toBe(parsed.limit.base * 2055n);
+    });
+});
+
+describe("a printed price", () => {
+    it("is the exact fraction m * 2^x, whichever way the exponent goes", () => {
+        expect(pxRatio({ m: 2 ** 31, x: -31 })).toEqual({ quote: 2147483648n, base: 2147483648n });
+        expect(pxRatio({ m: 3 * 2 ** 30, x: 2 })).toEqual({ quote: 12884901888n, base: 1n });
+        expect(shape({ prevClose: { m: 2 ** 31, x: -30 }, open: true, last: null })).toEqual({ prev_close: { quote: 2147483648n, base: 1073741824n }, open: true, last: null });
+    });
+});
+
+describe("a live query", () => {
+    it("is opened once, never asked again by a timer, and withdrawn when the view stops it", () => {
+        vi.useFakeTimers();
+        const host = play();
+        const seen: H.Level[][] = [];
+        const stop = hooks.book(1)((levels) => seen.push(levels));
+        host.answer("book");
+        host.answer("book");
+        vi.advanceTimersByTime(3_600_000);
+        expect([host.opened.length, seen.length, host.calls.length]).toEqual([1, 2, 0]);
+        stop();
+        expect(host.opened[0].stopped).toBe(true);
+        vi.useRealTimers();
+    });
+
+    it("is asked anew when the account changes, and what was open is withdrawn", () => {
+        const host = play();
+        const stop = hooks.orders(null)(() => undefined);
+        host.session({ user: "bob" });
+        expect(host.opened.map((q) => q.stopped)).toEqual([true, false]);
+        expect(host.opened[1].request).toBe(host.opened[0].request);
+        stop();
+        expect(host.opened[1].stopped).toBe(true);
+    });
+
+    it("waits for the plugin to be up, and shows nothing of a person where the plugin answers none", () => {
+        const host = play();
+        host.state({ status: "starting" });
+        const seen: H.Order[][] = [];
+        hooks.orders(null)((orders) => seen.push(orders));
+        expect(host.opened.length).toBe(0);
+        host.state({ status: "live" });
+        expect(host.opened.length).toBe(1);
+        // (Nobody is signed in: the field fails, and its answer has no rows to read.)
+        host.opened[0].onItem({ block: 9, pending: false, answer: new Uint8Array([2]) });
+        expect(seen).toEqual([[]]);
+        // A market that cannot be answered is not said to be "no market".
+        const markets: (H.Market | null)[] = [];
+        hooks.market(1)((m) => markets.push(m));
+        host.opened[1].onItem({ block: 9, pending: false, answer: new Uint8Array([2]) });
+        expect(markets).toEqual([]);
+    });
+
+    it("says who is signed in from the plugin's state", () => {
+        const host = play("");
+        const seen: (string | null)[] = [];
+        hooks.session((s) => seen.push(s.user));
+        host.state({ user: "alice" });
+        expect(seen).toEqual([null, "alice"]);
+    });
+});
+
+describe("an intent", () => {
+    it("is one call of the plugin with 64-bit amounts as decimal text, and resolves to its receipt", async () => {
+        const host = play();
+        const receipt = await hooks.place_limit({ market: 1, mode: "SPOT", side: "SELL", amount: 18446744073709551615n, limit: { quote: 205n, base: 100n }, kind: "POST_ONLY", expires: null, auto: false });
+        expect(receipt).toEqual({ state: "APPLIED", id: "7", refused: null, ask: null });
+        expect(host.calls).toEqual([
+            ["place_limit", { order: { market: 1, mode: "SPOT", side: "SELL", amount: "18446744073709551615", limit: { quote: "205", base: "100" }, kind: "POST_ONLY", expires: null, auto: false } }],
+        ]);
+        await hooks.deposit(1, 5n, "SPOT", null, false);
+        await hooks.cancel(9007199254740993n);
+        expect(host.calls.slice(1)).toEqual([
+            ["deposit", { token: 1, amount: "5", target: "SPOT", market: null, standing: false }],
+            ["cancel", { order: "9007199254740993" }],
+        ]);
+        expect(host.opened.length).toBe(0);
+    });
+
+    it("that could not be answered is a refusal with the reason, never a rejection", async () => {
+        const host = play();
+        host.answers.next = new Error("the plugin did not answer in time");
+        expect(await hooks.withdraw(1, 5n)).toEqual({ state: "REFUSED", id: null, refused: "the plugin did not answer in time", ask: null });
+        host.answers.next = { state: "NEEDS_USER", ask: "https://tokens.example/ask" };
+        expect(await hooks.deposit(1, 5n, "SPOT", null, false)).toEqual({ state: "NEEDS_USER", id: null, refused: null, ask: "https://tokens.example/ask" });
+    });
+
+    it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {
+        const host = play();
+        expect((await hooks.pay_back(1)).refused).toBe("margin not open");
+        expect((await hooks.give_notice(1n)).state).toBe("REFUSED");
+        expect(host.calls).toEqual([]);
+        let features: H.Features | undefined;
+        hooks.features((f) => (features = f));
+        expect(features).toEqual({ stage2: false });
+    });
+});

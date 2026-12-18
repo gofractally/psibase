@@ -1,9 +1,13 @@
 import path from "path";
 import { defineConfig } from "vitest/config";
 
+import { pqlPrepared } from "./pql-prepared.vite";
+
 // The tests are of the pure parts (src/lib) and of the page drawn over the
 // dummy hooks in happy-dom: no browser, no plugin, no node.
 export default defineConfig({
+    // (The live hooks' test reads the page's own prepared queries.)
+    plugins: [pqlPrepared()],
     resolve: {
         alias: [{ find: "#hooks", replacement: path.resolve(__dirname, "src/hooks-mock.ts") }],
     },

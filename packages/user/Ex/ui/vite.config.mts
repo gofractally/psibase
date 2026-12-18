@@ -7,6 +7,7 @@ import {
     getSharedUIPlugins,
     verifyViteCache,
 } from "../../../vite.shared";
+import { pqlPrepared } from "./pql-prepared.vite";
 
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
@@ -15,7 +16,9 @@ verifyViteCache(appDirectory);
 // client plugin through ONE contract, src/hooks.ts. This build has the live
 // hooks (src/hooks-live.ts); the mock build (vite.mock.config.mts) the dummy.
 export default defineConfig((config) => ({
+    // THE QUERIES ARE PREPARED HERE (pql-prepared.vite.ts): a `*.graphql` file is imported as the prepared query.
     plugins: [
+        pqlPrepared(),
         createSharedViteConfig({
             manualChunks: {
                 vendor: ["react", "react-dom"],
