@@ -279,10 +279,7 @@ fn block_signature_preimage() {
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(psio::to_pssz(&header), packed, "{}", name);
         assert_eq!(header.blockNum as u64, vector["blockNum"].as_u64().unwrap());
-        assert_eq!(
-            header.producer.to_string(),
-            text(&vector, "producer")
-        );
+        assert_eq!(header.producer.to_string(), text(&vector, "producer"));
         let id = block_id(&header);
         assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
         let preimage = BlockSignatureInfo::new(&id);

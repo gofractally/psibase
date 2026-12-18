@@ -162,9 +162,7 @@ fn block_signature_vector(blocks: &[Captured], out: &mut Vec<J>) {
     let preimage = BlockSignatureInfo::new(&block.id);
     let signer = claims[&header.producer]
         .iter()
-        .find(|claim| {
-            verify_k1(claim, preimage.as_ref(), &block.signed.signature) == Some(true)
-        })
+        .find(|claim| verify_k1(claim, preimage.as_ref(), &block.signed.signature) == Some(true))
         .expect("the block's signature verifies with a key of its producer");
     out.push(J::Obj(vec![
         ("name", J::str("block-signature")),
