@@ -47,7 +47,7 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 tokens-pkg = { path = "..", version = "0.29.0" }
-# The query service, for its own actions (`heldBy`, `eventsOf`) in a test.
+# The query service, for its own actions (`heldBy`, `transfersOf`, `transfersIn`) in a test.
 r-tokens = { path = "../query-service", version = "0.29.0" }
 # The example and test issuer services the chain tests install.
 test-issuers-pkg = { path = "../test-issuers", version = "0.29.0" }
