@@ -20,7 +20,7 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 use psio::{PsszPack, PsszUnpack};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use tokens_client_api as wallet;
 
 pub const VIEW: &str = "ex/view";
@@ -100,9 +100,10 @@ pub struct Wallet {
     /// THE HOST SHOWS THE WALLET'S VIEW AND THE PERSON ALLOWS THERE: a host
     /// that presents the view holds the app's call and delivers it again
     /// after the decision, so the app sees ONE call that ends `true`.
-    /// False: the view is not shown (in a browser, always, for a request
-    /// another app's page started): the app's call ends `needs-user` with
-    /// the request's id at once, and the request waits for [`Wallet::decide`].
+    /// (Home's frame and a terminal do that: `Supervisor/DOCK-APPS.md` 5.)
+    /// False: the view is not shown (a page at the app's own address;
+    /// nobody there): the app's call ends `needs-user` with the request's
+    /// id at once, and the request waits for [`Wallet::decide`].
     pub approve: bool,
     /// The read grant: none: not decided (`needs-user`).
     pub read: Option<bool>,

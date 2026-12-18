@@ -74,27 +74,39 @@ impl Open {
         panic!("the view never came to rest");
     }
 
+    /// An intent as `module.rs` hands it to the model: the receipt, or the failed call's kind and text as the
+    /// model words them.
+    fn intent(&mut self, method: &str, body: Vec<u8>) -> model::Heard {
+        match self.host.view(method, body) {
+            Ok(receipt) => Ok(psio::from_pssz(&receipt).unwrap()),
+            Err(failure) => {
+                let (kind, text) = failure.split_once(": ").unwrap_or(("", failure.as_str()));
+                Err(model::failed(kind, text))
+            }
+        }
+    }
+
     /// EVERY ASK THERE IS: none of them reads. (A read among the asks does not build here.)
     fn run(&mut self, asks: Vec<Ask>) {
         for ask in asks {
             self.asked += 1;
             let receipt = match ask {
-                Ask::PlaceLimit(order) => self.host.intent("place_limit", psio::to_pssz(&(order,))),
-                Ask::Take { market, side, amount, worst_price, at_least } => self.host.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
-                Ask::Cancel(order) => self.host.intent("cancel", psio::to_pssz(&(order,))),
-                Ask::SetExpiry { order, expires, auto } => self.host.intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
-                Ask::Claim(order) => self.host.intent("claim", psio::to_pssz(&(order,))),
-                Ask::Deposit { token, amount } => self.host.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
-                Ask::Withdraw { token, amount } => self.host.intent("withdraw", psio::to_pssz(&(token, amount))),
-                Ask::EnterPool { market, base, quote, at_least } => self.host.intent("enter_pool", psio::to_pssz(&(market, base, quote, at_least))),
-                Ask::ExitPool { market, shares } => self.host.intent("exit_pool", psio::to_pssz(&(market, shares, 0u64, 0u64))),
+                Ask::PlaceLimit(order) => self.intent("place_limit", psio::to_pssz(&(order,))),
+                Ask::Take { market, side, amount, worst_price, at_least } => self.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
+                Ask::Cancel(order) => self.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::SetExpiry { order, expires, auto } => self.intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
+                Ask::Claim(order) => self.intent("claim", psio::to_pssz(&(order,))),
+                Ask::Deposit { token, amount } => self.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
+                Ask::Withdraw { token, amount } => self.intent("withdraw", psio::to_pssz(&(token, amount))),
+                Ask::EnterPool { market, base, quote, at_least } => self.intent("enter_pool", psio::to_pssz(&(market, base, quote, at_least))),
+                Ask::ExitPool { market, shares } => self.intent("exit_pool", psio::to_pssz(&(market, shares, 0u64, 0u64))),
                 Ask::Refresh => {
                     self.host.view("refresh", psio::to_pssz(&())).unwrap();
                     continue;
                 }
                 Ask::Leave => continue,
             };
-            self.model.heard(Ok(receipt));
+            self.model.heard(receipt);
         }
     }
 
@@ -426,10 +438,12 @@ fn balances_deposit_through_the_wallet_and_withdraw() {
     open.typed("60000").press("Enter");
     assert_eq!(open.model.message, "Not enough balance");
     assert_eq!(open.asked, 0, "more than the wallet holds is not asked for");
-    // The wallet must ask the person first: its view is offered, nothing is sent.
+    // The wallet must ask the person first, and this terminal is shown no view of the wallet's: the call ends
+    // in the wallet's own words, and they are what is said. Nothing is sent.
     open.host.wallet.approve = false;
     open.keys("Backspace Backspace Backspace Backspace Backspace").typed("12.5").press("Enter");
-    assert!(open.text().contains("Open wallet"), "{}", open.text());
+    assert_eq!(open.model.message, "Wallet needs your OK: @ex wants to move 12.5000 issuer.#1.", "{}", open.text());
+    assert!(open.text().contains(&open.model.message) && open.model.screen == Screen::Fund, "{}", open.text());
     assert!(open.sent().is_empty());
     assert_eq!(open.host.wallet.waiting().len(), 1, "the request is on the wallet's record");
     // The person allows it in the wallet, and asks again: the row is opened and the wallet's transfer sent, in one.

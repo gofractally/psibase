@@ -779,6 +779,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }), // prettier-ignore
 
         // ---------------------------------------------- plugin.schema: intents
+        // (No wallet to go to here: what was asked is taken as allowed, and the intent sent again is applied.)
+        open_wallet: () => undefined,
         request_read: () => send(0, () => undefined, "SESSION"),
         deposit: (token, amount, target, market) => {
             // the wallet has not been asked about this token yet: its page is named, and the intent is sent again after

@@ -1554,9 +1554,18 @@ fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: 
 }
 
 fn refusal(error: &Error) -> Receipt {
+    Receipt::refused(error.text())
+}
+
+/// What the wallet's plugin failed a call with: its refusal, as a
+/// receipt's words; or, where THE WALLET NEEDS THE PERSON first (its
+/// `needs-user`, naming its request), the failure itself, which ends the
+/// intent's call AS THE WALLET SAID IT: only so can a host take the person
+/// to the wallet's own view of that request (`Receipt`).
+fn wallet_said(error: Error) -> Result<Receipt> {
     match error.needed() {
-        Some((app, id)) => Receipt::needs_user(format!("{app}/{id}")),
-        None => Receipt::refused(error.text()),
+        Some(_) => Err(error),
+        None => Ok(refusal(&error)),
     }
 }
 
@@ -1643,7 +1652,7 @@ async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wall
         }
         Err(error) => {
             tx.drop().await?;
-            return Ok(refusal(&error));
+            return wallet_said(error);
         }
     }
     w.borrow_mut().pending += 1;
@@ -1706,16 +1715,16 @@ impl ApiHandler for Ex {
     async fn request_read(&self) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(match tokens_plugin().request_read().await {
+        match tokens_plugin().request_read().await {
             Ok(answer) if answer == wallet::read::GRANTED => {
                 world().borrow_mut().read_grant = true;
                 wallet_again().await;
                 announce();
-                Receipt::applied("")
+                Ok(Receipt::applied(""))
             }
-            Ok(_) => Receipt::refused("declined"),
-            Err(error) => refusal(&error),
-        })
+            Ok(_) => Ok(Receipt::refused("declined")),
+            Err(error) => wallet_said(error),
+        }
     }
 
     async fn deposit(&self, token: u32, amount: u64, target: String, _market: Option<u32>, standing: bool) -> Result<Receipt> {

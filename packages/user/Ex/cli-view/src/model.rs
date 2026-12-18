@@ -425,8 +425,19 @@ impl Ask {
     }
 }
 
-/// What became of an [`Ask`]: the plugin's receipt, or why it could not be asked.
+/// What became of an [`Ask`]: the plugin's receipt, or why it could not be asked ([`failed`]).
 pub type Heard = Result<Receipt, String>;
+
+/// A failed call as a person reads it, from its kind and its text. Where ANOTHER APP NEEDS THE PERSON first
+/// (`needs-user: <app> <request>: <its sentence>`: the wallet, for a payment it has not been allowed) it is
+/// that app's own sentence. A terminal that can show that app's view never hears it: the call waits there
+/// until the person has decided. These are the words where it cannot.
+pub fn failed(kind: &str, text: &str) -> String {
+    match text.split_once(": ") {
+        Some((asked, sentence)) if kind == "needs-user" && asked.split(' ').count() == 2 => sentence.to_string(),
+        _ => text.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Model {
@@ -454,8 +465,6 @@ pub struct Model {
     pub not_live: Vec<Slot>,
     pub message: String,
     pub failed: bool,
-    /// The wallet's page, where the wallet must ask first.
-    pub wallet: Option<String>,
     pub sending: bool,
     /// The word to say when what was asked is applied.
     pub done: &'static str,
@@ -581,7 +590,6 @@ impl Model {
     fn say(&mut self, said: Result<String, String>) {
         self.failed = said.is_err();
         self.message = said.unwrap_or_else(|why| why);
-        self.wallet = None;
     }
 
     /// AN ANSWER OF A LIVE QUERY: now, and whenever what it selects changes.
@@ -713,7 +721,6 @@ impl Model {
         self.screen = screen;
         self.chosen = 0;
         self.message.clear();
-        self.wallet = None;
         self.failed = false;
     }
 
@@ -925,11 +932,6 @@ impl Model {
                     _ => {}
                 }
             }
-            Ok(r) if r.state == state::NEEDS_USER => {
-                // The wallet must ask first: its view is offered, and the person presses again after.
-                self.say(Err(String::new()));
-                self.wallet = Some(r.ask.unwrap_or_default());
-            }
             Ok(r) => self.say(Err(words(&r.refused.unwrap_or_default()))),
             Err(why) => self.say(Err(why)),
         }
@@ -1122,10 +1124,7 @@ pub fn lines(model: &Model) -> Vec<String> {
         out.push(String::new());
         out.push(format!("  {why}"));
     }
-    if let Some(wallet) = &model.wallet {
-        out.push(String::new());
-        out.push(format!("  Open wallet   {wallet}"));
-    } else if !model.message.is_empty() {
+    if !model.message.is_empty() {
         out.push(String::new());
         out.push(format!("  {}", model.message));
     }

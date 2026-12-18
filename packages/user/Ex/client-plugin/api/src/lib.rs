@@ -30,7 +30,6 @@ pub const SPOT_KIND: u8 = 16;
 
 pub mod state {
     pub const APPLIED: &str = "APPLIED";
-    pub const NEEDS_USER: &str = "NEEDS_USER";
     pub const REFUSED: &str = "REFUSED";
 }
 
@@ -40,15 +39,21 @@ pub const MARGIN_NOT_OPEN: &str = "margin not open";
 pub const EXPIRED: &str = "expired";
 
 /// What became of an intent. APPLIED: in a block (`id`: its transaction).
-/// NEEDS_USER: the wallet must ask; the view opens the wallet's page named
-/// in `ask` and sends the intent again. REFUSED: `refused` is the service's
-/// or the wallet's text.
+/// REFUSED: `refused` is the service's or the wallet's text.
+///
+/// WHERE THE WALLET MUST ASK THE PERSON FIRST there is no receipt: the
+/// intent's call ENDS in the wallet's own failure (`needs-user: tokens
+/// <request>: <its sentence>`), as the wallet said it. That is the form a
+/// host acts on (`Supervisor/DOCK-APPS.md` 5): where it can show the
+/// wallet's view over this one the plugin's call to the wallet simply
+/// waits and no failure is seen; where it cannot, the view is handed the
+/// failure with the way to the wallet's page, and sends the intent again
+/// after.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
     pub id: Option<String>,
     pub refused: Option<String>,
-    pub ask: Option<String>,
 }
 
 impl Receipt {
@@ -57,9 +62,6 @@ impl Receipt {
     }
     pub fn refused(text: impl Into<String>) -> Receipt {
         Receipt { state: state::REFUSED.into(), refused: Some(text.into()), ..Receipt::default() }
-    }
-    pub fn needs_user(ask: impl Into<String>) -> Receipt {
-        Receipt { state: state::NEEDS_USER.into(), ask: Some(ask.into()), ..Receipt::default() }
     }
 }
 

@@ -127,67 +127,79 @@ fn a_deposit_is_one_transaction_its_open_and_the_persons_own_transfer_added_by_t
 }
 
 /// THE WALLET'S APPROVAL, as the real plugin gives it (`request_payment`): what the person has not allowed
-/// is on the wallet's record under an id and the call ends `needs-user` with it; the person decides in the
-/// wallet; the SAME request asked again finds the decision, and an approval is used ONCE.
+/// is on the wallet's record under an id and its call fails `needs-user` with it. THE INTENT'S OWN CALL ENDS
+/// IN THAT FAILURE, as the wallet said it: a host offers the way to the wallet's page only to a call that
+/// ended so (`Supervisor/ui/src/host/host.ts`, "ANOTHER APP'S `needs-user` ended this call"). The person
+/// decides in the wallet; the SAME request asked again finds the decision, and an approval is used ONCE.
 #[test]
 fn a_payment_is_the_persons_to_allow_in_the_wallet_and_an_approval_covers_that_request_once() {
     let mut host = two_markets();
-    // (A browser: the wallet's view is not shown over the exchange's page; the call ends at once.)
+    // (A page at the exchange's own address: the wallet's view is not shown over it; the call ends at once.
+    // In Home's frame and in a terminal the host shows the wallet's view and the plugin's call to the wallet
+    // waits for the decision: that is the wallet answering `true` or `false`, below.)
     host.wallet.approve = false;
-    let deposit = |host: &mut Host, amount: u64| host.intent("deposit", psio::to_pssz(&(BASE, amount, "SPOT".to_string(), None::<u32>, false)));
-    let receipt = deposit(&mut host, 100);
+    let deposit = |host: &mut Host, amount: u64| host.view("deposit", psio::to_pssz(&(BASE, amount, "SPOT".to_string(), None::<u32>, false))).map(|receipt| psio::from_pssz::<api::Receipt>(&receipt).unwrap());
+    // The request the wallet has on record for a call that ended in its `needs-user`, and its sentence.
+    let needed = |ended: Result<api::Receipt, String>| -> (String, String) {
+        let failure = ended.expect_err("the call ends in the wallet's failure");
+        let rest = failure.strip_prefix("needs-user: tokens ").unwrap_or_else(|| panic!("the wallet's own failure, as it said it: {failure}"));
+        let (id, sentence) = rest.split_once(": ").expect("its sentence");
+        (id.to_string(), sentence.to_string())
+    };
+    let (asked, sentence) = needed(deposit(&mut host, 100));
     let id = host.wallet.waiting()[0].clone();
-    assert_eq!((receipt.state.as_str(), receipt.ask.clone()), (state::NEEDS_USER, Some(format!("tokens/{id}"))));
+    assert_eq!((asked.as_str(), sentence.as_str()), (id.as_str(), "Wallet needs your OK: @ex wants to move 0.0100 issuer.#1."));
     // Nothing was sent, and the transaction the plugin had opened for it is dropped.
     assert!(host.applied.is_empty() && host.refused.is_empty());
     assert_eq!(host.open_transactions(), 0);
     // Asked again before the person decided: the same request, the same id; no second one waits.
-    assert_eq!(deposit(&mut host, 100).ask, Some(format!("tokens/{id}")));
+    assert_eq!(needed(deposit(&mut host, 100)).0, id);
     assert_eq!(host.wallet.waiting(), vec![id.clone()]);
     // Another amount is another request: the approval of the first does not cover it.
     host.wallet.decide(&id, true);
-    let other = deposit(&mut host, 101);
-    assert_eq!(other.state, state::NEEDS_USER);
-    assert!(other.ask != Some(format!("tokens/{id}")) && host.applied.is_empty());
+    let other = needed(deposit(&mut host, 101)).0;
+    assert!(other != id && host.applied.is_empty());
     // The person allowed it in the wallet; the view asks again: ONE transaction, the open and the transfer.
-    let receipt = deposit(&mut host, 100);
+    let receipt = deposit(&mut host, 100).unwrap();
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
     assert_eq!(host.applied, vec![vec![Step::Ex("open".into(), psio::to_pssz(&(BASE,))), Step::Pay { token: BASE, from: Address::wallet("alice"), to: Address::spot("alice"), amount: 100, memo: "deposit".into() }]]);
     // ONCE: the same deposit again is asked of the person again.
-    let again = deposit(&mut host, 100);
-    assert_eq!(again.state, state::NEEDS_USER);
+    let no = needed(deposit(&mut host, 100)).0;
     assert_eq!(host.applied.len(), 1);
     // The person says no: heard once, as a refusal; nothing is sent, and the next asking asks them anew.
-    let no = again.ask.unwrap().strip_prefix("tokens/").unwrap().to_string();
     host.wallet.decide(&no, false);
-    let receipt = deposit(&mut host, 100);
+    let receipt = deposit(&mut host, 100).unwrap();
     assert_eq!((receipt.state.as_str(), receipt.refused.as_deref()), (state::REFUSED, Some("declined")));
     assert_eq!((host.applied.len(), host.open_transactions()), (1, 0));
-    assert_eq!(deposit(&mut host, 100).state, state::NEEDS_USER);
+    needed(deposit(&mut host, 100));
     // A withdrawal is asked the same way, and is the transfer home alone.
-    let receipt = host.intent("withdraw", psio::to_pssz(&(BASE, 40u64)));
-    let id = receipt.ask.clone().expect("the wallet's request").strip_prefix("tokens/").unwrap().to_string();
-    assert_eq!((receipt.state.as_str(), host.applied.len(), host.open_transactions()), (state::NEEDS_USER, 1, 0));
+    let withdraw = |host: &mut Host| host.view("withdraw", psio::to_pssz(&(BASE, 40u64))).map(|receipt| psio::from_pssz::<api::Receipt>(&receipt).unwrap());
+    let id = needed(withdraw(&mut host)).0;
+    assert_eq!((host.applied.len(), host.open_transactions()), (1, 0));
     host.wallet.decide(&id, true);
-    assert_eq!(host.intent("withdraw", psio::to_pssz(&(BASE, 40u64))).state, state::APPLIED);
+    assert_eq!(withdraw(&mut host).unwrap().state, state::APPLIED);
     assert_eq!(host.applied.last().unwrap(), &vec![Step::Pay { token: BASE, from: Address::spot("alice"), to: Address::wallet("alice"), amount: 40, memo: "withdraw".into() }]);
     // An approval that was not used runs out (15 minutes): the request is asked anew.
-    let waits = deposit(&mut host, 300).ask.unwrap().strip_prefix("tokens/").unwrap().to_string();
+    let waits = needed(deposit(&mut host, 300)).0;
     host.wallet.decide(&waits, true);
     host.wait(901_000);
-    let late = deposit(&mut host, 300);
-    assert!(late.state == state::NEEDS_USER && late.ask != Some(format!("tokens/{waits}")));
-    // The wallet takes no more than 8 waiting requests of one app: its refusal is the receipt's words.
-    let mut last = late;
+    assert!(needed(deposit(&mut host, 300)).0 != waits);
+    // The wallet takes no more than 8 waiting requests of one app: THAT is its refusal, and a receipt's words.
+    let mut last = None;
     for amount in 400..420u64 {
-        last = deposit(&mut host, amount);
-        if last.state != state::NEEDS_USER {
+        if let Ok(receipt) = deposit(&mut host, amount) {
+            last = Some(receipt);
             break;
         }
     }
+    let last = last.expect("the ninth is refused");
     assert_eq!(last.state, state::REFUSED);
     assert_eq!(last.refused.as_deref(), Some("ex has 8 requests waiting for alice in the wallet already: no more are taken until those are decided or run out"));
     assert_eq!((host.wallet.waiting().len(), host.open_transactions(), host.applied.len()), (8, 0, 2));
+    // THE READ GRANT is asked the same way: not yet decided, the call ends in the wallet's failure with its request.
+    host.wallet.read = None;
+    let failure = host.view("request_read", psio::to_pssz(&())).expect_err("the wallet's failure");
+    assert_eq!(failure, "needs-user: tokens read-1: whether ex may read your balances is yours to decide, in tokens");
 }
 
 #[test]

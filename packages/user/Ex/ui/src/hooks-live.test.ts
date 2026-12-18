@@ -5,13 +5,24 @@
 // the shapes the page gets (hooks.ts) are made from the plugin's own bytes.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@psibase/common-lib", () => ({
-    clientPlugin: () => {
-        throw new Error("the test hands in its plugin");
-    },
-    account: { signIn: vi.fn() },
-    preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
-}));
+vi.mock("@psibase/common-lib", async () => {
+    // The library's OWN reading of a refusal that names a hop, and its own error: its source, not played here.
+    // (It reads the page's address when it loads.)
+    vi.stubGlobal("window", { location: { href: "https://ex.example.localhost/" } });
+    const { needsUser, ClientPluginError } = await import("../../../CommonApi/common/packages/common-lib/src/client-plugin");
+    vi.unstubAllGlobals();
+    return {
+        needsUser,
+        ClientPluginError,
+        clientPlugin: () => {
+            throw new Error("the test hands in its plugin");
+        },
+        account: { signIn: vi.fn() },
+        preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
+    };
+});
+
+import { ClientPluginError } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
 import { hooks } from "./hooks-live";
@@ -31,8 +42,10 @@ const play = (user = "alice") => {
     const states = new Set<(s: State) => void>(), sessions = new Set<(s: State) => void>(); // prettier-ignore
     const opened: Opened[] = [];
     const calls: [string, unknown][] = [];
+    const proceeded: { hop: string }[] = [];
     const answers: { next: unknown } = { next: { state: "APPLIED", id: "7" } };
     const plugin = {
+        proceed: (need: { hop: string }) => void proceeded.push(need),
         live(prepared: Uint8Array, onItem: Opened["onItem"]) {
             const query = { request: hex(prepared), onItem, stopped: false };
             opened.push(query);
@@ -55,7 +68,7 @@ const play = (user = "alice") => {
     };
     setPlugin(plugin as unknown as Plugin);
     return {
-        opened, calls, answers,
+        opened, calls, answers, proceeded,
         /** The plugin's own answer to the query file `name`, handed to the newest open query (`followed`: the library's word that the node sends the plugin its events). */
         answer: (name: string, followed = true) => opened[opened.length - 1].onItem({ block: 9, pending: false, followed, answer: bytes(cases[name].answer) }),
         state: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of states) h(state); },
@@ -256,8 +269,21 @@ describe("an intent", () => {
         const host = play();
         host.answers.next = new Error("the plugin did not answer in time");
         expect(await hooks.withdraw(1, 5n)).toEqual({ state: "REFUSED", id: null, refused: "the plugin did not answer in time", ask: null });
-        host.answers.next = { state: "NEEDS_USER", ask: "https://tokens.example/ask" };
-        expect(await hooks.deposit(1, 5n, "SPOT", null, false)).toEqual({ state: "NEEDS_USER", id: null, refused: null, ask: "https://tokens.example/ask" });
+    });
+
+    it("that the wallet must ask the person about first: its sentence, and ONE press hands the library the way there", async () => {
+        const host = play();
+        // As the supervisor answers a page at the top of its own host: the plugin's call ended in the wallet's
+        // `needs-user`, and the reply names the hop (Supervisor/ui/src/host/host.ts; DOCK-APPS.md 5).
+        host.answers.next = new ClientPluginError("plugin", "needs-user: tokens 9f3a01: Wallet needs your OK: @ex wants to move 0.0005 GOLD.", undefined, { app: "tokens", hop: "hop-7" });
+        const receipt = await hooks.deposit(1, 5n, "SPOT", null, false);
+        expect(receipt).toEqual({ state: "NEEDS_USER", id: null, refused: "Wallet needs your OK: @ex wants to move 0.0005 GOLD.", ask: "hop-7" });
+        expect(host.proceeded).toEqual([]);
+        hooks.open_wallet(receipt.ask!);
+        expect(host.proceeded).toEqual([{ hop: "hop-7" }]);
+        // The same words with no hop named (the wallet's page cannot be gone to from here): a refusal, no button.
+        host.answers.next = new ClientPluginError("plugin", "needs-user: tokens 9f3a01: Wallet needs your OK: @ex wants to move 0.0005 GOLD.");
+        expect((await hooks.deposit(1, 5n, "SPOT", null, false)).state).toBe("REFUSED");
     });
 
     it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {

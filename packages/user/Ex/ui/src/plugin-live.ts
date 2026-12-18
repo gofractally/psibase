@@ -13,7 +13,7 @@
 // 64-bit numbers as numbers where they fit one and as decimal text where not). `shape` turns an answer into the
 // page's contract (hooks.ts: the schema's own snake_case names, amounts as bigint, a printed price as the exact
 // fraction it is).
-import { type ClientPlugin, type ClientPluginState, clientPlugin } from "@psibase/common-lib";
+import { type ClientPlugin, type ClientPluginState, clientPlugin, needsUser } from "@psibase/common-lib";
 
 import { type PqlArtifact, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { Ratio, Receipt } from "./hooks";
@@ -49,7 +49,7 @@ export type Methods = {
 };
 
 /** The plugin, as much of it as this module uses (the tests hand in their own). */
-export type Plugin = Pick<ClientPlugin<Methods, Record<string, never>>, "live" | "call" | "state" | "onState" | "onSession">;
+export type Plugin = Pick<ClientPlugin<Methods, Record<string, never>>, "live" | "call" | "state" | "onState" | "onSession" | "proceed">;
 
 // (Made when first asked for.)
 let made: Plugin | undefined;
@@ -151,12 +151,23 @@ export const watch = <Variables extends object, Data, T>(
 
 const text = (e: unknown) => (e instanceof Error ? e.message : typeof e === "object" && e !== null && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
-/** An intent: the plugin's receipt; where no answer could be had, a refusal with the reason. Never rejects. */
+/**
+ * An intent: the plugin's receipt; where no answer could be had, a refusal with the reason. Never rejects.
+ * WHERE THE WALLET NEEDS THE PERSON FIRST the plugin's call ends in the wallet's own failure, and at the top of
+ * its own host the library names the way there (`needsUser`, Supervisor/DOCK-APPS.md 5): NEEDS_USER, with the
+ * wallet's sentence and what `proceed` is handed on the person's press. Nothing of the message is read here.
+ */
 export const intent = <K extends keyof Methods & string>(method: K, args: Methods[K]["args"]): Promise<Receipt> =>
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
-        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ask: r.ask ?? null }),
-        (e) => ({ state: "REFUSED" as const, id: null, refused: text(e), ask: null }),
+        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ask: null }),
+        (e) => {
+            const need = needsUser(e);
+            return need ? { state: "NEEDS_USER" as const, id: null, refused: need.sentence, ask: need.hop } : { state: "REFUSED" as const, id: null, refused: text(e), ask: null };
+        },
     );
+
+/** THE PERSON PRESSED the one button of a NEEDS_USER receipt: the library asks the supervisor where to go, and goes. */
+export const proceed = (ask: string): void => plugin().proceed({ hop: ask });
 
 /** A call that answers yes or no; false where no answer could be had. */
 export const flag = (method: "tick" | "forget_history" | "refresh"): Promise<boolean> =>
