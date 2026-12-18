@@ -1,21 +1,34 @@
-// The client plugin, mocked at its API (../lib/plugin.ts): a list in
-// memory that answers as the plugin does (with the plugin's own sentences)
-// and writes down every call it was given, so that a test can say what the
-// page asked.
+// The client plugin, played at its API (../lib/plugin.ts): a list in
+// memory that answers the page's LIVE QUERIES as the plugin does and does
+// its commands (with the plugin's own sentences). It writes down every call
+// it was given (`calls`: the page's commands; a read is no call of this
+// plugin's) and every live query opened (`opened`), so that a test can say
+// what the page asked. What changes (by a command, or put there by a test
+// as another tab's change) is TOLD to the open queries (`tell`), each of
+// which is answered again if its answer differs: as the plugin does.
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type {
-    Connection,
-    Contact,
-    ContactsPlugin,
-    Events,
-    Granted,
-    Imported,
-    Methods,
-    Outcome,
-    Page,
-    Status,
-} from "@/lib/plugin";
+import type { Contact, ContactsPlugin, Granted, Imported, LiveItem, Methods, Outcome } from "@/lib/plugin";
+
+import { type FakeRequest, bytesOf, requestOf } from "./fake-queries";
+
+/** A live query the page opened. */
+export type Opened = FakeRequest & {
+    stopped: boolean;
+    onItem: (item: LiveItem) => void;
+    onEnd?: (error?: string) => void;
+    /** The answer sent last, as JSON: one that does not differ is not sent again. */
+    last: string | null;
+};
+
+export type QueryName = "status" | "contacts" | "contact" | "permissions";
+
+/** A record with its members named in camel case, as an answer names them. */
+const camel = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(camel);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, member]) => [key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()), camel(member)]));
+};
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 
@@ -25,6 +38,16 @@ const shown = (contact: Contact) => (contact.nickname || contact.account).toLowe
 
 export class FakePlugin implements ContactsPlugin {
     calls: Call[] = [];
+    /** Every live query the page opened, in order. */
+    opened: Opened[] = [];
+    /** The plugin could not be started, and why: a live query ends with these words, and the state stays `starting`. */
+    unreachable?: string;
+    private wasUnreachable = false;
+    /** A query that fails, and its words. */
+    failing: Partial<Record<QueryName, string>> = {};
+    /** For a test: what an answer names as its account, in place of who is signed in. */
+    answersAs?: string;
+    private stateHandlers: ((state: ClientPluginState) => void)[] = [];
     list: Contact[] = [];
     granted: Granted[] = [];
     /** The accounts of the network, besides the contacts. */
@@ -33,7 +56,6 @@ export class FakePlugin implements ContactsPlugin {
     profilesRefused = false;
     /** What `import_list` answers, whatever the text. */
     importing: Imported | null = null;
-    private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
 
     constructor(public user = "alice") {}
 
@@ -50,39 +72,84 @@ export class FakePlugin implements ContactsPlugin {
     made(method: keyof Methods) {
         return this.calls.filter((call) => call.method === method).map((call) => call.args);
     }
-    /** The plugin says so (as when another view changed the list). */
-    emit<K extends keyof Events>(event: K, args: Events[K]) {
-        for (const handler of [...(this.handlers[event] ?? [])]) handler(args);
+    asked(name: QueryName) {
+        return this.opened.filter((query) => query.name === name);
+    }
+    /** The open queries are answered again, each only if its answer differs (as when another view changed the list). */
+    tell() {
+        for (const query of this.opened) this.answer(query);
     }
 
     // ---- the plugin ----
 
     state(): ClientPluginState {
+        if (this.unreachable !== undefined) return { status: "starting", user: "", service: "contacts", session: 0 } as unknown as ClientPluginState;
         return { status: "live", user: this.user, service: "contacts", session: 1 } as unknown as ClientPluginState;
     }
     onState(handler: (state: ClientPluginState) => void) {
+        this.stateHandlers.push(handler);
         handler(this.state());
         return () => {};
     }
     onSession() {
         return () => {};
     }
-    on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void) {
-        const list = (this.handlers[event] ??= []) as ((args: Events[K]) => void)[];
-        list.push(handler);
+    live(query: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): () => void {
+        const one: Opened = { ...requestOf(query), stopped: false, onItem, onEnd, last: null };
+        this.opened.push(one);
+        // (Never within the call that opens it: the first answer comes after.)
+        void Promise.resolve().then(() => {
+            if (one.stopped) return;
+            if (this.unreachable !== undefined) {
+                this.wasUnreachable = true;
+                one.stopped = true;
+                return onEnd?.(this.unreachable);
+            }
+            // (The plugin is there now, where it was not: whoever waited for its state is told.)
+            if (this.wasUnreachable) {
+                this.wasUnreachable = false;
+                for (const handler of this.stateHandlers) handler(this.state());
+            }
+            this.answer(one);
+        });
         return () => {
-            list.splice(list.indexOf(handler), 1);
+            one.stopped = true;
         };
     }
 
-    private page<T>(all: T[], page: Page): Connection<T> {
-        const from = page.after ? Number(page.after) + 1 : 0;
-        const to = Math.min(all.length, from + (page.first ?? all.length));
-        return {
-            edges: all.slice(from, to).map((node, i) => ({ node, cursor: String(from + i) })),
-            pageInfo: { hasNextPage: to < all.length, endCursor: to > from ? String(to - 1) : null },
-        };
+    /** One answer of an open query, sent if it differs from the last. */
+    private answer(query: Opened) {
+        if (query.stopped) return;
+        const name = query.name as QueryName;
+        const v = query.variables as { first: number; prefix: string; account: string };
+        const user = this.answersAs ?? this.user;
+        let said: { data: Record<string, unknown>; errors?: { message: string }[] };
+        if (this.failing[name]) said = { data: { user, [name]: null }, errors: [{ message: this.failing[name]! }] };
+        else if (!this.user) said = { data: { user, [name]: null }, errors: [{ message: "not-signed-in" }] };
+        else {
+            switch (name) {
+                case "status":
+                    said = { data: { user, status: { contacts: this.list.length, profiles_on: this.profilesOn, profiles_refused: this.profilesRefused, waiting: 0 } } };
+                    break;
+                case "contacts": {
+                    const all = this.ordered().filter((c) => !v.prefix || c.nickname.toLowerCase().startsWith(v.prefix.toLowerCase()));
+                    said = { data: { user, contacts: { rows: all.slice(0, v.first), more: all.length > v.first } } };
+                    break;
+                }
+                case "contact":
+                    said = { data: { user, contact: this.list.find((c) => c.account === v.account) ?? null } };
+                    break;
+                case "permissions":
+                    said = { data: { user, permissions: this.granted } };
+                    break;
+            }
+        }
+        const text = JSON.stringify(camel(said));
+        if (text === query.last) return;
+        query.last = text;
+        query.onItem({ block: 0, pending: false, followed: true, answer: bytesOf(camel(said)) });
     }
+
     private ordered() {
         return [...this.list].sort((a, b) => shown(a).localeCompare(shown(b)) || a.account.localeCompare(b.account));
     }
@@ -97,21 +164,6 @@ export class FakePlugin implements ContactsPlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const answer = (): unknown => {
             switch (method) {
-                case "status":
-                    return {
-                        contacts: this.list.length,
-                        profiles_on: this.profilesOn,
-                        profiles_refused: this.profilesRefused,
-                        waiting: 0,
-                    } satisfies Status;
-                case "contacts":
-                    return this.page(this.ordered(), (args as Methods["contacts"]["args"]).page);
-                case "find": {
-                    const a = args as Methods["find"]["args"];
-                    return this.page(this.ordered().filter((c) => c.nickname.toLowerCase().startsWith(a.prefix.toLowerCase())), a.page);
-                }
-                case "contact":
-                    return this.list.find((c) => c.account === (args as Methods["contact"]["args"]).account) ?? null;
                 case "add": {
                     const a = args as Methods["add"]["args"];
                     if (this.list.some((c) => c.account === a.account))
@@ -121,7 +173,7 @@ export class FakePlugin implements ContactsPlugin {
                     const names = this.names(a.account, a.nickname);
                     if (names.problem) return names;
                     this.has(a.account, a.nickname, a.note);
-                    this.emit("contacts_changed", {});
+                    this.tell();
                     return DONE;
                 }
                 case "edit": {
@@ -129,13 +181,13 @@ export class FakePlugin implements ContactsPlugin {
                     const names = this.names(a.account, a.nickname);
                     if (names.problem) return names;
                     Object.assign(this.list.find((c) => c.account === a.account)!, { nickname: a.nickname, note: a.note });
-                    this.emit("contacts_changed", {});
+                    this.tell();
                     return DONE;
                 }
                 case "remove": {
                     const a = args as Methods["remove"]["args"];
                     this.list = this.list.filter((c) => c.account !== a.account);
-                    this.emit("contacts_changed", {});
+                    this.tell();
                     return DONE;
                 }
                 case "export_list":
@@ -149,19 +201,17 @@ export class FakePlugin implements ContactsPlugin {
                         kept: 0,
                         skipped: [],
                     };
-                    if (!result.problem) this.emit("contacts_changed", {});
+                    if (!result.problem) this.tell();
                     return result;
                 }
                 case "show_profiles":
                     this.profilesOn = (args as Methods["show_profiles"]["args"]).on;
-                    this.emit("contacts_changed", {});
+                    this.tell();
                     return this.profilesOn;
-                case "permissions":
-                    return this.page(this.granted, (args as Methods["permissions"]["args"]).page);
                 case "revoke": {
                     const { app } = args as Methods["revoke"]["args"];
                     this.granted = this.granted.filter((g) => g.app !== app);
-                    this.emit("permission_changed", { app });
+                    this.tell();
                     return null;
                 }
             }

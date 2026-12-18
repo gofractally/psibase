@@ -1,7 +1,9 @@
-// The contacts app's client plugin (../../client-plugin/api/src/lib.rs), as
-// this page calls it. The page is a VIEW of it: every action of the page is
-// one of these methods, and what is shown is read again when the plugin
-// says it changed. Nothing else is asked of anything.
+// The contacts app's client plugin (../../client-plugin/api/src/lib.rs and
+// src/live.rs), as this app's pages use it. The list's page is a VIEW of it:
+// everything it shows is the answer of one of the plugin's live queries
+// (lib/live.ts, src/queries), and every action of the page is one of these
+// methods. Nothing else is asked of anything. (The welcome page and the
+// approval page, which are shown once and closed, still ask by a call.)
 import type { ClientPluginState } from "@psibase/common-lib";
 
 export type Page = {
@@ -96,14 +98,11 @@ export type Methods = {
     answer_suggestion: { args: { id: string; add: boolean; nickname: string }; result: Outcome };
 };
 
-export type Events = {
-    contacts_changed: Record<string, never>;
-    requests_changed: Record<string, never>;
-    permission_changed: { app: string };
-};
+/** One answer of a live query, as the page's host hands it on: the answer's bytes are read by the query's own reader. */
+export type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 
 /**
- * What the page has of the plugin: `clientPlugin<Methods, Events>()` of
+ * What the page has of the plugin: `clientPlugin<Methods>()` of
  * common-lib is one; the tests give another.
  */
 export interface ContactsPlugin {
@@ -111,16 +110,14 @@ export interface ContactsPlugin {
         method: K,
         args: Methods[K]["args"],
     ): Promise<Methods[K]["result"]>;
-    on<K extends keyof Events>(
-        event: K,
-        handler: (args: Events[K]) => void,
-    ): () => void;
+    /** Opens a live query (the bytes of a prepared request); returns what lets go of it. */
+    live(query: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): () => void;
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
 }
 
-/** The list is read 20 at a time. */
+/** The list shows 20 rows, and 20 more at each "Show more". */
 export const ROWS = 20;
 
 export const pageOf = (first: number, after: string | null = null): Page => ({
