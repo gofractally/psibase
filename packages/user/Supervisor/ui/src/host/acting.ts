@@ -49,15 +49,24 @@ export type Acting = {
     stack: readonly string[];
     /** The auth services, read from the chain: `auth[0]` the person's own, `auth[i + 1]` that of `stack[i]`. */
     auth: readonly string[];
+    /**
+     * THE LEVEL EACH RUNG WAS CONFIRMED AT, as its own auth service's plugin said it for the one who entered it when
+     * the dock said this role (`levels[i]` of `stack[i]`; undefined: none was kept). View is enough to enter an
+     * account and read as it; ONLY "approve" LETS ANYTHING BE SIGNED AS IT (roles-wire.ts `whyNotSent`). Of this
+     * entered role only: gone with it, kept nowhere else.
+     */
+    levels: readonly (string | undefined)[];
 };
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 
-/** A stack and the services read for it, read strictly; undefined: no role is in use (or it is not one). */
-export const actingOf = (person: string, stack: unknown, auth: unknown): Acting | undefined => {
+/** A stack, the services read for it and the level each rung's service said, read strictly; undefined: no role is in use (or it is not one). */
+export const actingOf = (person: string, stack: unknown, auth: unknown, levels?: unknown): Acting | undefined => {
     if (!ACCOUNT.test(person) || !Array.isArray(stack) || stack.length === 0 || stack.length > 8 || !stack.every((a): a is string => typeof a === "string" && ACCOUNT.test(a) && a !== person)) return undefined;
     if (!Array.isArray(auth) || auth.length !== stack.length + 1 || !auth.every((a): a is string => typeof a === "string" && ACCOUNT.test(a))) return undefined;
-    return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth] };
+    // (Levels that are not one for each rung, or not a level: none is kept, and nothing is signed as any rung.)
+    const said: unknown[] = Array.isArray(levels) && levels.length === stack.length ? levels : [];
+    return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth], levels: stack.map((_, i) => (said[i] === "view" || said[i] === "propose" || said[i] === "approve" ? said[i] : undefined)) };
 };
 
 /**

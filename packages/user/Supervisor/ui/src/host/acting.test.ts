@@ -52,6 +52,14 @@ describe("who an app's plugin is told it runs as, while a role is in use", () =>
         expect(actingOf("alice", [], ["auth-sig"])).toBeUndefined();
         expect(actingOf("alice", undefined, [])).toBeUndefined();
     });
+    it("the level each rung was confirmed at is kept with the role, read strictly: one for each rung, or none at all", () => {
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "view"])?.levels).toEqual(["approve", "view"]);
+        // (A word that is no level is none; a list that is not one for each rung is no list.)
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "owner"])?.levels).toEqual(["approve", undefined]);
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve"])?.levels).toEqual([undefined, undefined]);
+        expect(actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["approve", "approve"])?.levels).toEqual([undefined]);
+        expect(actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"])?.levels).toEqual([undefined]);
+    });
     it("a host for a role is another host than the person's", () => {
         expect(hostKey("alice", undefined)).toBe("alice");
         expect(hostKey("alice", "larimerllc")).not.toBe(hostKey("alice", undefined));

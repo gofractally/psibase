@@ -15,8 +15,8 @@ describe("the whole is handed to the account's own auth plugin only", () => {
 });
 
 // alice entered shop-2026 (an account she owns: auth-delg) and, from it, the union (auth-multi, whose member is the shop).
-const one = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"]);
-const two = actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"]);
+const one = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["approve"]);
+const two = actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "approve"]);
 const save = { sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" };
 
 describe("what is sent as the person: the answer of the layer above, a proposal", () => {
@@ -68,8 +68,38 @@ describe("what is sent as an account the person entered: the direct send", () =>
         expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...vote, method: "propose" }])).toBeUndefined();
         expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...vote, service: "tokens" }])).toBe("an action of tokens is not what auth-multi answered");
         // (A layer names only the rung it was entered from as the sender of its answer.)
-        const three = actingOf("alice", ["shop-2026", "union", "fund"], ["auth-sig", "auth-delg", "auth-multi", "auth-multi"]);
+        const three = actingOf("alice", ["shop-2026", "union", "fund"], ["auth-sig", "auth-delg", "auth-multi", "auth-multi"], ["approve", "approve", "approve"]);
         expect(whyNotSent("alice", three, "fund", "auth-multi", [vote])).toBe("shop-2026 is not the account fund was entered from");
+    });
+    it("A TOP ENTERED AT VIEW is read as, never signed as: the direct send is refused; at Approve it is sent", () => {
+        const viewed = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["view"]);
+        expect(whyNotSent("alice", viewed, "shop-2026", "auth-delg", [save])).toBe("shop-2026 may be viewed, not acted for");
+        expect(whyNotSent("alice", actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["propose"]), "shop-2026", "auth-delg", [save])).toBe("shop-2026 may be proposed for, not acted for");
+        // (No level kept, a word that is no level, or not one for each rung: nothing is signed as it.)
+        for (const levels of [undefined, ["owner"], ["approve", "approve"], []]) expect(whyNotSent("alice", actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], levels), "shop-2026", "auth-delg", [save]), JSON.stringify(levels)).toBe("shop-2026 was not confirmed at a level that acts for it");
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [save])).toBeUndefined();
+    });
+    it("A VIEW-LEVEL RUNG ON THE WAY refuses every send from it and from above it; a view-level rung ABOVE the sender does not", () => {
+        const vote = { sender: "shop-2026", service: "auth-multi", method: "approve", data: "07" };
+        const auth = ["auth-sig", "auth-delg", "auth-multi", "auth-multi"];
+        const stack = ["shop-2026", "union", "fund"];
+        // (The middle rung was entered at View: the top, reached through it, is not signed as; nor is the middle itself.)
+        const middle = actingOf("alice", stack, auth, ["approve", "view", "approve"]);
+        expect(whyNotSent("alice", middle, "fund", "auth-multi", [{ ...save, sender: "fund" }])).toBe("union may be viewed, not acted for");
+        expect(whyNotSent("alice", middle, "fund", "auth-multi", [{ ...vote, sender: "union" }])).toBe("union may be viewed, not acted for");
+        // (The first rung at View: the layer's action sent by it, the rung below the union, is refused.)
+        const first = actingOf("alice", stack, auth, ["view", "approve", "approve"]);
+        expect(whyNotSent("alice", first, "union", "auth-multi", [vote])).toBe("shop-2026 may be viewed, not acted for");
+        expect(whyNotSent("alice", first, "shop-2026", "auth-delg", [vote])).toBe("shop-2026 may be viewed, not acted for");
+        // (Only the rungs from the person up to the sender count: the shop sends the union's action though the fund above is viewed.)
+        const above = actingOf("alice", stack, auth, ["approve", "approve", "view"]);
+        expect(whyNotSent("alice", above, "union", "auth-multi", [vote])).toBeUndefined();
+        expect(whyNotSent("alice", above, "fund", "auth-multi", [{ ...save, sender: "fund" }])).toBe("fund may be viewed, not acted for");
+    });
+    it("THE PERSON'S OWN SEND (a proposal) asks no level of any rung: as it was", () => {
+        const viewed = actingOf("alice", ["acme"], ["auth-sig", "auth-multi"], ["view"]);
+        expect(whyNotSent("alice", viewed, "acme", "auth-multi", [propose])).toBeUndefined();
+        expect(whyNotSent("alice", viewed, "acme", "auth-multi", [{ ...propose, service: "tokens" }])).toBe("an action of tokens is not what auth-multi answered");
     });
     it("the account's sign-in service is not the one read when it was entered: no", () => {
         const changed = "the sign-in service of shop-2026 is not the one it was entered with";

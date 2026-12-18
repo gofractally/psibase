@@ -669,7 +669,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     ]);
                     if (page.closed || page.user !== user) return;
                     why = stackVerdict(own, rungs);
-                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))]);
+                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))], rungs.map((rung) => (rung.failed ? undefined : rung.read?.level)));
                     if (!why && !next) why = { code: "refused", message: "not a role the host can read" };
                     // IT COULD NOT BE READ: NOTHING IS CONCLUDED AND NOTHING CHANGES HERE. What was in use stays in use
                     // (a page that is up goes on being told what it was told, never the person in place of a role);

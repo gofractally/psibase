@@ -103,6 +103,9 @@ export const whyNotWrapped = (account: string, actions: readonly WireAction[]): 
  *         that rung (acting.ts `toldAs`) and the one layer that answers for it: `account` is the rung itself (what
  *         that service's page sent as it) or the rung above (what that layer's plugin answered). The same rule as
  *         the person's, one rung up. An ordinary app's action is never sent as a rung below the top.
+ *     EVERY RUNG FROM THE PERSON UP TO THE SENDER must have been confirmed at the level "approve" (its own auth
+ *     service's word for the one who entered it: an owner, an approver), not merely View: an account entered to be
+ *     viewed is never signed as, and neither is one reached through it.
  *     And the auth service of `account` as the chain names it NOW must be the one read when the stack was confirmed.
  *
  * `authServiceOfAccount`: of `account`, read from the chain for this send. Undefined: it may; else the refusal's words.
@@ -122,6 +125,14 @@ export const whyNotSent = (person: string, acting: Acting | undefined, account: 
     if (!acting || acting.person !== person) return `no account is entered: nothing is signed as ${sender}`;
     const rung = acting.stack.lastIndexOf(sender);
     if (rung < 0) return `${sender} is not an account you entered`;
+    // THE LEVEL, HELD HERE: every rung from the person up to the sender was confirmed at "approve". A rung entered
+    // at a lower level is read as, never signed as, and nothing above it is either.
+    for (let at = 0; at <= rung; at++) {
+        const level = acting.levels[at];
+        if (level === "approve") continue;
+        const of = acting.stack[at];
+        return level === "view" ? `${of} may be viewed, not acted for` : level === "propose" ? `${of} may be proposed for, not acted for` : `${of} was not confirmed at a level that acts for it`;
+    }
     const changed = (confirmed: string | undefined) => (authServiceOfAccount === confirmed ? undefined : `the sign-in service of ${account} is not the one it was entered with`);
     if (account === sender) {
         const own = changed(acting.auth[rung + 1]);

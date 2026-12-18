@@ -111,8 +111,9 @@ const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[]) 
 const save = { sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" };
 const credit = { sender: "shop-2026", service: "tokens", method: "credit", data: "" };
 const propose = { sender: "alice", service: "auth-multi", method: "propose", data: "0a0b" };
-const shop = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"]);
-const acme = actingOf("alice", ["acme"], ["auth-sig", "auth-multi"]);
+const shop = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["approve"]);
+// (Entered at View: the person's own proposal for it asks no level here; the account's own service decides.)
+const acme = actingOf("alice", ["acme"], ["auth-sig", "auth-multi"], ["view"]);
 const said = (list: Added[]) => list.map((a) => `${a.sender} ${a.service}::${a.method} ${Array.from(a.data).join(",")}`);
 
 describe("Supervisor.rolesSend", () => {
@@ -170,7 +171,9 @@ describe("Supervisor.rolesSend", () => {
             ["shop-2026", [save, { ...credit, sender: "acme" }], shop, "the actions of one send are not all sent by one account"],
             ["acme", [{ ...save, sender: "acme" }], shop, "acme is not an account you entered"],
             ["shop-2026", [save], undefined, "no account is entered: nothing is signed as shop-2026"],
-            ["shop-2026", [save], actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"]), "an action of profiles is not sent as shop-2026: it is not the account in use"],
+            ["shop-2026", [save], actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "approve"]), "an action of profiles is not sent as shop-2026: it is not the account in use"],
+            ["shop-2026", [save], actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["view"]), "shop-2026 may be viewed, not acted for"],
+            ["union", [{ ...save, sender: "union" }], actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["view", "approve"]), "shop-2026 may be viewed, not acted for"],
         ];
         for (const [account, actions, acting, why] of cases) await expect(supervisor.rolesSend(HOME, "alice", account, actions, acting), why).rejects.toThrow(`roles: ${why}`);
         expect(pushed).toEqual([]);
@@ -199,7 +202,7 @@ describe("Supervisor.rolesSend", () => {
         const { supervisor, pushed, claims } = supervisorWith();
         await supervisor.rolesSend(HOME, "alice", "shop-2026", [save], shop);
         claims.length = 0;
-        await supervisor.rolesSend(HOME, "alice", "acme", [propose], actingOf("alice", ["acme"], ["auth-sig", "auth-multi"]));
+        await supervisor.rolesSend(HOME, "alice", "acme", [propose], acme);
         expect(pushed.map(said)).toEqual([["shop-2026 profiles::setProfile 1"], ["alice auth-multi::propose 10,11"]]);
         expect(new Set(claims)).toEqual(new Set(["auth-sig for alice"]));
     });
