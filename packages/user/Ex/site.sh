@@ -34,9 +34,10 @@ put $EX_TARGET/wasm32-unknown-unknown/release/ex_cli_view.wasm $EX/client-plugin
 # The page. `yarn build` decides by content whether a build is needed, but counts the shared library's own
 # `dist` among its outputs, which only the cmake build makes: in a tree without it every run would build the
 # page again and so pack the package again. So here the page is built when a file it is made from is newer
-# than the page (its own sources and settings, the shared library's sources, the prepared queries' tool).
+# than the page (its own sources and settings, the shared library's sources, the prepared queries' tool, and
+# the plugin's schema the queries are prepared against).
 cd $EX/ui || exit 2
-if [ ! -f dist/index.html ] || [ -n "$(find src index.html package.json tsconfig.json tsconfig.app.json vite.config.mts pql-prepared.vite.ts ../../../vite.shared.ts ../../CommonApi/common/packages/common-lib/src -type f -newer dist/index.html -print -quit)" ]; then
+if [ ! -f dist/index.html ] || [ -n "$(find src index.html package.json tsconfig.json tsconfig.app.json vite.config.mts pql-prepared.vite.ts ../client-plugin/api/schema.bin ../../../vite.shared.ts ../../CommonApi/common/packages/common-lib/src -type f -newer dist/index.html -print -quit)" ]; then
     PATH=/opt/homebrew/opt/node@22/bin:$PATH YARN_ENABLE_NETWORK=0 NO_COLOR=1 yarn build >> $LOG 2>&1 || failed "the page"
     [ -f dist/index.html ] || failed "the page (no dist/index.html)"
     touch dist/index.html
