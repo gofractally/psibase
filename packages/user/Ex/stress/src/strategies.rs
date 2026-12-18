@@ -1273,7 +1273,7 @@ fn exhaustion(run: &mut Run) {
 
 /// A random action of anybody, of every kind, around the market's price.
 fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
-    let Some(m) = w.m.markets.get(&market).cloned() else { return Action::Report { token: 1 } };
+    let Some(m) = w.m.markets.get(&market).cloned() else { return Action::Open { token: 1 } };
     let at = touch(w, market);
     let amount = |run: &mut Run| match run.rng.below(8) {
         0 => run.rng.range(0, 3),

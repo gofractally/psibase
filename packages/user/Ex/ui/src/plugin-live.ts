@@ -93,12 +93,13 @@ export const shape = (value: unknown, ids = false): unknown => {
 /**
  * Keeps one prepared query open. `pick` takes what the hook answers out of the answer's data; undefined: the
  * answer does not have it (a field failed: nobody is signed in, the market is not there), and `nobody` is handed
- * on if the hook has one. Returns the stop.
+ * on if the hook has one. `followed` is the answer's own word, the library's: the node sends the plugin its
+ * events (false: "not live"). Returns the stop.
  */
 export const watch = <Variables extends object, Data, T>(
     artifact: PqlArtifact,
     variables: Variables,
-    pick: (data: Data) => T | undefined,
+    pick: (data: Data, followed: boolean) => T | undefined,
     onValue: (value: T) => void,
     nobody?: T,
 ): (() => void) => {
@@ -113,7 +114,7 @@ export const watch = <Variables extends object, Data, T>(
                 let picked: T | undefined;
                 try {
                     const answer = prepared.read(item.answer);
-                    picked = answer.data ? pick(answer.data) : undefined;
+                    picked = answer.data ? pick(answer.data, item.followed) : undefined;
                 } catch {
                     picked = undefined;
                 }

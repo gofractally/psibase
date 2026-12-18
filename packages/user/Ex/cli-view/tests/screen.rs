@@ -431,9 +431,12 @@ fn balances_deposit_through_the_wallet_and_withdraw() {
     open.keys("Backspace Backspace Backspace Backspace Backspace").typed("12.5").press("Enter");
     assert!(open.text().contains("Open wallet"), "{}", open.text());
     assert!(open.sent().is_empty());
+    assert_eq!(open.host.wallet.waiting().len(), 1, "the request is on the wallet's record");
+    // The person allows it in the wallet, and asks again: the row is opened and the wallet's transfer sent, in one.
     open.host.wallet.approve = true;
     open.press("Enter");
-    assert_eq!(open.sent(), ["open", "pay", "report"]);
+    assert_eq!(open.sent(), ["open", "pay"]);
+    assert!(open.host.wallet.waiting().is_empty());
     assert_eq!((open.model.screen, open.model.message.as_str()), (Screen::Balances, "Deposited"));
     assert_eq!(cells(&open.line("issuer.#1 "))[2], "100,000", "not before the chain says so");
     open.block();
@@ -448,6 +451,40 @@ fn balances_deposit_through_the_wallet_and_withdraw() {
     let said: Vec<String> = lines(&open.model).iter().filter(|l| l.contains("issuer.#1")).map(|l| cells(l)[2..].join(" ")).collect();
     // (Neither is a trade: no price.)
     assert_eq!(said, ["Withdraw −0.5 issuer.#1 —", "Deposit +12.5 issuer.#1 —"], "{}", open.text());
+}
+
+#[test]
+fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
+    // The history, where the token service answers no read of one pair's transfers (today's).
+    let mut host = Host::with_market();
+    host.chain.tokens.counterparty_index.clear();
+    let mut open = Open::over(host, "alice");
+    open.press("4");
+    let last = |open: &Open| lines(&open.model).last().cloned().unwrap_or_default();
+    assert_eq!(last(&open), "  the node refused the query (500): ex has not turned on its counterparty index", "{}", open.text());
+    assert!(!open.text().contains("No history yet") && !open.model.history_known, "{}", open.text());
+    // The balances, where the wallet cannot say what the exchange holds: its words, on that screen. Her
+    // open order is shown all the same: it is the exchange's own to say.
+    const WORDS: &str = "the wallet could not read what the exchange holds";
+    let mut host = Host::with_market();
+    host.wallet.fail_held = Some(WORDS.into());
+    host.act("alice", limit(1, 0, 2_000, 150, 100)).unwrap();
+    host.block();
+    let mut open = Open::over(host, "alice");
+    assert!(!open.text().contains(WORDS), "the list of markets is no screen of hers: {}", open.text());
+    open.press("2");
+    assert_eq!(cells(&open.line("Buy"))[..4], ["›", "issuer.#1/issuer.#2", "Buy", "150.00"], "{}", open.text());
+    assert!(!open.text().contains(WORDS), "{}", open.text());
+    open.press("3");
+    assert_eq!(last(&open), format!("  {WORDS}"), "{}", open.text());
+    assert!(!open.text().contains("issuer.#1 "), "no balance is made up: {}", open.text());
+    // It is NOT LIVE, by the answer's own word (`followed`). The wallet's query stands, and when the wallet
+    // can say the rows it does: the balances, and live, with no key pressed.
+    assert!(open.text().contains("Not live   r   Refresh"), "{}", open.text());
+    open.host.wallet.fail_held = None;
+    open.block();
+    assert_eq!(cells(&open.line("issuer.#1 "))[..3], ["›", "issuer.#1", "100,000"], "{}", open.text());
+    assert!(!open.text().contains(WORDS) && !open.text().contains("Not live"), "{}", open.text());
 }
 
 #[test]

@@ -121,7 +121,7 @@ impl World {
             95..=96 => vec![model::Action::CancelAll { market }],
             _ => {
                 let token = [self.base, self.quote, self.other][rng.below(3) as usize];
-                vec![model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount: 1 + rng.below(5_000) }, model::Action::Report { token }]
+                vec![model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount: 1 + rng.below(5_000) }]
             }
         })
     }

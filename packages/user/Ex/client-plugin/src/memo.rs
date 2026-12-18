@@ -45,7 +45,9 @@ fn signed(v: Option<&Value>) -> Option<i64> {
 /// A leg's place among the transfers ONE action sends, in the fixed order
 /// the service sends them (actions.md rule 9 and the rules of claim,
 /// cancel, entry and exit; tokens-contract.md M): from its `w` and the
-/// kind of the row on the exchange's side.
+/// kind of the row on the exchange's side. It says WHICH leg of its action
+/// a transfer is (an entry's shares; a claim's proceeds). It does not say
+/// which transfers are one line: that is `t` alone ([`decode`]).
 ///   a take, a placing that traded: 0 a level's fill (one a level), 1 the
 ///     payment to the levels, 2 the payment to the pool (with the fee), 3
 ///     the pool's fill, 4 the rest placed;
@@ -73,15 +75,17 @@ fn step(w: &str, t: &JTransfer) -> u8 {
     }
 }
 
-/// One transfer as a leg of the history: the line it is alone, and its
-/// place in its action. `user`: the person; `ex`: the exchange's account.
-/// `is_final` is the reader's to say.
+/// One transfer as a leg of the history: the line it is alone, its place
+/// in its action, and THE TRADE IT IS A PART OF (`t` of its data: the
+/// `seq` of the action's `traded` event; actions.md list (17)(i)). A
+/// transfer that is no part of a trade carries none. `user`: the person;
+/// `ex`: the exchange's account. `is_final` is the reader's to say.
 pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Leg {
-    let (entry, w) = decoded(t, user, ex);
-    Leg { step: step(&w, t), entry }
+    let (entry, w, trade) = decoded(t, user, ex);
+    Leg { step: step(&w, t), entry, t: trade }
 }
 
-fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String) {
+fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) {
     let incoming = t.to.trustee == ex && t.to.beneficiary == user && t.to.kind == SPOT_KIND && !(t.from.trustee == user && t.from.beneficiary == user);
     let mut entry = Entry { seq: t.seq, time: t.time, token: t.token_id, amount: t.amount, memo: t.memo.clone(), what: what::OTHER.into(), legs: 1, ..Entry::default() };
     entry.incoming = incoming || (t.to.beneficiary == user && t.to.kind == SPOT_KIND);
@@ -95,7 +99,7 @@ fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String) {
         } else if t.data.is_empty() && spot(&t.from) && own(&t.to) {
             entry.what = what::WITHDRAW.into();
         }
-        return (entry, String::new());
+        return (entry, String::new(), None);
     };
     let w = data.get("w").and_then(Value::as_str).unwrap_or_default().to_string();
     entry.what = match Some(w.as_str()) {
@@ -118,5 +122,5 @@ fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String) {
     entry.base = int(data.get("b"));
     entry.quote = int(data.get("q"));
     entry.fee = int(data.get("f"));
-    (entry, w)
+    (entry, w, int(data.get("t")))
 }

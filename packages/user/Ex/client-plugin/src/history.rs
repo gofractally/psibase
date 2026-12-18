@@ -15,13 +15,18 @@
 //! by the device's clock (the compare-the-last-page rule, until the plugin
 //! library gives the time of the last final block).
 //!
-//! ONE LINE A MATCH (actions.md list (16)). What is read and kept is a
-//! transfer, a LEG, by its seq. What a view is given is a line an action:
-//! the legs ONE action of the exchange made for the person, put together
-//! when the view selects ([`Reader::select`], [`continues`], [`matched`]).
-//! Nothing of a line is kept: a match whose legs came in two pages, or
-//! around an interrupted walk, is one line as soon as all its legs are
-//! held, and is not shown before.
+//! ONE LINE A TRADE (actions.md lists (16) and (17)(i)). What is read and
+//! kept is a transfer, a LEG, by its seq. What a view is given is a LINE:
+//! the legs that name ONE trade (the same market and the same `t`, the seq
+//! of the action's `traded` event) are one line, with the deal's average
+//! price; a transfer that names no trade (a deposit, a withdrawal, a claim,
+//! what a cancel returns, an entry or an exit that converted nothing, an
+//! order that came to rest untraded) is a line alone, with no average.
+//! Nothing else joins two transfers: not that they are next to each other,
+//! not that their figures are equal. Lines are put together when the view
+//! selects ([`Reader::select`], [`matched`]); nothing of a line is kept: a
+//! trade whose legs came in two pages, or around an interrupted walk, is
+//! one line as soon as all its legs are held, and is not shown before.
 
 use crate::memo::what;
 use ex_client_api::live::{Entry, Ratio};
@@ -64,53 +69,38 @@ impl Ask {
 }
 
 /// One transfer of the history: the line it is alone (`legs` 1, no
-/// average), and its place in its action ([`crate::memo::decode`]).
+/// average), its place in its action, and the trade it names
+/// ([`crate::memo::decode`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leg {
     pub entry: Entry,
     pub step: u8,
+    /// The `seq` of the trade this transfer is a part of; none: of no trade.
+    pub t: Option<u64>,
 }
 
-/// The actions whose transfers are several: a take or a placing that
-/// traded; a claim; a cancel; an entry; an exit. 0: a transfer that is a
-/// line alone (a deposit, a withdrawal, anything else).
+impl Leg {
+    /// The trade the leg names, with its market: the legs of ONE line.
+    pub fn trade(&self) -> Option<(Option<u32>, u64)> {
+        self.t.map(|t| (self.entry.market, t))
+    }
+}
+
+/// What a trade's transfers are: of a take or a placing (1), or of a pool
+/// entry whose conversion traded (4). 0: anything else.
 fn family(what: &str) -> u8 {
     match what {
         what::FILL | what::PAY | what::PLACE => 1,
-        what::CLAIM => 2,
-        what::CANCEL => 3,
         what::ENTER => 4,
-        what::EXIT => 5,
         _ => 0,
     }
 }
 
-/// Whether `next`, the person's next transfer after `prev`, is a further
-/// leg of the action `prev` is a leg of: the same action's legs carry the
-/// same market, side, order and deal, are of one second, and come in the
-/// service's fixed order. So a leg the order puts FIRST, or no later than
-/// the one before it, starts a new line: two equal takes in one block are
-/// two lines. (Only a level's fill repeats, one a level; and the pool's
-/// leg of an entry or an exit, one a token.)
-pub fn continues(prev: &Leg, next: &Leg) -> bool {
-    let (a, b) = (&prev.entry, &next.entry);
-    let kind = family(&a.what);
-    let same = kind != 0 && kind == family(&b.what) && a.time == b.time && a.market == b.market && a.side == b.side && a.order == b.order;
-    // (The rest placed carries no deal.)
-    let deal = a.base.is_none() || b.base.is_none() || (a.base, a.quote) == (b.base, b.quote);
-    let again = next.step == prev.step
-        && match kind {
-            1 => next.step == 0,
-            4 | 5 => next.step == 1 && a.token != b.token,
-            _ => false,
-        };
-    same && deal && (next.step > prev.step || again)
-}
-
-/// The line of one action: its legs, oldest first.
+/// One line: the legs that name one trade, oldest first; or one transfer
+/// that names none.
 pub fn matched(legs: &[&Leg]) -> Entry {
     let first = &legs[0].entry;
-    let kind = family(&first.what);
+    let kind = if legs[0].t.is_some() { family(&first.what) } else { 0 };
     let traded = kind == 1 && legs.iter().any(|l| l.entry.what != what::PLACE);
     // What the line is said by: a trade by its fill; anything else by its first leg.
     let said = if traded { legs.iter().map(|l| &l.entry).find(|e| e.what == what::FILL).unwrap_or(first) } else { first };
@@ -242,7 +232,7 @@ impl Reader {
             if held.is_some_and(|h| h.entry.is_final) {
                 continue;
             }
-            let again = held.is_some_and(|h| Entry { is_final: false, ..h.entry.clone() } == *e && h.step == leg.step);
+            let again = held.is_some_and(|h| Entry { is_final: false, ..h.entry.clone() } == *e && h.step == leg.step && h.t == leg.t);
             e.is_final = again || now.saturating_sub(e.time) > FINAL_AGE_S;
             if e.is_final {
                 keep.push(leg.clone());
@@ -292,8 +282,8 @@ impl Reader {
     }
 
     /// Newest first: at most `last` LINES before `before` (a line's seq)
-    /// that fit. A line is one action's legs; it is given when all of them
-    /// are held.
+    /// that fit. A line is the legs of one trade (the same market and `t`),
+    /// given when all of them are held; or one transfer that names none.
     pub fn select(&self, market: Option<u32>, what: Option<&[String]>, order: Option<u64>, last: usize, before: Option<u64>) -> Vec<Entry> {
         let fits = |e: &Entry| market.is_none_or(|m| e.market == Some(m)) && what.is_none_or(|w| w.iter().any(|w| *w == e.what)) && order.is_none_or(|o| e.order == Some(o));
         let mut out = Vec::new();
@@ -301,7 +291,7 @@ impl Reader {
         let mut line: Vec<&Leg> = Vec::new();
         // Above an unfinished walk's gap everything is shown; below it only once it is closed.
         for leg in self.rows.range(..before.unwrap_or(u64::MAX)).rev().map(|(_, l)| l).take_while(|l| l.entry.seq >= self.saved.resume) {
-            if line.last().is_some_and(|newer| !continues(leg, newer)) {
+            if line.last().is_some_and(|newer| newer.t.is_none() || newer.trade() != leg.trade()) {
                 let entry = matched(&line.drain(..).rev().collect::<Vec<_>>());
                 if fits(&entry) {
                     out.push(entry);
@@ -312,10 +302,11 @@ impl Reader {
             }
             line.push(leg);
         }
-        // THE OLDEST LINE HELD. Legs of its action may be older than what is held (the next page; the
-        // gap of an unfinished walk): it is given when they are held, never as a part.
+        // THE OLDEST LINE HELD. Legs of its trade may be older than what is held (the next page; the
+        // gap of an unfinished walk): it is given when they are held, never as a part. (A transfer
+        // that names no trade is whole.)
         let cut = self.saved.resume != 0 || (self.saved.older && self.saved.bottom != 0);
-        if line.last().is_some_and(|oldest| !(cut && family(&oldest.entry.what) != 0)) {
+        if line.last().is_some_and(|oldest| !(cut && oldest.t.is_some())) {
             let entry = matched(&line.drain(..).rev().collect::<Vec<_>>());
             if fits(&entry) {
                 out.push(entry);

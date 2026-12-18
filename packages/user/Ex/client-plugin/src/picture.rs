@@ -8,7 +8,8 @@
 //! - [`Open`]: one market that a view has open: its pool, its book (the
 //!   best levels a side), its tape, and the candle and pool-point series a
 //!   view asked for.
-//! - [`Mine`]: the person's orders in EVERY market and their spot balances.
+//! - [`Mine`]: the person's orders in EVERY market. (Their balances are no
+//!   part of the picture: the wallet says them, `seam_held`.)
 //!
 //! Every event carries new absolute values (R-A): applying one twice, or
 //! without the one before it, leaves the fields it names right. The one
@@ -29,7 +30,6 @@ pub enum Ev {
     LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
     Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: Px, time: u32, seq: u64 },
     OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
-    BalanceChanged { account: String, token: u32, amount: u64 },
     ConfigChanged { max_levels: u32 },
 }
 
@@ -572,15 +572,13 @@ impl MyOrder {
     }
 }
 
-/// The person's orders in every market, and their spot balances.
+/// The person's orders in every market.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mine {
     pub block: u32,
     pub followed: bool,
     pub user: String,
     pub orders: BTreeMap<u64, MyOrder>,
-    /// By token: a row that is open (event 5 for a token means its row is).
-    pub spot: BTreeMap<u32, u64>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -625,9 +623,6 @@ impl Mine {
                         self.orders.insert(*order, new);
                     }
                 }
-            }
-            Ev::BalanceChanged { account, token, amount } if *account == self.user => {
-                self.spot.insert(*token, *amount);
             }
             _ => {}
         }

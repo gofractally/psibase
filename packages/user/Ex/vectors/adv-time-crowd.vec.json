@@ -121,18 +121,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -146,8 +134,8 @@
         "refused": null,
         "result": { "base": "624414", "quote": "62480414", "fee": "62481", "levels": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "62542895", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "624414", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414" } }
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "62542895", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481", "t": "8589934592" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "624414", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "t": "8589934592" } }
         ],
         "events": [
           {
@@ -168,14 +156,6 @@
               2000,
               "8589934592"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 1, "10000000624414"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999937457105"]
           }
         ]
       }
@@ -201,10 +181,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd0", "1", 1, 1, 810, -3, 0, "100", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd0", 1, "999900"]
           }
         ]
       }
@@ -230,10 +206,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd0", "2", 1, 0, 790, -3, 1, "9875", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd0", 2, "990125"]
           }
         ]
       }
@@ -259,10 +231,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd1", "3", 1, 1, 811, -3, 2, "101", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd1", 1, "999899"]
           }
         ]
       }
@@ -288,10 +256,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd1", "4", 1, 0, 789, -3, 3, "9962", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd1", 2, "990038"]
           }
         ]
       }
@@ -317,10 +281,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd2", "5", 1, 1, 812, -3, 4, "102", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd2", 1, "999898"]
           }
         ]
       }
@@ -346,10 +306,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd2", "6", 1, 0, 788, -3, 5, "10047", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd2", 2, "989953"]
           }
         ]
       }
@@ -375,10 +331,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd3", "7", 1, 1, 813, -3, 6, "103", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd3", 1, "999897"]
           }
         ]
       }
@@ -404,10 +356,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd3", "8", 1, 0, 787, -3, 7, "10133", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd3", 2, "989867"]
           }
         ]
       }
@@ -433,10 +381,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd4", "9", 1, 1, 814, -3, 8, "104", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd4", 1, "999896"]
           }
         ]
       }
@@ -462,10 +406,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd4", "10", 1, 0, 786, -3, 9, "10218", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd4", 2, "989782"]
           }
         ]
       }
@@ -491,10 +431,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd5", "11", 1, 1, 815, -3, 10, "105", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd5", 1, "999895"]
           }
         ]
       }
@@ -520,10 +456,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd5", "12", 1, 0, 785, -3, 11, "10304", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd5", 2, "989696"]
           }
         ]
       }
@@ -549,10 +481,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd6", "13", 1, 1, 816, -3, 12, "106", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd6", 1, "999894"]
           }
         ]
       }
@@ -578,10 +506,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd6", "14", 1, 0, 784, -3, 13, "10388", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd6", 2, "989612"]
           }
         ]
       }
@@ -607,10 +531,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd7", "15", 1, 1, 817, -3, 14, "107", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd7", 1, "999893"]
           }
         ]
       }
@@ -636,10 +556,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd7", "16", 1, 0, 783, -3, 15, "10473", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd7", 2, "989527"]
           }
         ]
       }
@@ -665,10 +581,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd8", "17", 1, 1, 818, -3, 16, "108", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd8", 1, "999892"]
           }
         ]
       }
@@ -694,10 +606,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd8", "18", 1, 0, 782, -3, 17, "10557", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd8", 2, "989443"]
           }
         ]
       }
@@ -723,10 +631,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd9", "19", 1, 1, 819, -3, 18, "109", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd9", 1, "999891"]
           }
         ]
       }
@@ -752,10 +656,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd9", "20", 1, 0, 781, -3, 19, "10642", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd9", 2, "989358"]
           }
         ]
       }
@@ -781,10 +681,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd10", "21", 1, 1, 820, -3, 20, "110", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd10", 1, "999890"]
           }
         ]
       }
@@ -810,10 +706,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd10", "22", 1, 0, 780, -3, 21, "10725", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd10", 2, "989275"]
           }
         ]
       }
@@ -839,10 +731,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd11", "23", 1, 1, 821, -3, 22, "111", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd11", 1, "999889"]
           }
         ]
       }
@@ -868,10 +756,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd11", "24", 1, 0, 779, -3, 23, "10809", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd11", 2, "989191"]
           }
         ]
       }
@@ -897,10 +781,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd12", "25", 1, 1, 822, -3, 24, "112", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd12", 1, "999888"]
           }
         ]
       }
@@ -926,10 +806,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd12", "26", 1, 0, 778, -3, 25, "10892", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd12", 2, "989108"]
           }
         ]
       }
@@ -955,10 +831,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd13", "27", 1, 1, 823, -3, 26, "113", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd13", 1, "999887"]
           }
         ]
       }
@@ -984,10 +856,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd13", "28", 1, 0, 777, -3, 27, "10976", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd13", 2, "989024"]
           }
         ]
       }
@@ -1013,10 +881,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd14", "29", 1, 1, 824, -3, 28, "114", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd14", 1, "999886"]
           }
         ]
       }
@@ -1042,10 +906,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd14", "30", 1, 0, 776, -3, 29, "11058", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd14", 2, "988942"]
           }
         ]
       }
@@ -1071,10 +931,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd15", "31", 1, 1, 825, -3, 30, "115", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd15", 1, "999885"]
           }
         ]
       }
@@ -1100,10 +956,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd15", "32", 1, 0, 775, -3, 31, "11141", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd15", 2, "988859"]
           }
         ]
       }
@@ -1129,10 +981,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd16", "33", 1, 1, 826, -3, 32, "116", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd16", 1, "999884"]
           }
         ]
       }
@@ -1158,10 +1006,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd16", "34", 1, 0, 774, -3, 33, "11223", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd16", 2, "988777"]
           }
         ]
       }
@@ -1187,10 +1031,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd17", "35", 1, 1, 827, -3, 34, "117", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd17", 1, "999883"]
           }
         ]
       }
@@ -1216,10 +1056,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd17", "36", 1, 0, 773, -3, 35, "11306", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd17", 2, "988694"]
           }
         ]
       }
@@ -1245,10 +1081,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd18", "37", 1, 1, 828, -3, 36, "118", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd18", 1, "999882"]
           }
         ]
       }
@@ -1274,10 +1106,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd18", "38", 1, 0, 772, -3, 37, "11387", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd18", 2, "988613"]
           }
         ]
       }
@@ -1303,10 +1131,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd19", "39", 1, 1, 829, -3, 38, "119", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd19", 1, "999881"]
           }
         ]
       }
@@ -1332,10 +1156,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd19", "40", 1, 0, 771, -3, 39, "11469", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd19", 2, "988531"]
           }
         ]
       }
@@ -1361,10 +1181,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd20", "41", 1, 1, 810, -3, 0, "120", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd20", 1, "999880"]
           }
         ]
       }
@@ -1390,10 +1206,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd20", "42", 1, 0, 790, -3, 1, "11850", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd20", 2, "988150"]
           }
         ]
       }
@@ -1419,10 +1231,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd21", "43", 1, 1, 811, -3, 2, "121", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd21", 1, "999879"]
           }
         ]
       }
@@ -1448,10 +1256,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd21", "44", 1, 0, 789, -3, 3, "11934", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd21", 2, "988066"]
           }
         ]
       }
@@ -1477,10 +1281,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd22", "45", 1, 1, 812, -3, 4, "122", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd22", 1, "999878"]
           }
         ]
       }
@@ -1506,10 +1306,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd22", "46", 1, 0, 788, -3, 5, "12017", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd22", 2, "987983"]
           }
         ]
       }
@@ -1535,10 +1331,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd23", "47", 1, 1, 813, -3, 6, "123", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd23", 1, "999877"]
           }
         ]
       }
@@ -1564,10 +1356,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd23", "48", 1, 0, 787, -3, 7, "12101", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd23", 2, "987899"]
           }
         ]
       }
@@ -1593,10 +1381,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd24", "49", 1, 1, 814, -3, 8, "124", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd24", 1, "999876"]
           }
         ]
       }
@@ -1622,10 +1406,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd24", "50", 1, 0, 786, -3, 9, "12183", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd24", 2, "987817"]
           }
         ]
       }
@@ -1651,10 +1431,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd25", "51", 1, 1, 815, -3, 10, "125", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd25", 1, "999875"]
           }
         ]
       }
@@ -1680,10 +1456,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd25", "52", 1, 0, 785, -3, 11, "12266", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd25", 2, "987734"]
           }
         ]
       }
@@ -1709,10 +1481,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd26", "53", 1, 1, 816, -3, 12, "126", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd26", 1, "999874"]
           }
         ]
       }
@@ -1738,10 +1506,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd26", "54", 1, 0, 784, -3, 13, "12348", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd26", 2, "987652"]
           }
         ]
       }
@@ -1767,10 +1531,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd27", "55", 1, 1, 817, -3, 14, "127", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd27", 1, "999873"]
           }
         ]
       }
@@ -1796,10 +1556,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd27", "56", 1, 0, 783, -3, 15, "12431", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd27", 2, "987569"]
           }
         ]
       }
@@ -1825,10 +1581,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd28", "57", 1, 1, 818, -3, 16, "128", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd28", 1, "999872"]
           }
         ]
       }
@@ -1854,10 +1606,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd28", "58", 1, 0, 782, -3, 17, "12512", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd28", 2, "987488"]
           }
         ]
       }
@@ -1883,10 +1631,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd29", "59", 1, 1, 819, -3, 18, "129", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd29", 1, "999871"]
           }
         ]
       }
@@ -1912,10 +1656,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd29", "60", 1, 0, 781, -3, 19, "12594", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd29", 2, "987406"]
           }
         ]
       }
@@ -1941,10 +1681,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd30", "61", 1, 1, 820, -3, 20, "130", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd30", 1, "999870"]
           }
         ]
       }
@@ -1970,10 +1706,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd30", "62", 1, 0, 780, -3, 21, "12675", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd30", 2, "987325"]
           }
         ]
       }
@@ -1999,10 +1731,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd31", "63", 1, 1, 821, -3, 22, "131", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd31", 1, "999869"]
           }
         ]
       }
@@ -2028,10 +1756,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd31", "64", 1, 0, 779, -3, 23, "12757", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd31", 2, "987243"]
           }
         ]
       }
@@ -2057,10 +1781,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd32", "65", 1, 1, 822, -3, 24, "132", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd32", 1, "999868"]
           }
         ]
       }
@@ -2086,10 +1806,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd32", "66", 1, 0, 778, -3, 25, "12837", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd32", 2, "987163"]
           }
         ]
       }
@@ -2115,10 +1831,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd33", "67", 1, 1, 823, -3, 26, "133", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd33", 1, "999867"]
           }
         ]
       }
@@ -2144,10 +1856,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd33", "68", 1, 0, 777, -3, 27, "12918", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd33", 2, "987082"]
           }
         ]
       }
@@ -2173,10 +1881,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd34", "69", 1, 1, 824, -3, 28, "134", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd34", 1, "999866"]
           }
         ]
       }
@@ -2202,10 +1906,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd34", "70", 1, 0, 776, -3, 29, "12998", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd34", 2, "987002"]
           }
         ]
       }
@@ -2231,10 +1931,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd35", "71", 1, 1, 825, -3, 30, "135", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd35", 1, "999865"]
           }
         ]
       }
@@ -2260,10 +1956,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd35", "72", 1, 0, 775, -3, 31, "13079", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd35", 2, "986921"]
           }
         ]
       }
@@ -2289,10 +1981,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd36", "73", 1, 1, 826, -3, 32, "136", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd36", 1, "999864"]
           }
         ]
       }
@@ -2318,10 +2006,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd36", "74", 1, 0, 774, -3, 33, "13158", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd36", 2, "986842"]
           }
         ]
       }
@@ -2347,10 +2031,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd37", "75", 1, 1, 827, -3, 34, "137", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd37", 1, "999863"]
           }
         ]
       }
@@ -2376,10 +2056,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd37", "76", 1, 0, 773, -3, 35, "13238", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd37", 2, "986762"]
           }
         ]
       }
@@ -2405,10 +2081,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd38", "77", 1, 1, 828, -3, 36, "138", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd38", 1, "999862"]
           }
         ]
       }
@@ -2434,10 +2106,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd38", "78", 1, 0, 772, -3, 37, "13317", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd38", 2, "986683"]
           }
         ]
       }
@@ -2463,10 +2131,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd39", "79", 1, 1, 829, -3, 38, "139", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd39", 1, "999861"]
           }
         ]
       }
@@ -2492,10 +2156,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd39", "80", 1, 0, 771, -3, 39, "13397", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd39", 2, "986603"]
           }
         ]
       }
@@ -2521,10 +2181,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "81", 1, 1, 801, -3, 40, "1001", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999999998999"]
           }
         ]
       }
@@ -2550,10 +2206,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "82", 1, 0, 799, -3, 41, "99875", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999900125"]
           }
         ]
       }
@@ -2567,9 +2219,9 @@
         "refused": null,
         "result": { "base": "500", "quote": "50063", "fee": "51", "levels": 1 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.dave.16.0", "amount": "500", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "500", "q": "50063" } },
-          { "token": 2, "from": "ex.dave.16.0", "to": "ex.ex.22.1", "amount": "50063", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "500", "q": "50063" } },
-          { "token": 2, "from": "ex.dave.16.0", "to": "ex.ex.18.1", "amount": "51", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "500", "q": "50063", "f": "51" } }
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.dave.16.0", "amount": "500", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "500", "q": "50063", "t": "365072220160" } },
+          { "token": 2, "from": "ex.dave.16.0", "to": "ex.ex.22.1", "amount": "50063", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "500", "q": "50063", "t": "365072220160" } },
+          { "token": 2, "from": "ex.dave.16.0", "to": "ex.ex.18.1", "amount": "51", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "500", "q": "50063", "f": "51", "t": "365072220160" } }
         ],
         "events": [
           {
@@ -2594,14 +2246,6 @@
               630723000,
               "365072220160"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["dave", 1, "10000000000500"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["dave", 2, "9999999949886"]
           }
         ]
       }
@@ -2621,10 +2265,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "81", 1, 1, 801, -3, 40, "1001", "0", "50062", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999950187"]
           }
         ]
       }
@@ -2653,10 +2293,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "81", 1, 1, 801, -3, 40, "1001", "0", "50062", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999999999500"]
           }
         ]
       }
@@ -2680,10 +2316,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "82", 1, 0, 799, -3, 41, "99875", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "10000000050062"]
           }
         ]
       }
@@ -2716,14 +2348,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd0", "2", 1, 0, 790, -3, 1, "9875", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd0", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd0", 2, "1000000"]
           }
         ]
       }
@@ -2756,14 +2380,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd1", "4", 1, 0, 789, -3, 3, "9962", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd1", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd1", 2, "1000000"]
           }
         ]
       }
@@ -2796,14 +2412,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd2", "6", 1, 0, 788, -3, 5, "10047", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd2", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd2", 2, "1000000"]
           }
         ]
       }
@@ -2836,14 +2444,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd3", "8", 1, 0, 787, -3, 7, "10133", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd3", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd3", 2, "1000000"]
           }
         ]
       }
@@ -2876,14 +2476,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd4", "10", 1, 0, 786, -3, 9, "10218", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd4", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd4", 2, "1000000"]
           }
         ]
       }
@@ -2916,14 +2508,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd5", "12", 1, 0, 785, -3, 11, "10304", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd5", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd5", 2, "1000000"]
           }
         ]
       }
@@ -2956,14 +2540,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd6", "14", 1, 0, 784, -3, 13, "10388", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd6", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd6", 2, "1000000"]
           }
         ]
       }
@@ -2996,14 +2572,6 @@
           {
             "name": "orderChanged",
             "fields": ["crowd7", "16", 1, 0, 783, -3, 15, "10473", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd7", 1, "1000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["crowd7", 2, "1000000"]
           }
         ]
       }

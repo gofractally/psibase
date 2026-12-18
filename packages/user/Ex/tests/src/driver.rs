@@ -101,7 +101,6 @@ impl Run {
         let b = &mut self.b;
         match action {
             "open" => b.open(sender, tk("token")),
-            "report" => b.report(sender, tk("token")),
             "createMarket" => {
                 let (base, quote) = (tk("base"), tk("quote"));
                 b.create_market(sender, base, quote, arg(args, "baseAmount"), arg(args, "quoteAmount"), arg(args, "feePpm") as u32)
@@ -298,6 +297,13 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                 if w.get("memo").is_none() {
                     g.as_object_mut().unwrap().remove("memo");
                 }
+                // `data.t`, the trade's seq (list (17)): this step's block and the trade's number in it,
+                // as `traded.seq` below. A vector writes the block as the step's number plus one.
+                if let Some(t) = g["data"].get("t").map(num) {
+                    if t >> 32 == block as u64 {
+                        g["data"]["t"] = json!(((i as u64 + 1) << 32 | (t & 0xffff_ffff)).to_string());
+                    }
+                }
                 if !same(w, &g) {
                     return Err(at(&format!("transfer {n} is {g}, expected {w}")));
                 }
@@ -334,10 +340,6 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                     if num(t) == block_time as u64 {
                         *t = json!(time);
                     }
-                }
-                if e["name"] == "balanceChanged" {
-                    let t = &mut e["fields"][1];
-                    *t = json!(run.named(num(t) as u32));
                 }
                 e
             };

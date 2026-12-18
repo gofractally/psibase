@@ -202,7 +202,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         rig.give(person, base, 5_000_0000);
         rig.give(person, quote, 900_000_00);
     }
-    // The second account puts its tokens in the exchange with its own three actions.
+    // The second account puts its tokens in the exchange with its own two actions.
     rig.deposit(BOB, base, 1_000_0000);
     rig.deposit(BOB, quote, 300_000_00);
 
@@ -216,14 +216,14 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // ---- the first deposit and the market. No screen of the terminal names a token no market has, and none
     // makes a market (the page has both in one dialog): the two are asked of the plugin as that dialog asks.
     // THE DEPOSIT IS THE WALLET'S: the exchange's plugin asks the wallet's for a payment into the person's row
-    // here and sends `open`, that payment and `report` as ONE transaction of the person's.
+    // here and sends `open` and that payment as ONE transaction of the person's.
     for (token, amount) in [(base, 2_000_0000u64), (quote, 400_000_00u64)] {
         let receipt = open.rig.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false)));
         assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
     }
     let receipt = open.rig.intent("create_market", psio::to_pssz(&(base, quote, 1_000_0000u64, 200_000_00u64, 3000u32)));
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
-    assert_eq!(open.sent(), [vec!["open", "pay", "report"], vec!["open", "pay", "report"], vec!["createMarket"]]);
+    assert_eq!(open.sent(), [vec!["open", "pay"], vec!["open", "pay"], vec!["createMarket"]]);
     let asked: Vec<(u32, String, String)> = open.rig.wallet.payments.iter().map(|p| (p.token, p.amount.clone(), p.memo.clone())).collect();
     assert_eq!(asked, [(base, "2000.0000".to_string(), "deposit".to_string()), (quote, "400000.00".to_string(), "deposit".to_string())], "what the wallet was asked for");
     open.block();
@@ -240,7 +240,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     assert!(open.text().contains("Deposit mint1.#1") && open.line("In wallet").contains("3,000 mint1.#1"), "{}", open.text());
     open.typed("250.5").press("Enter");
     assert_eq!((open.model.screen, open.model.message.as_str()), (Screen::Balances, "Deposited"));
-    assert_eq!(open.sent(), [["open", "pay", "report"]]);
+    assert_eq!(open.sent(), [["open", "pay"]]);
     open.block();
     assert_eq!(cells(&open.line("mint1.#1 ")), ["›", "mint1.#1", "1,250.5", "0", "0", "2,749.5"]);
     let alice = acct(ALICE);
@@ -331,15 +331,19 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     assert_eq!(cells(&open.line("Your shares"))[2], model_amount(10_000_000 + preview.shares - 1000, 0));
     quiet(&mut open, "collecting, cancelling, the pool");
 
-    // ---- history: WHERE THIS CHAIN STOPS. The exchange's history is the token service's transfers with the
-    // exchange, which this tree's token service cannot yet list: the query service says so, and the screen has
-    // no rows. (The history's walk over pages is tested on the mock only: client-plugin/tests.)
+    // ---- history: WHERE THIS CHAIN STOPS. The exchange's history is the token service's transfers of the pair
+    // (the person, the exchange), a read that today's token service answers for no party: `ex+1`'s call ends
+    // the request in the token service's words (the node's 500), the host fails the plugin's read with them,
+    // and the screen has those words and no rows. (The history's walk over pages is tested on the mock only:
+    // client-plugin/tests.)
     open.keys("Esc Esc 4");
     let reads = open.rig.reads_taken();
     assert!(reads.len() == 1 && reads[0].contains("transfers(limit: 100)"), "{reads:?}");
-    let answer: Value = serde_json::from_str(&open.rig.ask(Some(ALICE), &reads[0])).unwrap();
-    assert!(answer["errors"][0]["message"].as_str().is_some_and(|m| m.starts_with("not built: the token service's range read of transfers")), "{answer}");
-    assert!(open.model.history.is_empty());
+    let (status, body) = open.rig.asked(Some(ALICE), &reads[0]);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, answer["cause"].as_str(), answer["text"].as_str()), (500, Some("service"), Some(super::wire::NO_PAIR_READ)), "{answer}");
+    assert!(open.model.history.is_empty() && !open.model.history_known);
+    assert_eq!(lines(&open.model).last().map(String::as_str), Some(format!("  the node refused the query (500): {}", super::wire::NO_PAIR_READ).as_str()), "{}", open.text());
 
     // ---- the end: every record the exchange handed its index was indexed, and both sides hold the same.
     let indexed = public(&mut open.rig, "indexed(market: 1) { handed done }")["indexed"].clone();

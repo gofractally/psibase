@@ -17,10 +17,12 @@
 //!
 //! WHAT IS PLAYED, not real: the host itself (no supervisor, no broker
 //! between modules, no signature: the tester pushes with the sender's name);
-//! the wallet's plugin (`played::wallet_answer`, the rules W1, W3, W6 of
-//! tokens-contract.md; the payment it would add is the real
-//! `tokens.transfer`, in the same transaction as the plugin's own actions);
-//! the device's tables (the runtime's own `Store`).
+//! the wallet's plugin (`played::wallet_answer`: `request_payment` as the
+//! real plugin answers another app's; the payment it adds is the real
+//! `tokens.transfer`, in the same transaction as the plugin's own actions;
+//! its live query's `heldBy`: the rows read from the REAL token service by
+//! the query the wallet's plugin sends, [`Rig::held_of`], answered again at
+//! the end of every block); the device's tables (the runtime's own `Store`).
 
 use super::super::bench::*;
 use super::super::driver::TEXTS;
@@ -41,6 +43,7 @@ use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use tokens_client_api::HeldByRow;
 
 pub const VIEW: &str = "ex/view";
 pub const ISSUER: &str = "mint1";
@@ -78,8 +81,13 @@ pub struct Rig {
     pub other: Vec<String>,
     pub items: BTreeMap<u64, Vec<Live>>,
     replies: BTreeMap<u64, Envelope>,
-    logins: BTreeMap<String, String>,
+    logins: BTreeMap<(String, AccountNumber), String>,
 }
+
+/// The token service's kind of a transfer that waits (`tokens_core::kind::WAITING`): no holding.
+const WAITING_KIND: u64 = 1;
+/// The token service's bit of a frozen row among its orders (`tokens_core::orders::FROZEN`).
+const ORDER_FROZEN: u64 = 0x04;
 
 /// The chain's address of a model's.
 pub fn real(a: &model::Address) -> Address {
@@ -162,7 +170,7 @@ impl Rig {
             refusals: Vec::new(),
             store: Store::default(),
             user: String::new(),
-            wallet: Wallet { approve: true, read: Some(true), ..Wallet::default() },
+            wallet: played::Wallet::shown(),
             subs: BTreeMap::new(),
             subscribed: Vec::new(),
             reads: Vec::new(),
@@ -212,14 +220,10 @@ impl Rig {
         self.mock.model.ledger.issue(&model::Address::wallet(who), token, amount, terms::OWN).unwrap();
     }
 
-    /// The person's own deposit as its three steps, each a block: `ex.open`,
-    /// the transfer, `ex.report`.
+    /// The person's own deposit as its two steps, each a block: `ex.open`
+    /// and the transfer.
     pub fn deposit(&mut self, who: &str, token: u32, amount: u64) {
-        for action in [
-            model::Action::Open { token },
-            model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount },
-            model::Action::Report { token },
-        ] {
+        for action in [model::Action::Open { token }, model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount }] {
             if let Err(why) = self.act(who, &action) {
                 panic!("the deposit of {amount} of token {token} by {who}: {action:?}: {why}");
             }
@@ -241,7 +245,6 @@ impl Rig {
         let b = &mut self.b;
         let done = match action {
             A::Open { token } => b.open(sender, *token),
-            A::Report { token } => b.report(sender, *token),
             A::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => b.create_market(sender, *base, *quote, *base_amount, *quote_amount, *fee_ppm),
             A::EnterPool { market, base, quote, at_least } => b.enter_pool(sender, *market, *base, *quote, *at_least),
             A::ExitPool { market, shares, at_least } => b.exit_pool(sender, *market, *shares, crate::Pair { base: at_least.base, quote: at_least.quote }),
@@ -346,6 +349,7 @@ impl Rig {
         for id in self.subs.keys() {
             broker::reply(plugin, *id, NEXT, psio::to_pssz(&Update { block, answer: None, events: bodies.clone() }));
         }
+        self.wallet_lives_again();
         time
     }
 
@@ -363,21 +367,111 @@ impl Rig {
     // ------------------------------------------------------ the queries
 
     fn login(&mut self, user: &str) -> String {
-        if let Some(token) = self.logins.get(user) {
+        self.login_at(user, EX)
+    }
+
+    /// The person's session with one service's host.
+    fn login_at(&mut self, user: &str, service: AccountNumber) -> String {
+        let key = (user.to_string(), service);
+        if let Some(token) = self.logins.get(&key) {
             return token.clone();
         }
-        let token = self.b.chain.login(acct(user), EX).unwrap_or_else(|e| panic!("login of {user}: {e}"));
-        self.logins.insert(user.to_string(), token.clone());
+        let token = self.b.chain.login(acct(user), service).unwrap_or_else(|e| panic!("login of {user} at {service}: {e}"));
+        self.logins.insert(key, token.clone());
         token
+    }
+
+    // ------------------------------------------------ the wallet's rows
+
+    /// WHAT `ex` HOLDS FOR `user` OF ONE TOKEN, AS THE WALLET'S PLUGIN SAYS
+    /// IT (`heldBy`): read from the REAL token service by the query the
+    /// wallet's plugin sends for it (`Tokens/plugin/src/logic.rs`,
+    /// `mine_within_query`: the person's list within one token and ONE
+    /// trustee, with the person's session at the token service's host), and
+    /// made the wallet's rows as its `held_by` makes them
+    /// (`Tokens/client-plugin/src/plugin.rs`): the asking app the trustee,
+    /// the person the beneficiary, no row that waits (kind 1), the amount
+    /// in the token's places. (`changed` is the wallet's own memory of what
+    /// it heard since it started: not played, and not asked.)
+    pub fn held_of(&mut self, user: &str, token: u32) -> Vec<HeldByRow> {
+        let text = format!(
+            "query {{ mine(user: \"{user}\", tokenId: {token}, trustee: \"ex\", first: 100) \
+             {{ edges {{ node {{ tokenId trustee beneficiary kind tag amount terms orders token {{ id precision }} }} }} pageInfo {{ hasNextPage }} }} headBlock }}"
+        );
+        let session = self.login_at(user, TOKENS);
+        let reply = self.b.chain.post_auth(TOKENS, "/graphql", HttpBody::graphql(&text), &session).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let said: Value = serde_json::from_slice(&reply.body).unwrap_or_else(|e| panic!("{text}: not JSON: {e}"));
+        let list = &said["data"]["mine"];
+        let edges = list["edges"].as_array().unwrap_or_else(|| panic!("{text}: the token service says {said}"));
+        assert_eq!(list["pageInfo"]["hasNextPage"], false, "more rows of one token than a page: {said}");
+        let digits = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or_else(|| panic!("a number: {v} in {said}"));
+        edges
+            .iter()
+            .map(|edge| &edge["node"])
+            .filter(|row| row["tokenId"] == token && row["trustee"] == "ex" && row["beneficiary"] == user && digits(&row["kind"]) != WAITING_KIND)
+            .map(|row| HeldByRow {
+                token_id: token,
+                kind: digits(&row["kind"]) as u8,
+                tag: digits(&row["tag"]),
+                // (As `tokens_core::decimal::format` writes it.)
+                amount: ex_mock_backends::tokens::decimal(digits(&row["amount"]), digits(&row["token"]["precision"]) as u8),
+                terms: digits(&row["terms"]) as u8,
+                frozen: digits(&row["orders"]) & ORDER_FROZEN != 0,
+                changed: None,
+            })
+            .collect()
+    }
+
+    /// What the wallet's plugin answers a live query now.
+    fn held_answer(&mut self, query: &[u8]) -> Vec<u8> {
+        let user = self.user.clone();
+        let rows: BTreeMap<u32, Vec<HeldByRow>> = played::wallet_live_tokens(query).into_iter().map(|token| (token, self.held_of(&user, token))).collect();
+        played::wallet_live_answer(query, !user.is_empty(), Some(Ok(rows)))
+    }
+
+    /// A live query on the wallet's plugin, as the real one serves it: its
+    /// first answer comes before the wallet has read the rows (`heldBy`
+    /// null), the next when it has.
+    fn wallet_live(&mut self, id: u64, body: &[u8]) {
+        let (query,): (Vec<u8>,) = psio::from_pssz(body).unwrap();
+        self.wallet.calls.push("live".into());
+        self.wallet.opened.push(played::wallet_live_tokens(&query));
+        let block = self.head();
+        let unread = played::wallet_live_answer(&query, !self.user.is_empty(), None);
+        broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: unread }));
+        let answer = self.held_answer(&query);
+        broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: answer.clone() }));
+        self.wallet.lives.insert(id, (query, answer));
+    }
+
+    /// A block ended: the wallet's plugin heard the token service's events
+    /// of it, and each live query whose rows changed is answered again.
+    fn wallet_lives_again(&mut self) {
+        let block = self.head();
+        let ids: Vec<u64> = self.wallet.lives.keys().copied().collect();
+        for id in ids {
+            let query = self.wallet.lives[&id].0.clone();
+            let answer = self.held_answer(&query);
+            if answer != self.wallet.lives[&id].1 {
+                broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: answer.clone() }));
+                self.wallet.lives.get_mut(&id).unwrap().1 = answer;
+            }
+        }
     }
 
     /// A query of the REAL `ex+1`, as a host sends the plugin's: the text
     /// POSTed to `ex`'s host with `reader`'s session (none: nobody is
     /// signed in). The response's body.
     pub fn ask(&mut self, reader: Option<&str>, text: &str) -> String {
+        self.asked(reader, text).1
+    }
+
+    /// The same with the answer's status (200, or the node's 500 where a
+    /// service the query called refused).
+    pub fn asked(&mut self, reader: Option<&str>, text: &str) -> (u16, String) {
         let token = reader.map(|user| self.login(user)).unwrap_or_default();
         let reply = self.b.chain.post_auth(EX, "/graphql", HttpBody::graphql(text), &token).unwrap_or_else(|e| panic!("{text}: {e}"));
-        String::from_utf8(reply.body.to_vec()).expect("an answer in UTF-8")
+        (reply.status, String::from_utf8(reply.body.to_vec()).expect("an answer in UTF-8"))
     }
 
     /// The same query of the real service and of the mock: both responses'
@@ -423,6 +517,7 @@ impl Rig {
         self.txs.clear();
         self.items.clear();
         self.replies.clear();
+        self.wallet.lives.clear();
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         self.serve(None);
@@ -500,6 +595,10 @@ impl Rig {
                     continue;
                 }
                 let id = envelope.request;
+                if envelope.to == "tokens" && envelope.method == "live" {
+                    self.wallet_live(id, &envelope.body);
+                    continue;
+                }
                 if envelope.to == "tokens" {
                     let (method, body) = played::wallet_answer(&mut self.wallet, &self.mock, &self.user, &mut self.txs, &envelope);
                     broker::reply(plugin, id, method, body);
@@ -507,6 +606,7 @@ impl Rig {
                 }
                 if envelope.to == HOST && envelope.method == CANCEL {
                     let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
+                    self.wallet.lives.remove(&gone);
                     self.subs.remove(&gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
                     continue;
@@ -531,7 +631,12 @@ impl Rig {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
-                        let answer = self.ask(self.reader().as_deref(), &text).into_bytes();
+                        let (status, answer) = self.asked(self.reader().as_deref(), &text);
+                        if status != 200 {
+                            broker::reply(plugin, id, ERROR, played::refused_query(status, answer.as_bytes()));
+                            continue;
+                        }
+                        let answer = answer.into_bytes();
                         broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block: self.head(), answer: Some(answer), events: Vec::new() }));
                         self.subs.insert(id, text);
                         continue;
@@ -546,8 +651,11 @@ impl Rig {
                             }
                         };
                         self.reads.push(text.clone());
-                        let body = self.ask(self.reader().as_deref(), &text).into_bytes();
-                        (OK, psio::to_pssz(&Stamped { body, block: Some(self.stamp()) }))
+                        let (status, body) = self.asked(self.reader().as_deref(), &text);
+                        match status {
+                            200 => (OK, psio::to_pssz(&Stamped { body: body.into_bytes(), block: Some(self.stamp()) })),
+                            _ => (ERROR, played::refused_query(status, body.as_bytes())),
+                        }
                     }
                     "submit" | "submit_under" => {
                         let actions = if envelope.method == "submit" {
@@ -664,6 +772,12 @@ impl Rig {
         self.serve(None);
         let items = self.items.remove(&query.request).unwrap_or_default();
         query.prepared.read(&items.last().expect("an answer").answer)
+    }
+
+    /// The newest answer of a live query, left where it is: none yet: null.
+    pub fn newest(&mut self, query: &Query) -> Value {
+        self.serve(None);
+        self.items.get(&query.request).and_then(|items| items.last()).map_or(Value::Null, |item| query.prepared.read(&item.answer))
     }
 
     /// What a query the view opens now is answered with, once everything

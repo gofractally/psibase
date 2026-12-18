@@ -2,9 +2,11 @@
 //! device once final, and never read again. A walk that is interrupted
 //! goes on where it stood, and leaves no hole.
 //!
-//! ONE LINE A MATCH (actions.md list (16)): the transfers one action of
-//! the exchange made for the person are one line, with the deal's average
-//! price; a level's price is never the line's.
+//! ONE LINE A TRADE (actions.md lists (16) and (17)(i)): the transfers
+//! that name one trade (`t` of their data: the seq of the action's
+//! `traded` event) are one line, with the deal's average price; a level's
+//! price is never the line's. A transfer that names no trade is a line
+//! alone. Nothing else joins two transfers.
 
 mod common;
 use common::*;
@@ -152,15 +154,34 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
     host.chain.tokens.walk_cap = 25;
     let first = host.now(&history(None));
     assert_eq!(seqs(&first), all_of(&host), "all 100: no hole between the new and the held");
-    // An exchange that did not turn its counterparty index on: Tokens refuses, and the view is told.
+    // A token service that answers no read of one pair's transfers (today's, for every party): `ex+1`'s
+    // call into it ends the request, the node answers 500 with the token service's words, the host fails
+    // the plugin's read with them, and the view is told those words: no page of records, and no body read.
     let mut host = Host::with_market();
     host.chain.tokens.counterparty_index.clear();
     let query = host.open(&history(None));
     let answer = host.answers(&query).pop().unwrap().2;
-    assert!(answer["errors"].to_string().contains("has not turned on its counterparty index"), "{answer}");
+    assert_eq!((&answer["data"]["history"], answer["errors"][0]["message"].as_str()), (&Value::Null, Some("the node refused the query (500): ex has not turned on its counterparty index")), "{answer}");
 }
 
-// ---------------------------------------------------------------- one line a match
+// ---------------------------------------------------------------- one line a trade
+
+/// What the lines of alice's history must be, from the token service's log alone: her transfers with the
+/// exchange, oldest first, those that name the same trade of the same market together, every other alone.
+/// (how many transfers, the trade named) a line, NEWEST FIRST.
+fn lines_of_the_log(host: &Host) -> Vec<(u64, Option<u64>)> {
+    let party = |a: &Address| a.beneficiary == "alice" && a.trustee == "ex" || a.trustee == "alice";
+    let mut out: Vec<(u64, Option<(u64, u64)>)> = Vec::new();
+    for record in host.chain.tokens.log.iter().filter(|r| party(&r.from) || party(&r.to)) {
+        let data: Value = serde_json::from_str(&record.data).unwrap_or(Value::Null);
+        let named = data.get("t").map(|t| (n(&data["mk"]), n(t)));
+        match out.last_mut() {
+            Some((legs, trade)) if named.is_some() && *trade == named => *legs += 1,
+            _ => out.push((1, named)),
+        }
+    }
+    out.into_iter().rev().map(|(legs, trade)| (legs, trade.map(|(_, t)| t))).collect()
+}
 
 const LINES: &str = "{ history(last: 100) { seq time what market side order token amount incoming base quote fee avg { quote base } legs price { m x } final } }";
 
@@ -225,26 +246,37 @@ fn two_equal_takes_in_one_block_are_two_lines() {
     assert_eq!(n(&shown[1]["seq"]) - n(&shown[2]["seq"]), 3, "the second take's first transfer follows the first take's three");
 }
 
+/// THE HOLE THE JOIN FOUND (list (17)(i)): in a market with no fee, a take wholly from a level and then, in
+/// the same second, an EQUAL take wholly from the pool. Their four transfers follow one another in the order
+/// ONE take's would (a level's fill, the payment for it, the payment to the pool, the pool's fill) with the
+/// same market, side, order, base, quote and fee. Only the trade each names says they are two.
 #[test]
-fn in_a_market_without_a_fee_two_takes_one_after_the_other_are_told_apart_by_their_deals() {
+fn in_a_market_without_a_fee_an_equal_take_from_a_level_and_then_from_the_pool_are_two_lines() {
     let mut host = Host::with_market();
-    // The same pair again, with no fee: a take then has no payment of a fee to the pool.
     host.act("carol", Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 0 }).unwrap();
     host.block();
     host.act("bob", limit(2, 1, 500_000, 210, 100)).unwrap();
+    // (Carol buys the pool up to the level's price and into the level.)
     assert_eq!(took(&host.act("carol", take(2, 0, 300_000, 1_000, 1)).unwrap()).3, 1);
     host.block();
-    // In ONE block: alice buys 1,000 from the level (its fill, its payment); bob sells into the pool, which is then
-    // the better price; alice buys 2,000 from the pool (her payment, the pool's fill). Her four transfers follow
-    // one another in the order ONE take's would.
-    let first = took(&host.act("alice", take(2, 0, 1_000, 1_000, 1)).unwrap());
-    host.act("bob", take(2, 1, 100_000, 1, 1_000)).unwrap();
-    let second = took(&host.act("alice", take(2, 0, 2_000, 1_000, 1)).unwrap());
-    assert_eq!((first.2, first.3, second.2, second.3), (0, 1, 0, 0), "no fee; the first from the level alone, the second from the pool alone");
+    // In ONE block: alice buys 10 from the level; bob sells a little into the pool, which is then the better
+    // price by a hair; alice buys 10 again, from the pool, for the same 22.
+    let first = took(&host.act("alice", take(2, 0, 10, 1_000, 1)).unwrap());
+    host.act("bob", take(2, 1, 100, 1, 1_000)).unwrap();
+    let second = took(&host.act("alice", take(2, 0, 10, 1_000, 1)).unwrap());
+    assert_eq!((first, second), ((10, 22, 0, 1), (10, 22, 0, 0)), "EQUAL deals with no fee; the first from the level alone, the second from the pool alone");
     host.block();
     let shown = lines(&mut host);
-    let brief: Vec<(u64, u64, u64)> = shown.iter().map(|l| (n(&l["base"]), n(&l["quote"]), n(&l["legs"]))).collect();
-    assert_eq!(brief, [(second.0, second.1, 2), (first.0, first.1, 2)], "two deals, two lines: {shown:#?}");
+    let want = trade("BUY", Value::Null, first, 2);
+    let mut want2 = want.clone();
+    want2["market"] = json!(2);
+    // (The fee is said by the payment to the pool, which a take from a level alone has not: there is none here.)
+    want2.as_object_mut().unwrap().remove("fee");
+    assert_eq!(shown.iter().map(|l| part(l, &want2)).collect::<Vec<_>>(), vec![want2.clone(), want2.clone()], "two trades, two lines: {shown:#?}");
+    assert_eq!(all_of(&host).len(), 4, "in her list of transfers with the exchange the four are next to each other");
+    // And each line is the trade it names: the two are two records of the public tape.
+    let named: Vec<Option<u64>> = lines_of_the_log(&host).iter().map(|(_, t)| *t).collect();
+    assert!(named.len() == 2 && named[0].is_some() && named[1].is_some() && named[0] != named[1], "{named:?}");
 }
 
 #[test]
@@ -331,7 +363,7 @@ fn a_match_whose_legs_came_in_two_pages_or_around_an_interrupted_walk_is_one_lin
 }
 
 #[test]
-fn a_claim_is_one_line_two_claims_are_two_and_every_other_action_is_one_line_too() {
+fn a_transfer_that_names_no_trade_is_a_line_alone_and_a_trade_is_one_line_whatever_action_made_it() {
     let mut host = Host::with_market();
     // (As a page has it: the person's orders are shown, so the person's own events come.)
     let orders = host.open("{ orders { id } }");
@@ -348,7 +380,7 @@ fn a_claim_is_one_line_two_claims_are_two_and_every_other_action_is_one_line_too
     let (left3, earned3) = figures(&host, 3);
     let earned3 = earned3.expect("proceeds");
     assert!(earned1 > 0 && earned2 > earned1 && left3 > 0 && earned3 > 0, "{earned1} {earned2} {left3} {earned3}");
-    // She claims both in ONE block, and cancels the third, which pays what it earned and gives back the rest.
+    // She claims both in ONE block, and cancels the third, which gives back the rest and pays what it earned.
     host.act("alice", Action::Claim { order: 1 }).unwrap();
     host.act("alice", Action::Claim { order: 2 }).unwrap();
     host.act("alice", Action::Cancel { order: 3 }).unwrap();
@@ -358,8 +390,9 @@ fn a_claim_is_one_line_two_claims_are_two_and_every_other_action_is_one_line_too
     assert_eq!(
         shown.iter().map(brief).collect::<Vec<_>>(),
         vec![
-            // The cancel: what comes back and what it earned are ONE line.
-            ("CANCEL".to_string(), 3, BASE, left3, true, 2, Value::Null),
+            // The cancel traded nothing: what it earned and what comes back are a line each, the same order's.
+            ("CANCEL".to_string(), 3, QUOTE, earned3, true, 1, Value::Null),
+            ("CANCEL".to_string(), 3, BASE, left3, true, 1, Value::Null),
             // TWO claims: a line each, each its own order's proceeds.
             ("CLAIM".to_string(), 2, QUOTE, earned2, true, 1, Value::Null),
             ("CLAIM".to_string(), 1, QUOTE, earned1, true, 1, Value::Null),
@@ -371,6 +404,7 @@ fn a_claim_is_one_line_two_claims_are_two_and_every_other_action_is_one_line_too
     );
     // One level's price is on a line of one level, as a detail; such a line has no average.
     assert!(shown.iter().all(|l| l["price"]["m"].is_number()), "{shown:#?}");
+    let before = shown.len();
 
     // A PLACING THAT TRADED: a buy above the pool's price trades and the rest rests: ONE line, at the average.
     let placed = match host.act("alice", limit(1, 0, 600_000, 230, 100)).unwrap().result {
@@ -378,25 +412,45 @@ fn a_claim_is_one_line_two_claims_are_two_and_every_other_action_is_one_line_too
         other => panic!("{other:?}"),
     };
     assert!(placed.base > 0 && placed.rested > 0, "{placed:?}");
-    // The pool: in, and out again.
+    // The pool. In with both tokens at another ratio than the pool's: the entry converts, which is a trade,
+    // and everything the entry moved is that trade's ONE line, said by the shares. In again at the pool's own
+    // ratio (what an exit of those shares would pay): nothing is converted, no trade, a line a transfer. Out:
+    // no trade, a line a transfer (the shares; what the pool pays, a token each).
     host.act("alice", Action::EnterPool { market: 1, base: 10_000, quote: 30_000, at_least: 0 }).unwrap();
+    host.block();
+    let share = host.chain.model.markets[&1].share_token;
+    let got = host.chain.model.ledger.balance(&Address::spot("alice"), share);
+    let (x, y) = (host.chain.model.markets[&1].x, host.chain.model.markets[&1].y);
+    host.act("alice", Action::EnterPool { market: 1, base: x / 1_000, quote: y / 1_000, at_least: 0 }).unwrap();
     host.act("alice", Action::ExitPool { market: 1, shares: 1_000, at_least: Pair { base: 0, quote: 0 } }).unwrap();
     host.block();
     let shown = lines(&mut host);
-    let want = trade("BUY", json!(placed.order), (placed.base, placed.quote, placed.fee, 0), n(&shown[2]["legs"]));
-    assert_eq!(part(&shown[2], &want), want, "{shown:#?}");
-    assert!(n(&shown[2]["legs"]) >= 3 && shown[2]["price"]["m"].is_number(), "its fills, its payments and the rest placed; where the rest rests is a detail");
-    assert_eq!(shown.iter().take(3).map(|l| (l["what"].as_str().unwrap(), n(&l["legs"]) > 1, l["avg"].is_null())).collect::<Vec<_>>(), [("EXIT", true, true), ("ENTER", true, true), ("FILL", true, false)]);
-    assert_eq!(shown.len(), 9, "an action a line: {shown:#?}");
+    let new = &shown[..shown.len() - before];
+    // Every line is what the token service's log says it is: the transfers naming one trade, or one transfer.
+    let of_the_log = lines_of_the_log(&host);
+    assert_eq!(shown.iter().map(|l| n(&l["legs"])).collect::<Vec<_>>(), of_the_log.iter().map(|(legs, _)| *legs).collect::<Vec<_>>(), "{shown:#?}");
+    let whats: Vec<(&str, bool, bool)> = new.iter().map(|l| (l["what"].as_str().unwrap(), n(&l["legs"]) > 1, l["avg"].is_null())).collect();
+    let (exits, rest) = whats.split_at(whats.iter().position(|w| w.0 != "EXIT").unwrap());
+    let (plain_entry, rest) = rest.split_at(rest.iter().position(|w| w.1).unwrap());
+    assert!(exits.len() == 3 && exits.iter().all(|w| *w == ("EXIT", false, true)), "an exit trades nothing: a line a transfer: {new:#?}");
+    assert!(plain_entry.len() >= 2 && plain_entry.iter().all(|w| *w == ("ENTER", false, true)), "an entry that converts nothing: a line a transfer: {new:#?}");
+    assert_eq!(rest, [("ENTER", true, true), ("FILL", true, false)], "{new:#?}");
+    // The entry that converted: said by its shares; no average (it is no deal of hers at a price).
+    let entered = &new[new.len() - 2];
+    assert_eq!((n(&entered["token"]) as u32, n(&entered["amount"]), entered["incoming"].as_bool()), (share, got, Some(true)), "{entered:#?}");
+    let want = trade("BUY", json!(placed.order), (placed.base, placed.quote, placed.fee, 0), n(&new[new.len() - 1]["legs"]));
+    let placing = &new[new.len() - 1];
+    assert_eq!(part(placing, &want), want, "{shown:#?}");
+    assert!(n(&placing["legs"]) >= 3 && placing["price"]["m"].is_number(), "its fills, its payments and the rest placed; where the rest rests is a detail");
 }
 
 #[test]
 fn a_line_is_final_when_all_its_transfers_are() {
     use ex_client_plugin::api::live::Entry;
-    use ex_client_plugin::history::{continues, matched, Leg};
-    let leg = |seq: u64, what: &str, step: u8, is_final: bool| Leg { entry: Entry { seq, time: 50, what: what.into(), market: Some(1), side: Some("BUY".into()), base: Some(10), quote: Some(21), token: 1, amount: 10, incoming: what == "FILL", legs: 1, is_final, ..Entry::default() }, step };
+    use ex_client_plugin::history::{matched, Leg};
+    let leg = |seq: u64, what: &str, step: u8, is_final: bool| Leg { entry: Entry { seq, time: 50, what: what.into(), market: Some(1), side: Some("BUY".into()), base: Some(10), quote: Some(21), token: 1, amount: 10, incoming: what == "FILL", legs: 1, is_final, ..Entry::default() }, step, t: Some(9) };
     let (fill, pay) = (leg(7, "FILL", 0, true), leg(8, "PAY", 1, false));
-    assert!(continues(&fill, &pay) && !continues(&pay, &fill));
+    assert_eq!(fill.trade(), pay.trade());
     let line = matched(&[&fill, &pay]);
     assert_eq!((line.seq, line.legs, line.is_final), (7, 2, false), "one transfer of it may still change: the line is not final");
     let line = matched(&[&fill, &Leg { entry: Entry { is_final: true, ..pay.entry.clone() }, ..pay.clone() }]);

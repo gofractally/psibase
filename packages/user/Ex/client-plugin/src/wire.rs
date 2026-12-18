@@ -41,7 +41,7 @@ pub mod index {
     pub const LEVEL_CHANGED: u8 = 2;
     pub const TRADED: u8 = 3;
     pub const ORDER_CHANGED: u8 = 4;
-    pub const BALANCE_CHANGED: u8 = 5;
+    // (5 was `balanceChanged`: the service has no such event, and the number is not used again.)
     pub const CONFIG_CHANGED: u8 = 6;
 }
 
@@ -114,18 +114,12 @@ pub struct OrderChanged {
     pub open: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
-pub struct BalanceChanged {
-    pub account: AccountNumber,
-    pub token: u32,
-    pub amount: u64,
-}
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct ConfigChanged {
     pub max_levels: u32,
 }
 
 /// An event's body as a subscriber is sent it: what it says, if it is one
-/// of `service`'s seven.
+/// of `service`'s six.
 pub fn event(body: &[u8], service: u64) -> Option<Ev> {
     let (emitter, number, data) = event_wire::unpack_body(body)?;
     if emitter != service {
@@ -152,7 +146,6 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
             let e = psio::from_pssz::<OrderChanged>(data).ok()?;
             Ev::OrderChanged { account: e.account.to_string(), order: e.order, market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, s: e.s, acc0: e.acc0, taken: e.taken, kind: e.kind, open: e.open }
         }
-        index::BALANCE_CHANGED => crate::seam_balance::event(data)?,
         index::CONFIG_CHANGED => Ev::ConfigChanged { max_levels: psio::from_pssz::<ConfigChanged>(data).ok()?.max_levels },
         _ => return None,
     })
@@ -229,21 +222,15 @@ pub fn points_query(market: u32, interval: u32, before: Option<u32>) -> String {
     format!("query {{ public {{ indexBlock poolPoints(market: {market}, interval: {}, last: 500{before}) {{ start base quote shares feeBase feeQuote }} }} }}", interval_name(interval).unwrap_or("M1"))
 }
 
-/// The person's subscription: their orders and the spot rows of `tokens`.
-pub fn mine_query(user: &str, tokens: &[u32]) -> String {
-    let list = tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-    format!("query {{ me(user: \"{user}\") {{ orders(first: 100) {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} opened(tokens: [{list}]) spot(tokens: [{list}]) }} }}")
+/// The person's subscription: their orders. (Their balances are the
+/// wallet's to say: `seam_held`.)
+pub fn mine_query(user: &str) -> String {
+    format!("query {{ me(user: \"{user}\") {{ orders(first: 100) {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
 }
 
 /// A further page of the person's orders.
 pub fn orders_query(user: &str, after: &str) -> String {
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100, after: \"{after}\") {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
-}
-
-/// The spot rows of tokens the person's subscription did not name.
-pub fn spot_query(user: &str, tokens: &[u32]) -> String {
-    let list = tokens.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-    format!("query {{ me(user: \"{user}\") {{ opened(tokens: [{list}]) spot(tokens: [{list}]) }} }}")
 }
 
 /// One page of the person's transfers with `ex`, newest first.
@@ -497,9 +484,6 @@ struct JConfig {
 }
 
 #[derive(Deserialize)]
-struct JQuantity(#[serde(deserialize_with = "u64_any")] u64);
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JTail {
     rows: Vec<JTrade>,
@@ -575,8 +559,6 @@ struct JPublic {
 #[derive(Deserialize, Default)]
 struct JMe {
     orders: Option<Connection<JOrder>>,
-    opened: Option<Vec<bool>>,
-    spot: Option<Vec<JQuantity>>,
     transfers: Option<TransferPage>,
 }
 
@@ -695,21 +677,13 @@ pub fn points(body: &[u8]) -> Result<(u32, Vec<Point>), String> {
     Ok((p.index_block.ok_or_else(|| missing("indexBlock"))?, rows.iter().map(|r| Point { start: r.start, base: r.base, quote: r.quote, shares: r.shares, fee_base: r.fee_base, fee_quote: r.fee_quote }).collect()))
 }
 
-fn rows_of(tokens: &[u32], opened: Option<Vec<bool>>, spot: Option<Vec<JQuantity>>) -> Result<BTreeMap<u32, u64>, String> {
-    let (opened, spot) = (opened.ok_or_else(|| missing("opened"))?, spot.ok_or_else(|| missing("spot"))?);
-    if opened.len() != tokens.len() || spot.len() != tokens.len() {
-        return Err("the exchange answered other tokens than were asked".into());
-    }
-    Ok(tokens.iter().zip(opened).zip(spot).filter(|((_, open), _)| *open).map(|((token, _), amount)| (*token, amount.0)).collect())
-}
-
 /// The answer of [`mine_query`], read at `block`: the part, and the cursor
 /// of a further page of orders if there is one.
-pub fn mine(body: &[u8], block: u32, user: &str, tokens: &[u32]) -> Result<(Mine, Option<String>), String> {
+pub fn mine(body: &[u8], block: u32, user: &str) -> Result<(Mine, Option<String>), String> {
     let me = me(body)?;
     let orders = me.orders.ok_or_else(|| missing("orders"))?;
     let next = orders.page_info.has_next_page.then(|| orders.page_info.end_cursor.clone()).flatten();
-    let mine = Mine { block, followed: true, user: user.to_string(), orders: orders.edges.iter().map(|e| (e.node.id, e.node.order())).collect(), spot: rows_of(tokens, me.opened, me.spot)?, ..Mine::default() };
+    let mine = Mine { block, followed: true, user: user.to_string(), orders: orders.edges.iter().map(|e| (e.node.id, e.node.order())).collect(), ..Mine::default() };
     Ok((mine, next))
 }
 
@@ -717,11 +691,6 @@ pub fn orders_page(body: &[u8]) -> Result<(Vec<MyOrder>, Option<String>), String
     let orders = me(body)?.orders.ok_or_else(|| missing("orders"))?;
     let next = orders.page_info.has_next_page.then(|| orders.page_info.end_cursor.clone()).flatten();
     Ok((orders.edges.iter().map(|e| e.node.order()).collect(), next))
-}
-
-pub fn spot_rows(body: &[u8], tokens: &[u32]) -> Result<BTreeMap<u32, u64>, String> {
-    let me = me(body)?;
-    rows_of(tokens, me.opened, me.spot)
 }
 
 pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {

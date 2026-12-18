@@ -446,7 +446,11 @@ pub struct Model {
     pub order: OrderForm,
     pub pool: PoolForm,
     pub fund: FundForm,
-    /// By slot: the answer says the node does not send this part's changes.
+    /// A LIST THAT COULD NOT BE READ, by the screen that shows it (Orders, Balances, History), in the words
+    /// of whoever failed it (the wallet, the node): said on that screen until an answer brings the list, and
+    /// never shown as an empty one.
+    pub unread: Vec<(Screen, String)>,
+    /// By slot: its newest answer is not `followed` (the node does not send the plugin what changes).
     pub not_live: Vec<Slot>,
     pub message: String,
     pub failed: bool,
@@ -459,10 +463,16 @@ pub struct Model {
     pub now: u32,
 }
 
+/// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
+/// fields say is shown, and a list that failed is said so on its screen ([`Model::unread`]), never read
+/// as "nothing there".
 macro_rules! data {
-    ($q:ident, $item:expr) => {
+    ($q:ident, $item:expr, $failed:ident) => {
         $item.and_then(|live: Live| match $q::read(&live.answer) {
-            Ok($q::Answer::Data { data: Some(data), .. }) => Ok(data),
+            Ok($q::Answer::Data { data: Some(data), errors }) => {
+                $failed = errors.first().map(|e| e.message.clone());
+                Ok(data)
+            }
             Ok($q::Answer::Data { errors, .. }) => Err(errors.first().map(|e| e.message.clone()).unwrap_or_default()),
             Ok($q::Answer::Refused(why)) => Err(why),
             Ok($q::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
@@ -576,9 +586,14 @@ impl Model {
 
     /// AN ANSWER OF A LIVE QUERY: now, and whenever what it selects changes.
     pub fn item(&mut self, slot: Slot, item: Result<Live, String>) {
+        let mut failed: Option<String> = None;
+        // NOT LIVE is the answer's own word (`followed`, the library's): the node does not send the plugin
+        // its events, and what is shown is read again only when the person says.
+        if let (Ok(live), Slot::List | Slot::Market | Slot::Mine) = (&item, slot) {
+            self.live(slot, live.followed);
+        }
         let read = match slot {
-            Slot::List => data!(list, item).map(|d| {
-                self.live(slot, d.stamp.live);
+            Slot::List => data!(list, item, failed).map(|d| {
                 if let Some(rows) = d.markets {
                     self.markets = rows
                         .into_iter()
@@ -598,8 +613,7 @@ impl Model {
                     self.chosen = self.chosen.min(self.markets.len().saturating_sub(1));
                 }
             }),
-            Slot::Market => data!(market, item).map(|d| {
-                self.live(slot, d.stamp.live);
+            Slot::Market => data!(market, item, failed).map(|d| {
                 let Some(m) = d.market.flatten() else {
                     self.market = None;
                     return;
@@ -624,42 +638,52 @@ impl Model {
                     trades: d.trades.unwrap_or_default().into_iter().map(|t| (t.side, t.base, t.px.text, t.time)).collect(),
                 });
             }),
-            Slot::Mine => data!(mine, item).map(|d| {
-                self.live(slot, d.stamp.live);
-                self.orders = d
-                    .orders
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|o| OrderRow { id: o.id, market: o.market, side: o.side, price: (o.price.m, o.price.x), remaining: o.remaining, claimable: o.claimable, expires: o.expires, auto: o.auto })
-                    .collect();
-                self.balances = d
-                    .balances
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|b| BalanceRow { token: Token { id: b.token.id, name: b.token.name, precision: b.token.precision }, wallet: b.wallet, spot: b.spot, in_orders: b.in_orders, claimable: b.claimable })
-                    .collect();
-                self.mine_known = true;
+            Slot::Mine => data!(mine, item, failed).map(|d| {
+                // (A list that failed stays as it was shown, and its screen says why.)
+                self.read(Screen::Orders, d.orders.is_some(), &failed);
+                if let Some(orders) = d.orders {
+                    self.orders = orders.into_iter().map(|o| OrderRow { id: o.id, market: o.market, side: o.side, price: (o.price.m, o.price.x), remaining: o.remaining, claimable: o.claimable, expires: o.expires, auto: o.auto }).collect();
+                    self.mine_known = true;
+                }
+                self.read(Screen::Balances, d.balances.is_some(), &failed);
+                if let Some(balances) = d.balances {
+                    self.balances = balances
+                        .into_iter()
+                        .map(|b| BalanceRow { token: Token { id: b.token.id, name: b.token.name, precision: b.token.precision }, wallet: b.wallet, spot: b.spot, in_orders: b.in_orders, claimable: b.claimable })
+                        .collect();
+                }
                 self.chosen = self.chosen.min(self.rows().saturating_sub(1));
             }),
-            Slot::History => data!(history, item).map(|d| {
-                self.history = d.history.unwrap_or_default().into_iter().map(|e| HistoryRow { time: e.time, what: e.what, market: e.market, side: e.side, token: e.token, amount: e.amount, incoming: e.incoming, avg: e.avg.map(|a| (a.quote, a.base)) }).collect();
-                self.history_known = true;
+            Slot::History => data!(history, item, failed).map(|d| {
+                self.read(Screen::History, d.history.is_some(), &failed);
+                if let Some(rows) = d.history {
+                    self.history = rows.into_iter().map(|e| HistoryRow { time: e.time, what: e.what, market: e.market, side: e.side, token: e.token, amount: e.amount, incoming: e.incoming, avg: e.avg.map(|a| (a.quote, a.base)) }).collect();
+                    self.history_known = true;
+                }
             }),
-            Slot::Price => data!(price, item).map(|d| {
+            Slot::Price => data!(price, item, failed).map(|d| {
                 self.order.parsed = d.parse_price.flatten().map(|p| Parsed { limit: (p.limit.quote, p.limit.base), rests_at: (p.rests_at.m, p.rests_at.x), shown: p.shown });
                 if self.order.parsed.is_none() {
                     self.order.quoted = None;
                 }
             }),
-            Slot::Quote => data!(quote, item).map(|d| {
+            Slot::Quote => data!(quote, item, failed).map(|d| {
                 self.order.quoted = d.quote.map(|q| Quoted { base: q.base, quote: q.quote, fee: q.fee, rests_at: q.rests_at.map(|p| (p.m, p.x)), rests: q.rests, returned: q.returned, minimum: q.minimum, refused: q.refused });
             }),
-            Slot::Entry => data!(entry, item).map(|d| {
+            Slot::Entry => data!(entry, item, failed).map(|d| {
                 self.pool.entered = d.pool_entry.map(|e| Entered { shares: e.shares, paid_in: (e.paid_in.base, e.paid_in.quote), returned: (e.returned.base, e.returned.quote), fee: e.fee, refused: e.refused });
             }),
         };
         if let Err(why) = read {
             self.say(Err(why));
+        }
+    }
+
+    /// A list of `screen` came with an answer (`there`), or failed in it.
+    fn read(&mut self, screen: Screen, there: bool, failed: &Option<String>) {
+        self.unread.retain(|(s, _)| *s != screen);
+        if !there {
+            self.unread.push((screen, failed.clone().unwrap_or_default()));
         }
     }
 
@@ -1093,6 +1117,10 @@ pub fn lines(model: &Model) -> Vec<String> {
                 _ => pool_lines(model, m, &mut out),
             },
         },
+    }
+    if let Some((_, why)) = model.unread.iter().find(|(screen, _)| *screen == model.screen).filter(|_| !model.user.is_empty()) {
+        out.push(String::new());
+        out.push(format!("  {why}"));
     }
     if let Some(wallet) = &model.wallet {
         out.push(String::new());

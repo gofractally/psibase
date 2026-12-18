@@ -3,8 +3,10 @@
 //! WHAT A VIEW SHOWS IS A LIVE QUERY (`live`, `ex_client_api::live`),
 //! answered from THE PICTURE the plugin holds ([`picture`]): the answer of
 //! one subscription per part (the market list; each open market; the
-//! person's orders and balances) and then ONLY the service's UI events,
-//! folded in as they come. Nothing is polled and no timer reads data. A
+//! person's orders) and then ONLY the service's UI events, folded in as
+//! they come; and from THE PERSON'S EXCHANGE BALANCES as the wallet's
+//! plugin says them, in ONE live query on it ([`seam_held`]: `heldBy`).
+//! Nothing is polled and no timer reads data. A
 //! gap or a reset ends a subscription: subscribing again is the one
 //! re-read. A node that answers and does not follow leaves the picture
 //! "not live": it is read again only on the person's own applied action or
@@ -26,7 +28,6 @@ pub mod memo;
 pub mod picture;
 pub mod preview;
 pub mod query;
-pub mod seam_balance;
 pub mod seam_held;
 pub mod wire;
 
@@ -36,7 +37,7 @@ use picture::{Ev, Picture};
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, live::Live, table, Error, Page, Remote, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
-use query::{Root, TokenMeta, Want, World};
+use query::{Held, Root, TokenMeta, Want, World};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{poll_fn, Future};
@@ -69,6 +70,8 @@ pub struct HistoryRow {
     pub entry: api::live::Entry,
     /// Its place among its action's transfers (`memo::decode`).
     pub step: u8,
+    /// The trade it is a part of (the `t` of its data); none: of no trade.
+    pub t: Option<u64>,
 }
 table!(HistoryRow, persistent, u64, |row| row.seq);
 
@@ -133,6 +136,8 @@ thread_local! {
     static WAKE: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     /// The markets the plugin itself has open for its armed stops ([`keep_watch`]).
     static WATCH: RefCell<BTreeSet<u32>> = const { RefCell::new(BTreeSet::new()) };
+    /// The one live query on the wallet's plugin ([`held_watch`]); dropped, it is withdrawn.
+    static HELD_WATCH: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
 }
 
 fn world() -> Rc<RefCell<World>> {
@@ -152,6 +157,7 @@ pub fn start_again_for_tests() {
     RESTORED.with(|r| r.set(false));
     WAKE.with(|w| w.set((0, 0)));
     WATCH.with(|w| w.borrow_mut().clear());
+    HELD_WATCH.with(|h| h.borrow_mut().take());
 }
 
 /// What is held now. For this crate's tests, which compare it with a
@@ -328,14 +334,14 @@ impl Part {
         match self {
             Part::Base => wire::base_query(),
             Part::Open(market) => wire::open_query(*market, picture::book_kept(w.picture.max_levels())),
-            Part::Mine(user) => wire::mine_query(user, &mine_tokens(&w.picture)),
+            Part::Mine(user) => wire::mine_query(user),
         }
     }
 }
 
-/// The tokens the person's subscription names (the service lists no
-/// "tokens held": the plugin asks for the tokens of the markets it knows,
-/// the open ones first; `opened` and `spot` take at most 100).
+/// The tokens of the markets the plugin knows, the open ones first, at
+/// most 100: nobody lists "the tokens an app holds for a person", so the
+/// wallet is asked about these.
 fn mine_tokens(p: &Picture) -> Vec<u32> {
     let mut tokens: Vec<u32> = Vec::new();
     let open = p.open.values().map(|o| &o.market);
@@ -352,7 +358,7 @@ fn mine_tokens(p: &Picture) -> Vec<u32> {
 
 /// What a subscription said: its answer replaces the part; its events are
 /// folded into it, in the order they came.
-fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std::result::Result<(), String> {
+fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result<(), String> {
     let w = world();
     let mut w = w.borrow_mut();
     let w = &mut *w;
@@ -373,8 +379,7 @@ fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std
                 }
             },
             Part::Mine(user) => {
-                let (mine, more) = wire::mine(answer, update.block, user, tokens)?;
-                w.known_spot = tokens.iter().copied().collect();
+                let (mine, more) = wire::mine(answer, update.block, user)?;
                 w.picture.mine = Some(mine);
                 w.orders_after = more;
             }
@@ -417,7 +422,7 @@ fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std
                     mine.apply(update.block, e);
                     match e {
                         // The person's own transaction moved something: newer history may exist.
-                        Ev::BalanceChanged { account, .. } if account == user => w.history.due = true,
+                        // (What moves a balance and no order is heard from the wallet: `held_said`.)
                         Ev::OrderChanged { account, order, market, side, m, x, open, .. } if account == user => {
                             w.history.due = true;
                             // An order that came to rest: the expiration written before its transaction is bound to it.
@@ -505,6 +510,8 @@ async fn after(part: &Part) -> Result<()> {
                     }
                 }
             }
+            // A market that is new has tokens the wallet was not asked about.
+            held_watch(false);
         }
         Part::Open(market) => {
             let due = w.borrow().picture.open.get(market).filter(|o| o.handover_due()).map(|o| (o.folded, o.block));
@@ -586,10 +593,6 @@ async fn after(part: &Part) -> Result<()> {
 async fn follow(part: Part, sub: Sub) -> Result<()> {
     let service = AccountNumber::from_exact(api::SERVICE).map_err(|_| Error::new("no such service"))?.value;
     let mut gone = sub.gone.wait();
-    let tokens = match &part {
-        Part::Mine(_) => mine_tokens(&world().borrow().picture),
-        _ => Vec::new(),
-    };
     let mut updates = host::subscribe(part.query());
     let mut heard = false;
     loop {
@@ -606,7 +609,7 @@ async fn follow(part: Part, sub: Sub) -> Result<()> {
         match item {
             Some(Ok(update)) => {
                 heard = true;
-                if let Err(why) = take(&part, &update, &tokens, service) {
+                if let Err(why) = take(&part, &update, service) {
                     world().borrow_mut().failed.insert(part.want(), why);
                 }
                 sub.said.notify_all();
@@ -761,6 +764,14 @@ fn again() {
     for part in &parts {
         start(part);
     }
+    // The wallet's query, if it ended or could not say: asked again, once.
+    let held = {
+        let w = w.borrow();
+        w.held.wanted && !w.held.fresh && (!w.held.open || w.held.failed.is_some())
+    };
+    if held {
+        held_watch(true);
+    }
     announce();
 }
 
@@ -796,16 +807,135 @@ async fn read_again() -> Result<()> {
         }
     }
     if let Some(user) = mine {
-        let tokens = mine_tokens(&w.borrow().picture);
-        let (body, block) = read(wire::mine_query(&user, &tokens), 0).await?;
-        let (fresh, _) = wire::mine(&body, block, &user, &tokens).map_err(Error::new)?;
+        let (body, block) = read(wire::mine_query(&user), 0).await?;
+        let (fresh, _) = wire::mine(&body, block, &user).map_err(Error::new)?;
         let mut w = w.borrow_mut();
         if w.picture.mine.as_ref().is_some_and(|m| !m.followed && m.user == user) {
             w.picture.mine = Some(picture::Mine { followed: false, ..fresh });
         }
     }
+    // The balances, where the wallet does not follow them: its query is opened anew, which reads them.
+    let held = {
+        let w = w.borrow();
+        w.held.wanted && !w.held.fresh && !w.held.followed
+    };
+    if held {
+        held_watch(true);
+    }
     announce();
     Ok(())
+}
+
+// ------------------------------------------------------ the person's balances
+
+/// The tokens the wallet is asked about: those a view named, then those of
+/// the markets known; at most the wallet's hundred.
+fn held_tokens(w: &World) -> Vec<u32> {
+    let mut tokens: Vec<u32> = w.held.extra.iter().copied().take(seam_held::MAX_TOKENS).collect();
+    for token in mine_tokens(&w.picture) {
+        if !tokens.contains(&token) && tokens.len() < seam_held::MAX_TOKENS {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+/// THE ONE LIVE QUERY ON THE WALLET'S PLUGIN: `heldBy` of [`held_tokens`],
+/// kept open from when a view first selects the person's balances. It is
+/// opened anew (the one before is withdrawn) when the tokens to ask about
+/// change, and with `again` (the query ended or could not say, or the
+/// wallet does not follow the rows and the person acted or pressed: a
+/// query newly opened is read by the wallet). Nothing here waits or asks
+/// on a clock: every answer is the wallet's own doing.
+fn held_watch(again: bool) {
+    let user = host::user();
+    let w = world();
+    let (tokens, request) = {
+        let mut w = w.borrow_mut();
+        if !w.held.wanted || user.is_empty() {
+            return;
+        }
+        let tokens = held_tokens(&w);
+        // Opened: the first time; when the tokens to ask a query that STANDS about changed; and `again`.
+        // (A query that ended is not asked for again from here: only by `again`.)
+        let first = !w.held.open && w.held.asked.is_empty();
+        let changed = w.held.open && w.held.asked != tokens;
+        if !(again || first || changed) {
+            return;
+        }
+        if tokens.is_empty() {
+            // No market is known and no token was named: there is nothing to ask, and nothing is held.
+            HELD_WATCH.with(|h| h.borrow_mut().take());
+            w.held = Held { wanted: true, heard: true, followed: true, ..Held::default() };
+            return;
+        }
+        let request = match seam_held::request(&tokens) {
+            Ok(request) => request,
+            Err(why) => {
+                w.held.failed = Some(why);
+                return;
+            }
+        };
+        if !w.held.heard {
+            w.held.followed = true;
+        }
+        w.held.asked = tokens.clone();
+        w.held.open = true;
+        w.held.fresh = true;
+        w.held.failed = None;
+        (tokens, request)
+    };
+    let watch = pcp::live::watch(api::WALLET, request, move |item| held_said(&tokens, &user, item));
+    HELD_WATCH.with(|h| *h.borrow_mut() = Some(watch));
+}
+
+/// What the wallet's query said: the rows of `asked` replace what was held
+/// of the person's exchange balances. A query that ended, or a field that
+/// failed, leaves what was held standing, not followed, and says why.
+fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
+    let w = world();
+    let moved = {
+        let mut w = w.borrow_mut();
+        let held = &mut w.held;
+        held.fresh = false;
+        let moved = match item {
+            Err(error) => {
+                held.open = false;
+                held.followed = false;
+                held.failed = Some(error.text().to_string());
+                false
+            }
+            Ok(live) => match seam_held::read(&live.answer) {
+                // Not read yet: the wallet answers again when it has.
+                Ok(None) => false,
+                Ok(Some(rows)) => {
+                    // (A token that was not asked before is not a balance that moved.)
+                    let moved = held.answered.iter().any(|token| held.spot.get(token) != rows.get(token));
+                    held.answered = asked.iter().copied().collect();
+                    held.spot = rows;
+                    held.heard = true;
+                    held.followed = live.followed;
+                    held.failed = None;
+                    moved
+                }
+                Err(why) => {
+                    held.followed = false;
+                    held.failed = Some(why);
+                    false
+                }
+            },
+        };
+        if moved {
+            // Something moved the person's balance (on any device): newer history may exist.
+            w.history.due = true;
+        }
+        moved && w.history_ready
+    };
+    if moved && HISTORY_VIEWS.with(Cell::get) > 0 {
+        let user = user.to_string();
+        pcp::spawn(async move { walk(&user).await });
+    }
+    announce();
 }
 
 // ------------------------------------------------------ the wallet
@@ -835,23 +965,18 @@ async fn token_meta(token: u32) -> Result<TokenMeta> {
     Ok(meta)
 }
 
-/// The person's own balance of a token, and this app's permissions, as
-/// the wallet says them now. (Not live: tokens-contract.md R7, R9.)
+/// The person's own balance of a token, as the wallet says it now, under
+/// the read grant (asked again after the person's own action; none: this
+/// app may not read it).
 async fn wallet_says(token: u32) {
     let balance = match tokens_plugin().sources_of_user(token).await {
         Ok(sources) => Some(sources.iter().filter(|s| s.what == "balance").map(|s| s.units).sum::<u64>()),
         Err(_) => None,
     };
-    let standing = tokens_plugin().my_permission(token).await.ok().flatten().is_some();
     let w = world();
     let mut w = w.borrow_mut();
     w.read_grant = balance.is_some() || (w.read_grant && w.wallet.values().any(Option::is_some));
     w.wallet.insert(token, balance);
-    if standing {
-        w.standing.insert(token);
-    } else {
-        w.standing.remove(&token);
-    }
 }
 
 /// After the person's own applied action: the wallet's figures that are
@@ -875,7 +1000,7 @@ async fn history_ready() -> Result<()> {
     let w = world();
     let mut w = w.borrow_mut();
     if !w.history_ready {
-        w.history = history::Reader::restored(rows.into_iter().map(|r| history::Leg { entry: r.entry, step: r.step }).collect(), saved);
+        w.history = history::Reader::restored(rows.into_iter().map(|r| history::Leg { entry: r.entry, step: r.step, t: r.t }).collect(), saved);
         w.history_ready = true;
     }
     Ok(())
@@ -894,7 +1019,7 @@ async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
     let rows = page.rows.iter().map(|t| memo::decode(t, user, api::SERVICE)).collect();
     let changed = w.borrow_mut().history.page(rows, page.up_to, page.more, now_s());
     for leg in changed.keep {
-        Table::<HistoryRow>::new().put(&HistoryRow { seq: leg.entry.seq, entry: leg.entry, step: leg.step }).await?;
+        Table::<HistoryRow>::new().put(&HistoryRow { seq: leg.entry.seq, entry: leg.entry, step: leg.step, t: leg.t }).await?;
     }
     if changed.saved {
         let saved = w.borrow().history.saved.clone();
@@ -959,16 +1084,36 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
                 base.more = more;
             }
         }
-        Want::Spot(token) => {
-            let (body, _) = read(wire::spot_query(user, &[*token]), 0).await?;
-            let rows = wire::spot_rows(&body, &[*token]).map_err(Error::new)?;
-            let mut w = w.borrow_mut();
-            w.known_spot.insert(*token);
-            if let Some(mine) = &mut w.picture.mine {
-                for (token, amount) in rows {
-                    // (An event since is newer than the read.)
-                    mine.spot.entry(token).or_insert(amount);
+        Want::Held(token) => {
+            // The markets' tokens are asked along: the list first.
+            subscribed(Part::Base).await?;
+            {
+                let mut w = w.borrow_mut();
+                w.held.wanted = true;
+                if let Some(token) = token {
+                    w.held.extra.insert(*token);
                 }
+            }
+            held_watch(false);
+            loop {
+                let changed = CHANGED.with(Signal::wait);
+                {
+                    let w = w.borrow();
+                    let said = match token {
+                        Some(token) => w.held.answered.contains(token),
+                        None => w.held.heard,
+                    };
+                    if said {
+                        break;
+                    }
+                    if let Some(why) = &w.held.failed {
+                        return Err(Error::new(why.clone()));
+                    }
+                    if token.is_some_and(|token| !w.held.asked.contains(&token)) {
+                        return Err(Error::new("the balances of at most 100 tokens are read at a time"));
+                    }
+                }
+                changed.await;
             }
         }
         Want::Candles(market, interval, None) => {
@@ -1125,7 +1270,18 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         round += 1;
         if wants.is_empty() || round > 12 {
             let w = w.borrow();
-            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed: w.picture.followed(), answer });
+            // Followed: every part held is, and the balances are where a view selected them.
+            let followed = w.picture.followed() && (!w.held.wanted || w.held.followed);
+            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed, answer });
+        }
+        // The tokens whose balance is wanted are asked of the wallet together: one query, opened once.
+        {
+            let mut w = w.borrow_mut();
+            for want in &wants {
+                if let Want::Held(Some(token)) = want {
+                    w.held.extra.insert(*token);
+                }
+            }
         }
         for want in wants {
             // What another query is having read now is waited for, not read twice.
@@ -1402,8 +1558,8 @@ fn spot_address(user: &str) -> wallet::Address {
 }
 
 /// A deposit or a withdrawal: the person's own transfer, asked of the
-/// wallet's plugin into ONE transaction this plugin opened, with the
-/// plugin's own bookkeeping actions before and after it.
+/// wallet's plugin into ONE transaction this plugin opened, after the
+/// plugin's own action where there is one (a deposit's `open`).
 async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wallet::Address, memo: &str, standing: bool, first: Option<Act>) -> Result<Receipt> {
     let precision = token_meta(token).await?.precision;
     let amount = decimal(amount, precision);
@@ -1424,9 +1580,6 @@ async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wall
             return Ok(refusal(&error));
         }
     }
-    // THE STAGE 1 BALANCE SEAM: every device of the person hears the new balance.
-    let (method, data) = seam_balance::report(token);
-    tx.add(method, data).await?;
     w.borrow_mut().pending += 1;
     announce();
     let result = tx.submit().await;
@@ -1453,6 +1606,7 @@ impl ApiHandler for Ex {
             if let Some((_, sub)) = SUBS.with(|s| s.borrow_mut().mine.take()) {
                 sub.gone.notify_all();
             }
+            HELD_WATCH.with(|h| h.borrow_mut().take());
             let mut w = w.borrow_mut();
             let kept = std::mem::take(&mut *w);
             *w = World { picture: Picture { mine: None, ..kept.picture }, tokens: kept.tokens, reached: kept.reached, user, ..World::default() };

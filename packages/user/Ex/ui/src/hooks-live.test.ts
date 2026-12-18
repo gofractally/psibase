@@ -24,7 +24,7 @@ const bytes = (hex: string) => new Uint8Array((hex.match(/../g) ?? []).map((b) =
 const hex = (b: Uint8Array) => Array.from(b, (v) => v.toString(16).padStart(2, "0")).join("");
 
 type State = { status: string; reason: string; user: string };
-type Opened = { request: string; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void; stopped: boolean };
+type Opened = { request: string; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; stopped: boolean };
 
 const play = (user = "alice") => {
     let state: State = { status: "live", reason: "", user };
@@ -56,8 +56,8 @@ const play = (user = "alice") => {
     setPlugin(plugin as unknown as Plugin);
     return {
         opened, calls, answers,
-        /** The plugin's own answer to the query file `name`, handed to the newest open query. */
-        answer: (name: string) => opened[opened.length - 1].onItem({ block: 9, pending: false, answer: bytes(cases[name].answer) }),
+        /** The plugin's own answer to the query file `name`, handed to the newest open query (`followed`: the library's word that the node sends the plugin its events). */
+        answer: (name: string, followed = true) => opened[opened.length - 1].onItem({ block: 9, pending: false, followed, answer: bytes(cases[name].answer) }),
         state: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of states) h(state); },
         session: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of sessions) h(state); },
     }; // prettier-ignore
@@ -124,9 +124,21 @@ describe("each query of the contract is one prepared live query, and its answer 
             const said = keys(Object.values(cases[name].data)[0]).map((k) => k.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()));
             // (A printed price's `m`, `x` are the contract's exact fraction: no name of its own.)
             const plain = (list: string[]) => [...new Set(list)].filter((k) => k !== "m" && k !== "x").sort();
-            expect(plain(names)).toEqual(plain(said));
+            // (The stamp's `live` is no field of the plugin's: it is the answer's own `followed`, below.)
+            expect(plain(names.filter((k) => !(name === "stamp" && k === "live")))).toEqual(plain(said));
         });
     }
+
+    it("the stamp: the block the plugin says, and live as the answer's own `followed` says", () => {
+        const host = play();
+        const said: H.Stamp[] = [];
+        const stop = hooks.stamp((v) => said.push(v));
+        host.answer("stamp", true);
+        host.answer("stamp", false);
+        stop();
+        const block = (cases.stamp.data as { stamp: { block: number } }).stamp.block;
+        expect(said).toEqual([{ block, live: true }, { block, live: false }]);
+    });
 
     it("a market: amounts are whole numbers (bigint), the last price is the exact fraction the plugin printed", () => {
         const market = answered("market", hooks.market(1)).value!;
@@ -205,12 +217,12 @@ describe("a live query", () => {
         host.state({ status: "live" });
         expect(host.opened.length).toBe(1);
         // (Nobody is signed in: the field fails, and its answer has no rows to read.)
-        host.opened[0].onItem({ block: 9, pending: false, answer: new Uint8Array([2]) });
+        host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(seen).toEqual([[]]);
         // A market that cannot be answered is not said to be "no market".
         const markets: (H.Market | null)[] = [];
         hooks.market(1)((m) => markets.push(m));
-        host.opened[1].onItem({ block: 9, pending: false, answer: new Uint8Array([2]) });
+        host.opened[1].onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(markets).toEqual([]);
     });
 

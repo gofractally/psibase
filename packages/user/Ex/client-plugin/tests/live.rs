@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use serde_json::json;
 
-const MARKET: &str = "{ market(id: 1) { id feePpm base { id precision } quote { id precision } pool { base quote shares } last { m x } } stamp { block live } }";
+const MARKET: &str = "{ market(id: 1) { id feePpm base { id precision } quote { id precision } pool { base quote shares } last { m x } } stamp { block } }";
 
 #[test]
 fn a_market_is_answered_from_the_picture_and_follows_the_pool_by_events_alone() {
@@ -14,7 +14,7 @@ fn a_market_is_answered_from_the_picture_and_follows_the_pool_by_events_alone() 
     let first = host.latest(&query);
     assert_eq!(first["market"]["pool"], json!({ "base": 10_000_000, "quote": 20_000_000, "shares": first["market"]["pool"]["shares"] }));
     assert_eq!(first["market"]["base"], json!({ "id": 1, "precision": 4 }));
-    assert_eq!(first["stamp"]["live"], json!(true));
+    assert!(host.followed(&query), "live: the answer's own `followed`");
     // ONE subscription for the market; nothing else read of the node for it.
     assert_eq!(host.subscribed_taken().iter().filter(|t| t.contains("market(id: 1)")).count(), 1);
     host.reads_taken();

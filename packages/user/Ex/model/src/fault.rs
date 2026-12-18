@@ -75,7 +75,7 @@ faults! {
     MarginOpen = "place", "the margin actions do not refuse";
     // live.md (list 8).
     ClosedLevelEventMissing = "events", "an event left out for a closed generation";
-    BalanceEventDifference = "events", "balanceChanged carrying a difference instead of the balance";
+    TradeNotNamed = "history", "a trade's transfers without the trade's seq (`t`)";
     EnterNoTraded = "events", "enterPool's conversion not on the tape";
     PoolEventNoTime = "events", "poolChanged without the block's time";
     ClosedEventNotFrozen = "events", "a closed generation's event carrying what is left instead of the frozen figures";

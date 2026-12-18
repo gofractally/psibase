@@ -77,12 +77,12 @@ shape! {
 }
 
 shape! {
-    /// The block the picture is as of, and whether the node sends this
-    /// plugin its events (false: "not live"; the picture is read again only
-    /// on the person's own action or a navigation).
+    /// The block the picture is as of. (Whether it is live is no field of
+    /// the schema: it is `followed` of every answer, the library's word.
+    /// False: "not live"; the picture is read again only on the person's
+    /// own action or a navigation.)
     pub struct Stamp {
         pub block: u32,
-        pub live: bool,
     }
 }
 
@@ -324,8 +324,9 @@ shape! {
 }
 
 shape! {
-    /// `read`: the wallet's read grant for this app. `deposit`: a standing
-    /// permission exists for this token into the exchange balance.
+    /// `read`: the wallet's read grant for this app. `deposit`: false (the
+    /// wallet tells an app nothing of a standing permission for a
+    /// destination).
     pub struct Permission {
         pub read: bool,
         pub deposit: bool,
