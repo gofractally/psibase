@@ -45,7 +45,8 @@ type Query {
   stops(market: Int): [Stop!]
   """
   True: this build sends an order's cancel at its time, and a stop's
-  take at its price, by itself. False: the view asks at the time.
+  take at its price, by itself, for a record that carries the person's
+  permission (plugin.schema LIMIT (ii)).
   """
   autoPermission: Boolean!
   """

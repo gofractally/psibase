@@ -129,6 +129,8 @@ thread_local! {
     static RESTORED: Cell<bool> = const { Cell::new(false) };
     /// The one wake-up asked of the host: its number and the time it is for.
     static WAKE: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+    /// The markets the plugin itself has open for its armed stops ([`keep_watch`]).
+    static WATCH: RefCell<BTreeSet<u32>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 fn world() -> Rc<RefCell<World>> {
@@ -147,7 +149,7 @@ pub fn start_again_for_tests() {
     READING.with(|r| r.borrow_mut().clear());
     RESTORED.with(|r| r.set(false));
     WAKE.with(|w| w.set((0, 0)));
-    auto::grant_for_tests(auto::PERMISSION);
+    WATCH.with(|w| w.borrow_mut().clear());
 }
 
 /// What is held now. For this crate's tests, which compare it with a
@@ -245,7 +247,58 @@ async fn restore() -> Result<()> {
     w.device = device;
     w.expiries = expiries.into_iter().map(|e| (e.order, e)).collect();
     w.stops = stops;
+    drop(w);
+    // The app opened: what the person permitted is watched from now on.
+    keep_watch();
     Ok(())
+}
+
+/// THE PLUGIN'S OWN INTEREST, for what the person permitted in advance
+/// ("while this app is open on this device", whatever page it shows): an
+/// expiration that carries the permission needs the picture of the person's
+/// orders (an overdue cancel is sent when the app next opens), and an armed
+/// stop of this device needs the live picture of its market. Held from the
+/// app's opening (the records are read) or from the placing, until the
+/// permission is used, withdrawn or gone. Nothing here is a timer: it is
+/// called where a record is read, made, used or ended.
+fn keep_watch() {
+    let user = host::user();
+    let w = world();
+    let (orders, markets) = {
+        let w = w.borrow();
+        let orders = !user.is_empty() && (w.expiries.values().any(Expiry::permitted) || !w.unbound.is_empty());
+        let markets: BTreeSet<u32> = w.stops.iter().filter(|s| !user.is_empty() && s.state == auto::stop::ARMED && s.device == w.device).map(|s| s.market).collect();
+        (orders, markets)
+    };
+    if orders && !SUBS.with(|s| s.borrow().mine.as_ref().is_some_and(|(of, _)| of == &user)) {
+        pcp::spawn(async move { hold(&Want::Mine, &user).await });
+    }
+    let (new, over): (Vec<u32>, Vec<u32>) = WATCH.with(|held| {
+        let mut held = held.borrow_mut();
+        let change = (markets.difference(&held).copied().collect(), held.difference(&markets).copied().collect());
+        *held = markets;
+        change
+    });
+    for market in new {
+        INTEREST.with(|i| *i.borrow_mut().entry(market).or_default() += 1);
+        pcp::spawn(subscribed(Part::Open(market)));
+    }
+    for market in over {
+        let left = INTEREST.with(|i| {
+            let mut i = i.borrow_mut();
+            let left = i.get_mut(&market).map(|n| {
+                *n -= 1;
+                *n
+            });
+            if left == Some(0) {
+                i.remove(&market);
+            }
+            left
+        });
+        if left == Some(0) {
+            let_go(market);
+        }
+    }
 }
 
 // ------------------------------------------------------ subscriptions
@@ -477,7 +530,7 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // A stop that fired: the ONE take (only with the permission in advance; held).
+            // A stop that fired: the ONE take the person permitted when they placed it.
             let fired = std::mem::take(&mut w.borrow_mut().fired);
             for id in fired {
                 send_stop(id).await?;
@@ -1103,7 +1156,7 @@ async fn due() -> Result<bool> {
     let mut any = false;
     for record in records {
         let resting = w.borrow().picture.mine.as_ref().map(|m| m.orders.contains_key(&record.order));
-        match auto::expiry_due(&record, now, resting, auto::permission()) {
+        match auto::expiry_due(&record, now, resting) {
             auto::Due::Wait => any |= now >= record.expires,
             auto::Due::Drop => {
                 w.borrow_mut().expiries.remove(&record.order);
@@ -1111,13 +1164,14 @@ async fn due() -> Result<bool> {
                 any = true;
             }
             auto::Due::Cancel => {
-                // (Only with the permission in advance: held.)
+                // THE ONE CANCEL the person permitted when they gave the order its time. The
+                // permission is used BEFORE the transaction leaves (written to the device first):
+                // whatever happens to it, this record never sends a second.
                 let sent = Expiry { sent: now, ..record.clone() };
                 w.borrow_mut().expiries.insert(record.order, sent.clone());
                 Table::<Expiry>::new().put(&sent).await?;
-                let mut transaction = host::transaction();
-                transaction.add("cancel", psio::to_pssz(&(record.order,)));
-                let _ = transaction.submit().await;
+                // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
+                let _ = submit(vec![("cancel", psio::to_pssz(&(record.order,)))]).await;
                 any = true;
             }
         }
@@ -1152,11 +1206,15 @@ fn wake() {
     });
 }
 
-/// A stop that fired sends its ONE take, and is DONE or FAILED by the result.
+/// A stop that fired sends its ONE take, and is DONE or FAILED by the
+/// result. It is SENT on the device BEFORE the take leaves: whatever
+/// happens to it, this stop never sends a second (a take is not harmless
+/// twice).
 async fn send_stop(id: String) -> Result<()> {
     let w = world();
     let Some(stop) = w.borrow().stops.iter().find(|s| s.id == id).cloned() else { return Ok(()) };
     Table::<StopRec>::new().put(&stop).await?;
+    keep_watch();
     let result = submit(vec![take_action(stop.market, stop.side, stop.amount, (stop.worst_quote, stop.worst_base), stop.at_least)]).await;
     let result = match (result.state.as_str(), result.id, result.refused) {
         (api::state::APPLIED, Some(tx), _) => Ok(tx),
@@ -1307,6 +1365,9 @@ impl ApiHandler for Ex {
             let kept = std::mem::take(&mut *w);
             *w = World { picture: Picture { mine: None, ..kept.picture }, tokens: kept.tokens, reached: kept.reached, user, ..World::default() };
             RESTORED.with(|r| r.set(false));
+            drop(w);
+            // (Nothing is held for a person's records until theirs are read.)
+            keep_watch();
         }
         announce();
         Ok(())
@@ -1390,6 +1451,8 @@ impl ApiHandler for Ex {
                 Table::<Unbound>::new().put(&record).await?;
                 world().borrow_mut().unbound.push(record.clone());
                 unbound = Some(record.key);
+                // The record is bound by the order's own event: the person's orders are pictured before the order is sent.
+                hold(&Want::Mine, &host::user()).await?;
             }
         }
         let input = wire::OrderIn { market: order.market, mode: preview::mode_number(&order.mode), side, amount: order.amount, limit: wire::Ratio { quote: limit.quote, base: limit.base }, kind: preview::kind_number(&order.kind) };
@@ -1453,6 +1516,7 @@ impl ApiHandler for Ex {
                 w.borrow_mut().expiries.insert(order, record);
             }
         }
+        keep_watch();
         wake();
         announce();
         Ok(Receipt::applied(""))
@@ -1484,7 +1548,7 @@ impl ApiHandler for Ex {
             worst_quote: stop.worst_price.quote,
             worst_base: stop.worst_price.base,
             at_least: stop.at_least,
-            state: auto::armed_state(stop.auto, auto::permission()).into(),
+            state: auto::armed_state(stop.auto).into(),
             made: now,
             device: w.borrow().device.clone(),
             tx: None,
@@ -1502,6 +1566,7 @@ impl ApiHandler for Ex {
         let id = record.id.clone();
         w.stops.push(record);
         drop(w);
+        keep_watch();
         announce();
         Ok(Receipt::applied(id))
     }
@@ -1522,6 +1587,7 @@ impl ApiHandler for Ex {
             stop.clone()
         };
         Table::<StopRec>::new().put(&record).await?;
+        keep_watch();
         announce();
         Ok(Receipt::applied(id))
     }

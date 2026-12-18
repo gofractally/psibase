@@ -532,6 +532,22 @@ impl Host {
         self.serve(None);
     }
 
+    /// The transactions that left the plugin and were not answered (`hold_submit`).
+    pub fn held_submitted(&self) -> Vec<Vec<Step>> {
+        self.held_submits.iter().map(|(_, steps)| steps.clone()).collect()
+    }
+
+    /// The app is CLOSED on this device for `seconds` (the module does not
+    /// run: no event, no wake-up reaches it); the chain goes on. `sign_in`
+    /// opens it again.
+    pub fn closed_for(&mut self, seconds: u32) {
+        broker::reset();
+        self.subs.clear();
+        self.held_subs.clear();
+        self.sleepers.clear();
+        self.chain.next_block(self.chain.time + seconds);
+    }
+
     /// Time passes on this device, with no block.
     pub fn wait(&mut self, ms: u64) {
         broker::advance(ms);

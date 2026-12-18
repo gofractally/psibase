@@ -279,12 +279,12 @@ fn an_open_order_is_cancelled_and_what_it_earned_is_collected_from_the_orders_ta
 #[test]
 fn an_order_past_its_time_asks_and_enter_cancels_it() {
     let mut open = Open::new();
-    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 2_600, base: 100 }, kind: "STANDARD".into(), expires: Some(open.host.chain.time + 60), auto: true },)));
+    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 2_600, base: 100 }, kind: "STANDARD".into(), expires: Some(open.host.chain.time + 60), auto: false },)));
     open.block().press("2");
     assert!(open.line("Sell").contains("cancels at "), "{}", open.text());
     open.host.wait(61_000);
     open.sync();
-    // This build sends nothing by itself: the view asks.
+    // The order carries no permission for its cancel: the plugin sends nothing by itself, the view asks.
     assert!(open.line("Sell").ends_with("Expired: cancel?"), "{}", open.text());
     assert_eq!(open.sent(), ["placeLimit"]);
     assert!(open.text().contains("Enter   Cancel"));

@@ -415,7 +415,7 @@ impl Root {
                         claimable: o.claimable(),
                         open: o.open,
                         expires: record.map(|r| r.expires),
-                        auto: auto::order_state(record, self.now, auto::permission()).to_string(),
+                        auto: auto::order_state(record, self.now).to_string(),
                     }
                 })
                 .collect()
@@ -452,9 +452,10 @@ impl Root {
     }
 
     /// True: this build sends an order's cancel at its time, and a stop's
-    /// take at its price, by itself. False: the view asks at the time.
+    /// take at its price, by itself, for a record that carries the person's
+    /// permission (plugin.schema LIMIT (ii)).
     fn auto_permission(&self) -> bool {
-        auto::permission()
+        auto::PERMISSION
     }
 
     /// The person's funds per token, at most 100; `tokens` null: the

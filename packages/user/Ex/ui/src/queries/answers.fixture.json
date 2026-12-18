@@ -313,9 +313,9 @@
   "auto-permission": {
     "variables": {},
     "request": "109507e43bbc391170010000010000000b00",
-    "answer": "00020000000100",
+    "answer": "00020000000101",
     "data": {
-      "autoPermission": false
+      "autoPermission": true
     }
   },
   "balances": {

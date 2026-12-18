@@ -3,34 +3,21 @@
 //! due when the clock or the pool's price says so. No clock and no host
 //! here: the caller hands in the time and the picture's figures.
 //!
-//! SENDING WITHOUT A PRESS IS HELD ([`PERMISSION`] is false): the plugin
-//! sends nothing by itself. At the time an order is DUE and the view asks
-//! ("Expired: cancel?"); a stop that is reached stays ASK and the view asks.
-//! The paths that send are built and tested here with the permission
-//! handed in, so that the day it is confirmed is one constant.
+//! THE PERMISSION IN ADVANCE (plugin.schema LIMIT (ii); confirmed by the
+//! owner 2026-12-18). The plugin sends ONE `ex.cancel(order)` at an order's
+//! time, and ONE take when a stop's price is reached, with no press at that
+//! moment. The permission is PER RECORD and the person's own: the `auto` of
+//! the [`Expiry`] or [`StopRec`] they made when placing (or when setting a
+//! time on a resting order). It is used ONCE; it is gone when it was used,
+//! when the order is gone, and when the person withdraws it
+//! (`set_expiry(order, expires, auto = false)`, `cancel_stop`). A record
+//! without it sends nothing: at the time the view asks ("Expired: cancel?",
+//! "Stop reached: sell?") and the person's press sends.
 
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-/// The permission in advance (plugin.schema LIMIT (ii)) exists in this
-/// build. HELD until the owner confirms it.
-pub const PERMISSION: bool = false;
-
-thread_local! {
-    static GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(PERMISSION) };
-}
-
-/// Whether the plugin sends by itself: [`PERMISSION`], unless a test of
-/// this crate handed the permission in ([`grant_for_tests`]).
-pub fn permission() -> bool {
-    GRANTED.with(std::cell::Cell::get)
-}
-
-/// For this crate's tests of the paths that send: no interface reaches it,
-/// so no view, app or person can turn it on.
-#[doc(hidden)]
-pub fn grant_for_tests(granted: bool) {
-    GRANTED.with(|g| g.set(granted));
-}
+/// The permission in advance exists in this build: `autoPermission`.
+pub const PERMISSION: bool = true;
 
 /// DONE, FAILED and CANCELLED stops are kept this long.
 pub const STOP_KEPT_S: u32 = 30 * 86_400;
@@ -57,10 +44,19 @@ pub struct Expiry {
     pub order: u64,
     pub market: u32,
     pub expires: u32,
-    /// The person asked for the cancel to be sent without a press.
+    /// The person's permission for the ONE cancel at the time, sent with
+    /// no press (false: the view asks at the time).
     pub auto: bool,
-    /// The cancel was sent by this device at this time (0: not).
+    /// The cancel was sent by this device at this time (0: not): the
+    /// permission is used.
     pub sent: u32,
+}
+
+impl Expiry {
+    /// The permission for the one cancel is held: given and not used.
+    pub fn permitted(&self) -> bool {
+        self.auto && self.sent == 0
+    }
 }
 
 /// An expiration written BEFORE its order's transaction is sent: bound to
@@ -103,11 +99,11 @@ pub struct StopRec {
 }
 
 /// What `Order.auto` says of an order with this record at `now`.
-pub fn order_state(record: Option<&Expiry>, now: u32, permission: bool) -> &'static str {
+pub fn order_state(record: Option<&Expiry>, now: u32) -> &'static str {
     match record {
         None => auto::NONE,
         Some(r) if now >= r.expires => auto::DUE,
-        Some(r) if r.auto && permission => auto::ARMED,
+        Some(r) if r.permitted() => auto::ARMED,
         Some(_) => auto::ASK,
     }
 }
@@ -116,24 +112,24 @@ pub fn order_state(record: Option<&Expiry>, now: u32, permission: bool) -> &'sta
 /// with one expiration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Due {
-    /// Nothing: not yet time, or the view asks (no permission), or the
-    /// cancel was sent already.
+    /// Nothing: not yet time, or the view asks (the record carries no
+    /// permission, or it was withdrawn), or the cancel was sent already.
     Wait,
     /// The picture shows the order gone: the record is dropped, nothing is sent.
     Drop,
-    /// The time has come, the order is still there and the permission is
-    /// held: ONE `ex.cancel(order)`.
+    /// The time has come, the order is still there and the record's
+    /// permission is held: ONE `ex.cancel(order)`.
     Cancel,
 }
 
 /// `resting`: the picture has the order; none: the person's orders are not
 /// pictured (nothing is decided without the picture).
-pub fn expiry_due(record: &Expiry, now: u32, resting: Option<bool>, permission: bool) -> Due {
+pub fn expiry_due(record: &Expiry, now: u32, resting: Option<bool>) -> Due {
     match resting {
         None => Due::Wait,
         Some(false) => Due::Drop,
         Some(true) if now < record.expires => Due::Wait,
-        Some(true) if record.auto && permission && record.sent == 0 => Due::Cancel,
+        Some(true) if record.permitted() => Due::Cancel,
         Some(true) => Due::Wait,
     }
 }
@@ -155,9 +151,10 @@ pub fn reached(side: u8, x: u64, y: u64, trigger_quote: u64, trigger_base: u64) 
     }
 }
 
-/// The state a new stop has.
-pub fn armed_state(auto: bool, permission: bool) -> &'static str {
-    if auto && permission {
+/// The state a new stop has: ARMED with the person's permission for its
+/// one take, ASK without.
+pub fn armed_state(auto: bool) -> &'static str {
+    if auto {
         stop::ARMED
     } else {
         stop::ASK

@@ -75,20 +75,70 @@ view opening a query (next point).
 
 ## 3. Expiration and stops (client side)
 
-- `autoPermission` answers false: sending without a press is HELD. At an
-  order's time its `auto` is `DUE` and the view says "Expired: cancel?"; a
-  stop reached is `ASK`. (`auto::grant_for_tests` is the only way to true.)
+THE PERMISSION IN ADVANCE IS BUILT (plugin.schema change (15), LIMIT (ii);
+confirmed by the owner 2026-12-18). What changed here on that day:
+
+- `autoPermission` answers true (`auto::PERMISSION`). The test-only door
+  (`auto::grant_for_tests`, the `permission` argument of the pure rules) is
+  gone: there is no switch left, in or out of an interface.
+- THE PERMISSION IS PER RECORD and the person's own: the `auto` of the
+  `Expiry` (through `Unbound`) or `StopRec` they made when placing, or when
+  setting a time on a resting order. It is `Expiry::permitted()` = `auto`
+  and not yet used (`sent == 0`); a stop's is its state `ARMED`.
+- USED ONCE. At the time, with the order in the picture, the plugin sends
+  ONE `ex.cancel(order)` as a transaction of its own (`submit`, as for a
+  press). `sent` is written to the device BEFORE the transaction leaves, so
+  no restart, wake-up, `tick` or refusal sends a second. A stop is `SENT` on
+  the device before its ONE take leaves, the same way.
+- GONE when used; when the order is gone (the record is dropped as soon as
+  the picture shows it, before or after the time); when the person
+  withdraws it: `set_expiry(order, expires, auto = false)` (the record
+  stays, state `ASK`, and the row asks at the time, B26), `set_expiry(order,
+  null)`, `cancel_stop`. A new `set_expiry(.., auto = true)` is a new
+  permission, by the person's own press.
+- NOTHING IS SENT for a record without the permission, for an order already
+  gone, or WITHOUT THE PICTURE OF THE PERSON'S ORDERS (a subscription that
+  was never answered): then nothing is decided, and the record is kept.
+- A cancel refused `no order` (another device's came first) is harmless:
+  nothing else is sent; the record goes when the picture says the order is
+  gone.
+- THE PLUGIN'S OWN WATCH (`keep_watch`; a builder's reading of LIMIT (i),
+  "while this app is open on one of your devices" / "on this device"):
+  while it holds an expiration with the permission it keeps the picture of
+  the person's orders subscribed, and while it holds an ARMED stop of this
+  device it keeps that market open, WHATEVER PAGE THE VIEWS SHOW. So an
+  overdue cancel is sent when the app next opens (on any page), and a stop
+  is watched on any page. It is started where a record is read (the app's
+  opening), made, used or ended; it is no timer. Placing an order with a
+  time also pictures the person's orders first (the record is bound by the
+  order's own event).
+- The record is the plugin's own saved state on the device (tables
+  `Expiry`, `Unbound`, `StopRec`); nothing of it is in the supervisor. The
+  SHARED bucket of plugin.schema is not built on the platform: until it is,
+  another device of the person shows the order without a time, and a stop
+  only on its arming device. (`Stop.device` is kept and checked, and tested
+  with a second device that holds the first one's records.)
+- A cancel the plugin sent this way is followed by what follows any applied
+  action of the person: nothing if the picture is live (its event says it);
+  ONE read of the parts that are not followed otherwise (2, R-F).
 - ONE wake-up is asked of the host (`host::sleep`) for the earliest time
   ahead; when it comes the plugin runs what `tick()` runs. `tick()` exists
   as the receiver of that one wake-up for a view that was told the time (the
   page calls it at its one wake-up; no page may call it on an interval). It
-  reads nothing from the node: a test counts zero reads.
+  reads nothing from the node: tests count zero reads and exactly one sleep.
 - An expiration is bound to its order by the plugin's own `orderChanged`
   (market, side, rank) of the transaction it sent, because a submit returns
   no result. The record is written BEFORE the transaction is sent.
 - A stop fires at most once and only on the device that armed it, and only
   while that device has a live picture of the market; it compares
-  `poolChanged`'s X and Y exactly, never `px`.
+  `poolChanged`'s X and Y exactly, never `px`. It is NOT checked against a
+  snapshot (a read, a first answer): only a `poolChanged` event fires it.
+- NOT SETTLED BY THIS PLUGIN (plugin.schema LIMIT (ii), "open in that
+  write-up"): how Home's frame signs a transaction nobody pressed for
+  (passkey freshness "any") and the fuel of it against the app's budget.
+  The plugin calls `host::transaction().submit()` exactly as for a press;
+  whatever the host answers, the permission is used. If the host refuses or
+  asks, the order stays `DUE` and the row asks ("Expired: cancel?").
 
 ## 4. History
 
@@ -123,8 +173,8 @@ head, as on a cold cache (`seam_held::walk_from`).
 ## 6. Test-only entry points
 
 `held()` (the picture, for comparing with a fresh read),
-`start_again_for_tests()` (a new session in one process),
-`auto::grant_for_tests(bool)`. All `#[doc(hidden)]`; none is in the
+`start_again_for_tests()` (a new session in one process).
+All `#[doc(hidden)]`; none is in the
 interface (`api`), which has no method that reads.
 
 ## 7. The mocks, and what they do NOT reproduce
