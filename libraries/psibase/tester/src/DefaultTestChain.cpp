@@ -304,7 +304,12 @@ void TestChain::install(const PackagedService& package, bool installUI)
          auto approver = subaccounts ? account.base() : Accounts::service;
          actions.push_back(
              transactor<Accounts>(approver, Accounts::service).preapproveAcc(account));
-         actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
+         // A hashed primary is made by its spelling, as boot makes it.
+         if (account.isHashed() && !account.subaccount())
+            actions.push_back(auth.newNamed(package.accountNames.at(account), root,
+                                            NewAccountMode::matchExisting));
+         else
+            actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
       }
    }
 
