@@ -152,8 +152,8 @@ impl Rig {
     pub fn new(mut chain: Chain) -> Rig {
         chain.set_auto_block_start(false);
         let b = Bench::issued_by(chain, ISSUER);
-        let mut mock = MockEx::new(model::Ledger::default());
-        mock.tokens.counterparty_index.insert("ex".into());
+        // (The mock's token service names no party it answers a pair's transfers for: as the chain's.)
+        let mock = MockEx::new(model::Ledger::default());
         let mut rig = Rig {
             b,
             mock,
@@ -388,7 +388,12 @@ impl Rig {
         let (real_body, mock_body) = (self.ask(reader, text), self.mock.answer(reader, text));
         let real: Value = serde_json::from_str(&real_body).unwrap_or_else(|e| panic!("{text}: not JSON: {e}: {real_body}"));
         let mock: Value = serde_json::from_str(&mock_body).unwrap();
-        let refused = |v: &Value| v.get("errors").and_then(Value::as_array).and_then(|e| e.first()).map(|e| e["message"].as_str().unwrap_or("").to_string());
+        // A refusal: the query's own (`errors`), or the node's word that a service ended the request
+        // (`cause`, `text`: what another service the query called refused it with).
+        let refused = |v: &Value| match v.get("cause") {
+            Some(_) => Some(v["text"].as_str().unwrap_or("").to_string()),
+            None => v.get("errors").and_then(Value::as_array).and_then(|e| e.first()).map(|e| e["message"].as_str().unwrap_or("").to_string()),
+        };
         match (refused(&real), refused(&mock)) {
             (None, None) => {
                 let mut out = Vec::new();
@@ -399,7 +404,8 @@ impl Rig {
             }
             (Some(service), Some(mock)) => self.refusals.push((what.to_string(), service, mock)),
             (r, m) => {
-                self.differences.entry(format!("{what}: answered or refused")).or_insert_with(|| format!("block {}: the service: {r:?}; the mock: {m:?}; {text}", self.mock.block));
+                let said: String = real_body.chars().take(300).collect();
+                self.differences.entry(format!("{what}: answered or refused")).or_insert_with(|| format!("block {}: the service: {r:?} ({said}); the mock: {m:?}; {text}", self.mock.block));
             }
         }
         (real_body, mock_body)

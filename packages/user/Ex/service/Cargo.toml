@@ -55,3 +55,6 @@ ex-cli-view = { path = "../cli-view", version = "0.29.0", default-features = fal
 ex-mock-backends = { path = "../mock-backends", version = "0.29.0" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["test-host"] }
 tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+# The token service's own range read of a party's transfers, asked as `ex`
+# (tests/src/join/wire.rs: its log against the mock's).
+r-tokens = { path = "../../Tokens/query-service", version = "0.29.0" }

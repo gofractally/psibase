@@ -17,9 +17,15 @@
 //! market's `last`, `prevClose`, `day` are read from the index service
 //! `ex+2`.
 //!
-//! NOT BUILT HERE (it needs a part that does not exist yet, and says so
-//! rather than answer something made up): `me.transfers` (the token
-//! service's range read, tokens-contract.md R3).
+//! `me.transfers` is the token service's own range read of the pair (the
+//! exchange, the person): `transfersIn(ex, token?, counterparty = user,
+//! before, limit)` of `tokens+1`, which answers a party's own services
+//! (`ex+1` is one of `ex`'s). Nothing is filtered or walked here: the
+//! pair's transfers are the token service's to find by its index, and what
+//! it says is passed on, also its refusal. TODAY IT REFUSES every read that
+//! names a counterparty ("ex has not turned on its counterparty index":
+//! its links per pair are not built), so on a chain `me.transfers` fails
+//! in those words; when it answers, this answers.
 //!
 //! THE APP'S PAGES: a request that is no query is a file of the folder
 //! `site` of this app's files in Files (`ipfs`): the page, the client
@@ -28,6 +34,42 @@
 //! `site-store`).
 
 mod reader;
+
+/// ONE RECORD of the token service's `transfersIn` as `me.transfers` gives
+/// it (service.schema `TokenTransfer`): every figure as recorded; an
+/// address as its four parts (trustee, beneficiary, kind, tag).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferRow {
+    pub seq: u64,
+    /// The block's time in seconds: the seq's high half.
+    pub time: u32,
+    pub token_id: u32,
+    pub from: (psibase::AccountNumber, psibase::AccountNumber, u8, u64),
+    pub to: (psibase::AccountNumber, psibase::AccountNumber, u8, u64),
+    pub amount: u64,
+    pub flags: u8,
+    pub by: psibase::AccountNumber,
+    pub memo: String,
+    /// The record's data (pjson) as JSON text by the tree's own writer;
+    /// empty where the transfer carried none, or bytes that are no pjson.
+    pub data: String,
+}
+
+pub fn transfer_row(r: &r_tokens::TransferRecord) -> TransferRow {
+    let address = |a: &psibase::services::tokens::Address| (a.trustee, a.beneficiary, a.kind.0, a.tag.0);
+    TransferRow {
+        seq: r.seq.0,
+        time: (r.seq.0 >> 32) as u32,
+        token_id: r.token_id,
+        from: address(&r.from),
+        to: address(&r.to),
+        amount: r.amount,
+        flags: r.flags.0,
+        by: r.by,
+        memo: r.memo.clone(),
+        data: if r.data.is_empty() { String::new() } else { psio::pjson_json::to_json(&r.data).unwrap_or_default() },
+    }
+}
 
 /// The header the node puts on a request it hands on from another app's
 /// host, naming that app.
@@ -55,7 +97,7 @@ mod service {
     use ex::rules::{self, paid_row, spot, Act, OrderIn, World};
     use ex::tables::*;
     use psibase::services::http_server;
-    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    use psibase::services::tokens::{Address, Seq, Wrapper as Tokens};
     use psibase::*;
 
     const EX: AccountNumber = ex::Wrapper::SERVICE;
@@ -118,7 +160,6 @@ mod service {
         last.map_or(most, |n| (n.max(0) as usize).min(most))
     }
     const NOT_A_CURSOR: &str = "not a cursor of this list";
-    const NOT_BUILT_TRANSFERS: &str = "not built: the token service's range read of transfers";
 
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
     enum Side {
@@ -377,10 +418,9 @@ mod service {
         kind: i32,
         tag: String,
     }
-    /// service.schema `TokenTransfer`. NOT ANSWERED YET (`me.transfers` is
-    /// not built): the shape is declared as the contract has it, so that a
-    /// query written to the contract is told "not built" and not "unknown
-    /// field" (found by the join, tests/src/join/wire.rs).
+    /// service.schema `TokenTransfer`: a record of the token service's
+    /// `transfersIn`, as it is. `time` is the seq's high half; `data` is the
+    /// record's pjson as JSON text (empty: the transfer carried none).
     #[derive(SimpleObject)]
     struct TokenTransfer {
         seq: u64,
@@ -399,6 +439,12 @@ mod service {
         rows: Vec<TokenTransfer>,
         up_to: u64,
         more: bool,
+    }
+    impl TokenTransfer {
+        fn of(r: crate::TransferRow) -> TokenTransfer {
+            let address = |(trustee, beneficiary, kind, tag): (AccountNumber, AccountNumber, u8, u64)| TransferAddress { trustee, beneficiary, kind: kind as i32, tag: tag.to_string() };
+            TokenTransfer { seq: r.seq, time: r.time, token_id: r.token_id, from: address(r.from), to: address(r.to), amount: r.amount, flags: r.flags as i32, by: r.by, memo: r.memo, data: r.data }
+        }
     }
 
     #[derive(InputObject)]
@@ -910,9 +956,16 @@ mod service {
             Ok(tokens.iter().map(|t| held(*t, spot(EX, self.user)).amount.value).collect())
         }
 
+        /// The person's transfers with `ex`, newest first: ONE call of the
+        /// token service's range read for the pair, by ITS index (the
+        /// party's list, the token's where one is named, and the pair's
+        /// links for the counterparty); no row is read here. `upTo` is its
+        /// `last`, `more` its `more`: a page may be short or empty with
+        /// `more` true. Its refusal ends the query in its words.
         async fn transfers(&self, before: Option<u64>, limit: Option<i32>, token: Option<u32>) -> Result<TransferPage> {
-            let _ = (before, limit, token);
-            Err(Error::new(NOT_BUILT_TRANSFERS))
+            let limit = limit.map_or(MAX_ROWS as u32, |n| n.max(0) as u32);
+            let page = r_tokens::Wrapper::call().transfersIn(EX, token, Some(self.user), Seq(before.unwrap_or(0)), limit);
+            Ok(TransferPage { rows: page.transfers.iter().map(|r| TokenTransfer::of(crate::transfer_row(r))).collect(), up_to: page.last.0, more: page.more })
         }
 
         /// STAGE 2: always empty.

@@ -14,5 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 ex = { path = "../service", version = "0.29.0" }
 ex-index = { path = "../index-service", version = "0.29.0" }
+# `me.transfers` is the token service's range read (`transfersIn` of `tokens+1`).
+r-tokens = { path = "../../Tokens/query-service", version = "0.29.0" }
 async-graphql.workspace = true
 psibase-user-workspace-hack.workspace = true
