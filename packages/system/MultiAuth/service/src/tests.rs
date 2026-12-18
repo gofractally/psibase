@@ -1242,6 +1242,57 @@ pub fn owned_account(chain: &Chain, name: AccountNumber, owner: AccountNumber) {
     ));
 }
 
+// FAULT: a shared account that owns another through auth-delg is asked
+// about the owned account's action with no action named, and counts it at
+// `needed`: one member changes the owned account's auth service, which
+// the team's record says takes `control` approvals
+// (gofractally/psibase#2666).
+// (Issue 2666, the delegate graph: the line marked RED fails at
+// d0cc2ccd7c.)
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, c, _d] = four_keyed(&chain);
+    let team = account!("ownsteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("teamsapp");
+    owned_account(&chain, app, team);
+    let auth_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let leave = || accounts::Wrapper::pack_from(app).setAuthServ(account!("auth-any"));
+
+    // Sent as the owned account, with one member's key: refused.
+    refused(push(&chain, vec![leave()], &[&a]), &no_authority(app));
+    // Run as the owned account by one member (alice's own runAs is her
+    // key's to send): the team does not stand behind it. RED at
+    // d0cc2ccd7c.
+    refused(
+        push(
+            &chain,
+            vec![transact::Wrapper::pack_from(ALICE).runAs(leave(), Vec::new())],
+            &[&a],
+        ),
+        "runAs: caller is not authorized",
+    );
+    assert_eq!(auth_of_app(), auth_delegate::SERVICE);
+    // A routine action of the owned account is one member's to run.
+    ok(push(
+        &chain,
+        vec![transact::Wrapper::pack_from(ALICE).runAs(mint(app, 701), Vec::new())],
+        &[&a],
+    ));
+    assert_eq!(issuer_of(&chain, 701), Some(app));
+    // With the control approvals, sent as the owned account: done.
+    ok(push(&chain, vec![leave()], &[&a, &b, &c]));
+    assert_eq!(auth_of_app(), account!("auth-any"));
+    Ok(())
+}
+
 // FAULT: a member that is an account under this service or auth-delg
 // is not asked (nesting does not work); or it is asked without bound: a
 // chain deeper than MAX_DEPTH, or a cycle, runs until the chain's limit
