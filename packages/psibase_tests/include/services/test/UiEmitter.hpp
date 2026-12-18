@@ -2,6 +2,7 @@
 
 #include <psibase/Service.hpp>
 #include <psibase/UiEvent.hpp>
+#include <psibase/emitUi.hpp>
 
 // Emits UI events on request, for tests (gofractally/psibase#2311)
 struct UiEmitter : psibase::Service
@@ -21,7 +22,18 @@ struct UiEmitter : psibase::Service
    void hist(std::uint8_t bit, std::vector<psibase::AccountNumber> audience, std::string text);
    // UI, history, UI, history, all public, in that order: "a" "b" "c" "d"
    void mixed();
+   // An event declared as a record (psibase/emitUi.hpp), bit 5, for the
+   // listed accounts; with none listed, to anybody
+   void typed(std::vector<psibase::AccountNumber> audience, std::string text);
+
+   /// The record `typed` emits
+   struct Note
+   {
+      static constexpr unsigned bit = 5;
+      std::string               text;
+   };
 };
+PSIO_REFLECT(UiEmitter::Note, text)
 PSIO_REFLECT(UiEmitter,
              method(pub, bit, text),
              method(priv, bit, audience, text),
@@ -29,4 +41,5 @@ PSIO_REFLECT(UiEmitter,
              method(fail, text),
              method(raw, event),
              method(hist, bit, audience, text),
-             method(mixed))
+             method(mixed),
+             method(typed, audience, text))
