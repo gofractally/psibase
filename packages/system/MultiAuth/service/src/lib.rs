@@ -168,12 +168,20 @@ pub fn outcome_word(outcome: u8) -> &'static str {
 }
 
 /// Whether an action sent as the account changes who controls it.
+///
+/// `service` and `method` may be the pattern of a consent (`allowedActions`
+/// of runAs), where the null name stands for any: a pattern that COVERS a
+/// change of control is one. The account's code speaks as the account, so
+/// anything sent to setcode is one too.
 pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
     let is = |name: &str| method == MethodNumber::from(name);
-    (service == SERVICE && (is("setRecord") || is("setDefiner")))
-        || (service == accounts::SERVICE && (is("setManager") || is("setOwner")))
-        || (service == transact::SERVICE && is("runAs"))
+    let any = method.value == 0;
+    service.value == 0
+        || (service == SERVICE && (any || is("setRecord") || is("setDefiner")))
+        || (service == accounts::SERVICE && (any || is("setManager") || is("setOwner")))
+        || (service == transact::SERVICE && (any || is("runAs")))
+        || service == psibase::account!("setcode")
 }
 
 /// A claim as one number, for telling claims apart. (Two different
