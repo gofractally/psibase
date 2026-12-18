@@ -75,7 +75,7 @@ impl Done {
 }
 
 /// The refusal's own text: what the service aborted with.
-fn refusal(trace: &TransactionTrace) -> Option<String> {
+pub fn refusal(trace: &TransactionTrace) -> Option<String> {
     let text = trace.error_text()?;
     // The top-level action's abort message is at the end of the node's text.
     Some(match text.rfind("aborted with message: ") {
@@ -117,7 +117,12 @@ pub struct Bench {
 
 impl Bench {
     pub fn new(chain: Chain) -> Bench {
-        let issuer = acct("mint");
+        Bench::issued_by(chain, "mint")
+    }
+
+    /// The same with the issuer's account named.
+    pub fn issued_by(chain: Chain, issuer: &str) -> Bench {
+        let issuer = acct(issuer);
         chain.new_account(issuer).unwrap();
         Bench { chain, issuer, accounts: Vec::new(), tokens: Vec::new() }
     }

@@ -128,23 +128,41 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
     }
 }
 
-/// The body a subscriber is sent for `e` if `reader` may read it: packed
-/// as the service packs it, with the emitting service written in as the
-/// node writes it.
-pub fn body(e: &Event, reader: Option<&str>) -> Option<Vec<u8>> {
-    let (index, of, data) = record(e);
-    let audience = match &of {
+/// The kind bits the node writes into the top byte of a UI event's type
+/// (`psinode-native`, `ui_events`: `UI = 1 << 56`).
+const KIND_UI: u8 = 1;
+
+fn audience(of: &Option<String>) -> Audience {
+    match of {
         None => Audience::Public,
         Some(name) => Audience::of(&[account(name).value]),
-    };
-    if !audience.includes(reader.map(|r| account(r).value)) {
+    }
+}
+
+/// The whole packed event (audience and body) as the node holds it once
+/// its block is the head: packed as the service packs it, with the emitting
+/// service and the kind bits written into the body as the node writes
+/// them. What a tester's `take_events` gives for the real service, to be
+/// compared byte for byte.
+pub fn packed(e: &Event) -> Vec<u8> {
+    let (index, of, data) = record(e);
+    let mut packed = event_wire::pack(&audience(&of), index, &data);
+    // (The body is the packing's tail: u16 18, u64 service, u64 type, ...)
+    let at = packed.len() - event_wire::unpack(&packed).expect("a packed event").1.len();
+    packed[at + 2..at + 10].copy_from_slice(&account(SERVICE).value.to_le_bytes());
+    packed[at + 17] = KIND_UI;
+    packed
+}
+
+/// The body a subscriber is sent for `e` if `reader` may read it.
+pub fn body(e: &Event, reader: Option<&str>) -> Option<Vec<u8>> {
+    let (_, of, _) = record(e);
+    if !audience(&of).includes(reader.map(|r| account(r).value)) {
         return None;
     }
-    let packed = event_wire::pack(&audience, index, &data);
+    let packed = packed(e);
     let (_, body) = event_wire::unpack(&packed).expect("a packed event");
-    let mut body = body.to_vec();
-    body[2..10].copy_from_slice(&account(SERVICE).value.to_le_bytes());
-    Some(body)
+    Some(body.to_vec())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +276,7 @@ pub struct MockEx {
     pub time: u32,
     pub blocks: Vec<Block>,
     pub index: BTreeMap<u32, MarketIndex>,
+    /// What `indexBlock` answers: the block of the last record indexed.
     pub index_block: u32,
     /// The index is read one block late. Off: it holds the open block too
     /// (what a read gives once the next block came).
@@ -316,6 +335,22 @@ fn tokens_arg(field: &Field) -> Result<Vec<u32>, String> {
     list.iter().map(|a| a.number().map(|n| n as u32).ok_or_else(|| "a token is a number".to_string())).collect()
 }
 
+/// How the real query service types an argument: a connection's cursor
+/// (`after` of `markets`, `book`, `orders`) is a string, everything else
+/// that is a number is a plain literal, a u64 too. The other way round is
+/// refused, in the real one's words.
+fn typed(field: &Field) -> Result<(), String> {
+    for (name, arg) in &field.args {
+        let cursor = name == "after" && matches!(field.name.as_str(), "markets" | "book" | "orders");
+        match arg {
+            Arg::Str(_) if !cursor => return Err(format!("Invalid value for argument \"{name}\", expected type \"Int\"")),
+            Arg::Int(_) if cursor => return Err(format!("Invalid value for argument \"{name}\", expected type \"String\"")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl MockEx {
     pub fn new(ledger: Ledger) -> MockEx {
         MockEx { model: Model::new(ledger), tokens: MockTokens::new(), block: 0, time: 0, blocks: Vec::new(), index: BTreeMap::new(), index_block: 0, index_late: true }
@@ -346,7 +381,12 @@ impl MockEx {
                 }
             }
         }
-        self.index_block = self.index_block.max(block);
+        // `indexBlock` is the block of the last RECORD the index holds (a
+        // trade or a pool change), as the real `ex+2` says it: it runs only
+        // when `ex` hands it a record, so it knows of no block without one.
+        // (Blocks after it that were looked at here held none.)
+        let recorded = self.blocks.iter().filter(|b| b.number > from && b.number <= block && b.events.iter().any(|e| matches!(e, Event::Traded { .. } | Event::PoolChanged { .. }))).map(|b| b.number).max();
+        self.index_block = recorded.unwrap_or(from);
     }
 
     /// The block a read is as of: the open block once something happened
@@ -464,6 +504,7 @@ impl MockEx {
     }
 
     fn public(&self, field: &Field) -> Result<Value, String> {
+        typed(field)?;
         let (index, index_block) = self.index_now();
         let market_of = |f: &Field| f.need("market").map(|m| m as u32);
         Ok(match field.name.as_str() {
@@ -519,6 +560,7 @@ impl MockEx {
     }
 
     fn me(&mut self, user: &str, field: &Field) -> Result<Value, String> {
+        typed(field)?;
         Ok(match field.name.as_str() {
             "orders" => {
                 let size = page_size(field, "first", 100);
@@ -564,7 +606,7 @@ impl MockEx {
                     let user = root.args.get("user").and_then(Arg::word).ok_or("me: user is missing")?.to_string();
                     // A personal answer is given only when the request's user is `user`.
                     if reader != Some(user.as_str()) {
-                        return Err(format!("not {user}'s request"));
+                        return Err(format!("permission denied: this is answered to '{user}' only, signed in to ex"));
                     }
                     for field in &root.fields {
                         let whole = self.me(&user, field)?;

@@ -31,3 +31,12 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 ex-pkg = { path = "..", version = "0.29.0" }
+# THE JOIN (tests/src/join): the client plugin and the terminal view's model
+# linked into the chain tests and played against the real `ex`, `ex+1` and
+# `ex+2`, beside the mock the plugin's own tests use. `test-host` is the
+# runtime's test host on wasm32: for tests only.
+ex-client-plugin = { path = "../client-plugin", version = "0.29.0" }
+ex-cli-view = { path = "../cli-view", version = "0.29.0", default-features = false }
+ex-mock-backends = { path = "../mock-backends", version = "0.29.0" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["test-host"] }
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }

@@ -67,7 +67,7 @@ const SHIFT: u32 = 1_000_000_000;
 /// `ex`'s own refusals (`actions.md` section 6). Any other expected text
 /// is the token service's, whose wording the model does not have: for
 /// those only "refused" is compared.
-const TEXTS: &[&str] = &[
+pub(super) const TEXTS: &[&str] = &[
     "no market", "no token", "no order", "not owner", "same token", "token not listable", "bad fee", "market exists", "token frozen", "pool too small",
     "margin not open", "bad side", "bad kind", "bad price", "zero amount", "order too small", "would cross", "insufficient funds", "insufficient shares",
     "too few shares", "too little", "filled too little", "nothing done", "overflow", "bad number", "fault: paid", "fault: due",

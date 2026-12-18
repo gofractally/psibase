@@ -349,13 +349,26 @@ mod service {
         next: Option<String>,
     }
 
+    /// A row of the token service by its four parts (service.schema `Address`).
+    #[derive(SimpleObject)]
+    #[graphql(name = "Address")]
+    struct TransferAddress {
+        trustee: AccountNumber,
+        beneficiary: AccountNumber,
+        kind: i32,
+        tag: String,
+    }
+    /// service.schema `TokenTransfer`. NOT ANSWERED YET (`me.transfers` is
+    /// not built): the shape is declared as the contract has it, so that a
+    /// query written to the contract is told "not built" and not "unknown
+    /// field" (found by the join, tests/src/join/wire.rs).
     #[derive(SimpleObject)]
     struct TokenTransfer {
         seq: u64,
         time: u32,
-        token: u32,
-        from: String,
-        to: String,
+        token_id: u32,
+        from: TransferAddress,
+        to: TransferAddress,
         amount: u64,
         flags: i32,
         by: AccountNumber,

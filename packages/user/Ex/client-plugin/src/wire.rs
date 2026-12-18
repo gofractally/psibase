@@ -159,6 +159,11 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 }
 
 // --------------------------------------------------------- the queries
+//
+// HOW AN ARGUMENT IS WRITTEN, as the real query service reads it (found by
+// the join on a chain, tests/src/join): a number, a u64 too, is a plain
+// literal (`after: 12884901888`); in quotes it is refused ("expected type
+// Int"). A connection's cursor is a string (`after: "7"`).
 
 const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str = "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
@@ -191,12 +196,12 @@ pub fn book_query(market: u32, side: u8, after: Rank, levels: usize) -> String {
 
 /// The handover read (live.md 2, item 4).
 pub fn trades_after_query(market: u32, after: u64) -> String {
-    format!("query {{ public {{ tradesAfter(market: {market}, after: \"{after}\") {{ known rows {{ {TRADE} }} more }} }} }}")
+    format!("query {{ public {{ tradesAfter(market: {market}, after: {after}) {{ known rows {{ {TRADE} }} more }} }} }}")
 }
 
 /// An older page of the tape: closed trades, never changing.
 pub fn trades_query(market: u32, before: u64) -> String {
-    format!("query {{ public {{ trades(market: {market}, last: 100, before: \"{before}\") {{ {TRADE} }} }} }}")
+    format!("query {{ public {{ trades(market: {market}, last: 100, before: {before}) {{ {TRADE} }} }} }}")
 }
 
 pub fn interval_name(seconds: u32) -> Option<&'static str> {
@@ -243,7 +248,7 @@ pub fn spot_query(user: &str, tokens: &[u32]) -> String {
 
 /// One page of the person's transfers with `ex`, newest first.
 pub fn transfers_query(user: &str, before: Option<u64>) -> String {
-    let before = before.map(|seq| format!("before: \"{seq}\", ")).unwrap_or_default();
+    let before = before.map(|seq| format!("before: {seq}, ")).unwrap_or_default();
     format!("query {{ me(user: \"{user}\") {{ transfers({before}limit: 100) {{ rows {{ seq time tokenId from {{ trustee beneficiary kind tag }} to {{ trustee beneficiary kind tag }} amount memo data }} upTo more }} }} }}")
 }
 

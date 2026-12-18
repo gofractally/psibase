@@ -143,6 +143,74 @@ fn model_address(a: &wallet::Address, user: &str) -> Address {
     Address { trustee: a.trustee.clone(), beneficiary: a.beneficiary.clone(), kind: a.kind, tag: a.tag }
 }
 
+/// What the wallet's plugin (`tokens`) answers the exchange's plugin, as
+/// tokens-contract.md W1, W3 and W6 say it: the token's facts and the
+/// person's own balance from `chain`'s ledger, and a payment as a step of
+/// the transaction the plugin opened (`txs`). The wallet's own approval
+/// sheet is `wallet.approve`. One function for every host that plays it.
+pub fn wallet_answer(wallet_state: &mut Wallet, chain: &MockEx, user: &str, txs: &mut BTreeMap<u64, Vec<Step>>, envelope: &Envelope) -> (&'static str, Vec<u8>) {
+    use wallet::api::args as w;
+    wallet_state.calls.push(envelope.method.clone());
+    let user = user.to_string();
+    match envelope.method.as_str() {
+        "token" => {
+            let a: w::token = psio::from_pssz(&envelope.body).unwrap();
+            let info = chain.tokens.token(&chain.model.ledger, a.id).map(|facts| wallet::TokenInfo {
+                id: a.id,
+                precision: facts.precision,
+                label: facts.label,
+                unrecallable: facts.listable,
+                unfreezable: facts.listable,
+                uncancellable: facts.listable,
+                may_proxy: 0,
+                ..wallet::TokenInfo::default()
+            });
+            (OK, psio::to_pssz(&info))
+        }
+        "request_read" => match wallet_state.read {
+            None => (ERROR, failure("needs-user", "tokens read-1: whether ex may read your balances is yours to decide, in tokens")),
+            Some(true) => (OK, psio::to_pssz(&wallet::read::GRANTED.to_string())),
+            Some(false) => (OK, psio::to_pssz(&wallet::read::REFUSED.to_string())),
+        },
+        "sources_of_user" => {
+            let a: w::sources_of_user = psio::from_pssz(&envelope.body).unwrap();
+            if wallet_state.read != Some(true) {
+                return (ERROR, psio::to_pssz(&"not-granted: ex may not read your balances".to_string()));
+            }
+            let units = chain.model.ledger.balance(&Address::wallet(&user), a.token);
+            (OK, psio::to_pssz(&vec![wallet::Source { what: "balance".into(), units, ..wallet::Source::default() }]))
+        }
+        "my_permission" => {
+            let a: w::my_permission = psio::from_pssz(&envelope.body).unwrap();
+            let held = wallet_state.standing.contains(&a.token).then(|| wallet::StandingPermission { app: "ex".into(), token_id: a.token, ..wallet::StandingPermission::default() });
+            (OK, psio::to_pssz(&held))
+        }
+        "request_payment" => {
+            let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
+            let (from, to) = (model_address(&a.from, &user), model_address(&a.to, &user));
+            // W1: into a row of the asking app only at its own kinds; W3: out of one only home.
+            if to.trustee == "ex" && to.kind < 16 {
+                return (ERROR, psio::to_pssz(&"an app's own rows have a type of 16 or more".to_string()));
+            }
+            if from.trustee == "ex" && to != Address::wallet(&user) {
+                return (ERROR, psio::to_pssz(&"out of an app's row only to your own balance".to_string()));
+            }
+            if !wallet_state.approve {
+                return (ERROR, failure("needs-user", "tokens pay-1: this payment is yours to approve, in tokens"));
+            }
+            let precision = chain.model.ledger.tokens[&a.token].precision;
+            let amount = units(&a.amount, precision);
+            if a.standing.is_some() {
+                wallet_state.standing.insert(a.token);
+            }
+            txs.get_mut(&a.tx).expect("the transaction the app opened").push(Step::Pay { token: a.token, from, to, amount, memo: a.memo.clone() });
+            wallet_state.payments.push(a);
+            (OK, psio::to_pssz(&true))
+        }
+        other => panic!("the plugin asked the wallet for {other}"),
+    }
+}
+
 impl Host {
     /// A chain with three tokens, three funded people and no market;
     /// alice is signed in.
@@ -252,66 +320,7 @@ impl Host {
     }
 
     fn wallet_call(&mut self, envelope: &Envelope) -> (&'static str, Vec<u8>) {
-        use wallet::api::args as w;
-        self.wallet.calls.push(envelope.method.clone());
-        let user = self.user.clone();
-        match envelope.method.as_str() {
-            "token" => {
-                let a: w::token = psio::from_pssz(&envelope.body).unwrap();
-                let info = self.chain.tokens.token(&self.chain.model.ledger, a.id).map(|facts| wallet::TokenInfo {
-                    id: a.id,
-                    precision: facts.precision,
-                    label: facts.label,
-                    unrecallable: facts.listable,
-                    unfreezable: facts.listable,
-                    uncancellable: facts.listable,
-                    may_proxy: 0,
-                    ..wallet::TokenInfo::default()
-                });
-                (OK, psio::to_pssz(&info))
-            }
-            "request_read" => match self.wallet.read {
-                None => (ERROR, failure("needs-user", "tokens read-1: whether ex may read your balances is yours to decide, in tokens")),
-                Some(true) => (OK, psio::to_pssz(&wallet::read::GRANTED.to_string())),
-                Some(false) => (OK, psio::to_pssz(&wallet::read::REFUSED.to_string())),
-            },
-            "sources_of_user" => {
-                let a: w::sources_of_user = psio::from_pssz(&envelope.body).unwrap();
-                if self.wallet.read != Some(true) {
-                    return (ERROR, psio::to_pssz(&"not-granted: ex may not read your balances".to_string()));
-                }
-                let units = self.chain.model.ledger.balance(&Address::wallet(&user), a.token);
-                (OK, psio::to_pssz(&vec![wallet::Source { what: "balance".into(), units, ..wallet::Source::default() }]))
-            }
-            "my_permission" => {
-                let a: w::my_permission = psio::from_pssz(&envelope.body).unwrap();
-                let held = self.wallet.standing.contains(&a.token).then(|| wallet::StandingPermission { app: "ex".into(), token_id: a.token, ..wallet::StandingPermission::default() });
-                (OK, psio::to_pssz(&held))
-            }
-            "request_payment" => {
-                let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
-                let (from, to) = (model_address(&a.from, &user), model_address(&a.to, &user));
-                // W1: into a row of the asking app only at its own kinds; W3: out of one only home.
-                if to.trustee == "ex" && to.kind < 16 {
-                    return (ERROR, psio::to_pssz(&"an app's own rows have a type of 16 or more".to_string()));
-                }
-                if from.trustee == "ex" && to != Address::wallet(&user) {
-                    return (ERROR, psio::to_pssz(&"out of an app's row only to your own balance".to_string()));
-                }
-                if !self.wallet.approve {
-                    return (ERROR, failure("needs-user", "tokens pay-1: this payment is yours to approve, in tokens"));
-                }
-                let precision = self.chain.model.ledger.tokens[&a.token].precision;
-                let amount = units(&a.amount, precision);
-                if a.standing.is_some() {
-                    self.wallet.standing.insert(a.token);
-                }
-                self.txs.get_mut(&a.tx).expect("the transaction the app opened").push(Step::Pay { token: a.token, from, to, amount, memo: a.memo.clone() });
-                self.wallet.payments.push(a);
-                (OK, psio::to_pssz(&true))
-            }
-            other => panic!("the plugin asked the wallet for {other}"),
-        }
+        wallet_answer(&mut self.wallet, &self.chain, &self.user, &mut self.txs, envelope)
     }
 
     pub fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {

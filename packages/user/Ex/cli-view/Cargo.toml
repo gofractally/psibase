@@ -10,6 +10,13 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
+[features]
+default = ["module"]
+# The view as a module of the terminal client (src/module.rs: drawing, live
+# queries, intents, exports). Off: the model and the prepared queries alone,
+# for a test that links them beside the exchange's plugin.
+module = []
+
 [dependencies]
 psio.workspace = true
 # `pql_query!`: the view's queries are prepared when it is built, against
