@@ -380,9 +380,13 @@ store is a public app: "A visitor", below):
   rules: of a listing that is true, the two fixed names at the top of the listed folder and nothing
   the address names, the same headers, the file's id as the `ETag` (304 to who has it). A file
   stored compressed is sent decompressed, and only for a 200: who has the file already is answered
-  304 from its id alone. 404 where the folder has no such file or it is over its bound. The two are
-  not readable by another origin's script yet: the door sends no CORS header, so a page of another
-  host can load them and cannot read them.
+  304 from its id alone. 404 where the folder has no such file or it is over its bound. The two,
+  and no other name of the door, are readable by a script of any origin (`Access-Control-Allow-Origin: *`,
+  and `Access-Control-Expose-Headers: ETag` so that a loader can keep the module by its id), on a
+  200 and on a 304: public content-addressed bytes, read without credentials. The door sends no
+  credentials header, and none of this on a 404 or on a picture. (The node rewrites `*` for a page
+  of another host of the SAME network, as it does for every service's answer: that page's origin,
+  with `Access-Control-Allow-Credentials: true` and `Vary: Origin`.)
 
 An app's files are otherwise served only at the app's own host; this door
 is what lets a page of the store show a listing without a session there.

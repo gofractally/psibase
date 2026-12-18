@@ -761,7 +761,15 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
         ],
     );
     // plain: a listing with neither. big: vectors over their bound, and no module.
-    release(plain, "/rel-1", &[("appstore/img/icon.svg", ICON)]);
+    release(
+        plain,
+        "/rel-1",
+        &[
+            ("appstore/img/icon.svg", ICON),
+            ("appstore/img/banner.svg", ICON),
+            ("appstore/img/screenshot-1.png", PNG),
+        ],
+    );
     let too_many = vec![b' '; 64 * 1024 + 1];
     release(big, "/rel-1", &[("signer-vectors.json", &too_many)]);
     for (app, name) in [
@@ -796,6 +804,16 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
             .find(|h| h.matches(name))
             .map(|h| h.value.to_string_lossy().to_string())
             .unwrap_or_default()
+    };
+    // How many headers of a reply say who may read it from another
+    // origin: (allow-origin, expose-headers, allow-credentials).
+    let cors = |reply: &HttpReply| {
+        let count = |name: &str| reply.headers.iter().filter(|h| h.matches(name)).count();
+        (
+            count("Access-Control-Allow-Origin"),
+            count("Access-Control-Expose-Headers"),
+            count("Access-Control-Allow-Credentials"),
+        )
     };
     // The bytes of the folder's own file, as the kind the name says, to
     // somebody with no session: as the icon is.
@@ -835,6 +853,33 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
         assert_eq!(header(&same, "ETag"), tag);
         let other = get(target, &[("If-None-Match", "\"0123\"")]);
         assert_eq!((other.status, &other.body[..]), (200, bytes), "{target}");
+        // Readable by a script of any origin, with its tag, on a 200 and
+        // on a 304: once each, and no credentials header.
+        for reply in [&reply, &same] {
+            assert_eq!(cors(reply), (1, 1, 0), "{target} {}", reply.status);
+            assert_eq!(header(reply, "Access-Control-Allow-Origin"), "*");
+            assert!(
+                header(reply, "Access-Control-Expose-Headers")
+                    .split(',')
+                    .any(|name| name.trim() == "ETag"),
+                "{target}"
+            );
+        }
+    }
+    // Nothing else of the door is: a picture, and a 404 of the two names.
+    for (target, status) in [
+        ("/listing/plain/icon", 200),
+        ("/listing/plain/banner", 200),
+        ("/listing/plain/shot/1", 200),
+        ("/listing/plain/signer", 404),
+        ("/listing/plain/signer-vectors", 404),
+        ("/listing/big/signer-vectors", 404),
+        ("/listing/nobody/signer", 404),
+        ("/listing/keya/signer/1", 404),
+    ] {
+        let reply = get(target, &[]);
+        assert_eq!(reply.status, status, "{target}");
+        assert_eq!(cors(&reply), (0, 0, 0), "{target}");
     }
     let icon = get("/listing/plain/icon", &[]);
     assert_eq!(icon.status, 200);

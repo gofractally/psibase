@@ -480,6 +480,18 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
                 return Some(not_found());
             };
             let tag = format!("\"{}\"", at.handle);
+            // READABLE BY A SCRIPT OF ANY ORIGIN, these two names and no
+            // other of the door: public content-addressed bytes, read
+            // without credentials. A loader on another host (the Vault's
+            // page, a page of another network) fetches the module and
+            // keeps it by its tag, so the tag is exposed. No credentials
+            // header is sent from here, and nothing on a 404.
+            let headers = |tag: &str| {
+                let mut all = headers(tag);
+                all.push(HttpHeader::new("Access-Control-Allow-Origin", "*"));
+                all.push(HttpHeader::new("Access-Control-Expose-Headers", "ETag"));
+                all
+            };
             if unchanged(&tag) {
                 return Some(HttpReply {
                     status: 304,
