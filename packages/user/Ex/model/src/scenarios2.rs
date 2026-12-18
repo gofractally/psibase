@@ -1491,6 +1491,16 @@ fn debts() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
+        long(s2("repay-once-on-deposit", &["12", "M1", "M2", "I13", "I9"], "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.)", DEBT).usual().wallet("carol", 2, 2_000_000).wallet("carol", 1, 10_000), "bob", 10_000_000, 5_000_000)
+            .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
+            .step("bob", to_margin(1, 2, 2_000_000))
+            .step("carol", move_tokens(1, "carol.carol.0.0", "ex.bob.17.1", 10_000))
+            .step("bob", to_margin(1, 2, 2_000_000))
+            .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
+            .step("bob", to_spot(1, 1, 1_000))
+            .done(),
+    );
+    out.push(
         long(s2("m-credit-repays", &["23", "M1", "M2", "I9"], "M1 then M2: a stranger's deposit of the owed token. Carol sends 1,000,000 quote into bob's margin row: nothing is counted and bob owes what he owed. Bob's `credit` reads the row, counts the deposit once, and it repays (M2). The mirror for a short: carol's 10,000 base into dave's row.", DEBT).usual().wallet("carol", 2, 1_000_000).wallet("carol", 1, 10_000), "bob", 10_000_000, 5_000_000)
             .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
             .step("bob", credit(1))
@@ -1854,6 +1864,38 @@ fn covers() -> Vec<(String, Value)> {
         .step("bob", take(1, SELL, 30_000_000, ANY_SELL, 0))
         .step("alice", take(1, BUY, 5_000_000, ANY_BUY, 0))
         .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .done(),
+    );
+    out.push(
+        lend_build(long(
+            long(
+                s2("cover-before-ended", &["K2", "K1", "9", "9m", "6", "15", "C1"], "Run 4 (v): a trade K2 ends BEFORE ITS FIRST LEG is accepted with nothing traded, and K1's covers and the clock step stand. The market of `cover-before-k2`: bob is inside his line only by reaching dave's lendable bid at 99. Alice sells 30,000,000 base: the pool leg runs down to 99 and K2 ends her legs at the bid; the pool now stands at the bid, so the first leg of any further sale is the bid itself. An hour later bob is outside his line. Alice's sale of 30,000,000 with `atLeast` 1 is `filled too little` (her own floor: a refusal, and the cover step K1 made before it is undone with it). The same sale with `atLeast` 0 is ACCEPTED: K1 covers bob one step (`covers` 1; events 13, 3 and 10 of the cover, the reward to her SPOT row); he is inside again and needs the bid, K2 ends her legs before the first (`stopped` 2), nothing is traded, and the clock step stands (event 8, the hour's interest in event 7). In the same block, each accepted with nothing done and nothing sent: her `placeLimit` of 30,000,000 that would take the bid (all of it `returned`, nothing rests); carol's sale from her margin account (rule 9m's steps 3 to 5 have nothing to pay, deliver or test); carol's `payBack` of all she owes (nothing sold). (Planted: each of the four is `nothing done`, and the cover and the clock step go with alice's.)", LENDS)
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(792))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        ))
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .wait(3_600)
+        .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 1))
+        .same()
+        .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .same()
+        .step("alice", limit(1, SELL, 30_000_000, p(700)))
+        .same()
+        .step("carol", take_m(1, SELL, 30_000_000, ANY_SELL, 0))
+        .same()
+        .step("carol", pay_back(1, 0, ANY_SELL))
         .done(),
     );
     out

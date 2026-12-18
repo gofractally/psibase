@@ -1468,6 +1468,10 @@ impl Run {
             return no("filled too little");
         }
         if l.base == 0 {
+            if self.ended_first2(&l) {
+                // Run 4 (v): accepted with nothing traded; K1's covers and the clock step stand.
+                return Ok(TakeResult::default());
+            }
             return no("nothing done");
         }
         self.pay_legs(mk, side == BUY, &l, 0)?;
@@ -1598,6 +1602,10 @@ impl Run {
             }
         }
         if l.base == 0 && placed.is_none() {
+            if self.ended_first2(&l) {
+                // Run 4 (v): accepted, nothing traded and nothing resting; all of it is `returned`.
+                return Ok(out);
+            }
             return no("nothing done");
         }
         self.pay_legs(mk, buy, &l, out.order)?;

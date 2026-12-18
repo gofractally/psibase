@@ -366,10 +366,10 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
             })
     };
     Some(match action {
-        // With debt, M1's count may repay (M2) before the move: a counted
-        // deposit's repayment, the move, and for `toMargin` the moved
-        // amount's own repayment (section 6, the line of run 3).
-        Action::ToMargin { .. } => 3,
+        // With debt: `toMargin` is the move and ONE repayment, of what M1
+        // counted and what the move brought together (run 4 (vi)); a move
+        // out is a counted deposit's repayment and the move (section 6).
+        Action::ToMargin { .. } => 2,
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,

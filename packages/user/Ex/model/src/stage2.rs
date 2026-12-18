@@ -907,6 +907,13 @@ impl Run {
         });
     }
 
+    /// Run 4 (v): the legs were ended by K2 or K2a before their first leg
+    /// (`stopped = 2`, nothing traded). Such an action is accepted.
+    /// PLANTED (EndedTradeRefused): it is refused, as any action that did nothing.
+    pub(crate) fn ended_first2(&self, l: &Legs) -> bool {
+        l.base == 0 && l.k2_cut && !self.f().has(Fault::EndedTradeRefused)
+    }
+
     /// Why the legs ended with base left (rule 9's `stopped`).
     pub(crate) fn stopped2(&mut self, l: &Legs) {
         self.x2.stopped = if l.left == 0 {
@@ -1298,6 +1305,15 @@ impl Run {
     /// MARGIN rows are read; what a row holds above `held` is added to it.
     /// Then M2: what it holds of a token it owes repays.
     pub(crate) fn count_of(&mut self, who: &str, mk: u32) -> R<Position> {
+        let mut p = self.counted_of(who, mk);
+        self.m2(who, mk, &mut p)?;
+        self.put_position_of(who, mk, p.clone());
+        Ok(p)
+    }
+
+    /// M1 alone: the position with its rows counted, not yet repaid and not
+    /// yet written (for `toMargin`, which repays once after its move).
+    fn counted_of(&self, who: &str, mk: u32) -> Position {
         let m = &self.m.markets[&mk];
         let row = Address::margin(who, mk);
         let mut p = self.position_of(who, mk);
@@ -1306,9 +1322,7 @@ impl Run {
                 p.held[t] = p.held[t].max(self.m.ledger.balance(&row, token));
             }
         }
-        self.m2(who, mk, &mut p)?;
-        self.put_position_of(who, mk, p.clone());
-        Ok(p)
+        p
     }
 
     fn count(&mut self, mk: u32) -> R<Position> {
@@ -1401,7 +1415,17 @@ impl Run {
             return no("zero amount");
         }
         self.clock_step(mk)?;
-        let mut p = self.count(mk)?;
+        // Run 4 (vi): `toMargin` sends ONE repayment. Nothing of rule 12 reads the position
+        // between M1 and the move, so a deposit M1 counts and what the move brings repay
+        // together, after the move. (A move OUT reads `held` and the line after M2: there
+        // the counted deposit repays first, and nothing is left to repay after.)
+        // PLANTED (ToMarginRepaysTwice): the counted deposit repays apart, before the move.
+        let who = self.sender.clone();
+        let mut p = if which == Move::ToMargin && !self.f().has(Fault::ToMarginRepaysTwice) {
+            self.counted_of(&who, mk)
+        } else {
+            self.count(mk)?
+        };
         let (spot, margin) = (
             Address::spot(&self.sender),
             Address::margin(&self.sender, mk),
@@ -1415,7 +1439,6 @@ impl Run {
                 self.send(token, spot, margin, amount, data)?;
                 p.held[t] = add(p.held[t], amount)?;
                 // M2: a deposit of the token owed repays. Never refused for the position.
-                let who = self.sender.clone();
                 self.m2(&who, mk, &mut p)?;
             }
             Move::ToSpot | Move::Withdraw => {
@@ -1495,6 +1518,16 @@ impl Run {
             return no("filled too little");
         }
         if l.base == 0 {
+            if self.ended_first2(&l) {
+                // Run 4 (v): accepted with nothing traded; K1's covers and the clock step
+                // stand. Steps 3 to 5 have nothing to pay, deliver or test.
+                self.x2.take = Some(TakeMore {
+                    covers: l.covers,
+                    stopped: self.x2.stopped,
+                    ..TakeMore::default()
+                });
+                return Ok(TakeResult::default());
+            }
             return no("nothing done");
         }
         // 3. What the legs pay, fees included, against what is held of it.

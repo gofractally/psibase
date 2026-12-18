@@ -37,8 +37,9 @@
 
 #[path = "common/world.rs"]
 mod world;
+use ex_model::fault::{Fault, Faults};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::stage2::Action2;
+use ex_model::stage2::{Action2, CoverWorst};
 use ex_model::{Outcome, Ratio};
 use world::*;
 
@@ -1192,8 +1193,9 @@ struct Cost {
     sells: u32,
     offered: u64,
     filled: u64,
-    /// Of them: ended by K2 or K2a with a part filled; refused with nothing filled
-    /// (`nothing done`); and of those refusals, how many had K1 covers to make that went with them.
+    /// Of them: ended by K2 or K2a with a part filled; came to nothing (run 4 (v): accepted
+    /// with nothing traded when K2 or K2a ended it before its first leg; refused otherwise);
+    /// and how many were REFUSED while K1 had covers to make, which went with the refusal.
     ended: u32,
     refused: u32,
     undone: u32,
@@ -1223,14 +1225,7 @@ struct Cost {
 /// half of them an arbitrageur trading toward the price outside with at
 /// most 2% of the pool, half people with no view, selling or buying 0.001%
 /// to 2% of the pool (seven in ten under 0.1%, one in twenty over 0.5%).
-fn ordinary_market(
-    seed: u64,
-    rules: Rules,
-    stand: bool,
-    bids: (u64, u64),
-    drop_ppm: u64,
-    actions: u32,
-) -> Cost {
+fn ordinary_market(seed: u64, rules: Rules, bids: (u64, u64), drop_ppm: u64, actions: u32) -> Cost {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
     let longs = &["ann", "bea", "cyd", "mal"][..rng.between(2, 4) as usize];
@@ -1325,14 +1320,15 @@ fn ordinary_market(
             if sell && far {
                 r.arb_sells += 1;
                 match &out {
-                    Ok(o) => r.arb_stopped += o.more.take.is_some_and(|t| t.stopped == 2) as u32,
+                    Ok(o) => {
+                        let nothing = matches!(&o.result, Answer::Take(t) if t.base == 0);
+                        r.arb_refused += nothing as u32;
+                        r.arb_stopped +=
+                            (!nothing && o.more.take.is_some_and(|t| t.stopped == 2)) as u32;
+                    }
                     Err(_) => {
                         r.arb_refused += 1;
-                        let due = due("kee");
-                        r.undone += due as u32;
-                        if stand && due {
-                            w.ok("kee", Action::Two(Action2::Cover { market: MK, max: 2 }));
-                        }
+                        r.undone += due("kee") as u32;
                     }
                 }
             }
@@ -1372,18 +1368,17 @@ fn ordinary_market(
                     },
                 ) {
                     Ok(out) => {
-                        if let Answer::Take(t) = &out.result {
-                            r.filled += t.base;
-                        }
-                        r.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
+                        let Answer::Take(t) = &out.result else {
+                            panic!("{:?}", out.result)
+                        };
+                        r.filled += t.base;
+                        let stopped = out.more.take.is_some_and(|t| t.stopped == 2);
+                        r.refused += (t.base == 0) as u32;
+                        r.ended += (t.base > 0 && stopped) as u32;
                     }
                     Err(_) => {
                         r.refused += 1;
-                        let due = due("tak");
-                        r.undone += due as u32;
-                        if stand && due {
-                            w.ok("tak", Action::Two(Action2::Cover { market: MK, max: 2 }));
-                        }
+                        r.undone += due("tak") as u32;
                     }
                 }
             }
@@ -1448,13 +1443,21 @@ impl Cost {
 const NEAR: (u64, u64) = (901, 1019);
 const DEEP: (u64, u64) = (850, 962);
 
+/// The adopted rules with run 4's (v) planted off: a trade K2 or K2a ends before its first
+/// leg is refused `nothing done`, and K1's covers go with the refusal (run 3's model).
+fn refusing() -> Rules {
+    Rules {
+        name: "(v) planted off",
+        faults: Faults::one(Fault::EndedTradeRefused),
+        worst: CoverWorst::Off,
+    }
+}
+
 /// `K2_SEEDS` markets (default 3) of 250 actions for each place of the
 /// lendable bids, each fall of the price outside and each rule set. The
-/// last line of each is the adopted rules with one thing changed BY THE
-/// TEST, not by the model: a sell or an arbitrageur's sell that was refused
-/// while K1 had covers to make is followed by rule 14's `cover` from the
-/// same sender (what it would come to if K1's covers stood when K2 or K2a
-/// ends a take before its first leg).
+/// last line of each is the adopted rules with run 4's (v) planted off (a
+/// take K2 or K2a ends before its first leg is refused, and K1's covers go
+/// with it): what (v) is for.
 #[test]
 fn what_k2a_costs_a_taker() {
     let seeds: u64 = std::env::var("K2_SEEDS")
@@ -1464,6 +1467,7 @@ fn what_k2a_costs_a_taker() {
     println!("{seeds} markets x 250 actions each line");
     println!("price outside | rules           | sells | filled | ended in part | refused | arbitrageur's sells: ended, refused, of | refusals that undid K1's covers | actions with the weakest outside | such runs: count, mean, longest, not over at the end | reached the price: markets, mean actions | covers | K6 booked | unpaid at the end");
     let (mut k2a_same, mut k2a_idle, mut markets) = (0u64, 0u64, 0u64);
+    let (mut was, mut is) = (Cost::default(), Cost::default());
     for (bids, drop) in [NEAR, DEEP]
         .into_iter()
         .flat_map(|b| [0u64, 20_000, 50_000, 100_000, 200_000].map(|d| (b, d)))
@@ -1477,19 +1481,14 @@ fn what_k2a_costs_a_taker() {
         }
         let mut sums = vec![];
         let mut alone_by_seed = vec![];
-        for (rules, stand) in [
-            (off(), false),
-            (no_k2a(), false),
-            (ADOPTED, false),
-            (ADOPTED, true),
-        ] {
+        for rules in [off(), no_k2a(), ADOPTED, refusing()] {
             let mut t = Cost::default();
             for seed in 1..=seeds {
-                let r = ordinary_market(seed, rules, stand, bids, drop, 250);
+                let r = ordinary_market(seed, rules, bids, drop, 250);
                 if rules == no_k2a() {
                     alone_by_seed.push(r.clone());
                 }
-                if rules == ADOPTED && !stand {
+                if rules == ADOPTED {
                     // Where the weakest was never outside its line under K2 alone, K2a did nothing: the market is K2's, to the atom.
                     let alone = &alone_by_seed[seed as usize - 1];
                     markets += 1;
@@ -1507,7 +1506,7 @@ fn what_k2a_costs_a_taker() {
             println!(
                 "{:>12}% | {} | {:>5} | {:>5.1}% | {:>13} | {:>7} | {:>12}, {:>5}, {:>5}             | {:>31} | {:>32} | {:>10}, {:>5.1}, {:>5}, {:>5}                       | {:>3} of {seeds}, {:>20.1} | {:>6} | {:>9} | {:>9}",
                 -(drop as f64) / 10_000.0,
-                if stand { "the covers stand" } else { rules.name },
+                rules.name,
                 t.sells,
                 t.filled as f64 * 100.0 / t.offered.max(1) as f64,
                 t.ended,
@@ -1529,7 +1528,9 @@ fn what_k2a_costs_a_taker() {
             );
             sums.push(t);
         }
-        let (neither, alone, adopted) = (&sums[0], &sums[1], &sums[2]);
+        let (neither, alone, adopted, refusing) = (&sums[0], &sums[1], &sums[2], &sums[3]);
+        was.add(refusing);
+        is.add(adopted);
         // With neither rule no sell is ended at a level, and no person's sell of ordinary size is refused.
         assert_eq!(
             (neither.ended, neither.refused, neither.arb_stopped),
@@ -1560,4 +1561,23 @@ fn what_k2a_costs_a_taker() {
         }
     }
     println!("markets where nobody was outside under K2 alone (K2a must change nothing, asserted): {k2a_idle} of {markets}; markets where K2 + K2a came to K2 alone to the atom: {k2a_same} of {markets}");
+    println!(
+        "run 4 (v), all falls and both places of the bids together: sells refused while K1 had covers to make {} (planted off: {}); actions with the weakest outside its line {} ({}); longest run of them {} ({}); filled {:.1}% ({:.1}%)",
+        is.undone,
+        was.undone,
+        is.backlog,
+        was.backlog,
+        is.longest,
+        was.longest,
+        is.filled as f64 * 100.0 / is.offered.max(1) as f64,
+        was.filled as f64 * 100.0 / was.offered.max(1) as f64,
+    );
+    // (v): a sell K2 or K2a ends before its first leg no longer takes K1's covers with it.
+    // (Any other refusal still does: a floor of the taker's own, the band's stop.)
+    assert!(
+        was.undone > 0 && is.undone < was.undone,
+        "refused with covers to make: {} with (v), {} without",
+        is.undone,
+        was.undone
+    );
 }

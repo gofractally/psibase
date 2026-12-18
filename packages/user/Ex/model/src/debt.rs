@@ -1245,6 +1245,16 @@ impl Run {
             },
         )?;
         if s.raised == 0 {
+            if s.stopped == 2 && !self.f().has(Fault::EndedTradeRefused) {
+                // Run 4 (v): K2 ended the sale before its first leg: accepted with nothing
+                // sold; K1's covers and the clock step stand.
+                self.x2.take = Some(TakeMore {
+                    covers,
+                    stopped: 2,
+                    ..TakeMore::default()
+                });
+                return Ok(TakeResult::default());
+            }
             return no("nothing done");
         }
         let repaid = s.raised.min(d);

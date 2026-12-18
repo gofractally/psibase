@@ -160,11 +160,13 @@ faults! {
     PositionCapOff = "creation", "M4 (f) not tested: one position may owe more than the cap";
     ProtectWeakestOff = "creation", "M4 (g) not tested: a borrow may put another account's weakest outside its line";
     RepayLowersByAmount = "repay", "SD lowered by r instead of drop";
+    ToMarginRepaysTwice = "repay", "toMargin repays a counted deposit apart from what it moved (two repayments)";
     SharesAfterDebt = "borrow", "a borrow's shares worked out after SD was raised";
     CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "cover-before", "K1 without its limit";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
+    EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
     AverageNotCarried = "cover-step", "the average not moved by the cover";
     RewardFromPool = "cover-penalty", "the reward paid out of the pool's row";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";

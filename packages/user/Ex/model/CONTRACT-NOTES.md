@@ -1550,3 +1550,55 @@ to the atom: 1,495,011,358 base is the most the pool takes in full, one atom mor
 
 After this piece: `ex-vec check` 154 vectors, 0 failed; `ex-vec faults` 132 caught, 0 still
 passing, 10 with no family (was 11), 1 waits; suite (logged) 102 tests pass, 144.8 s.
+
+### (v) A trade K2 ends before its first leg is accepted; (vi) `toMargin` repays once
+
+**(v) built.** When K2 or K2a end an action's own legs before the first (`stopped = 2`,
+nothing traded) the action is accepted: its clock step and K1's cover steps stand, its own
+part does nothing and sends nothing. One helper says it (`stage2.rs` `ended_first2`), at four
+places:
+
+| action | what the person gets back |
+|---|---|
+| `take`, mode 0 | all 0 but `covers` and `stopped = 2` |
+| `take`, margin mode | the same; rule 9m's steps 3 to 5 are not reached (nothing to pay, deliver or test) |
+| a `placeLimit` that would take | all of it `returned`, nothing rests, `order` 0 (the result has no `stopped`) |
+| `payBack` | all 0, `stopped = 2`: nothing sold |
+
+`enterPool` needed nothing (a conversion K2 ends is not a refusal). The model's readings:
+`filled too little` stays a refusal and comes first (the taker's own floor; K1's covers go
+with it); the action is accepted whether or not K1 covered anybody, so in a block whose clock
+already stepped it may change nothing and send no event. NOT decided and left as written: a
+take the BAND stops wholly is still `nothing done` and takes K1's covers with it.
+
+Vector `cover-before-ended`: the sale with `atLeast` 1 is `filled too little`; the same sale
+with `atLeast` 0 is accepted with `covers` 1, `stopped` 2, the cover's events 13, 3, 10 and
+the hour's clock step; then the three other actions, each accepted with nothing done.
+
+`tests/k2.rs` `what_k2a_costs_a_taker` no longer imitates the rule by sending a `cover` after
+a refusal: its third line is the rule, its fourth the rule planted off. At the default
+(3 markets a line, 30 in all): sells refused while K1 had covers to make 0 with (v), 95
+without; actions that left the weakest outside its line 1 and 2; fill 75.0% and 75.1%.
+
+**(vi) built.** `toMargin` is C1; M1 (count, nothing repays yet); `insufficient funds`; the
+move; M2 once, with what was counted and what was moved together: `"move"` then one
+`"repay"`. The checker's bound for `toMargin` is 2 transfers (it was 3). Where the rules do
+NOT allow one repayment (written at section 6 of `actions-2.md`): a margin `take` (the
+counted deposit repays before K1, K2 and the legs read the debt; what the legs deliver repays
+after them); `payBack` (the counted deposit repays before `nothing owed` and the target are
+worked out; the sale pays a transfer a level); K1 and `cover` (one repayment for each position
+looked at, before its line is read). Moves out and `credit` had one at most already.
+
+Vector `repay-once-on-deposit`: a stranger's 1,000,000 quote and bob's own 2,000,000 repay as
+ONE transfer of 3,000,000 after the move; a deposit of the token he does not owe is only
+counted; `toSpot` repays the counted deposit first, then moves.
+
+**Fault -> red** (what this piece added):
+
+| planted fault | red in |
+|---|---|
+| `EndedTradeRefused` (a trade K2 ends before its first leg is refused, and K1's covers and the clock step go with it) | vector `cover-before-ended`; `k2::what_k2a_costs_a_taker` (as many sells refused with covers to make as without the rule) |
+| `ToMarginRepaysTwice` (the counted deposit repays apart, before the move) | vector `repay-once-on-deposit`; the checker's bound of 2 transfers for `toMargin` in the streams |
+
+After this piece: `ex-vec check` 156 vectors, 0 failed; `ex-vec faults` 134 caught, 0 still
+passing, 10 with no family, 1 waits; suite (logged) 102 tests pass, 124.4 s.
