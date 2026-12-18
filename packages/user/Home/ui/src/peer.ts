@@ -43,6 +43,7 @@
 //
 // Nothing here touches the document, the network or a clock of its own: tested without a browser.
 import type { PageId } from "./carry";
+import type { Watch } from "./hooks";
 import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, MAX_LABELS, isInstance } from "./intro-wire";
 import { peerCalls } from "./peer-calls";
@@ -66,9 +67,11 @@ export const ANSWER_MS = 120_000;
 export const ASK_MS = 3000;
 /** "Are you there?" answered to one contact, a minute. */
 export const ASKS_PER_MINUTE = 12;
-/** How long a contact's being one, and an account's provider, are remembered. */
+/** How long a contact's being one, and an account's provider, are remembered before they are asked for anew. */
 export const CONTACT_MS = 30_000;
 export const PROVIDER_MS = 300_000;
+/** For how many accounts each of the two is kept at once (a watch held open for each): past it, the one unused longest goes. */
+export const WATCHED_ACCOUNTS = 32;
 
 /** What is held for an app that is not open, as the dock's bar says it: who, which app, how many. Nothing of the blobs. */
 export type Held = { app: string; from: string; count: number };
@@ -82,8 +85,6 @@ export interface PeerRouter {
     sync(): void;
     /** The account changed, or nobody is signed in: every connection is closed and nothing is kept. */
     reset(): void;
-    /** The account's contacts changed: asked again. */
-    contactsChanged(): void;
     held(): Held[];
     /** What was held for `app` is let go (the person said so in the dock's bar). */
     dismiss(app: string): void;
@@ -104,10 +105,10 @@ export const peerRouter = (deps: {
     serves(app: string): boolean;
     /** The apps the account lets be reached while their page is closed (those the dock serves). */
     reachClosed(): string[];
-    /** Whether `account` is one of this account's contacts. */
-    isContact(account: string): Promise<boolean>;
-    /** The origin of the node `account`'s profile names; undefined: none, or this node. */
-    providerOf(account: string): Promise<string | undefined>;
+    /** Whether `account` is one of this account's contacts: watched (it says when the contacts changed). */
+    isContact(account: string): Watch<boolean>;
+    /** The origin of the node `account`'s profile names, watched; null: none, or this node. */
+    providerOf(account: string): Watch<string | null>;
     /** A connection of this account's to a provider's introducer (undefined: this node's). `opened`: the node gave it this instance id. */
     link(provider: string | undefined, delivery: (delivery: Delivery) => void, opened: (instance: string) => void): Link;
     /** The check of a blob's envelope against the schema its app publishes (./peer-schema.ts). */
@@ -131,8 +132,68 @@ export const peerRouter = (deps: {
     const asking = new Map<string, (here: boolean) => void>();
     const answered = new Map<string, number[]>();
     let requests: { from: string; at: number }[] = [];
-    const contacts = new Map<string, { is: Promise<boolean>; at: number }>();
-    const providers = new Map<string, { of: Promise<string | undefined>; at: number }>();
+    /**
+     * WHAT IS WATCHED OF AN ACCOUNT, kept while it is used: `of(account)` is its answer now (the first to come is waited
+     * for; `none` where it could not be read), and what the watch hands after that takes its place as it comes. WHAT
+     * WAS HANDED HOLDS NO LONGER (an item with neither answer nor failure): nothing is kept of it, and whoever asks
+     * next asks anew. So does whoever asks `ms` or longer after it was asked for.
+     */
+    const watched = <T>(open: (account: string) => Watch<T>, none: T, ms: number) => {
+        type Kept = { now: Promise<T>; at: number; stop(): void };
+        const kept = new Map<string, Kept>();
+        const drop = (account: string, one: Kept) => {
+            if (kept.get(account) === one) kept.delete(account);
+            one.stop();
+        };
+        return {
+            of(account: string): Promise<T> {
+                const had = kept.get(account);
+                if (had && deps.now() - had.at < ms) {
+                    // (Used now: the last to go where there are too many.)
+                    kept.delete(account);
+                    kept.set(account, had);
+                    return had.now;
+                }
+                if (had) drop(account, had);
+                let first: ((said: T) => void) | undefined;
+                let over = false;
+                /** Whether the call that opened the watch has returned: only then is there a stop to call. */
+                let opened = false;
+                const one: Kept = {
+                    now: new Promise<T>((said) => (first = said)),
+                    at: deps.now(),
+                    stop: () => {
+                        over = true;
+                        if (opened) stop();
+                        // (Whoever still waits for its first answer is not left waiting.)
+                        first?.(none);
+                        first = undefined;
+                    },
+                };
+                kept.set(account, one);
+                const oldest = kept.size > WATCHED_ACCOUNTS ? kept.entries().next().value : undefined;
+                if (oldest) drop(oldest[0], oldest[1]);
+                const stop = open(account)((item) => {
+                    // (What was handed holds no longer. Still waited for: the answer that follows is the first.)
+                    if (item.data === undefined && !item.error) return void (first || drop(account, one));
+                    const said = item.data === undefined ? none : item.data;
+                    if (first) {
+                        first(said);
+                        first = undefined;
+                    } else one.now = Promise.resolve(said);
+                });
+                opened = true;
+                if (over) stop();
+                return one.now;
+            },
+            clear() {
+                for (const one of [...kept.values()]) one.stop();
+                kept.clear();
+            },
+        };
+    };
+    const contacts = watched(deps.isContact, false, CONTACT_MS);
+    const providers = watched(deps.providerOf, null, PROVIDER_MS);
     /** Each account's things are its own: what was begun for the last one is dropped when it comes back. */
     let era = 0;
     const calls = peerCalls({ later: deps.later });
@@ -167,20 +228,8 @@ export const peerRouter = (deps: {
         mine.apps = new Set(labels);
         mine.link.labels(labels);
     };
-    const contact = (account: string): Promise<boolean> => {
-        const had = contacts.get(account);
-        if (had && deps.now() - had.at < CONTACT_MS) return had.is;
-        const is = deps.isContact(account).catch(() => false);
-        contacts.set(account, { is, at: deps.now() });
-        return is;
-    };
-    const provider = (account: string): Promise<string | undefined> => {
-        const had = providers.get(account);
-        if (had && deps.now() - had.at < PROVIDER_MS) return had.of;
-        const of = deps.providerOf(account).catch(() => undefined);
-        providers.set(account, { of, at: deps.now() });
-        return of;
-    };
+    const contact = (account: string): Promise<boolean> => contacts.of(account);
+    const provider = (account: string): Promise<string | undefined> => providers.of(account).then((named) => named ?? undefined);
 
     const hand = (app: string, from: string, sender: string, data: Uint8Array, to: PageId[]) => {
         for (const page of to) deps.tell(page, { dock: 1, type: "peer-message", from, instance: sender, data });
@@ -290,7 +339,6 @@ export const peerRouter = (deps: {
     return {
         sync,
         reset,
-        contactsChanged: () => contacts.clear(),
         seen: () => [...seen].sort(),
         cost: () => own()?.link.cost,
         held: () => [...holding].flatMap(([app, of]) => [...new Set(of.map((h) => h.from))].map((from) => ({ app, from, count: of.filter((h) => h.from === from).length }))),

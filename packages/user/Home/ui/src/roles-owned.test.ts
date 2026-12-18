@@ -3,7 +3,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, keysAfterApproval, mustApprove, ranOrWaits, relayAnswerAsked, relayOn, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
+import { hooksLive } from "./hooks-live";
 import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hooks";
+
+/** The registry's client plugin, answered by the test: the dock's live hooks ask it, as the dock does (hooks-live.ts `rolesOf`). */
+const registry = (answer: () => Promise<unknown>) => {
+    const live = hooksLive();
+    live.connect({ ask: () => answer(), on: () => undefined, listen: () => undefined, live: () => () => undefined });
+    return live.rolesOf;
+};
 
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 const shop: Entered = { account: "shop-2026", name: "shop-2026", level: "approve", ownedBy: "alice" };
@@ -187,13 +195,13 @@ describe("5. a list that was cut off, and the order of the rows", () => {
     });
     it("the registry's `more` is read from its last row, whichever account that row is of", async () => {
         const base = { auth_service: "auth-delg", level: "approve", owned: true };
-        connectRoles(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }, { ...base, account: "shop-2026" }, { ...base, account: "kiosk-777", via: "shop-2026", more: true }], () => "alice");
+        connectRoles(registry(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }, { ...base, account: "shop-2026" }, { ...base, account: "kiosk-777", via: "shop-2026", more: true }]), () => "alice");
         const rows = await roles.rolesOf("alice");
         expect(rows.map((r) => [r.account, r.more])).toEqual([["union", undefined], ["shop-2026", true]]);
         // (Not cut off: no row says so. A `more` that is not on the last row is not the registry's word.)
-        connectRoles(async () => [{ ...base, account: "shop-2026", more: true }, { ...base, account: "pear-9" }], () => "alice");
+        connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: true }, { ...base, account: "pear-9" }]), () => "alice");
         expect((await roles.rolesOf("alice")).some((r) => r.more)).toBe(false);
-        connectRoles(async () => [{ ...base, account: "shop-2026", more: null }], () => "alice");
+        connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: null }]), () => "alice");
         expect((await roles.rolesOf("alice"))[0].more).toBeUndefined();
     });
 });

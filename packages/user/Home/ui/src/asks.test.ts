@@ -73,8 +73,9 @@ describe("a visitor's Home asks nothing of other apps", () => {
     it("no source of Home's writes such an address itself: asks.ts makes every one (fault caught: the dock fetches the store's list by an address of its own writing)", () => {
         const src = dirname(fileURLToPath(import.meta.url));
         const written: string[] = [];
-        for (const file of readdirSync(src)) {
-            if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "asks.ts") continue;
+        // (Every source under `src/`, in whatever folder: `*.ts` and `*.tsx`, the tests apart.)
+        for (const file of readdirSync(src, { recursive: true }) as string[]) {
+            if (!/\.tsx?$/.test(file) || /\.test\.tsx?$/.test(file) || file === "asks.ts") continue;
             const code = readFileSync(join(src, file), "utf8")
                 .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ""))
                 .split("\n")

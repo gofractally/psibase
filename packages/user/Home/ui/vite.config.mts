@@ -63,8 +63,14 @@ const homeWorker = (): Plugin => ({
 
 // The dock: one static page, no framework and no shared UI. The account
 // module is the node's own /common/account.js.
+//
+// THE HOOKS ARE THE BUILD'S CHOICE: `#hooks` is src/hooks-live.ts here (the apps' client plugins, through the dock's
+// one supervisor). Nothing in the page asks which (src/hooks.ts).
 export default defineConfig((config) => ({
     define: { __HOME_WORKER__: JSON.stringify(!WORKER_OFF) },
+    resolve: {
+        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
+    },
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
