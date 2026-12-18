@@ -42,7 +42,12 @@ export const activityPageOf = (said: unknown) => {
     });
 };
 
-/** A page of history a LIVE QUERY answered, as the pages hold one. */
+/**
+ * A page of history a LIVE QUERY answered, as the pages hold one. An
+ * entry's cursor is its NUMBER (the transfer's sequence number: a 64-bit
+ * number, exact): held here as its decimal digits, which is what names an
+ * entry in the list, and given back to the plugin as the number it is.
+ */
 export const activityPageOfAnswer = (
     page: NonNullable<HistoryData["history"]>,
     block: number,
@@ -50,9 +55,9 @@ export const activityPageOfAnswer = (
     zActivityPage.parse({
         items: page.edges.map((edge) => ({
             ...(numbered(edge.node) as object),
-            cursor: edge.cursor,
+            cursor: edge.cursor.toString(),
         })),
-        next: page.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? "") : "",
+        next: page.pageInfo.hasNextPage ? (page.pageInfo.endCursor?.toString() ?? "") : "",
         block,
     });
 
@@ -63,9 +68,10 @@ export const activityPageOfAnswer = (
  * movement that names the user was taken, and nothing here asks again.
  * What a newer entry pushed off that page stays in the list (the list a
  * person is reading does not lose its end): the view joins each answer to
- * what it shows (`mergeHead`). "Load more" opens the page after the last
- * entry shown, which is one more query; what is older than an entry does
- * not change, so it is answered once.
+ * what it shows (`mergeHead`, by each entry's number). "Load more" opens
+ * the page after the last entry shown (by its number), which is one more
+ * query; what is older than an entry does not change, so it is answered
+ * once.
  *
  * `enabled` false holds the first question back (the list that shows it
  * waits for its own first paint: see useAfterPaint).
@@ -105,7 +111,7 @@ export const useHistory = (user: string, tokenId: number, enabled = true) => {
     const older = useMemo(() => (shown.of === of ? shown.older : []), [shown, of]);
 
     const asked = useMemo(
-        () => older.map((after) => ({ token: tokenId, first: HISTORY_PAGE_SIZE, after })),
+        () => older.map((after) => ({ token: tokenId, first: HISTORY_PAGE_SIZE, after: BigInt(after) })),
         [older, tokenId],
     );
     const later = useLiveQueries("history", historyQuery, asked, user, (data, block) =>

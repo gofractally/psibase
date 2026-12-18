@@ -76,6 +76,17 @@ pub fn settle() {
 
 fn file(sent: Vec<Envelope>) {
     for e in sent {
+        // (This host has no read for a block: the plugin then asks with a
+        // plain query, which a test answers.)
+        if e.method == "read_at" {
+            broker::reply(
+                plugin,
+                e.request,
+                ERROR,
+                psio::to_pssz(&"no such method: read_at".to_string()),
+            );
+            continue;
+        }
         if e.method == "query" && query_text(&e).contains("issuedTokens(") {
             broker::reply(
                 plugin,
@@ -177,6 +188,37 @@ pub fn queries() -> Vec<(u64, String)> {
 /// The node's answer to a query: `{"data":{<members>}}`.
 pub fn token_answer(members: &str) -> Vec<u8> {
     psio::to_pssz(&format!(r#"{{"data":{{{members}}}}}"#).into_bytes())
+}
+
+thread_local! {
+    static SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(7_000_000_000_000_000_000) };
+}
+
+/// The number of the next transfer a test makes: each larger than the last.
+pub fn next_seq() -> u64 {
+    SEQ.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    })
+}
+
+/// A page of history as the node answers it: these entries (each its
+/// number and its memo; bob paid alice 2.5 psi each time), newest first,
+/// and whether older ones follow.
+pub fn history_answer(entries: &[(u64, &str)], more: bool) -> Vec<u8> {
+    let edges: Vec<String> = entries
+        .iter()
+        .map(|(seq, memo)| {
+            format!(
+                r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"}},"to":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"amount":"25000","flags":0,"memo":"{memo}","by":"bob","waited":null}}}}}}"#
+            )
+        })
+        .collect();
+    let end = entries.last().map_or(0, |(seq, _)| *seq);
+    token_answer(&format!(
+        r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":{more},"endCursor":"{end}"}}}},"headBlock":40"#,
+        edges.join(",")
+    ))
 }
 
 /// The wallet's own view calls a method, as request `request`.

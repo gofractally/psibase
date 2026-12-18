@@ -20,6 +20,7 @@ fn paid(to_alice: u64) -> Event {
     let (alice, bob) = (account("alice"), account("bob"));
     Event::Transferred {
         token: 1,
+        seq: next_seq(),
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr::own(alice),
@@ -242,6 +243,90 @@ fn what_was_read_of_the_node_is_read_again_once_the_users_own_command_is_applied
         stats.read(&item(page).answer)["data"]["tokenStats"]["transfers"],
         "4"
     );
+}
+
+const HISTORY: &str = "query($after: UInt64) { history(token: 0, first: 2, after: $after) { edges { cursor node { memo amount } } pageInfo { hasNextPage endCursor } } }";
+
+/// The fault this catches: the newest page of history read again for a
+/// change that is no movement (a setting), or not read when one came (the
+/// list would lack the newest entry until the page asked); an older page
+/// read again at all (what is older than an entry does not change); a
+/// cursor that is text and not the entry's number.
+#[test]
+fn the_newest_page_of_history_is_read_again_when_funds_moved_and_an_older_page_never() {
+    let subscription = start();
+    answer(subscription, 40);
+    let history = Prepared::new(HISTORY);
+    let (third, second, first) = (
+        9_000_000_000_000_000_003u64,
+        9_000_000_000_000_000_002u64,
+        9_000_000_000_000_000_001u64,
+    );
+
+    // The newest page: asked of the node from the newest back.
+    let head = open(7, history.request("{}"));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].1.contains("history(") && !asked[0].1.contains("before:"),
+        "{asked:?}"
+    );
+    reply(
+        asked[0].0,
+        OK,
+        history_answer(&[(third, "three"), (second, "two")], true),
+    );
+    let said = history.read(&item(head).answer);
+    // (An entry's cursor is its number: a number, exact, not text.)
+    assert_eq!(
+        said["data"]["history"],
+        serde_json::json!({
+            "edges": [
+                { "cursor": third.to_string(), "node": { "memo": "three", "amount": "2.5000" } },
+                { "cursor": second.to_string(), "node": { "memo": "two", "amount": "2.5000" } },
+            ],
+            "pageInfo": { "hasNextPage": true, "endCursor": second.to_string() },
+        })
+    );
+
+    // The page after the last entry shown: asked with that entry's number.
+    let older = open(8, history.request(&format!(r#"{{"after":"{second}"}}"#)));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].1.contains(&format!("before: \"{second}\"")),
+        "{asked:?}"
+    );
+    reply(asked[0].0, OK, history_answer(&[(first, "one")], false));
+    assert_eq!(
+        history.read(&item(older).answer)["data"]["history"]["pageInfo"]["hasNextPage"],
+        false
+    );
+
+    // Something that is no movement changed: neither page is read again.
+    tokens_client_plugin::live::announce(true);
+    settle();
+    assert!(
+        queries().is_empty(),
+        "history is not read again for a setting"
+    );
+
+    // bob pays alice: the newest page is read again, the older one is not.
+    block(subscription, 42, vec![paid(25000)]);
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(!asked[0].1.contains("before:"), "{asked:?}");
+    let fourth = 9_000_000_000_000_000_004u64;
+    reply(
+        asked[0].0,
+        OK,
+        history_answer(&[(fourth, "hi"), (third, "three")], true),
+    );
+    assert_eq!(
+        history.read(&item(head).answer)["data"]["history"]["edges"][0]["cursor"],
+        fourth.to_string()
+    );
+    assert!(items(older).is_empty(), "an older page is answered once");
 }
 
 /// The fault this catches: a field that fails ending the whole query (the

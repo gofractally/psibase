@@ -110,18 +110,21 @@ type Query {
   readers(first: Int!): BalanceReaderConnection
   """
   The user's history, newest first: `first` entries (at most 100)
-  after the entry whose cursor is `after` (not given: from the
-  newest). `token` 0 is every token. The newest page is answered
-  again when a movement that names the user was taken; a page after
-  a cursor stays as it was read.
+  after the entry whose number is `after` (not given: from the
+  newest). An entry's cursor is its number: the sequence number of
+  the transfer, which is its place in history (a newer entry has a
+  larger one). `pageInfo.endCursor` is where the list goes on from.
+  `token` 0 is every token. The newest page is answered again when a
+  movement that names the user was taken; a page after an entry
+  stays as it was read.
   """
-  history(token: Int!, first: Int!, after: String): ActivityConnection
+  history(token: Int!, first: Int!, after: UInt64): ActivityConnectionByUInt64
   """
   The history of one address of a token the user is a party of: the
   movements in and out of it, newest first; the first `first` (at
   most 100).
   """
-  addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnection
+  addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnectionByUInt64
 }
 
 """
@@ -1033,15 +1036,15 @@ type BalanceReader {
   allowed: Boolean!
 }
 
-type ActivityConnection {
-  edges: [ActivityEdge!]!
-  pageInfo: PageInfo!
+type ActivityConnectionByUInt64 {
+  edges: [ActivityEdgeByUInt64!]!
+  pageInfo: PageInfoByUInt64!
   nodes: [Activity!]!
 }
 
-type ActivityEdge {
+type ActivityEdgeByUInt64 {
   node: Activity!
-  cursor: String!
+  cursor: UInt64!
 }
 
 """
@@ -1091,7 +1094,10 @@ type Activity {
   two movements, each with its own memo.
   """
   memo: String!
-  "The time of the block the movement is in, as the node wrote it."
+  """
+  The time of the block the movement is in (RFC 3339, UTC, whole
+  seconds: the high half of `seq`).
+  """
   time: String!
   "The type of the address the funds left (2: unissued, 3: retired)."
   fromKind: Int!
@@ -1115,4 +1121,19 @@ type Activity {
   token's issuer taking by its right.
   """
   by: String!
+  """
+  THE TRANSFER'S NUMBER (the service's `Seq`): its id and its place
+  in history; a later movement has a larger one. Its high 32 bits
+  are the time of its block in seconds. It is also the cursor of
+  its edge (there as decimal digits), and where the movement sent a
+  transfer that waits, that transfer's tag.
+  """
+  seq: UInt64!
+}
+
+type PageInfoByUInt64 {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: UInt64
+  endCursor: UInt64
 }

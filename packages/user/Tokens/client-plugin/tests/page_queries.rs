@@ -42,6 +42,7 @@ fn waits() -> Event {
     let (alice, bob) = (account("alice"), account("bob"));
     Event::Transferred {
         token: 1,
+        seq: WAITING_TAG,
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr::tagged(bob, alice, tokens_core::kind::WAITING, WAITING_TAG),

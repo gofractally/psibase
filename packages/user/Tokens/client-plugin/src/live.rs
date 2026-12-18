@@ -121,11 +121,12 @@ pub enum Need {
     },
     Permissions(u32),
     Readers(u32),
-    /// `after`: empty for the newest page.
+    /// `after`: the number of the entry the page comes after; 0 for the
+    /// newest page.
     History {
         token: u32,
         first: u32,
-        after: String,
+        after: u64,
     },
     AddressHistory {
         token: u32,
@@ -141,7 +142,7 @@ impl Need {
         match self {
             // A page of history after an entry: what is older than an
             // entry stays as it is.
-            Need::History { after, .. } if !after.is_empty() => 0,
+            Need::History { after, .. } if *after != 0 => 0,
             Need::History { .. } | Need::AddressHistory { .. } => moves(),
             _ => data(),
         }
@@ -192,11 +193,37 @@ fn address(a: &Address) -> api::Address {
     }
 }
 
-fn page(first: u32, after: &str) -> Page {
-    if after.is_empty() {
+/// A page of a history as a query has it: each entry's cursor is its
+/// NUMBER (the service's sequence number of the transfer), typed, where
+/// the plugin's own list writes it in decimal digits.
+fn numbered(page: pcp::Connection<api::Activity>) -> Result<Connection<api::Activity, u64>> {
+    let (previous, next) = (
+        page.page_info.has_previous_page,
+        page.page_info.has_next_page,
+    );
+    // (Where the list goes on from: the number of the last entry the
+    // service READ, which is past the last entry of a page that left some out.)
+    let end = page.page_info.end_cursor.parse::<u64>().ok();
+    let mut rows = Vec::with_capacity(page.edges.len());
+    for edge in page.edges {
+        let number = edge
+            .cursor
+            .parse::<u64>()
+            .map_err(|_| pcp::Error::new("a history entry has no number"))?;
+        rows.push((number, edge.node));
+    }
+    let mut numbered = Connection::new(rows, previous, next);
+    if end.is_some() {
+        numbered.page_info.end_cursor = end;
+    }
+    Ok(numbered)
+}
+
+fn page(first: u32, after: u64) -> Page {
+    if after == 0 {
         Page::first(first)
     } else {
-        Page::after(first, after)
+        Page::after(first, after.to_string())
     }
 }
 
@@ -255,18 +282,18 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
             token,
             first,
             after,
-        } => kept(connection(
-            wallet.history(*token, page(*first, after)).await?,
-        )),
+        } => kept(numbered(
+            wallet.history(*token, page(*first, *after)).await?,
+        )?),
         Need::AddressHistory {
             token,
             address: a,
             first,
-        } => kept(connection(
+        } => kept(numbered(
             wallet
                 .address_history(*token, address(a), Page::first(*first))
                 .await?,
-        )),
+        )?),
     }
 }
 
@@ -484,16 +511,19 @@ impl Root<'_> {
     }
 
     /// The user's history, newest first: `first` entries (at most 100)
-    /// after the entry whose cursor is `after` (not given: from the
-    /// newest). `token` 0 is every token. The newest page is answered
-    /// again when a movement that names the user was taken; a page after
-    /// a cursor stays as it was read.
+    /// after the entry whose number is `after` (not given: from the
+    /// newest). An entry's cursor is its number: the sequence number of
+    /// the transfer, which is its place in history (a newer entry has a
+    /// larger one). `pageInfo.endCursor` is where the list goes on from.
+    /// `token` 0 is every token. The newest page is answered again when a
+    /// movement that names the user was taken; a page after an entry
+    /// stays as it was read.
     fn history(
         &self,
         token: u32,
         first: u32,
-        after: Option<String>,
-    ) -> std::result::Result<Option<Connection<api::Activity>>, String> {
+        after: Option<u64>,
+    ) -> std::result::Result<Option<Connection<api::Activity, u64>>, String> {
         self.get(Need::History {
             token,
             first: size(first),
@@ -512,7 +542,7 @@ impl Root<'_> {
         kind: u8,
         tag: u64,
         first: u32,
-    ) -> std::result::Result<Option<Connection<api::Activity>>, String> {
+    ) -> std::result::Result<Option<Connection<api::Activity, u64>>, String> {
         self.get(Need::AddressHistory {
             token,
             address: (trustee, beneficiary, kind, tag),
