@@ -114,6 +114,13 @@ mod service {
         unimplemented!()
     }
 
+    /// The owner the account set: the auth service of its owner row; none
+    /// if it has no owner row
+    #[action]
+    fn getOwnerRow(account: AccountNumber) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
     #[action]
     fn incAuthSeq(name: AccountNumber) {
         unimplemented!()
