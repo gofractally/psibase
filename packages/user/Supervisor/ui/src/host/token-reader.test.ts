@@ -2,13 +2,14 @@
 // legacy path wrote, it writes nothing, and anything unexpected is no answer.
 import { describe, expect, it } from "vitest";
 
-import { SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
+import { LATER, NOW, SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
 import fixture from "./token-reader.fixture.json";
 import { readIdentity } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
-const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, aud: "psibase.localhost" })).toString("base64url")}.c2ln`;
+const jwt = (sub: string, exp: unknown = LATER) =>
+    `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, aud: "psibase.localhost", exp })).toString("base64url")}.c2ln`;
 /** A store as the legacy path leaves it for alice at tokens, with what a test changes. */
 const made = async (change: { user?: Uint8Array; token?: Uint8Array; tokenFor?: string; app?: string } = {}) => {
     const w = await writer(KEY);
@@ -204,6 +205,16 @@ describe("the direct reader fails closed", () => {
     it("a token that names another account, or whose body cannot be read", async () => {
         await fails({ local: (await made({ token: text.encode(jwt("bob")) })).local, clientKey: KEY }, /another account's/);
         await fails({ local: (await made({ token: text.encode("aaaa.bm90IGpzb24.cccc") })).local, clientKey: KEY }, /cannot be read|another account's/);
+    });
+    it("a token that has expired, is within the margin of its exp, or has no readable exp", async () => {
+        const at = (exp: unknown) => made({ token: text.encode(jwt("alice", exp)) });
+        await fails({ local: (await at(NOW / 1000 - 1)).local, clientKey: KEY }, /has expired/);
+        await fails({ local: (await at(NOW / 1000 + 30)).local, clientKey: KEY }, /has expired/);
+        await fails({ local: (await at(null)).local, clientKey: KEY }, /no readable exp/);
+        await fails({ local: (await at(LATER + 0.5)).local, clientKey: KEY }, /no readable exp/);
+        await fails({ local: (await at("+1e12")).local, clientKey: KEY }, /no readable exp/);
+        const { local } = await at(String(LATER));
+        expect((await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env)).ok).toBe(true);
     });
     it("nothing to read for (no app, nobody expected, no chain)", async () => {
         const { local } = await made();
