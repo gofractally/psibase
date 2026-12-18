@@ -922,3 +922,27 @@ TEST_CASE("owner-manager: a staged transaction its sender's manager stands behin
       CHECK(ran(trace, touch));
    }
 }
+
+TEST_CASE("owner-manager: the producers stand behind an owner-level action as owners",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   const auto root = AccountNumber{"root"};
+   const auto prod = AccountNumber{"firstprod"};
+   // root's authority is the producers'. The one producer's manager says
+   // yes to anything (auth-any, as the test chain boots it); its owner
+   // says no.
+   REQUIRE(c.row(prod).authService == AuthAny::service);
+   REQUIRE(c.ok(c.push(transactor<Accounts>{prod, Accounts::service}.setOwner(probeO))));
+   auto setOwner = transactor<Accounts>{root, Accounts::service}.setOwner(AuthAny::service);
+
+   // A routine action of root: the producer's manager is enough.
+   CHECK(c.ok(c.push(c.nop(root))));
+   // An owner-level action of root: the producer's owner is asked.
+   auto trace = c.push(setOwner);
+   CHECK(c.refused(trace, noAuth + "root -> accounts::setowner failed"));
+   CHECK(!c.hasOwnerRow(root));
+   c.answer(probeO, prod, false, true);
+   CHECK(c.ok(c.push(setOwner)));
+   CHECK(c.ownerOf(root) == AuthAny::service);
+}

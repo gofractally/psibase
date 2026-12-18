@@ -323,6 +323,40 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     Ok(())
 }
 
+// FAULT: a member that is an account is asked through its MANAGER whatever
+// the level of the question (gofractally/psibase#2593): the manager of a
+// member that set an owner then stands behind an owner-level action of the
+// shared account, which the member's owner alone may.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_member_account_answers_at_the_level_asked(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let a = key(31);
+    keyed_account(&chain, ALICE, &a);
+    open_account(&chain, ASKER);
+    let team = account!("ownerteam");
+    role_with(&chain, team, vec![member(ALICE, APPROVE)], 1, 1, false);
+    // alice's manager is her key; her owner refuses everything.
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(ALICE).setOwner(account!("auth-none"))],
+        &[&a],
+    ));
+
+    // A routine action of the team: alice's manager is enough.
+    ok(push(&chain, vec![mint(team, 601)], &[&a]));
+    assert_eq!(issuer_of(&chain, 601), Some(team));
+    // An owner-level action of the team: alice's owner is asked, and
+    // refuses.
+    let leave = || accounts::Wrapper::pack_from(team).setManager(account!("auth-any"));
+    refused(push(&chain, vec![leave()], &[&a]), "Authorization for");
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getAuthOf(team).get()?,
+        Wrapper::SERVICE
+    );
+    Ok(())
+}
+
 // FAULT: approvers are counted as accounts (or as members) without
 // regard to the claim that satisfied them, so one key that two members
 // share is two approvals: on the direct path, between a key member and
