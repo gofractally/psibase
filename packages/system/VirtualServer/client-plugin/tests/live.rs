@@ -56,17 +56,19 @@ fn serve_with(node: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Vec<String> {
 
 fn node(fuel: &'static str) -> impl Fn(&str) -> Result<Vec<u8>, String> {
     move |query: &str| {
-        Ok(if query.contains("userResources(account") && query.contains("escrow") {
-            fuel_answer(fuel, "0.0000")
-        } else if query.contains("diskAccount") {
-            data(HOLDING)
-        } else if query.contains("networkPricing") {
-            data(OVERVIEW)
-        } else if query.contains("getBillingConfig") {
-            data(BILLING)
-        } else {
-            return Err(format!("the test's node has no answer to {query}"));
-        })
+        Ok(
+            if query.contains("userResources(account") && query.contains("escrow") {
+                fuel_answer(fuel, "0.0000")
+            } else if query.contains("diskAccount") {
+                data(HOLDING)
+            } else if query.contains("networkPricing") {
+                data(OVERVIEW)
+            } else if query.contains("getBillingConfig") {
+                data(BILLING)
+            } else {
+                return Err(format!("the test's node has no answer to {query}"));
+            },
+        )
     }
 }
 
@@ -85,7 +87,12 @@ fn the_fuel_and_the_disk_follow_the_billing_event_with_no_read_and_a_block_going
     let (fuel, disk) = (Prepared::new(FUEL), Prepared::new(DISK));
     let (a, b) = (open(7, fuel.request("{}")), open(8, disk.request("{}")));
     let asked = serve_with(&node("50.0000"));
-    assert!(asked.iter().any(|q| q.contains(r#"userResources(account: "alice")"#)), "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .any(|q| q.contains(r#"userResources(account: "alice")"#)),
+        "{asked:?}"
+    );
     assert_eq!(
         fuel.read(&last(a).expect("the fuel").answer)["data"]["fuel"],
         serde_json::json!({ "enabled": true, "token": 1, "balance": "500000", "capacity": "1000000", "credit": "500000", "waiting": "0" })
@@ -103,12 +110,23 @@ fn the_fuel_and_the_disk_follow_the_billing_event_with_no_read_and_a_block_going
     items(b);
     block(subscription, 41, vec![]);
     assert!(queries().is_empty(), "a block is no reason to read");
-    assert!(items(a).is_empty() && items(b).is_empty(), "an answer that did not change is not sent");
+    assert!(
+        items(a).is_empty() && items(b).is_empty(),
+        "an answer that did not change is not sent"
+    );
 
     // A transaction alice paid for, made anywhere: 0.1 less credit, and
     // 2 MB of her reservation in use. The event says both.
-    block(subscription, 42, vec![billed(499_000, 2_000_000, 107_800_000, 279_900_000)]);
-    assert!(queries().is_empty(), "the event is taken with no read: {:?}", queries());
+    block(
+        subscription,
+        42,
+        vec![billed(499_000, 2_000_000, 107_800_000, 279_900_000)],
+    );
+    assert!(
+        queries().is_empty(),
+        "the event is taken with no read: {:?}",
+        queries()
+    );
     let after = last(a).expect("the fuel after the transaction");
     assert_eq!(
         fuel.read(&after.answer)["data"]["fuel"],
@@ -120,11 +138,19 @@ fn the_fuel_and_the_disk_follow_the_billing_event_with_no_read_and_a_block_going
         said["data"]["holding"],
         serde_json::json!({ "reserved": 107800000, "inUse": 279900000, "reservedText": "107.8 MB" })
     );
-    assert_eq!(said["data"]["seen"].as_array().map(Vec::len), Some(1), "{said}");
+    assert_eq!(
+        said["data"]["seen"].as_array().map(Vec::len),
+        Some(1),
+        "{said}"
+    );
 
     // Let go: nothing more is said.
     withdraw(a);
-    block(subscription, 43, vec![billed(498_000, 0, 107_800_000, 279_900_000)]);
+    block(
+        subscription,
+        43,
+        vec![billed(498_000, 0, 107_800_000, 279_900_000)],
+    );
     assert!(items(a).is_empty(), "a withdrawn query is answered no more");
 }
 
@@ -147,13 +173,19 @@ fn a_failure_is_kept_in_words_and_the_read_is_made_again_when_the_query_is_opene
     let said = fuel.read(&last(page).expect("the failure").answer);
     assert_eq!(said["data"]["fuel"], serde_json::Value::Null);
     assert!(
-        said["errors"][0]["message"].as_str().unwrap().contains("the node is not answering"),
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the node is not answering"),
         "{said}"
     );
     // Blocks go by: the failure stands, and nothing is asked.
     block(subscription, 40, vec![]);
     block(subscription, 41, vec![]);
-    assert!(queries().is_empty(), "a failed read is not made again by itself");
+    assert!(
+        queries().is_empty(),
+        "a failed read is not made again by itself"
+    );
     // The page's "Try again": the query is opened anew, and the read is made.
     withdraw(page);
     let again = open(9, fuel.request("{}"));
@@ -174,7 +206,10 @@ fn another_account_is_never_answered_with_what_was_read_for_the_one_before() {
     let fuel = Prepared::new(FUEL);
     let page = open(7, fuel.request("{}"));
     serve_with(&node("50.0000"));
-    assert_eq!(fuel.read(&last(page).unwrap().answer)["data"]["fuel"]["balance"], "500000");
+    assert_eq!(
+        fuel.read(&last(page).unwrap().answer)["data"]["fuel"]["balance"],
+        "500000"
+    );
     // bob signs in at the same client; the query is still open.
     login("bob");
     let asked = serve_with(&node("7.0000"));
@@ -184,10 +219,15 @@ fn another_account_is_never_answered_with_what_was_read_for_the_one_before() {
     for item in &since {
         let said = fuel.read(&item.answer);
         assert_eq!(said["data"]["user"], "bob", "{said}");
-        assert!(said["data"]["fuel"].is_null() || said["data"]["fuel"]["balance"] == "70000", "{said}");
+        assert!(
+            said["data"]["fuel"].is_null() || said["data"]["fuel"]["balance"] == "70000",
+            "{said}"
+        );
     }
     assert!(
-        asked.iter().any(|q| q.contains(r#"userResources(account: "bob")"#))
+        asked
+            .iter()
+            .any(|q| q.contains(r#"userResources(account: "bob")"#))
             && !asked.iter().any(|q| q.contains("alice")),
         "{asked:?}"
     );
@@ -209,9 +249,17 @@ fn a_refill_made_elsewhere_is_the_wallets_word_and_the_fuel_is_read_again_once()
     // app holds for alice in the billing token.
     let watch = asked_wallet("live");
     assert_eq!(watch.len(), 1, "one live query of the wallet's");
-    assert_eq!(fuel.read(&last(page).unwrap().answer)["data"]["fuel"]["balance"], "500000");
+    assert_eq!(
+        fuel.read(&last(page).unwrap().answer)["data"]["fuel"]["balance"],
+        "500000"
+    );
     let item = |answer: &[u8]| {
-        psio::to_pssz(&Live { block: 41, pending: false, followed: true, answer: answer.to_vec() })
+        psio::to_pssz(&Live {
+            block: 41,
+            pending: false,
+            followed: true,
+            answer: answer.to_vec(),
+        })
     };
     // The wallet's first answer, and the same again: nothing is read.
     reply(watch[0].request, NEXT, item(b"escrow: 0"));
@@ -226,12 +274,19 @@ fn a_refill_made_elsewhere_is_the_wallets_word_and_the_fuel_is_read_again_once()
             node("0")(query)
         }
     });
-    assert_eq!(asked.iter().filter(|q| q.contains("escrow")).count(), 1, "{asked:?}");
+    assert_eq!(
+        asked.iter().filter(|q| q.contains("escrow")).count(),
+        1,
+        "{asked:?}"
+    );
     assert_eq!(
         fuel.read(&last(page).expect("the fuel after the refill").answer)["data"]["fuel"],
         serde_json::json!({ "enabled": true, "token": 1, "balance": "750000", "capacity": "1000000", "credit": "500000", "waiting": "250000" })
     );
-    assert!(asked_wallet("live").is_empty(), "the wallet's query is opened once");
+    assert!(
+        asked_wallet("live").is_empty(),
+        "the wallet's query is opened once"
+    );
 }
 
 /// The fault this catches: the service's block event not put into what
@@ -250,9 +305,13 @@ fn the_networks_figures_follow_the_services_block_event_with_no_read() {
     block(subscription, 40, vec![]);
     items(page);
     block(subscription, 41, vec![summary(41, 17_0000)]);
-    assert!(queries().is_empty(), "the block event is taken with no read");
+    assert!(
+        queries().is_empty(),
+        "the block event is taken with no read"
+    );
     assert_eq!(
-        network.read(&last(page).expect("the overview of the next block").answer)["data"]["overview"],
+        network.read(&last(page).expect("the overview of the next block").answer)["data"]
+            ["overview"],
         serde_json::json!({ "billing": true, "block": 41, "spot": "17.0000" })
     );
 }
@@ -264,12 +323,20 @@ fn the_networks_figures_follow_the_services_block_event_with_no_read() {
 fn only_this_apps_own_view_opens_a_live_query() {
     start("alice");
     let fuel = Prepared::new(FUEL);
-    for (n, (from, origin)) in [("shop/view", "shop"), ("shop", "shop"), ("shop", "vserver"), ("vserver/view", "shop")]
-        .into_iter()
-        .enumerate()
+    for (n, (from, origin)) in [
+        ("shop/view", "shop"),
+        ("shop", "shop"),
+        ("shop", "vserver"),
+        ("vserver/view", "shop"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let page = open_as(20 + n as u64, from, origin, fuel.request("{}"));
-        assert!(items(page).is_empty(), "{from} on {origin} is answered nothing");
+        assert!(
+            items(page).is_empty(),
+            "{from} on {origin} is answered nothing"
+        );
         assert!(
             ended(page).is_some_and(|why| why.contains("own view")),
             "{from} on {origin}: {:?}",
@@ -294,7 +361,10 @@ fn the_fuel_alone_follows_a_charge_and_the_setting_for_a_view_that_never_read_th
     let fuel = Prepared::new(HOME_FUEL);
     let page = open(7, fuel.request("{}"));
     let asked = serve_with(&node("50.0000"));
-    assert!(!asked.iter().any(|q| q.contains("diskAccount")), "the disk is not read for the fuel: {asked:?}");
+    assert!(
+        !asked.iter().any(|q| q.contains("diskAccount")),
+        "the disk is not read for the fuel: {asked:?}"
+    );
     assert_eq!(
         fuel.read(&last(page).expect("the fuel").answer)["data"],
         serde_json::json!({ "user": "alice", "fuel": { "enabled": true, "token": 1, "balance": "500000", "capacity": "1000000" } })
@@ -304,11 +374,20 @@ fn the_fuel_alone_follows_a_charge_and_the_setting_for_a_view_that_never_read_th
     // A charge: the balance, with no read.
     block(subscription, 41, vec![billed(480_000, 0, 0, 0)]);
     assert!(queries().is_empty(), "{:?}", queries());
-    assert_eq!(fuel.read(&last(page).expect("after the charge").answer)["data"]["fuel"]["balance"], "480000");
+    assert_eq!(
+        fuel.read(&last(page).expect("after the charge").answer)["data"]["fuel"]["balance"],
+        "480000"
+    );
     // The level is chosen on this device (by this app's own view, here or
     // in another tab of the same client): the capacity follows.
     let set = psio::to_pssz(&(true, 20u32, "2000000".to_string(), 1_797_000_000_000u64));
-    psibase_client_plugin::rt::testing::request(vserver_client_plugin::__dispatcher, VIEW, 30, "set_auto_fill", set);
+    psibase_client_plugin::rt::testing::request(
+        vserver_client_plugin::__dispatcher,
+        VIEW,
+        30,
+        "set_auto_fill",
+        set,
+    );
     serve_with(&node("48.0000"));
     assert_eq!(
         fuel.read(&last(page).expect("after the setting").answer)["data"]["fuel"],
@@ -326,13 +405,31 @@ fn read_again_is_a_press_that_reads_anew_what_the_open_queries_select() {
     let network = Prepared::new(NETWORK);
     let page = open(7, network.request("{}"));
     serve_with(&node("50.0000"));
-    assert_eq!(network.read(&last(page).unwrap().answer)["data"]["overview"]["block"], 40);
+    assert_eq!(
+        network.read(&last(page).unwrap().answer)["data"]["overview"]["block"],
+        40
+    );
     assert!(queries().is_empty());
     // Only this app's own view may press it.
     let from_shop = psibase_client_plugin::rt::testing::request;
-    from_shop(vserver_client_plugin::__dispatcher, "shop/view", 30, "read_again", psio::to_pssz(&()));
-    assert!(queries().is_empty(), "another app's page reads nothing here");
-    psibase_client_plugin::rt::testing::request(vserver_client_plugin::__dispatcher, VIEW, 31, "read_again", psio::to_pssz(&()));
+    from_shop(
+        vserver_client_plugin::__dispatcher,
+        "shop/view",
+        30,
+        "read_again",
+        psio::to_pssz(&()),
+    );
+    assert!(
+        queries().is_empty(),
+        "another app's page reads nothing here"
+    );
+    psibase_client_plugin::rt::testing::request(
+        vserver_client_plugin::__dispatcher,
+        VIEW,
+        31,
+        "read_again",
+        psio::to_pssz(&()),
+    );
     let later = OVERVIEW.replace(r#""block":40"#, r#""block":57"#);
     let asked = serve_with(&move |query: &str| {
         if query.contains("networkPricing") {
@@ -341,6 +438,12 @@ fn read_again_is_a_press_that_reads_anew_what_the_open_queries_select() {
             node("50.0000")(query)
         }
     });
-    assert!(asked.iter().any(|q| q.contains("networkPricing")), "{asked:?}");
-    assert_eq!(network.read(&last(page).expect("read again").answer)["data"]["overview"]["block"], 57);
+    assert!(
+        asked.iter().any(|q| q.contains("networkPricing")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        network.read(&last(page).expect("read again").answer)["data"]["overview"]["block"],
+        57
+    );
 }
