@@ -58,7 +58,7 @@ describe("a request from the node's admin page for this passkey's keys for an ac
         expect(ask({ state: "Z".repeat(64) })?.state).toBe("Z".repeat(64));
     });
     it("HANDOVER: an account's name, or it is no request", () => {
-        for (const account of ["", "Prod", "1prod", "prod-", "a".repeat(19), "prod/../x", "prod name", "<b>"]) expect(ask({ handover: account }), account).toBeUndefined();
+        for (const account of ["", "Prod", "1prod", "prod-", "a".repeat(25), "prod/../x", "prod name", "<b>"]) expect(ask({ handover: account }), account).toBeUndefined();
     });
     it("a request with a part missing, or a part given twice, is no request", () => {
         expect(ask({ handover: undefined })).toBeUndefined();

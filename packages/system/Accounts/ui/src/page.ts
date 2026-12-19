@@ -99,7 +99,7 @@ export const cleanName = (typed: string): string =>
         .replace(/[^a-z0-9-]/g, "")
         // A name begins with a letter.
         .replace(/^[^a-z]+/, "")
-        .slice(0, 18);
+        .slice(0, 24);
 
 /** Where the person cannot be given the App Store's page for it: the one sentence in its place. */
 export const ELSEWHERE = "Replacing the program is done from the terminal for now.";

@@ -369,9 +369,11 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
     };
     assert_eq!(
         invited(BOB),
+        // (In the order of the account numbers, which is not the alphabet's:
+        // erin's number is below dave's.)
         serde_json::json!({"invited": [
-            {"person": "dave", "level": 3, "by": "alice"},
             {"person": "erin", "level": 1, "by": "alice"},
+            {"person": "dave", "level": 3, "by": "alice"},
         ]})
     );
     // Neither is a member; each accepts for itself.

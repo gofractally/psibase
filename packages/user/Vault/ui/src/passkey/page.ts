@@ -54,6 +54,7 @@
 // is kept here (held.ts). It means nothing to anyone but this origin, and
 // only Supervisor's own page can ask anything with it. A failure goes back
 // as `pk_error`.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../session";
 import { here } from "../place";
 import * as store from "../store";
@@ -95,7 +96,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const query = new URLSearchParams(location.search);
 const what = query.get("do");
 const account = query.get("account") ?? "";
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT_NAME = accountNamePattern;
 const rootName = rootHost().replace(/:\d+$/, "");
 
 /** Where to go back to: Supervisor's sign-in page, or for `vault` any page of this network. */

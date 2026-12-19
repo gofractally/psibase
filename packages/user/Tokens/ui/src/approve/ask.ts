@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // What the wallet's approval page shows of a request another app made of
 // the wallet, and how it words it. Pure: no page, no plugin. The page
 // (main.ts) reads a request from the wallet's client plugin by its id and
@@ -136,7 +137,7 @@ export function requestId(search: string): string | undefined {
  */
 export function requestUser(search: string): string | undefined {
     const user = new URLSearchParams(search).get("user") ?? "";
-    return /^[a-z0-9][a-z0-9-]{0,17}$/.test(user) ? user : undefined;
+    return accountNamePattern.test(user) ? user : undefined;
 }
 
 /**

@@ -1,0 +1,1424 @@
+{
+ "about": "The host calls account_names and account_of (psibase_client_plugin::host), as every host answers them. Each case starts with nothing known and a node that has no rows. A step either changes what the node answers for a number (node: said null removes it), or is one call of an app's plugin: names (account_names) or of (account_of), with the batches of numbers the node is asked by that step (asked: in order; each batch is one request) and the answer. Numbers are decimal digits in strings. Read by rust/psibase_client_plugin/tests/names.rs (the rule and the played host), rust/clpsi/src/driver.rs (the terminal's driver) and packages/user/Supervisor/ui/src/host/account-names.test.ts (the browser's host).",
+ "names": [
+  {
+   "spelling": "alice",
+   "number": "655149500968468480",
+   "text": "alice",
+   "hashed": false
+  },
+  {
+   "spelling": "bob",
+   "number": "6655686930555994112",
+   "text": "bob",
+   "hashed": false
+  },
+  {
+   "spelling": "tokens",
+   "number": "2280627857514299392",
+   "text": "tokens",
+   "hashed": false
+  },
+  {
+   "spelling": "tkcghsrb",
+   "number": "2481993865571397120",
+   "text": "tkcghsrb",
+   "hashed": false
+  },
+  {
+   "spelling": "tkcghsrbh",
+   "number": "10704862370120276992",
+   "text": "#jjd2ptpohohaa",
+   "hashed": true
+  },
+  {
+   "spelling": "a-very-long-account-name",
+   "number": "14157295331104606464",
+   "text": "#mi6grdblmssia",
+   "hashed": true
+  },
+  {
+   "spelling": "another-long-name-12345",
+   "number": "16266486014266116096",
+   "text": "#odprk3cydccaa",
+   "hashed": true
+  },
+  {
+   "spelling": "alice+3",
+   "number": "655149500968468483",
+   "text": "alice+3",
+   "hashed": false
+  },
+  {
+   "spelling": "a-very-long-account-name+255",
+   "number": "14157295331104606719",
+   "text": "#mi6grdblmssia+255",
+   "hashed": true
+  }
+ ],
+ "cases": [
+  {
+   "name": "readable numbers are answered with no request to the node, sub-accounts too, and the null account is the empty text",
+   "steps": [
+    {
+     "app": "tokens",
+     "names": [
+      "655149500968468480",
+      "6655686930555994115",
+      "2280627857514299392",
+      "0"
+     ],
+     "asked": [],
+     "answer": [
+      "alice",
+      "bob+3",
+      "tokens",
+      ""
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [],
+     "asked": [],
+     "answer": []
+    }
+   ]
+  },
+  {
+   "name": "the order asked is the order answered; the unknown hashed numbers of a batch are ONE request, each base once",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      },
+      {
+       "number": "16266486014266116096",
+       "said": "another-long-name-12345"
+      },
+      {
+       "number": "13422380528769063168",
+       "said": "third-long-account-99"
+      },
+      {
+       "number": "10704862370120276992",
+       "said": "tkcghsrbh"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "16266486014266116096",
+      "655149500968468480",
+      "14157295331104606464",
+      "16266486014266116103",
+      "10704862370120276992",
+      "14157295331104606464"
+     ],
+     "asked": [
+      [
+       "16266486014266116096",
+       "14157295331104606464",
+       "10704862370120276992"
+      ]
+     ],
+     "answer": [
+      "another-long-name-12345",
+      "alice",
+      "a-very-long-account-name",
+      "another-long-name-12345+7",
+      "tkcghsrbh",
+      "a-very-long-account-name"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the same app asking again makes no request; another app asking the same number makes its own",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      },
+      {
+       "number": "16266486014266116096",
+       "said": "another-long-name-12345"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "14157295331104606464"
+     ],
+     "asked": [
+      [
+       "14157295331104606464"
+      ]
+     ],
+     "answer": [
+      "a-very-long-account-name"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "14157295331104606464",
+      "14157295331104606466"
+     ],
+     "asked": [],
+     "answer": [
+      "a-very-long-account-name",
+      "a-very-long-account-name+2"
+     ]
+    },
+    {
+     "app": "favor",
+     "names": [
+      "14157295331104606464"
+     ],
+     "asked": [
+      [
+       "14157295331104606464"
+      ]
+     ],
+     "answer": [
+      "a-very-long-account-name"
+     ]
+    },
+    {
+     "app": "favor",
+     "names": [
+      "14157295331104606464"
+     ],
+     "asked": [],
+     "answer": [
+      "a-very-long-account-name"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "16266486014266116096",
+      "14157295331104606464"
+     ],
+     "asked": [
+      [
+       "16266486014266116096"
+      ]
+     ],
+     "answer": [
+      "another-long-name-12345",
+      "a-very-long-account-name"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a sub-account of a hashed account is its stored spelling and +N, asked by its base",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "14157295331104606719"
+     ],
+     "asked": [
+      [
+       "14157295331104606464"
+      ]
+     ],
+     "answer": [
+      "a-very-long-account-name+255"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "14157295331104606465",
+      "14157295331104606464"
+     ],
+     "asked": [],
+     "answer": [
+      "a-very-long-account-name+1",
+      "a-very-long-account-name"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a number with no row is its # text, the rest of the batch is answered, and the miss is asked again: once the row exists the spelling is given",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "11270447237449078272",
+      "14157295331104606464",
+      "11270447237449078276",
+      "13890535288264240128"
+     ],
+     "asked": [
+      [
+       "11270447237449078272",
+       "14157295331104606464",
+       "13890535288264240128"
+      ]
+     ],
+     "answer": [
+      "#jy2fmbsh66vqa",
+      "a-very-long-account-name",
+      "#jy2fmbsh66vqa+4",
+      "#mbriyh7oqjlaa"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "11270447237449078272",
+      "14157295331104606464",
+      "13890535288264240128"
+     ],
+     "asked": [
+      [
+       "11270447237449078272",
+       "13890535288264240128"
+      ]
+     ],
+     "answer": [
+      "#jy2fmbsh66vqa",
+      "a-very-long-account-name",
+      "#mbriyh7oqjlaa"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "11270447237449078272",
+       "said": "registered-a-bit-later"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "11270447237449078272",
+      "13890535288264240128"
+     ],
+     "asked": [
+      [
+       "11270447237449078272",
+       "13890535288264240128"
+      ]
+     ],
+     "answer": [
+      "registered-a-bit-later",
+      "#mbriyh7oqjlaa"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "11270447237449078272"
+     ],
+     "asked": [],
+     "answer": [
+      "registered-a-bit-later"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a node that answers a spelling which is not the number's is not believed: the # text, and nothing kept",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "a-very-long-account-name"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "#nwftgebiwhbaa"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "alice"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315401"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "#nwftgebiwhbaa+9"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "Victim-Of-A-Lying-Node"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "#nwftgebiwhbaa"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "#nwftgebiwhbaa"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "#nwftgebiwhbaa"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "victim-of-a-lying-node+1"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "#nwftgebiwhbaa"
+     ]
+    },
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "victim-of-a-lying-node"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "answer": [
+      "victim-of-a-lying-node"
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "15786917832784315392"
+     ],
+     "asked": [],
+     "answer": [
+      "victim-of-a-lying-node"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "64 numbers are answered in one request; 65 are refused and nothing is asked, readable or not",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "9635634846441925888",
+       "said": "crowd-member-number-000"
+      },
+      {
+       "number": "17576539432763162368",
+       "said": "crowd-member-number-001"
+      },
+      {
+       "number": "16094875419856602880",
+       "said": "crowd-member-number-002"
+      },
+      {
+       "number": "15791646165915049984",
+       "said": "crowd-member-number-003"
+      },
+      {
+       "number": "15100754630093664768",
+       "said": "crowd-member-number-004"
+      },
+      {
+       "number": "10586270051626512128",
+       "said": "crowd-member-number-005"
+      },
+      {
+       "number": "13859524413379213824",
+       "said": "crowd-member-number-006"
+      },
+      {
+       "number": "10639633654222121216",
+       "said": "crowd-member-number-007"
+      },
+      {
+       "number": "11433298809983923968",
+       "said": "crowd-member-number-008"
+      },
+      {
+       "number": "10425619883756637440",
+       "said": "crowd-member-number-009"
+      },
+      {
+       "number": "15875679519816502528",
+       "said": "crowd-member-number-010"
+      },
+      {
+       "number": "15637240296347409152",
+       "said": "crowd-member-number-011"
+      },
+      {
+       "number": "14853702939287244288",
+       "said": "crowd-member-number-012"
+      },
+      {
+       "number": "17307002537176837632",
+       "said": "crowd-member-number-013"
+      },
+      {
+       "number": "13092907687888868864",
+       "said": "crowd-member-number-014"
+      },
+      {
+       "number": "17625259646652240640",
+       "said": "crowd-member-number-015"
+      },
+      {
+       "number": "10958023304730966272",
+       "said": "crowd-member-number-016"
+      },
+      {
+       "number": "12561771993070444544",
+       "said": "crowd-member-number-017"
+      },
+      {
+       "number": "16165398816401208320",
+       "said": "crowd-member-number-018"
+      },
+      {
+       "number": "13791488492087758592",
+       "said": "crowd-member-number-019"
+      },
+      {
+       "number": "18049725892707292928",
+       "said": "crowd-member-number-020"
+      },
+      {
+       "number": "12501213259155535616",
+       "said": "crowd-member-number-021"
+      },
+      {
+       "number": "14609950955705718528",
+       "said": "crowd-member-number-022"
+      },
+      {
+       "number": "11510635206569447168",
+       "said": "crowd-member-number-023"
+      },
+      {
+       "number": "14083152118889449472",
+       "said": "crowd-member-number-024"
+      },
+      {
+       "number": "14583620313881045760",
+       "said": "crowd-member-number-025"
+      },
+      {
+       "number": "9602841932011881216",
+       "said": "crowd-member-number-026"
+      },
+      {
+       "number": "12929876927360934656",
+       "said": "crowd-member-number-027"
+      },
+      {
+       "number": "15078935453257618176",
+       "said": "crowd-member-number-028"
+      },
+      {
+       "number": "13617680189574558976",
+       "said": "crowd-member-number-029"
+      },
+      {
+       "number": "9541131761473721344",
+       "said": "crowd-member-number-030"
+      },
+      {
+       "number": "15252432020483739648",
+       "said": "crowd-member-number-031"
+      },
+      {
+       "number": "16463969819143398656",
+       "said": "crowd-member-number-032"
+      },
+      {
+       "number": "15588683775910251776",
+       "said": "crowd-member-number-033"
+      },
+      {
+       "number": "12616799230806580224",
+       "said": "crowd-member-number-034"
+      },
+      {
+       "number": "11728750658244961280",
+       "said": "crowd-member-number-035"
+      },
+      {
+       "number": "14188601439762266624",
+       "said": "crowd-member-number-036"
+      },
+      {
+       "number": "14944041001901402112",
+       "said": "crowd-member-number-037"
+      },
+      {
+       "number": "18217837890118753536",
+       "said": "crowd-member-number-038"
+      },
+      {
+       "number": "12740727622913690368",
+       "said": "crowd-member-number-039"
+      },
+      {
+       "number": "12360807924988508416",
+       "said": "crowd-member-number-040"
+      },
+      {
+       "number": "13989419737599054848",
+       "said": "crowd-member-number-041"
+      },
+      {
+       "number": "17452071092498928384",
+       "said": "crowd-member-number-042"
+      },
+      {
+       "number": "13740558541486337024",
+       "said": "crowd-member-number-043"
+      },
+      {
+       "number": "12469379176724744448",
+       "said": "crowd-member-number-044"
+      },
+      {
+       "number": "16583989048944076032",
+       "said": "crowd-member-number-045"
+      },
+      {
+       "number": "9512696002376284928",
+       "said": "crowd-member-number-046"
+      },
+      {
+       "number": "18084841839894400256",
+       "said": "crowd-member-number-047"
+      },
+      {
+       "number": "13439192281438997248",
+       "said": "crowd-member-number-048"
+      },
+      {
+       "number": "13066162029986364928",
+       "said": "crowd-member-number-049"
+      },
+      {
+       "number": "11154881586228094464",
+       "said": "crowd-member-number-050"
+      },
+      {
+       "number": "12725733653391852032",
+       "said": "crowd-member-number-051"
+      },
+      {
+       "number": "18305194624133837312",
+       "said": "crowd-member-number-052"
+      },
+      {
+       "number": "15140444758649092352",
+       "said": "crowd-member-number-053"
+      },
+      {
+       "number": "15424531642645755392",
+       "said": "crowd-member-number-054"
+      },
+      {
+       "number": "15926617844890327040",
+       "said": "crowd-member-number-055"
+      },
+      {
+       "number": "14076798843569703936",
+       "said": "crowd-member-number-056"
+      },
+      {
+       "number": "11680346933754338816",
+       "said": "crowd-member-number-057"
+      },
+      {
+       "number": "17169370945180914688",
+       "said": "crowd-member-number-058"
+      },
+      {
+       "number": "9671135595876204800",
+       "said": "crowd-member-number-059"
+      },
+      {
+       "number": "17122603323162691328",
+       "said": "crowd-member-number-060"
+      },
+      {
+       "number": "13828907617364255488",
+       "said": "crowd-member-number-061"
+      },
+      {
+       "number": "11600195563831879936",
+       "said": "crowd-member-number-062"
+      },
+      {
+       "number": "10718771062952076544",
+       "said": "crowd-member-number-063"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "names": [
+      "9635634846441925888",
+      "17576539432763162368",
+      "16094875419856602880",
+      "15791646165915049984",
+      "15100754630093664768",
+      "10586270051626512128",
+      "13859524413379213824",
+      "10639633654222121216",
+      "11433298809983923968",
+      "10425619883756637440",
+      "15875679519816502528",
+      "15637240296347409152",
+      "14853702939287244288",
+      "17307002537176837632",
+      "13092907687888868864",
+      "17625259646652240640",
+      "10958023304730966272",
+      "12561771993070444544",
+      "16165398816401208320",
+      "13791488492087758592",
+      "18049725892707292928",
+      "12501213259155535616",
+      "14609950955705718528",
+      "11510635206569447168",
+      "14083152118889449472",
+      "14583620313881045760",
+      "9602841932011881216",
+      "12929876927360934656",
+      "15078935453257618176",
+      "13617680189574558976",
+      "9541131761473721344",
+      "15252432020483739648",
+      "16463969819143398656",
+      "15588683775910251776",
+      "12616799230806580224",
+      "11728750658244961280",
+      "14188601439762266624",
+      "14944041001901402112",
+      "18217837890118753536",
+      "12740727622913690368",
+      "12360807924988508416",
+      "13989419737599054848",
+      "17452071092498928384",
+      "13740558541486337024",
+      "12469379176724744448",
+      "16583989048944076032",
+      "9512696002376284928",
+      "18084841839894400256",
+      "13439192281438997248",
+      "13066162029986364928",
+      "11154881586228094464",
+      "12725733653391852032",
+      "18305194624133837312",
+      "15140444758649092352",
+      "15424531642645755392",
+      "15926617844890327040",
+      "14076798843569703936",
+      "11680346933754338816",
+      "17169370945180914688",
+      "9671135595876204800",
+      "17122603323162691328",
+      "13828907617364255488",
+      "11600195563831879936",
+      "10718771062952076544"
+     ],
+     "asked": [
+      [
+       "9635634846441925888",
+       "17576539432763162368",
+       "16094875419856602880",
+       "15791646165915049984",
+       "15100754630093664768",
+       "10586270051626512128",
+       "13859524413379213824",
+       "10639633654222121216",
+       "11433298809983923968",
+       "10425619883756637440",
+       "15875679519816502528",
+       "15637240296347409152",
+       "14853702939287244288",
+       "17307002537176837632",
+       "13092907687888868864",
+       "17625259646652240640",
+       "10958023304730966272",
+       "12561771993070444544",
+       "16165398816401208320",
+       "13791488492087758592",
+       "18049725892707292928",
+       "12501213259155535616",
+       "14609950955705718528",
+       "11510635206569447168",
+       "14083152118889449472",
+       "14583620313881045760",
+       "9602841932011881216",
+       "12929876927360934656",
+       "15078935453257618176",
+       "13617680189574558976",
+       "9541131761473721344",
+       "15252432020483739648",
+       "16463969819143398656",
+       "15588683775910251776",
+       "12616799230806580224",
+       "11728750658244961280",
+       "14188601439762266624",
+       "14944041001901402112",
+       "18217837890118753536",
+       "12740727622913690368",
+       "12360807924988508416",
+       "13989419737599054848",
+       "17452071092498928384",
+       "13740558541486337024",
+       "12469379176724744448",
+       "16583989048944076032",
+       "9512696002376284928",
+       "18084841839894400256",
+       "13439192281438997248",
+       "13066162029986364928",
+       "11154881586228094464",
+       "12725733653391852032",
+       "18305194624133837312",
+       "15140444758649092352",
+       "15424531642645755392",
+       "15926617844890327040",
+       "14076798843569703936",
+       "11680346933754338816",
+       "17169370945180914688",
+       "9671135595876204800",
+       "17122603323162691328",
+       "13828907617364255488",
+       "11600195563831879936",
+       "10718771062952076544"
+      ]
+     ],
+     "answer": [
+      "crowd-member-number-000",
+      "crowd-member-number-001",
+      "crowd-member-number-002",
+      "crowd-member-number-003",
+      "crowd-member-number-004",
+      "crowd-member-number-005",
+      "crowd-member-number-006",
+      "crowd-member-number-007",
+      "crowd-member-number-008",
+      "crowd-member-number-009",
+      "crowd-member-number-010",
+      "crowd-member-number-011",
+      "crowd-member-number-012",
+      "crowd-member-number-013",
+      "crowd-member-number-014",
+      "crowd-member-number-015",
+      "crowd-member-number-016",
+      "crowd-member-number-017",
+      "crowd-member-number-018",
+      "crowd-member-number-019",
+      "crowd-member-number-020",
+      "crowd-member-number-021",
+      "crowd-member-number-022",
+      "crowd-member-number-023",
+      "crowd-member-number-024",
+      "crowd-member-number-025",
+      "crowd-member-number-026",
+      "crowd-member-number-027",
+      "crowd-member-number-028",
+      "crowd-member-number-029",
+      "crowd-member-number-030",
+      "crowd-member-number-031",
+      "crowd-member-number-032",
+      "crowd-member-number-033",
+      "crowd-member-number-034",
+      "crowd-member-number-035",
+      "crowd-member-number-036",
+      "crowd-member-number-037",
+      "crowd-member-number-038",
+      "crowd-member-number-039",
+      "crowd-member-number-040",
+      "crowd-member-number-041",
+      "crowd-member-number-042",
+      "crowd-member-number-043",
+      "crowd-member-number-044",
+      "crowd-member-number-045",
+      "crowd-member-number-046",
+      "crowd-member-number-047",
+      "crowd-member-number-048",
+      "crowd-member-number-049",
+      "crowd-member-number-050",
+      "crowd-member-number-051",
+      "crowd-member-number-052",
+      "crowd-member-number-053",
+      "crowd-member-number-054",
+      "crowd-member-number-055",
+      "crowd-member-number-056",
+      "crowd-member-number-057",
+      "crowd-member-number-058",
+      "crowd-member-number-059",
+      "crowd-member-number-060",
+      "crowd-member-number-061",
+      "crowd-member-number-062",
+      "crowd-member-number-063"
+     ]
+    },
+    {
+     "app": "favor",
+     "names": [
+      "9635634846441925888",
+      "17576539432763162368",
+      "16094875419856602880",
+      "15791646165915049984",
+      "15100754630093664768",
+      "10586270051626512128",
+      "13859524413379213824",
+      "10639633654222121216",
+      "11433298809983923968",
+      "10425619883756637440",
+      "15875679519816502528",
+      "15637240296347409152",
+      "14853702939287244288",
+      "17307002537176837632",
+      "13092907687888868864",
+      "17625259646652240640",
+      "10958023304730966272",
+      "12561771993070444544",
+      "16165398816401208320",
+      "13791488492087758592",
+      "18049725892707292928",
+      "12501213259155535616",
+      "14609950955705718528",
+      "11510635206569447168",
+      "14083152118889449472",
+      "14583620313881045760",
+      "9602841932011881216",
+      "12929876927360934656",
+      "15078935453257618176",
+      "13617680189574558976",
+      "9541131761473721344",
+      "15252432020483739648",
+      "16463969819143398656",
+      "15588683775910251776",
+      "12616799230806580224",
+      "11728750658244961280",
+      "14188601439762266624",
+      "14944041001901402112",
+      "18217837890118753536",
+      "12740727622913690368",
+      "12360807924988508416",
+      "13989419737599054848",
+      "17452071092498928384",
+      "13740558541486337024",
+      "12469379176724744448",
+      "16583989048944076032",
+      "9512696002376284928",
+      "18084841839894400256",
+      "13439192281438997248",
+      "13066162029986364928",
+      "11154881586228094464",
+      "12725733653391852032",
+      "18305194624133837312",
+      "15140444758649092352",
+      "15424531642645755392",
+      "15926617844890327040",
+      "14076798843569703936",
+      "11680346933754338816",
+      "17169370945180914688",
+      "9671135595876204800",
+      "17122603323162691328",
+      "13828907617364255488",
+      "11600195563831879936",
+      "10718771062952076544",
+      "10544454199316008960"
+     ],
+     "asked": [],
+     "refused": true
+    },
+    {
+     "app": "favor",
+     "names": [
+      "216172782113783808",
+      "6467169064904032256",
+      "5350276357316149248",
+      "3746994889972252672",
+      "4503599627370496",
+      "7876795748270997504",
+      "6070852297695428608",
+      "4143311657180856320",
+      "1517713074423857152",
+      "8381198906536493056",
+      "7277816997830721536",
+      "3332663724254167040",
+      "4557642822898941952",
+      "1720375057655529472",
+      "1011058116344676352",
+      "6872493031367376896",
+      "9173832440953700352",
+      "1116892707587883008",
+      "2558044588346441728",
+      "2125699024118874112",
+      "5755600323779493888",
+      "8151515325540597760",
+      "7674133765039325184",
+      "9016206453995732992",
+      "5854679515581644800",
+      "8800033671881949184",
+      "946266095143092224",
+      "945685553003626496",
+      "945861474864070656",
+      "945245748352516096",
+      "981907864069079040",
+      "981520835976101888",
+      "981714350022590464",
+      "982101378115567616",
+      "982382853092278272",
+      "982769881185255424",
+      "982857842115477504",
+      "982576367138766848",
+      "982673124162011136",
+      "982286096069033984",
+      "1000669930485448704",
+      "1000498406671515648",
+      "1000581969555226624",
+      "1000757891415670784",
+      "1000898628904026112",
+      "1001065754671448064",
+      "1001149317555159040",
+      "1000977793741225984",
+      "1001021774206337024",
+      "1000845852345892864",
+      "1005516577740685312",
+      "1005340655880241152",
+      "1005428616810463232",
+      "1005608936717418496",
+      "1005701295694151680",
+      "1005886013647618048",
+      "1005973974577840128",
+      "1005789256624373760",
+      "1005833237089484800",
+      "1005652917182529536",
+      "1006616089368461312",
+      "1006470953833594880",
+      "1006541322577772544",
+      "1006695254205661184",
+      "1006844787787038720"
+     ],
+     "asked": [],
+     "refused": true
+    },
+    {
+     "app": "favor",
+     "names": [
+      "9635634846441925888"
+     ],
+     "asked": [
+      [
+       "9635634846441925888"
+      ]
+     ],
+     "answer": [
+      "crowd-member-number-000"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "account_of: the number only when a row is stored under exactly that spelling; one read each time",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      },
+      {
+       "number": "655149500968468480",
+       "said": "alice"
+      },
+      {
+       "number": "14157295331104606467",
+       "said": "a-very-long-account-name+3"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "of": "a-very-long-account-name",
+     "asked": [
+      [
+       "14157295331104606464"
+      ]
+     ],
+     "found": true,
+     "number": "14157295331104606464"
+    },
+    {
+     "app": "tokens",
+     "of": "alice",
+     "asked": [
+      [
+       "655149500968468480"
+      ]
+     ],
+     "found": true,
+     "number": "655149500968468480"
+    },
+    {
+     "app": "tokens",
+     "of": "a-very-long-account-name+3",
+     "asked": [
+      [
+       "14157295331104606467"
+      ]
+     ],
+     "found": true,
+     "number": "14157295331104606467"
+    },
+    {
+     "app": "tokens",
+     "of": "a-very-long-account-name",
+     "asked": [
+      [
+       "14157295331104606464"
+      ]
+     ],
+     "found": true,
+     "number": "14157295331104606464"
+    },
+    {
+     "app": "tokens",
+     "of": "nobody-registered-this",
+     "asked": [
+      [
+       "13890535288264240128"
+      ]
+     ],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "bob",
+     "asked": [
+      [
+       "6655686930555994112"
+      ]
+     ],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "a-very-long-account-name+4",
+     "asked": [
+      [
+       "14157295331104606468"
+      ]
+     ],
+     "found": false,
+     "number": "0"
+    }
+   ]
+  },
+  {
+   "name": "account_of: another spelling stored under the same number is not this account",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "15786917832784315392",
+       "said": "some-other-spelling-000"
+      },
+      {
+       "number": "6655686930555994112",
+       "said": "bob+1"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "of": "victim-of-a-lying-node",
+     "asked": [
+      [
+       "15786917832784315392"
+      ]
+     ],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "bob",
+     "asked": [
+      [
+       "6655686930555994112"
+      ]
+     ],
+     "found": false,
+     "number": "0"
+    }
+   ]
+  },
+  {
+   "name": "account_of: text that is no name is answered none with nothing asked",
+   "steps": [
+    {
+     "node": [
+      {
+       "number": "14157295331104606464",
+       "said": "a-very-long-account-name"
+      },
+      {
+       "number": "655149500968468480",
+       "said": "alice"
+      }
+     ]
+    },
+    {
+     "app": "tokens",
+     "of": "",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "Alice",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "ALICE",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "a--b",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "-alice",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice-",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice ",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": " alice",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "al ice",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "aaaaaaaaaaaaaaaaaaaaaaaaa",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice+0",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice+01",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice+256",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice+",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "+1",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice+1+1",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "#mi6grdblmssia",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "#mi6grdblmssia+3",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "#aaaaaaaaaaaaa",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "@alice",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    },
+    {
+     "app": "tokens",
+     "of": "alice.bob",
+     "asked": [],
+     "found": false,
+     "number": "0"
+    }
+   ]
+  }
+ ]
+}

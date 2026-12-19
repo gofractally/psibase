@@ -244,6 +244,7 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
 TEST_CASE("state deltas: a block whose header names another delta is refused", "[deltas]")
 {
    TEST_START(logger);
+   ScriptedProducers roles;
 
    boost::asio::io_context ctx;
    NodeSet<bft_node>       nodes{ctx};
@@ -426,6 +427,7 @@ TEST_CASE("state deltas: a node without the reference of its head's delta does n
           "[deltas]")
 {
    TEST_START(logger);
+   ScriptedProducers roles;
 
    boost::asio::io_context ctx;
    NodeSet<bft_node>       nodes{ctx};

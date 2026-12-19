@@ -14,16 +14,15 @@ namespace psibase
 {
    /// An account number or name
    ///
-   /// Psibase account numbers are 64-bit values which are compressed
-   /// from strings (names). Names may be 0 to 10 characters long and
-   /// contain the characters `a-z`, `0-9`, and `-` (hyphen). Names
-   /// must not start or end with '-' or contain two consecutive '-'s
-   ///
-   /// The empty name `""` is value 0.
+   /// A base name has 1 to 24 lowercase ASCII letters, digits and single
+   /// internal hyphens. The empty name `""` is reserved for value 0.
+   /// Bits 8..62 hold its arithmetic code or the low 55 bits of XXH64
+   /// when the code does not fit. Bit 63 marks hashes. The low byte is
+   /// zero for the primary account and 1..255 for numbered subaccounts.
    ///
    /// In every binary format an account is its 64-bit value: 8 bytes,
    /// little-endian, in PSSZ; 8 bytes, big-endian, as a key (so keys sort
-   /// by `value`). In JSON it is its name, and in a schema it is the custom
+   /// by `value`). In JSON it is its spelling or hash literal, and in a schema it is the custom
    /// type `AccountNumber` over that record.
    struct AccountNumber
    {
@@ -38,16 +37,14 @@ namespace psibase
 
       /// Construct from 64-bit value
       ///
-      /// This doesn't do any checking; if `value` isn't valid, then
-      /// [str] will return a string which doesn't round-trip back to
-      /// `value`.
+      /// This doesn't validate the number. [str] writes a malformed
+      /// arithmetic code as # and 13 base32 characters, as it does a hash.
       constexpr explicit AccountNumber(uint64_t value) : value(value) {}
 
       /// Construct from string (name)
       ///
-      /// This does minimal checking; if `s` isn't valid, then
-      /// [str] will return a string which doesn't match `s`.
-      /// Many, but not all, invalid names produce value `0`.
+      /// Invalid text returns zero. Check the stored full spelling before
+      /// resolving a hash-backed account from user input.
       constexpr explicit AccountNumber(std::string_view s) : value(name_to_number(s)) {}
 
       /// Construct a subaccount
@@ -65,7 +62,11 @@ namespace psibase
 
       constexpr AccountNumber base() const { return AccountNumber{value & ~subaccountMask}; }
 
-      /// Get string (name)
+      constexpr bool isHashed() const { return (value & detail::accountHashFlag) != 0; }
+
+      /// Get a readable name or # followed by 13 lower-case base32 characters of
+      /// the base ID (a hash, or a code that spells no name). A subaccount
+      /// appends + and its decimal number. Only the null account is empty.
       std::string str() const { return number_to_name(value); }
 
       /// Comparisons
@@ -76,13 +77,8 @@ namespace psibase
       PSIO_REFLECT(AccountNumber, definitionWillNotChange(), value)
    };
 
-   /// The text form of an [AccountNumber]: its name.
-   ///
-   /// Text is read strictly. Exactly one text names each account, the one
-   /// [AccountNumber::str] writes; anything else (upper case, a character
-   /// outside the alphabet, a misplaced `-`, more than 10 characters, a
-   /// subaccount that is not canonical) is rejected rather than mapped to
-   /// another account or to 0.
+   /// A hash-backed account accepts both its canonical spelling and the
+   /// hash literal emitted by [AccountNumber::str].
    struct AccountNumberText
    {
       static constexpr std::string_view schema_id = "AccountNumber";
@@ -96,7 +92,7 @@ namespace psibase
       static psio::codec_status validate(std::span<const char> text) noexcept
       {
          const std::string_view name{text.data(), text.size()};
-         if (AccountNumber{name}.str() == name)
+         if (isAccountNumberText(name))
             return psio::codec_ok();
          return psio::codec_fail("AccountNumber: not an account name", 0, "AccountNumber");
       }
@@ -108,12 +104,12 @@ namespace psibase
 
    inline namespace literals
    {
-      inline constexpr AccountNumber operator""_a(const char* s, unsigned long)
+      inline constexpr AccountNumber operator""_a(const char* s, std::size_t size)
       {
-         auto num = AccountNumber(s);
+         auto num = AccountNumber(std::string_view{s, size});
          if (not num.value)
          {
-            std::abort();  // failed_to_compress_name
+            std::abort();  // invalid account literal
          }
          return num;
       }

@@ -137,12 +137,18 @@ fn slot(to: AccountNumber, from: AccountNumber) -> Option<Slot> {
         .get(&(to, from))
 }
 
+/// Every slot there is, as (to, from), IN THE ORDER OF THE NAMES. The table keeps them by the accounts'
+/// numbers, which is not the order of the alphabet (carol's number is below bob's); the tests that read
+/// this ask WHICH slots there are, and say it in an order a reader can check without the numbers. The
+/// tests of the table's own order read the index or the query (`the_limits_of_a_page_of_slots`).
 fn slots() -> Vec<(AccountNumber, AccountNumber)> {
-    SlotTable::with_service(MAILBOX)
+    let mut all: Vec<(AccountNumber, AccountNumber)> = SlotTable::with_service(MAILBOX)
         .get_index_pk()
         .iter()
         .map(|slot| (slot.to, slot.from))
-        .collect()
+        .collect();
+    all.sort_by_key(|(to, from)| (to.to_string(), from.to_string()));
+    all
 }
 
 /// The tests keep their own clock: a block is started AT a time they name (seconds), well after the
@@ -156,8 +162,11 @@ fn at(chain: &Chain, seconds: u32) {
 /// these. A fixed-size struct is one byte (the size of its fields) and then its fields.
 #[test]
 fn the_actions_pack_to_these_bytes() {
-    let alice = "00b82a1b83aedf04";
-    let bob = "0029a41b0b345e05";
+    // The two accounts' numbers, least significant byte first. From doc/consensus/vectors/account-names.json
+    // (alice 0x09178f0000000000, bob 0x5c5dc00000000000), which the tree's Python coder
+    // (programs/psinode/tests/name.py) gives too; not from the code that packs them here.
+    let alice = "00000000008f1709";
+    let bob = "0000000000c05d5c";
     assert_eq!(
         (
             hex(&ALICE.value.to_le_bytes()),
@@ -657,9 +666,12 @@ fn a_clear_takes_the_receivers_own_expired_slots(
     let mut chain = chain;
     chain.set_auto_block_start(false);
     people(&chain);
-    let senders: Vec<AccountNumber> = (0..11)
+    // Eleven senders, in the order of the key (an account's number, not its name's letters): which eight
+    // a clear takes is said below by their places in this order, whatever numbers the names have.
+    let mut senders: Vec<AccountNumber> = (0..11)
         .map(|i| AccountNumber::from_exact(&format!("sender{}", (b'a' + i as u8) as char)).unwrap())
         .collect();
+    senders.sort_by_key(|sender| sender.value);
     for sender in &senders {
         chain.new_account(*sender).unwrap();
     }
@@ -690,15 +702,14 @@ fn a_clear_takes_the_receivers_own_expired_slots(
     // Another account's clear takes none of bob's.
     Wrapper::push_from(&chain, DAVE).clear(vec![]).get()?;
     assert_eq!(slots().len(), 13);
-    // Bob's clear, naming nothing: EIGHT of his expired ones go, the first by `from`; the rest wait.
+    // Bob's clear, naming nothing: EIGHT of his expired ones go, the first by `from` (the eight lowest
+    // numbers of the eleven); the rest wait.
     Wrapper::push_from(&chain, BOB).clear(vec![]).get()?;
     let mut left = vec![(BOB, ALICE)];
     left.extend(senders[8..].iter().map(|sender| (BOB, *sender)));
     left.push((CAROL, ALICE));
-    left.sort_by_key(|(to, from)| (to.value, from.value));
-    let mut now: Vec<_> = slots();
-    now.sort_by_key(|(to, from)| (to.value, from.value));
-    assert_eq!(now, left, "eight went; carol's and the live one stay");
+    left.sort_by_key(|(to, from)| (to.to_string(), from.to_string()));
+    assert_eq!(slots(), left, "eight went; carol's and the live one stay");
     // The next clear (in the next block: the same transaction twice in one is a duplicate) takes the
     // other three, and the entry it names by the ordinary rule. The live slot is never taken this way.
     clock += 1;

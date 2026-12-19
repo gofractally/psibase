@@ -107,9 +107,9 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
 
 describe("an app's name", () => {
     it("is an account's name: nothing that could read as a view's address, and the broker's rule", () => {
-        for (const name of ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"])
+        for (const name of ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "a".repeat(25), "a--b", "a+1", "x-events", "x-admin", "x-"])
             expect(validApp(name), name).toBe(false);
-        for (const name of ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"]) expect(validApp(name), name).toBe(true);
+        for (const name of ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "abcdefghijklmnopqrstuvwx", "common-api", "a-b-c"]) expect(validApp(name), name).toBe(true);
     });
 });
 

@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // An account's EPOCH in this browser: a number that only goes up, raised
 // when the account is signed out of the browser everywhere or when keys of
 // its vault are destroyed. A grant carries the epoch it was made at; a
@@ -10,7 +11,7 @@
 // failure to read it costs a hop and gives nothing away. Where the epoch
 // lives (this cookie, or the node's storage for the user) is still an open
 // question of the design; this is the one place that would change.
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 const cookieOf = (account: string) => `__Host-VE-${account}`;
 /** 400 days: as long as a browser keeps a cookie. Renewed whenever it is read by the vault's own page. */
 const KEEP_S = 400 * 24 * 60 * 60;

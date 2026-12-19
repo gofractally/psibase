@@ -312,6 +312,7 @@ TEST_CASE("joint consensus crash", "[combined]")
 TEST_CASE("fork at commit consensus change", "[combined]")
 {
    TEST_START(logger);
+   ScriptedProducers roles;
 
    boost::asio::io_context ctx;
    NodeSet<node_type>      nodes(ctx);
@@ -323,7 +324,7 @@ TEST_CASE("fork at commit consensus change", "[combined]")
 
    auto send = [&](auto&& message)
    {
-      nodes[1].sendto(AccountNumber{"a"}, message);
+      nodes[1].sendto(scriptProducer("a"), message);
       ctx.poll();
       ctx.restart();
    };
@@ -483,7 +484,10 @@ TEST_CASE("a change of the verify services while one is pending waits", "[combin
          announced.push_back({num, announcedServices(header)});
    REQUIRE(announced.size() == 2);
    CHECK(announced[0] == std::pair{first, std::vector{AccountNumber{"verify-x"}}});
-   CHECK(announced[1].second == std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}});
+   // The service list is sorted by ID, independent of spelling.
+   auto both = std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}};
+   std::sort(both.begin(), both.end());
+   CHECK(announced[1].second == both);
    if (waited)
    {
       CHECK(announced[1].first > second);
@@ -508,7 +512,7 @@ TEST_CASE("a change of the verify services while one is pending waits", "[combin
    std::vector<AccountNumber> names;
    for (const auto& service : final_state->producers->authState->services)
       names.push_back(service.codeNum);
-   CHECK(names == std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}});
+   CHECK(names == both);
 }
 
 // One block is asked for new producers and then for a verify service: it

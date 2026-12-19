@@ -1,6 +1,7 @@
 use crate::services::{accounts, auth_delegate, auth_sig, http_server, producers, setcode};
 use crate::{
-    account_raw, method_raw, AccountNumber, Action, AnyPublicKey, MethodNumber, ServiceWrapper,
+    account_raw, method_raw, AccountName, AccountNumber, Action, AnyPublicKey, MethodNumber,
+    ServiceWrapper,
 };
 
 macro_rules! account {
@@ -19,12 +20,26 @@ pub fn preapprove_action(sender: AccountNumber, account: AccountNumber) -> Optio
     }
 }
 
-pub fn new_account_action(sender: AccountNumber, account: AccountNumber) -> Action {
-    accounts::Wrapper::pack_from(sender).newAccount(
-        account,
+pub fn new_account_action(sender: AccountNumber, account: impl Into<AccountName>) -> Action {
+    create_account_action(
+        sender,
+        account.into(),
         account!("auth-any"),
         accounts::NewAccountMode::KeepExisting,
     )
+}
+
+pub(crate) fn create_account_action(
+    sender: AccountNumber,
+    account: AccountName,
+    auth: AccountNumber,
+    mode: accounts::NewAccountMode,
+) -> Action {
+    let service = accounts::Wrapper::pack_from(sender);
+    match account.registration_spelling() {
+        Some(name) => service.newNamed(name, auth, mode),
+        None => service.newAccount(account.number(), auth, mode),
+    }
 }
 
 /// The one key of a caller that has a single key, as auth-sig takes it: it
@@ -46,27 +61,46 @@ fn single_key(key: &AnyPublicKey) -> auth_sig::KeySpec {
 /// `sender` as its recovery partner.
 pub fn new_account_key_action(
     sender: AccountNumber,
-    account: AccountNumber,
+    account: impl Into<AccountName>,
     key: &AnyPublicKey,
 ) -> Action {
-    auth_sig::Wrapper::pack_from(sender).newAccount(
-        account,
-        single_key(key),
-        single_key(key),
-        Some(sender),
-    )
+    let service = auth_sig::Wrapper::pack_from(sender);
+    let account = account.into();
+    match account.registration_spelling() {
+        Some(name) => service.newNamed(name, single_key(key), single_key(key), Some(sender)),
+        None => service.newAccount(
+            account.number(),
+            single_key(key),
+            single_key(key),
+            Some(sender),
+        ),
+    }
 }
 
 pub fn new_account_owned_action(
     sender: AccountNumber,
-    account: AccountNumber,
+    account: impl Into<AccountName>,
     owner: AccountNumber,
 ) -> Action {
-    auth_delegate::Wrapper::pack_from(sender).newAccount(
-        account,
+    new_account_owned_action_with_mode(
+        sender,
+        account.into(),
         owner,
         accounts::NewAccountMode::MatchExisting,
     )
+}
+
+pub fn new_account_owned_action_with_mode(
+    sender: AccountNumber,
+    account: AccountName,
+    owner: AccountNumber,
+    mode: accounts::NewAccountMode,
+) -> Action {
+    let service = auth_delegate::Wrapper::pack_from(sender);
+    match account.registration_spelling() {
+        Some(name) => service.newNamed(name, owner, mode),
+        None => service.newAccount(account.number(), owner, mode),
+    }
 }
 
 /// Stores `key` as the owner and the active key of `account`, which must
@@ -98,5 +132,56 @@ pub fn login_action(user: AccountNumber, app: AccountNumber, root_host: &str) ->
         service: app,
         method: MethodNumber::new(method_raw!("loginSys")),
         rawData: psio::to_pssz(&(root_host,)).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_preserves_the_full_name_and_inherits_it_for_subaccounts() {
+        let sender = producers::ROOT;
+        let primary: AccountName = "abcdefghijklmnopqrstuvwx".parse().unwrap();
+        let child: AccountName = "abcdefghijklmnopqrstuvwx+255".parse().unwrap();
+        assert_eq!(primary.to_string(), "abcdefghijklmnopqrstuvwx");
+        assert_eq!(child.to_string(), "abcdefghijklmnopqrstuvwx+255");
+        assert!(primary.number().to_string().parse::<AccountName>().is_err());
+        assert!("".parse::<AccountName>().is_err());
+        assert_eq!(
+            new_account_action(sender, primary),
+            accounts::Wrapper::pack_from(sender).newNamed(
+                primary.to_string(),
+                account!("auth-any"),
+                accounts::NewAccountMode::KeepExisting
+            )
+        );
+        let key = AnyPublicKey {
+            key: crate::Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        };
+        assert_eq!(
+            new_account_key_action(sender, primary, &key),
+            auth_sig::Wrapper::pack_from(sender).newNamed(
+                primary.to_string(),
+                single_key(&key),
+                single_key(&key),
+                Some(sender)
+            )
+        );
+        assert_eq!(
+            new_account_owned_action(sender, child, sender),
+            auth_delegate::Wrapper::pack_from(sender).newAccount(
+                child.number(),
+                sender,
+                accounts::NewAccountMode::MatchExisting
+            )
+        );
+        assert_eq!(
+            new_account_action(sender, "alice".parse::<AccountName>().unwrap()),
+            new_account_action(sender, account!("alice"))
+        );
     }
 }

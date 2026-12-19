@@ -62,13 +62,15 @@ pub mod purpose {
 
 /// The key types: each is named by the account number of the service that
 /// verifies its keys, and that number is the type's label in [`type_seed`].
+/// Computed from the name, so a change of the account coding cannot leave
+/// an old number here.
 pub mod verifier {
     /// `verify-k1`: secp256k1.
-    pub const K1: u64 = 1040347462327729152;
+    pub const K1: u64 = crate::account_number::account_number_from_str("verify-k1");
     /// `verify-r1`: P-256.
-    pub const R1: u64 = 1040347462330182400;
+    pub const R1: u64 = crate::account_number::account_number_from_str("verify-r1");
     /// `verify-384`: P-384.
-    pub const P384: u64 = 1040347462321838848;
+    pub const P384: u64 = crate::account_number::account_number_from_str("verify-384");
 }
 
 /// A passkey's secret W, a root, a seed: 64 bytes.
