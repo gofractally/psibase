@@ -31,6 +31,9 @@
 //      at that event's block), no app stays framed and nothing is sent
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
+//   at each role entered (c1, e, j): THE ONLY HOSTS OF CLIENT PLUGINS ALIVE are the person's and those of the
+//      accounts on the path now: the host of a role that was left is gone (Chromium, which lists them; the count
+//      follows the depth of the path, not how many roles were entered before)
 //   d, f, g also: where a layer's own page asked, the dock's own approval sheet does not ask as well
 //   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns, MADE FROM THE COMMAND LINE
 //      (auth-delg::newAccount; no page of Home makes one: an action of auth-delg is sent from its own page) and
@@ -220,10 +223,39 @@ const typeAndSave = async (value) => {
     await f.click("#save");
     return { f, from, before };
 };
+/**
+ * THE HOSTS OF CLIENT PLUGINS ALIVE IN THE BROWSER NOW: the shared workers named for (person) and (person > role), by
+ * the part of the name after the chain. Chromium tells (its list of targets); null: this engine does not.
+ */
+const hostList = browser.browserType().name() === "chromium" ? await browser.newBrowserCDPSession() : null;
+const hostsAlive = async () => {
+    if (!hostList) return null;
+    const { targetInfos } = await hostList.send("Target.getTargets");
+    return targetInfos.filter((t) => t.type === "shared_worker" && /^psibase-client-host:/.test(t.title)).map((t) => t.title.replace(/^psibase-client-host:[^:]*:/, "")).sort();
+};
+/**
+ * A ROLE ENTERED IS A CHANGE OF HOST, NOT ONE MORE: after `account` is entered, the only hosts alive are the person's
+ * own and those of the accounts ON THE PATH NOW (an account's own auth service is told the rung below it, so two deep
+ * the rung between has a host too). The host of a role that was LEFT (and every plugin instance it started) is gone,
+ * however many roles were entered before: the count follows the depth, not the history. It ends when its last page
+ * has followed, so it is asked until it has (20 s at most).
+ */
+const hostsAfterEntering = async (account) => {
+    if (!hostList) return console.log(`(the hosts alive after entering ${account} are not counted: this engine does not list them)`);
+    const may = [name, ...((await rolePath()) ?? []).slice(1).map((rung) => `${name}>${rung}`)];
+    let alive;
+    for (let i = 0; i < 40; i++) {
+        alive = await hostsAlive();
+        if (alive.every((host) => may.includes(host))) break;
+        await page.waitForTimeout(500);
+    }
+    say(alive.every((host) => may.includes(host)), `ENTERING ${account} LEFT NO HOST ALIVE BUT THOSE OF THE PATH: ${JSON.stringify(alive)} (may: ${JSON.stringify(may)})`);
+};
 const enter = async (account, depth) => {
     await menu();
     await page.locator(`[data-role-enter="${account}"]`).click({ timeout: 20000 });
     await page.waitForFunction((d) => window.__home.role?.path?.length === d, depth, { timeout: T });
+    await hostsAfterEntering(account);
 };
 const strip = () => page.evaluate(() => [...document.querySelectorAll("#ask-strip li")].map((li) => `${li.textContent}:${li.dataset.state}`).join(" > "));
 /** The ask page of `service` in the dock's window. */

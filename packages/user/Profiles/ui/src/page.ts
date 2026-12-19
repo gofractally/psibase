@@ -61,6 +61,13 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     let followed = true;
     /** How many things this page asked for and has not heard back about. */
     let busy = 0;
+    /** The last answer of the profile, and of the apps, could not be read. */
+    let unreadMine = false;
+    let unreadDecisions = false;
+    /** The form's status line holds the reason the profile could not be read (and not what a Save came to). */
+    let saidUnread = false;
+    /** The fields the person typed in before the profile was first read: what they typed stays when it is. */
+    const typedBefore = new Set<HTMLElement>();
     /** The address the unsaved picture is shown from, made of its bytes: released when another takes its place. */
     let bytesUrl = "";
 
@@ -72,7 +79,12 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         banner.hidden = !session.notice;
         banner.textContent = session.notice;
         const signedIn = session.ready && !!session.user;
-        for (const field of [name, bio, provider]) field.disabled = !signedIn || !saved;
+        // THE FIELDS ARE THE PERSON'S TO TYPE IN as soon as it is known who they are, read or not: what they type before
+        // the profile is read is kept when it is. SAVE WAITS FOR THE READ (`dirty`): nothing is saved over a profile
+        // that was never read.
+        for (const field of [name, bio, provider]) field.disabled = !signedIn;
+        // An answer could not be read: one control asks again (the reason is said where the answer would be).
+        $("retry").hidden = !signedIn || !(unreadMine || unreadDecisions);
         drawSave();
         drawCard();
     };
@@ -145,11 +157,16 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
 
     const onMine = (item: Live<Mine>) => {
         const status = $("save-status");
+        unreadMine = !item.data;
         if (!item.data) {
             status.className = "note bad";
             status.textContent = item.error ?? "";
-            return;
+            saidUnread = true;
+            return drawSession();
         }
+        // (Read: the reason it could not be is no longer said.)
+        if (saidUnread) status.textContent = "";
+        saidUnread = false;
         const before = saved;
         shown = item.data;
         pending = item.pending;
@@ -161,10 +178,11 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         if (!item.pending) {
             saved = item.data;
             // What the person is typing is theirs: only fields they have not changed are replaced.
-            if (!before || name.value === before.displayName) name.value = saved.displayName;
-            if (!before || bio.value === before.bio) bio.value = saved.bio;
+            if (before ? name.value === before.displayName : !typedBefore.has(name)) name.value = saved.displayName;
+            if (before ? bio.value === before.bio : !typedBefore.has(bio)) bio.value = saved.bio;
             // (None said: this node is shown, and is what the first Save publishes.)
-            if (!before || typedProvider() === before.provider || typedProvider() === (before.provider || thisNode)) provider.value = saved.provider || thisNode;
+            if (before ? typedProvider() === before.provider || typedProvider() === (before.provider || thisNode) : !typedBefore.has(provider)) provider.value = saved.provider || thisNode;
+            typedBefore.clear();
         }
         drawSession();
     };
@@ -174,6 +192,7 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         busy++;
         status.className = "note";
         status.textContent = "";
+        if (status === $("save-status")) saidUnread = false;
         drawSession();
         run()
             .then(
@@ -191,6 +210,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
             });
     };
 
+    for (const field of [name, bio, provider]) field.addEventListener("input", () => void (saved || typedBefore.add(field)));
+    $("retry").addEventListener("click", () => hooks.retry());
     name.addEventListener("input", drawSave);
     bio.addEventListener("input", drawSave);
     provider.addEventListener("input", () => {
@@ -335,6 +356,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     };
 
     const onDecisions = (item: Live<Decisions>) => {
+        unreadDecisions = !item.data;
+        drawSession();
         if (!item.data) return $("granted").replaceChildren(el("p", item.error ?? "", "note bad"));
         drawRequests(item.data.requests);
         drawGranted(item.data.permissions);
@@ -346,6 +369,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     /** Nobody, or another account: nothing read is theirs. */
     const forget = () => {
         saved = shown = undefined;
+        unreadMine = unreadDecisions = false;
+        typedBefore.clear();
         pending = false;
         followed = true;
         name.value = bio.value = provider.value = "";

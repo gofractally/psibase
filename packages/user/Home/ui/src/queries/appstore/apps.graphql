@@ -1,0 +1,1 @@
+query($first: Int!, $category: String!, $search: String!) { apps(first: $first, category: $category, search: $search) { edges { node { account name line icon } } hasNextPage } }

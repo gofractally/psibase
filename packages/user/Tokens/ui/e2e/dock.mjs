@@ -37,21 +37,26 @@ const pressApp = async (app) => {
     await row.click({ timeout: T });
 };
 /**
- * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, from the store's list on
- * the dock's front page ("Add"), as a person adds it (Bridge/ui/e2e/bridge.mjs, `addToDock`). Whether it was added.
+ * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, from the store's list
+ * behind the App Store's icon on the dock's home screen ("Add"), as a person adds it (Bridge/ui/e2e/bridge.mjs, `addToDock`). Whether it was added.
  */
 const addToDock = async (app) => {
     await page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
-    // (The account's apps are the tiles of the dock's front page, drawn or not.)
-    if (await page.locator(`#tiles [data-open="${app}"]`).count()) return false;
+    // (The account's apps, as the dock holds the store's word of them: the icons of its home screen, drawn or not.)
+    if (await page.evaluate((app) => window.__home.store.apps.includes(app), app)) return false;
     await page.click("#net");
     await page.waitForSelector("#panel-net.open", { timeout: T });
     await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
-    const add = page.locator(`#desktop [data-add="${app}"]`);
-    if (!(await add.count())) throw new Error(`${app} is neither among ${A}'s apps nor in the store's list on the dock's front page`);
+    // (The store's list stays up where it was left; where it is not, the App Store's icon brings it.)
+    if (!(await page.locator("#store-screen:not([hidden])").isVisible())) await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
+    await page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
+    const add = page.locator(`#store-screen [data-add="${app}"]`);
+    await page.waitForSelector(`#store-screen [data-store-app="${app}"]`, { timeout: T }).catch(() => {});
+    if (!(await add.count())) throw new Error(`${app} is neither among ${A}'s apps nor in the store's list behind the App Store's icon`);
     await add.first().click();
-    await page.waitForSelector(`#tiles [data-open="${app}"]`, { timeout: T });
+    // (Added: its row in the store's list says "Open" where it said "Add". Its icon stands on the home screen behind the list.)
+    await page.waitForSelector(`#store-screen [data-store-app="${app}"] a.app-open[data-open="${app}"]`, { timeout: T });
     return true;
 };
 const open = async (app, up) => {

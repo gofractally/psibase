@@ -28,6 +28,12 @@
 // put that app's approval page on top) and `dock-dismiss` (it is decided:
 // take the page away). The dock tells it `undecided` when the person
 // closed that page without deciding.
+// AND OF BACKGROUND TRANSACTIONS (Supervisor BACKGROUND-SEND.md, "For Home"; `Carrier.backgroundHeard`): on the
+// channel of an app's page, that the app asks the person whether it may submit transactions in the background
+// (`dock-background-ask`) and that the question is over (`dock-background-over`); on whichever of the dock's
+// channels, that an app submitted one (`dock-background-acted`). None of these is told to a page. The dock answers
+// the question on that page's channel (`background-answer`), and reads and turns the person's switches on its own
+// channel (`background-list`, `background-unwatch`, `background-set`).
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -73,9 +79,18 @@
 // channel can be (`<app>:<number>:<name>`). A state the supervisor sends
 // on one is who the dock is entered as, like on the others.
 //
+// AND WHAT THE DOCK WATCHES FOR ITSELF, on those same channels (`live`): a
+// LIVE QUERY of the app's plugin, opened as that app's own view would open
+// it, answered now and again whenever what it selects changes. The query
+// and every answer are bytes, handed on as they came. Nothing here waits
+// on a clock for one and nothing asks again: a query is open until it is
+// stopped, its plugin ends it, or its channel is closed.
+//
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
+import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
@@ -95,6 +110,13 @@ const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-n
 export const LIVE_QUERY_MAX_BYTES = 64 * 1024;
 export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
 const isBytes = (value: unknown, most: number): value is Uint8Array => Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
+/** One answer of a live query: the block it is of, whether it holds what is not confirmed yet, whether it is kept current, and the answer's BYTES as the plugin wrote them. */
+export type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
+/** Whether what came is one answer of a live query as it is carried (common-lib messaging `isLiveItem`): for a page's query and for the dock's own. */
+const isLiveItem = (item: { block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown }): item is LiveItem =>
+    Number.isInteger(item.block) && (item.block as number) >= 0 && typeof item.pending === "boolean" && typeof item.followed === "boolean" && isBytes(item.answer, LIVE_ITEM_MAX_BYTES);
+/** What a query is told that was sent an answer which is none. */
+const NOT_A_LIVE_ITEM = "what came for the live query is not an answer of one (or is more than 8 MiB)";
 /**
  * THE BYTE VALUES OF A PAGE'S CALL AND OF ITS RESULT (common-lib messaging `Beside`) are carried as a live query's
  * bytes are: `beside.bytes`, a list of `Uint8Array`, goes on as it came, both ways, and the dock reads neither it
@@ -178,11 +200,27 @@ export interface Carrier {
      * with the plugin's answer; rejects with its words, when the session ended, or when no answer came in time.
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
-    /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
-    on(app: string, event: string, handler: (block: number | undefined) => void): void;
-    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
+    /**
+     * `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`, `live` or `listen`).
+     * `block`: the block the host says the event is of. `record`: what the plugin said with it (the event's own
+     * record, read from the JSON the host carries it as); undefined where it said nothing that can be read.
+     */
+    on(app: string, event: string, handler: (block: number | undefined, record: unknown) => void): void;
+    /**
+     * THE DOCK'S OWN LIVE QUERY of `app`'s client plugin, on the dock's channel to it (opened as `ask` opens it):
+     * `query` is the prepared query's BYTES and goes on as it is; each answer is handed to `onItem` with its bytes
+     * as they came. `onEnd` is told ONCE when the query is over other than by its own stop: the plugin or the host
+     * ended it (their words), what came was no answer, the channel's host became another session's (a role entered
+     * or left), or the dock closed its channels (`forgetOwn`: another account). A query that cannot be opened
+     * (nobody signed in, an app the dock does not ask, a query that is not bytes or is too long) is told its end
+     * the same way, after this call has returned. Returns the stop: the supervisor is told nobody waits, and
+     * nothing more is handed over. NOTHING HERE RUNS ON A CLOCK: no time limit and no asking again; whoever
+     * opened the query opens it again when it wants it again.
+     */
+    live(app: string, query: Uint8Array, onItem: (item: LiveItem) => void, onEnd: (reason?: string) => void): () => void;
+    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`), and what its host says of itself (`hostState`), is heard. */
     listen(app: string): void;
-    /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
+    /** The dock's account changed: what was asked for the last one is void, its channels are closed, and every live query open on them is told its end. */
     forgetOwn(): void;
     /**
      * THE DOCK'S OWN DATA, sealed or opened by the vault for `as` (its settings: common-lib settings.ts), on the dock's
@@ -213,6 +251,36 @@ export interface Carrier {
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
     keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
+    /**
+     * BACKGROUND TRANSACTIONS: WHAT THE SUPERVISOR'S FRAME TELLS THE DOCK OF THEM BY ITSELF (Supervisor
+     * BACKGROUND-SEND.md, "For Home"; what each message is held to: background-wire.ts). `onEvent` is handed each;
+     * the function returned stops it.
+     *   A QUESTION (`dock-background-ask`) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT SAME APP THAT THE DOCK
+     *   CARRIES. The app is the dock's own word for the frame it made that channel for: a question that names another
+     *   app, or comes on the terminal page's channel or on a channel that is no page's, is dropped and said in the
+     *   log (`dropped`).
+     *   IT IS OVER (`dock-background-over`) at the frame's word on that same channel; and, said here in the frame's
+     *   place, when that channel is closed (the page is gone) or its host becomes another: the frame says nothing of
+     *   a question then.
+     *   A TRANSACTION AN APP SUBMITTED (`dock-background-acted`) IS TAKEN ON WHICHEVER CHANNEL IT COMES: the app is
+     *   the message's own `app`, never the channel's.
+     */
+    backgroundHeard(onEvent: (event: BackgroundAsked | BackgroundOver | BackgroundActed) => void): () => void;
+    /**
+     * `background-answer`: what the person did with the question `of`, on the channel that question came on, and for
+     * how long it had been in view. Never rejects. A question that is not up here (over, or its page gone) is
+     * answered `not-a-page` and nothing is sent; no word in time: `no-answer`.
+     */
+    backgroundAnswer(of: Pick<BackgroundAsked, "session" | "ask">, answer: BackgroundAnswer, shown_ms: number): Promise<BackgroundSaid>;
+    /**
+     * `background-list`, LIVE, on the dock's own channel: `onSaid` is handed the frame's list now and again after
+     * every change of it, or the frame's refusal. ONE AT A TIME, as the frame keeps one: another one opened ends
+     * this one, which is handed nothing more. Returns the stop (`background-unwatch`). NOTHING HERE RUNS ON A CLOCK:
+     * the list is never asked for a second time, and no time is set for its answer.
+     */
+    backgroundList(onSaid: (said: { ok: true; apps: BackgroundRow[] } | { ok: false; why: BackgroundWhy }) => void): () => void;
+    /** `background-set`, on the dock's own channel: the switch of an app that asked. Never rejects; no word in time: `no-answer`. */
+    backgroundSet(app: string, on: boolean): Promise<BackgroundSaid>;
 }
 
 /**
@@ -301,10 +369,19 @@ export const carrier = (deps: {
      */
     device(user: string): void;
     /**
+     * THE STATE OF THE HOST, AS THE SUPERVISOR SAYS IT on the dock's own channel to `app`'s plugin, each time it says
+     * one: "starting", "live", or (the host's connection to the network is lost, or the node is not live) "stale" or
+     * "not live"; with the host's own number (`session`) where the state names one. Its own word; nothing here
+     * concludes it from anything else.
+     */
+    hostState?(app: string, status: string, session: number | undefined): void;
+    /**
      * The supervisor says that the account's keys which were due to be published with a transaction made here WERE
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
      */
     unpublished(why: string): void;
+    /** Something the supervisor's frame said was not taken, and why, in words: for the log. Nothing of it is shown. */
+    dropped?(why: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
@@ -340,6 +417,7 @@ export const carrier = (deps: {
             if (of.page === page) {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
+                backgroundOver(channel);
             }
     };
     /** The dock's own channel to the supervisor (no app's): for the one thing the dock asks for itself. */
@@ -351,10 +429,106 @@ export const carrier = (deps: {
         if (!ownOpen) deps.post({ type: REQUEST, channel: OWN, action: "open" });
         ownOpen = true;
     };
+    // ---- BACKGROUND TRANSACTIONS (`Carrier.backgroundHeard` says the rule) ----
+    type BackgroundEvent = BackgroundAsked | BackgroundOver | BackgroundActed;
+    const backgroundTold = new Set<(event: BackgroundEvent) => void>();
+    const tellBackground = (event: BackgroundEvent) => {
+        for (const hear of [...backgroundTold]) hear(event);
+    };
+    /** The questions that are up, by their host's number and their own: the page's channel each came on. */
+    const backgroundUp = new Map<string, { channel: string; session: number; ask: number }>();
+    const upKey = (of: { session: number; ask: number }) => `${of.session} ${of.ask}`;
+    /** The questions that came on `channel` are over, and whoever hears is told: all of them, or all but those of the host `but`. */
+    const backgroundOver = (channel: string, but?: number) => {
+        for (const [key, up] of [...backgroundUp]) {
+            if (up.channel !== channel || up.session === but) continue;
+            backgroundUp.delete(key);
+            tellBackground({ kind: "dock-background-over", session: up.session, ask: up.ask });
+        }
+    };
+    /** What the dock sent the frame of an answer or a switch and waits to hear of, by id; and the one live list. */
+    const backgroundWaits = new Map<number, { channel: string; took?: string; resolve(said: BackgroundSaid): void; timer: ReturnType<typeof setTimeout> }>();
+    let listing: { id: number; onSaid(said: { ok: true; apps: BackgroundRow[] } | { ok: false; why: BackgroundWhy }): void } | undefined;
+    /** The ids of the dock's answers on A PAGE'S channel: under zero, where no id of the page's own library is (it counts up from one). */
+    let answerId = 0;
+    /** The frame's word with the id `id` on `channel`, if the dock waits for one there. False: it is not the dock's. */
+    const backgroundWord = (channel: string, id: number, payload: unknown): boolean => {
+        if (channel === OWN && listing?.id === id) {
+            const said = payload as { ok?: unknown; apps?: unknown; why?: unknown };
+            const apps = said.ok === true ? rowsOf(said.apps) : undefined;
+            listing.onSaid(apps ? { ok: true, apps } : { ok: false, why: said.ok === false ? whyOf(said.why) : "no-answer" });
+            return true;
+        }
+        const waits = backgroundWaits.get(id);
+        if (!waits || waits.channel !== channel) return false;
+        backgroundWaits.delete(id);
+        clearTimeout(waits.timer);
+        const said = saidOf(payload);
+        // (An answer the frame took: that question is answered, and is up no longer.)
+        if (said.ok && waits.took !== undefined) backgroundUp.delete(waits.took);
+        waits.resolve(said);
+        return true;
+    };
+    /** Sends the frame something of the dock's own that it answers `{ id, ok }`, and waits for that word (not for ever). */
+    const backgroundSend = (channel: string, id: number, message: object, took?: string): Promise<BackgroundSaid> =>
+        new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                backgroundWaits.delete(id);
+                resolve({ ok: false, why: "no-answer" });
+            }, ASK_WAIT_MS);
+            backgroundWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }) });
+            deps.post({ type: REQUEST, channel, id, ...message });
+        });
+    /** A question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
+    const backgroundQuestion = (name: string, payload: unknown) => {
+        const channel = channels.get(name);
+        if ((payload as { kind?: unknown }).kind === "dock-background-over") {
+            const over = overOf(payload);
+            // (Only the channel a question came on says that it is over.)
+            if (!over || backgroundUp.get(upKey(over))?.channel !== name) return;
+            backgroundUp.delete(upKey(over));
+            return tellBackground(over);
+        }
+        const asked = askedOf(payload);
+        if (!asked) return deps.dropped?.("a question about background transactions that is not in its shape was dropped");
+        if (!channel || channel.terminal) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a channel that is no page's of an app, and was dropped`);
+        if (asked.app !== channel.app) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a page of ${channel.app}, and was dropped`);
+        // (Said a second time: the question that is up.)
+        if (backgroundUp.has(upKey(asked))) return;
+        backgroundUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask });
+        tellBackground(asked);
+    };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
-    const asks = new Map<string, { app: string; waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>; session: number | undefined }>();
-    const listeners = new Map<string, Map<string, Set<(block: number | undefined) => void>>>();
+    type Own = {
+        app: string;
+        waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>;
+        /** The live queries open on it, by the id each was asked with (the ids of `ask`: one sequence). */
+        lives: Map<number, { onItem(item: LiveItem): void; onEnd(reason?: string): void }>;
+        session: number | undefined;
+        /** The session the channel's host last said, 0 ("starting": on no host yet) included; undefined: it has said none. */
+        said: number | undefined;
+    };
+    const asks = new Map<string, Own>();
+    const listeners = new Map<string, Map<string, Set<(block: number | undefined, record: unknown) => void>>>();
     let askId = 0;
+    /** The dock's channel to `app`'s plugin, opened if it is not: as that app's view (the dock's own plugin: as the dock's page, which it is). */
+    const ownChannel = (app: string): { channel: string; of: Own } => {
+        const channel = `dock/${app}`;
+        let of = asks.get(channel);
+        if (!of) {
+            asks.set(channel, (of = { app, waiting: new Map(), lives: new Map(), session: undefined, said: undefined }));
+            // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
+            // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
+            deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
+        }
+        return { channel, of };
+    };
+    /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
+    const endLives = (of: Own, why: string) => {
+        const ended = [...of.lives.values()];
+        of.lives.clear();
+        for (const query of ended) query.onEnd(why);
+    };
     const endAsks = (of: { waiting: Map<number, { reject(why: Error): void; timer: ReturnType<typeof setTimeout> }> }, why: string) => {
         for (const w of of.waiting.values()) {
             clearTimeout(w.timer);
@@ -434,6 +608,39 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel: OWN, action, id, name, data, as });
             });
         },
+        backgroundHeard(onEvent) {
+            backgroundTold.add(onEvent);
+            return () => void backgroundTold.delete(onEvent);
+        },
+        backgroundAnswer(of, answer, shown_ms) {
+            const up = backgroundUp.get(upKey(of));
+            // (Never asked, over, or its page is gone (a question goes with its channel): there is no channel to answer on, and the frame would say the same.)
+            if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });
+            return backgroundSend(up.channel, --answerId, { action: "background-answer", ask: up.ask, answer, shown_ms }, upKey(up));
+        },
+        backgroundList(onSaid) {
+            // (Nobody signed in on this device as the dock's account: the frame's list would be nobody's, or another's. Said once this call has returned.)
+            if (!deps.who() || deps.parted()) {
+                let stopped = false;
+                void Promise.resolve().then(() => void (stopped || onSaid({ ok: false, why: "not-signed-in" })));
+                return () => void (stopped = true);
+            }
+            own();
+            const id = ++askId;
+            listing = { id, onSaid };
+            deps.post({ type: REQUEST, channel: OWN, action: "background-list", id, live: true });
+            return () => {
+                // (Ended already by another list: the frame let go of this one then.)
+                if (listing?.id !== id) return;
+                listing = undefined;
+                deps.post({ type: REQUEST, channel: OWN, action: "background-unwatch", id });
+            };
+        },
+        backgroundSet(app, on) {
+            if (!deps.who() || deps.parted()) return Promise.resolve({ ok: false, why: "not-signed-in" });
+            own();
+            return backgroundSend(OWN, ++askId, { action: "background-set", app, on });
+        },
         outside(app, action, line) {
             return new Promise((resolve) => {
                 if (!APP.test(app) || !deps.who()) return resolve({ ok: false, why: "not-signed-in" });
@@ -451,14 +658,7 @@ export const carrier = (deps: {
         ask(app, method, args) {
             return new Promise((resolve, reject) => {
                 if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
-                const channel = `dock/${app}`;
-                let of = asks.get(channel);
-                if (!of) {
-                    asks.set(channel, (of = { app, waiting: new Map(), session: undefined }));
-                    // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
-                    // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
-                    deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
-                }
+                const { channel, of } = ownChannel(app);
                 const id = ++askId;
                 const mine = of;
                 const timer = setTimeout(() => {
@@ -470,11 +670,29 @@ export const carrier = (deps: {
             });
         },
         listen(app) {
-            if (!APP.test(app) || app === DOCK || !deps.who() || !deps.asks(app)) return;
-            const channel = `dock/${app}`;
-            if (asks.has(channel)) return;
-            asks.set(channel, { app, waiting: new Map(), session: undefined });
-            deps.post({ type: REQUEST, channel, action: "open", view: app });
+            // (The dock's own plugin as well: its channel is the one the page's own host says its state on.)
+            if (!APP.test(app) || !deps.who() || !deps.asks(app)) return;
+            ownChannel(app);
+        },
+        live(app, query, onItem, onEnd) {
+            // (Not opened: told as its end, once this call has returned, so that whoever asked holds its stop by then.)
+            const refused = (why: string) => {
+                let stopped = false;
+                void Promise.resolve().then(() => void (stopped || onEnd(why)));
+                return () => void (stopped = true);
+            };
+            if (!APP.test(app) || !deps.who() || !deps.asks(app)) return refused("not asked");
+            // (Its bytes as they are; what is not bytes, or is more than a query may be, is not sent: as for a page's.)
+            if (!isBytes(query, LIVE_QUERY_MAX_BYTES)) return refused(`a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them`);
+            const { channel, of } = ownChannel(app);
+            const id = ++askId;
+            of.lives.set(id, { onItem, onEnd });
+            deps.post({ type: REQUEST, channel, action: "live", id, query });
+            return () => {
+                // (Over already: nothing to stop. On a channel the dock has closed: the supervisor let go of it there.)
+                if (!of.lives.delete(id)) return;
+                if (asks.get(channel) === of) deps.post({ type: REQUEST, channel, action: "live-stop", id });
+            };
         },
         on(app, event, handler) {
             let of = listeners.get(app);
@@ -484,11 +702,14 @@ export const carrier = (deps: {
             set.add(handler);
         },
         forgetOwn() {
-            for (const [channel, of] of [...asks]) {
+            const closed = [...asks];
+            for (const [channel, of] of closed) {
                 endAsks(of, "the account changed");
                 asks.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
             }
+            // (Told once every channel is closed: a query opened again from its end goes on a channel opened anew.)
+            for (const [, of] of closed) endLives(of, "the account changed");
         },
         networkName() {
             return (naming ??= new Promise<string | undefined>((resolve) => {
@@ -570,13 +791,25 @@ export const carrier = (deps: {
             } else {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
+                backgroundOver(channel);
             }
             return true;
         },
         back(data) {
             const m = data as { type?: unknown; channel?: unknown; payload?: { kind?: unknown; app?: unknown; request?: unknown } } | null;
             if (!m || m.type !== MESSAGE || typeof m.channel !== "string" || !m.payload || typeof m.payload.kind !== "string") return;
+            // BACKGROUND TRANSACTIONS, for the dock alone (no page is told any of it). An app submitted one: taken on
+            // whichever channel it came, its app read from the message. A question or its end: only on the channel of a
+            // page of that same app (`backgroundQuestion`).
+            if (m.payload.kind === "dock-background-acted") {
+                const acted = actedOf(m.payload);
+                return acted ? tellBackground(acted) : deps.dropped?.("a notice of a background transaction that is not in its shape was dropped");
+            }
+            if (m.payload.kind === "dock-background-ask" || m.payload.kind === "dock-background-over") return backgroundQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
+                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`.)
+                const word = m.payload as { kind?: unknown; id?: unknown };
+                if (word.kind === "reply" && typeof word.id === "number") return void backgroundWord(OWN, word.id, m.payload);
                 const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
                 if (said.kind === "network-name") {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
@@ -646,12 +879,32 @@ export const carrier = (deps: {
             if (mine) {
                 const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
                 const runsAs = entered(userOfState(m.payload));
+                const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
+                if (typeof status === "string") deps.hostState?.(mine.app, status, typeof said.state?.session === "number" ? said.state.session : undefined);
+                // THE HOST SAYS IT IS NOT LIVE (its connection to the network is lost, the node is not live, or this
+                // app's plugin could not be started): the live queries open on this channel are over, each told once
+                // with the host's own reason. None is left waiting for an answer nobody will give; whoever opened one
+                // opens it again (the person's "Try again", or the host saying it is live).
+                if (status === "stale" || status === "not live") {
+                    const reason = (said.state as { reason?: unknown } | undefined)?.reason;
+                    for (const id of [...mine.lives.keys()]) deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id });
+                    endLives(mine, typeof reason === "string" && reason ? reason.slice(0, 200) : "the host is not live");
+                }
                 if (runsAs !== undefined) {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
                     if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
                     if (session) mine.session = session;
+                    // THE LIVE QUERIES OF THE SESSION THAT IS OVER END WITH IT (the host that answered them let go of
+                    // them: Supervisor host.ts `detach`, `end`), each told once. The rule is the page library's
+                    // (common-lib client-plugin.ts): a session's number changed. "Starting" (0) after a number ends
+                    // them; the next host's first number after "starting" does not, so that a query opened again in
+                    // between, which that next host serves, stays open.
+                    if (session !== undefined) {
+                        if (mine.said !== undefined && mine.said !== 0 && mine.said !== session) endLives(mine, SESSION_ENDED);
+                        mine.said = session;
+                    }
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);
                     if (!waits) return;
@@ -666,13 +919,46 @@ export const carrier = (deps: {
                 } else if (said.kind === "event" && typeof said.name === "string") {
                     // (`block`: the block the host says the event is of; a handler that reads because of it reads at that block or after.)
                     const block = eventBlockOf(said.block);
-                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block));
+                    // (THE EVENT'S RECORD, as its plugin said it: the host carries it as JSON text, Supervisor host.ts `event`.)
+                    let record: unknown;
+                    try {
+                        record = typeof said.json === "string" ? JSON.parse(said.json) : undefined;
+                    } catch {
+                        record = undefined;
+                    }
+                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block, record));
+                } else if (said.kind === "live" && typeof said.id === "number") {
+                    // ONE ANSWER OF A LIVE QUERY OF THE DOCK'S OWN: handed on with its bytes as they came. What is not
+                    // an answer as it is carried, or is more than one may be, ends the query: whoever opened it is
+                    // told in words, and the supervisor that nobody waits. (The checks are a page's query's, below.)
+                    const query = mine.lives.get(said.id);
+                    if (!query) return;
+                    const item = m.payload as { block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
+                    if (!isLiveItem(item)) {
+                        mine.lives.delete(said.id);
+                        deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: said.id });
+                        return query.onEnd(NOT_A_LIVE_ITEM);
+                    }
+                    query.onItem({ block: item.block, pending: item.pending, followed: item.followed, answer: item.answer });
+                } else if (said.kind === "live-end" && typeof said.id === "number") {
+                    // (Over at the supervisor's word: its plugin ended it, or the host says why. Nothing is asked again here.)
+                    const query = mine.lives.get(said.id);
+                    if (!query) return;
+                    mine.lives.delete(said.id);
+                    query.onEnd(typeof said.message === "string" ? said.message.slice(0, 200) : undefined);
                 }
                 return;
             }
             const channel = channels.get(m.channel);
             if (!channel) return;
             const { kind, app, request } = m.payload;
+            // (THE HOST OF THIS PAGE'S CHANNEL IS ANOTHER NOW, or none yet: the questions about background transactions
+            // that the host before put on this channel are over. It is gone, and says nothing of them.)
+            const hostNow = kind === "state" ? (m.payload as { state?: { session?: unknown } }).state?.session : undefined;
+            if (typeof hostNow === "number") backgroundOver(m.channel, hostNow);
+            // (The frame's word on the dock's own answer to a question that came on this channel: not the page's.)
+            const wordId = kind === "reply" ? (m.payload as { id?: unknown }).id : undefined;
+            if (typeof wordId === "number" && backgroundWord(m.channel, wordId, m.payload)) return;
             // THE SUPERVISOR'S HOST RUNS AS SOMEBODY ELSE THAN THE DOCK SHOWS, OR AS NOBODY (the account was switched
             // or signed out in another tab and the supervisor's frame followed at once; or this device's supervisor
             // never held the account the node's session names: see the top of this file). The page is NOT told: it
@@ -712,12 +998,13 @@ export const carrier = (deps: {
                 // What is not an answer as it is carried, or is more than one may be, ends the query: the page is
                 // told in words, and the supervisor that nobody waits.
                 const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
-                if (typeof item.id !== "number") return;
-                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || typeof item.followed !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
-                    deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: item.id });
-                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id: item.id, message: "what came for the live query is not an answer of one (or is more than 8 MiB)" } });
+                const id = item.id;
+                if (typeof id !== "number") return;
+                if (!isLiveItem(item)) {
+                    deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id });
+                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id, message: NOT_A_LIVE_ITEM } });
                 }
-                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
             }
             if (kind === "reply" && (m.payload as { beside?: unknown }).beside !== undefined) {
                 // A REPLY WITH ITS RESULT'S BYTE VALUES: they go on as they came, handed over to the page's window.

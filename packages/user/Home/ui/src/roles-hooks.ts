@@ -8,7 +8,9 @@
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 import { type Who, throughHome } from "./asks";
+import type { Watch } from "./hooks";
 import { type WorkingState, couldNotAsk, roleUse } from "./roles-core";
+import { asked as firstOf } from "./watch";
 
 /**
  * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
@@ -148,6 +150,13 @@ export interface RolesHooks {
      */
     authServiceOf(account: string): Promise<string | undefined>;
     /**
+     * WHERE AN ACCOUNT STANDS, as the chain says it: whether there is such an account (`there`), and whether THE
+     * PRODUCERS SPEAK FOR IT (`producers`): its account is owned, one owner above another, by an account of the
+     * producers' own (`standingAsked`). What the dock frames of the network's own pages rests on this and on no name
+     * (arrive.ts `isNetworksOwn`). REJECTS where any part of it could not be asked: nothing is concluded from that.
+     */
+    standingOf(account: string): Promise<Standing>;
+    /**
      * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
      * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
      */
@@ -160,10 +169,45 @@ export interface RolesHooks {
     sentAndWaiting(account: string, app: string): Promise<Waiting[]>;
 }
 
+/** Where an account stands (`RolesHooks.standingOf`). */
+export type Standing = { there: boolean; producers: boolean };
+/**
+ * The auth service of the producers' own accounts: the chain lets no other account name it as its own (the service
+ * refuses every account but those), so an account that has it IS the producers.
+ */
+export const PRODUCERS_AUTH = "producers";
+/** The auth service of an account that one other account speaks for whole: its owner. */
+export const OWNED_AUTH = "auth-delg";
+/** The most owners that are followed upward from an account (an app, the network's root, the producers). */
+export const MAX_OWNERS = 4;
+/**
+ * WHERE AN ACCOUNT STANDS, from two questions (made apart from who answers them, so that it is tested without a
+ * node). `authOf(account)`: its auth service, undefined where there is no such account. `ownerOf(account)`: for an
+ * account its owner speaks for, that owner and the owner's auth service; undefined where it names none.
+ * THE PRODUCERS SPEAK FOR IT when, going from the account to its owner at most `MAX_OWNERS` times, an account of the
+ * producers' own is reached, EVERY ACCOUNT ON THE WAY being one its owner speaks for whole (`OWNED_AUTH`): an
+ * account with a key or members of its own on the way ends it, and the answer is no.
+ */
+export const standingAsked = async (account: string, authOf: (account: string) => Promise<string | undefined>, ownerOf: (account: string) => Promise<{ owner: string; auth: string } | undefined>): Promise<Standing> => {
+    let auth = await authOf(account);
+    if (auth === undefined) return { there: false, producers: false };
+    let at = account;
+    for (let owners = 0; ; ++owners) {
+        if (auth === PRODUCERS_AUTH) return { there: true, producers: true };
+        if (auth !== OWNED_AUTH || owners >= MAX_OWNERS) return { there: true, producers: false };
+        const above = await ownerOf(at);
+        if (!above) return { there: true, producers: false };
+        at = above.owner;
+        auth = above.auth;
+    }
+};
+
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+/** An account's name as an owner may have it: a service's second account has a `+` and a digit after its name. */
+const OWNED_NAME = /^[a-z][a-z0-9-]{0,17}(\+[0-9])?$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
@@ -189,14 +233,25 @@ const roleOf = (row: unknown): Role | undefined => {
     const via = typeof r.via === "string" && ACCOUNT.test(r.via) ? r.via : undefined;
     return { account: r.account, authService: r.authService, level: r.level as Level, public: r.public === true, owned: r.owned === true, ...(via ? { via } : {}), deeper: r.deeper === true, waiting: typeof r.waiting === "number" && r.waiting > 0 ? Math.floor(r.waiting) : 0, ready: typeof (r as { ready?: unknown }).ready === "number" && ((r as { ready: number }).ready) > 0 ? Math.floor((r as { ready: number }).ready) : 0 };
 };
-/** The role registry's app: the one whose client plugin the dock asks which accounts an account may act as. */
-export const REGISTRY_APP = "roles";
-/** The dock's way of asking an app's client plugin as that app's view (carry.ts `ask`), given by main.ts once the supervisor's frame is there. */
-let plugin: (app: string, method: string, args: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+/**
+ * THE REGISTRY'S ANSWER, READ: the rows of `who` itself. ONLY A LIST IS AN ANSWER: anything else is "could not ask",
+ * never "asked, and there are none". It lists the roles of each role under `who` too (`via`): the rows of `who` itself
+ * are the ones reached directly. CUT OFF: the registry says so on its LAST row, whichever account that row is of; it
+ * is kept as the last word of the rows listed here, and on no other row.
+ */
+export const rolesAnswered = (said: unknown, who: string): Role[] => {
+    if (!Array.isArray(said)) throw couldNotAsk("the registry answered no list");
+    const cut = (said[said.length - 1] as { more?: unknown } | null | undefined)?.more === true;
+    const mine = said.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
+    if (cut && mine.length) mine[mine.length - 1] = { ...mine[mine.length - 1], more: true };
+    return mine;
+};
+/** The registry's rows of an account, watched (hooks.ts `rolesOf`), given by main.ts: the one hooks module of the dock's answers it. */
+let registry: (who: string) => Watch<Role[]> = () => (onItem) => (onItem({ pending: false, followed: false, error: { reason: "no supervisor yet", retry: () => undefined } }), () => undefined);
 /** Who the dock is open as, as the network has answered (main.ts gives it: arrive.ts `knownWho`). */
 let person: () => Who = () => undefined;
-export const connectRoles = (ask: typeof plugin, who: () => Who): void => {
-    plugin = ask;
+export const connectRoles = (rolesOf: typeof registry, who: () => Who): void => {
+    registry = rolesOf;
     person = who;
 };
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
@@ -240,21 +295,10 @@ const working = async (account: string, action: Action): Promise<{ service: stri
 
 export const roles: RolesHooks = {
     // THE REGISTRY: the accounts `who` may act as. ASKED OF THE REGISTRY'S OWN CLIENT PLUGIN, as its view (the way the
-    // dock reads the store): its query service answers a request passed on through another app's host as nobody, the
-    // dock's included, so there is no reading it through `/proxy/`. It lists the roles of each role under it too
-    // (`via`): the rows of `who` itself are the ones reached directly.
-    rolesOf: async (who) => {
-        if (!ACCOUNT.test(who)) return [];
-        const said = await plugin(REGISTRY_APP, "roles_of", { who });
-        // (ONLY A LIST IS AN ANSWER: anything else is "could not ask", never "asked, and there are none".)
-        if (!Array.isArray(said)) throw couldNotAsk("the registry answered no list");
-        // (CUT OFF: the registry says so on its LAST row, whichever account that row is of. It is kept as the last
-        // word of the rows listed here, and on no other row.)
-        const cut = (said[said.length - 1] as { more?: unknown } | null | undefined)?.more === true;
-        const mine = said.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
-        if (cut && mine.length) mine[mine.length - 1] = { ...mine[mine.length - 1], more: true };
-        return mine;
-    },
+    // dock reads the store; hooks-live.ts `rolesOf`): its query service answers a request passed on through another
+    // app's host as nobody, the dock's included, so there is no reading it through `/proxy/`. The answer as it is at
+    // the moment it is asked for: the first the watch hands (`rolesAnswered` is how it is read).
+    rolesOf: async (who) => (ACCOUNT.test(who) ? firstOf(registry(who)) : []),
     waitingCount: async (person, role) => (await roles.rolesOf(person)).find((r) => r.account === role)?.waiting ?? 0,
     // (A display name is a profile's; until the dock reads profiles for roles, the account's own name.)
     nameOf: (account) => account,
@@ -263,6 +307,15 @@ export const roles: RolesHooks = {
         const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
         return typeof named === "string" && ACCOUNT.test(named) ? named : undefined;
     },
+    standingOf: (account) =>
+        standingAsked(account, roles.authServiceOf, async (of) => {
+            // (An account's name as the chain writes one, an owner's included: nothing else is put into a question.)
+            if (!OWNED_NAME.test(of)) return undefined;
+            const said = await asked(OWNED_AUTH, `{ owner(account: "${of}") { owner } ownerAuth(account: "${of}") }`);
+            const owner = (said.owner as { owner?: unknown } | null | undefined)?.owner;
+            const auth = said.ownerAuth;
+            return typeof owner === "string" && OWNED_NAME.test(owner) && typeof auth === "string" && ACCOUNT.test(auth) ? { owner, auth } : undefined;
+        }),
     // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time
     // a role is entered and each time the panel is opened; a removal between those is not heard.
     onMembersChanged: () => () => undefined,

@@ -13,7 +13,7 @@
 // comes up for an account that did not come by its own invite.
 //
 // THE DOCK IS THE ONE BAR: an app is opened by its row in the network's
-// panel (`#net`, `#panel-net`) or its tile on the landing page (`#tiles`),
+// panel (`#net`, `#panel-net`) or its icon on the landing page's home screen (`#track .slot`),
 // the account's panel is `#me` / `#panel-me`. An app in the account's dock
 // opens as the account at once: no round per app, no note to press.
 //
@@ -235,9 +235,9 @@ const seen = (tab) =>
                 staged: [...document.querySelectorAll("#stage iframe")].map((f) => f.getAttribute("src") ?? ""),
                 here: words("here"),
                 me: document.getElementById("me").getAttribute("aria-label") ?? "",
-                hello: words("hello"),
                 lead: words("lead"),
-                tiles: [...document.querySelectorAll("#tiles [data-open] b")].map((b) => b.textContent),
+                // (The home screen's icons of the account's apps, by the names under them: launcher.tsx. The way to the store is an icon too, counted only where the store is one of the account's apps.)
+                tiles: [...document.querySelectorAll("#track .slot")].filter((slot) => h.store.apps.includes(slot.dataset.key)).map((slot) => slot.querySelector(".name")?.textContent ?? ""),
                 address: location.pathname + location.search,
                 kept: localStorage.getItem("home.desk.v1"),
             }),
@@ -479,7 +479,7 @@ await step(p, `AFTER A HOST'S SIGN-UP THE WELCOME IS PROFILE'S PAGE ALONE (no Co
     let s = await seen(page);
     noWelcome(s, A, 'after the last "Not now"');
     landed(s, A, 'after the last "Not now"');
-    check(s.hello.startsWith("Welcome to ") && s.lead === "Pick somewhere to start.", `the landing page says "${s.hello}" / "${s.lead}"`);
+    check(s.lead === "" && (await page.locator('#launcher[aria-label="Your apps"]').isVisible()), `the landing page is not the home screen of the account's apps alone: it says "${s.lead}"`);
     check(s.tiles.includes("Wallet") && s.tiles.includes("Profile") && s.tiles.length === s.apps.length, `the landing page lists ${s.tiles.join(", ")}; the account's apps: ${s.apps.join(", ")}`);
     check(s.me.startsWith(`Your account: ${A}`), `the bar says "${s.me}"`);
     // "Not now" DECLINES: no transaction was signed for any step.
@@ -493,7 +493,7 @@ await step(p, `AFTER A HOST'S SIGN-UP THE WELCOME IS PROFILE'S PAGE ALONE (no Co
     noWelcome(s, A, "loaded anew");
     landed(s, A, "loaded anew");
     // Profile, opened by the person: its own first page, not the page of the welcome.
-    await page.click('#tiles [data-open="profiles"]');
+    await page.click('#track .slot[data-key="profiles"] .launch');
     await page.waitForFunction(() => window.__home.active === "profiles" && window.__home.frames.includes("profiles"), null, { timeout: T });
     s = await seen(page);
     check(s.staged.join() === `${originOf("profiles")}/`, `Profile opens at ${s.staged.join(", ")}`);
@@ -541,9 +541,9 @@ await step(p, `NO WELCOME WHERE NONE IS DUE: an address that names an inviter wh
 await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store and Invite, each by its name`, async () => {
     await reloadHome(p, A);
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
-    await page.waitForSelector('#tiles [data-open="tokens"]', { timeout: T });
-    check(await page.locator("#mine-head").isVisible(), 'there is no "Your apps" heading');
-    const mine = Object.fromEntries(await page.evaluate(() => [...document.querySelectorAll("#tiles [data-open]")].map((t) => [t.getAttribute("data-open"), t.querySelector("b")?.textContent ?? ""])));
+    await page.waitForSelector('#track .slot[data-key="tokens"]', { timeout: T });
+    check(await page.locator('#launcher[aria-label="Your apps"]').isVisible(), "the home screen of the account's apps is not shown");
+    const mine = Object.fromEntries(await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name")?.textContent ?? ""])));
     check(mine.favor === "Favor", `"Your apps" has ${JSON.stringify(mine)}: Favor is not there by its name`);
     check(mine.appstore === "App Store", `"Your apps" has ${JSON.stringify(mine)}: the App Store is not there by its name`);
     check(mine.invite === "Invite", `"Your apps" has ${JSON.stringify(mine)}: Invite is not there by its name`);
@@ -632,11 +632,11 @@ await step(p, `an address that names an account that is NOT one of the dock's ap
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made for an account that is not in the list");
     const state = await dockState(page);
     check(state.active === undefined && !state.open.includes(A) && !(A in state.routes) && state.frames.length === 0, `the dock kept it: ${JSON.stringify(state)}`);
-    check(!(await page.locator(`#tiles [data-open="${A}"], #panel-net [data-open="${A}"]`).count()), "the account is listed among the dock's apps");
+    check(!(await page.locator(`#track .slot[data-key="${A}"], #panel-net [data-open="${A}"]`).count()), "the account is listed among the dock's apps");
     // Nothing of it is in what the dock keeps for the next visit: not in the desk, and not as the place the
     // installed app starts at the next time (pwa.ts `home.pwa.last`, written as the tab leaves the address).
     await reloadHome(p, A);
-    await page.waitForSelector('#tiles [data-open="tokens"]', { timeout: T });
+    await page.waitForSelector('#track .slot[data-key="tokens"]', { timeout: T });
     const kept = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
     check(!kept.includes(`"${A}/some`) && !kept.includes("/some/page"), `the address was kept in the dock's storage: ${JSON.parse(kept).filter(([, v]) => v.includes("/some")).map(([k, v]) => `${k} = ${v.slice(Math.max(0, v.indexOf("/some") - 200), v.indexOf("/some") + 60)}`).join(" | ")}`);
     return `the dock: "${words}"; no frame`;
@@ -1890,7 +1890,8 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
     } finally {
         await tab.close().catch(() => undefined);
     }
-});
+    // (In a tab of its own, closed above: red, it does not end the walk.)
+}, false);
 
 await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with NO link to the app's own host, what it knows of the cause behind 'Details', and one press, 'Try again'; once what refused it is gone, that press brings the app up", async () => {
     // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:

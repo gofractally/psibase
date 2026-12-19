@@ -87,6 +87,7 @@ function(add_libs suffix)
     target_link_libraries(Psibase::service-simple-malloc${suffix} INTERFACE
         -L${root}/lib
         psibase-service-base${suffix}
+        -lpsibase-service-verbose-abort${lib-suffix}
         -lc++
         -lc++abi-replacements${lib-suffix}
         -lc-simple-malloc${lib-suffix}
@@ -99,6 +100,7 @@ function(add_libs suffix)
     target_link_libraries(Psibase::service-full-malloc${suffix} INTERFACE
         -L${root}/lib
         psibase-service-base${suffix}
+        -lpsibase-service-verbose-abort${lib-suffix}
         -lc++
         -lc++abi-replacements${lib-suffix}
         -lc

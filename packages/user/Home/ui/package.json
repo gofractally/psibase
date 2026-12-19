@@ -4,13 +4,20 @@
     "version": "0.0.0",
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
+        "build": "node ../../../if-build-needed.mjs ../../Profiles/client-plugin/api/schema.bin ../../Tokens/client-plugin/api/schema.bin ../../../system/VirtualServer/client-plugin/schema.bin ../../AppStore/client-plugin/api/schema.bin ../../Contacts/client-plugin/api/schema.bin 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
+        "mock": "vite build --config vite.mock.config.mts",
         "preview": "vite preview",
         "test": "vitest run"
     },
+    "dependencies": {
+        "react": "^19.1.0",
+        "react-dom": "^19.1.0"
+    },
     "devDependencies": {
         "@types/node": "^22.15.0",
+        "@types/react": "^19.1.0",
+        "@types/react-dom": "^19.1.0",
         "eslint": "^9.15.0",
         "typescript": "^5.7.3",
         "vite": "^5.4.1",

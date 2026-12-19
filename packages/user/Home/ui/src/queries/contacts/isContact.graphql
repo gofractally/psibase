@@ -1,0 +1,1 @@
+query($account: String!) { user isContact(account: $account) }
