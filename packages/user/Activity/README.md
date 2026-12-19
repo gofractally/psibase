@@ -1,6 +1,6 @@
 # Activity
 
-What this device sent to the network as you, newest first, and what the
+What this browser sent to the network as you, newest first, and what the
 network answered. The page of the account `activity`, at
 `activity.<network>`, drawn in Home's frame.
 

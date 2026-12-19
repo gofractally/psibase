@@ -34,7 +34,7 @@
     const all = [
         row(1, 40 * 1000, "ex", [["ex", "order", 46]], undefined, { state: "sent" }),
         row(2, 22 * min, "ex", [["ex", "order", 46]], ok(22 * min, 4814262), { state: "in-block", shell: "home" }),
-        // (Applied as alice, and not sent from this device: only its id and the block are known.)
+        // (Applied as alice, and not sent from this browser: only its id and the block are known.)
         { name: hex(12, 40), at: now - 31 * min, path: "elsewhere", app: "", account: "alice", to: "", id: hex(32, 47), actions: [], actionCount: 0, claims: 0, proofs: 0, size: 0, applied: { block: 4813720, at: now - 31 * min }, state: "in-block", differs: false },
         row(3, 54 * min, "wallet", [["tokens", "credit", 61]], ok(54 * min, 4812345, "final"), { state: "final" }),
         row(4, 69 * min, "mining", [["mining", "claim", 9]], ok(69 * min, 4811430), { state: "in-block", shell: "home", background: true, words: "Claim what was mined" }),

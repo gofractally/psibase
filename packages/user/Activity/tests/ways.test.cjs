@@ -124,13 +124,13 @@ test("the four figures count the rows that are loaded, each once", () => {
     assert.deepEqual(ways.tally([], NOW), { sent: 0, in: 0, notIn: 0, open: 0, elsewhere: 0 });
 });
 
-test("NOT SENT FROM THIS DEVICE is said before anything else, names no action, and is counted apart from what was sent", () => {
+test("NOT SENT FROM THIS BROWSER is said before anything else, names no action, and is counted apart from what was sent", () => {
     const id = "5e".repeat(32);
     const other = { name: id.slice(0, 24), at: NOW - 3000, path: "elsewhere", app: "", account: "alice", to: "", id, actions: [], actionCount: 0, claims: 0, proofs: 0, size: 0, applied: { block: 4812345, at: NOW - 3000 }, state: "in-block", differs: false };
     assert.deepEqual(ways.stateOf(other, NOW), { key: "elsewhere", label: "Not from here", note: "applied as you", mark: "alert" });
     assert.deepEqual(ways.titleOf(other), { title: "Applied as you", more: "" });
     assert.equal(ways.underOf(other), "block 4,812,345 · id 5e5e5e5e…");
-    assert.equal(ways.pageOf(other), "not this device");
+    assert.equal(ways.pageOf(other), "not this browser");
     assert.equal(ways.blockOf(other), 4812345);
     // In none of the four figures: it was not sent from here, whatever became of it.
     assert.deepEqual(ways.tally([other, row({ state: "in-block" }), other], NOW), { sent: 1, in: 1, notIn: 0, open: 0, elsewhere: 2 });
@@ -139,7 +139,7 @@ test("NOT SENT FROM THIS DEVICE is said before anything else, names no action, a
     assert.ok(!/hack|stolen|attack/i.test(JSON.stringify(ways.ELSEWHERE)));
 });
 
-test("a transaction this device sent, that the network's event named: its block is the event's where the answer named none", () => {
+test("a transaction this browser sent, that the network's event named: its block is the event's where the answer named none", () => {
     const heard = row({ state: "in-block", answer: undefined, applied: { block: 77, at: NOW } });
     assert.equal(ways.blockOf(heard), 77);
     assert.match(ways.underOf(heard), /^block 77/);
