@@ -1112,6 +1112,123 @@ TEST_CASE("bft: an announced view is kept across a restart", "[bft][record]")
    CHECK(!node.prepared(block1.id()));
 }
 
+// gofractally/psibase#2679. A producer's own certificate for a block of
+// the joint phase, after a restart. a of [a,c,d,e] (next set [a,b,c,d])
+// sees the joint block prepared by c, d and itself, a quorum of both sets,
+// records that and signs its commit. It is restarted, and a peer that
+// holds the prepares of c, d and e sends it those: in memory a now has
+// three of the first set and two of the next. Then a announces a new
+// view.
+//
+// Fails if a's view change does not name the block (a producer that has
+// signed a commit for a block and names nothing lets a view start below
+// it), if it does not carry the recorded prepares (the ones in memory do
+// not prove the block to the next set), or if the record no longer holds
+// the quorum afterwards (it must never be replaced by less).
+TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][record]")
+{
+   TEST_START(logger);
+   // (the letters are roles by account number, as in the other scripted cases)
+   ScriptedProducers         roles;
+   RestartNode<BftConsensus> node({"a", "c", "d", "e"});
+   auto                      enter = [&](TermNum view)
+   {
+      for (auto producer : {"e", "c", "d"})
+         node.send(makeViewChange(producer, view));
+   };
+   auto names = [](const auto& confirms)
+   {
+      std::vector<AccountNumber> result;
+      for (const auto& confirm : confirms)
+         result.push_back(confirm.producer);
+      return result;
+   };
+   const std::vector<AccountNumber> quorum = makeAccounts({"a", "c", "d"});
+
+   enter(3);
+   auto block1 = makeBlock(node.headState(), "e", 3);
+   auto start  = makeBlock(block1, "e", 3, setProducers(bft("a", "b", "c", "d")));
+   auto joint  = makeBlock(start, "e", 3);
+   node.send(block1);
+   node.send(start);
+   enter(3);
+   node.send(joint);
+   enter(3);
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   REQUIRE(node.head().blockId == joint.id());
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      REQUIRE(!!state->nextProducers);
+   }
+   REQUIRE(node.committed(joint.id()));
+   // a does not know the block irreversible
+   REQUIRE(node.a().chain().commit_index() < joint.info().header.blockNum);
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(scriptProducer("a")));
+      REQUIRE(names(store.find(scriptProducer("a"))->prepares) == quorum);
+   }
+
+   node.restart();
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   node.send(makePrepare(joint, "e"));
+   // What the case rests on: in memory a holds the prepares of c, d and
+   // e and no other, its own neither
+   {
+      auto pos = node.a().confirmations.find(joint.id());
+      REQUIRE(pos != node.a().confirmations.end());
+      std::vector<AccountNumber> held;
+      for (const auto& msg : pos->second.prepares)
+         held.push_back(msg.data->producer().unpack());
+      std::ranges::sort(held);
+      REQUIRE(held == makeAccounts({"c", "d", "e"}));
+   }
+
+   // One producer goes on to view 5, and a announces the next view. That
+   // is the first view change a signs after the restart, and it is read
+   // as its peer holds it. (Not what make_view_change() says later: a
+   // leads view 4, a peer sends a producer its own view change back, and
+   // a leader takes the prepares of a view change that proves its block,
+   // its own among them.)
+   node.send(makeViewChange("e", 5));
+   REQUIRE(node.a().current_term > 3);
+   auto& main = node.nodes[1];
+   auto  idx  = main.active_producers[0]->getIndex(scriptProducer("a"));
+   REQUIRE(idx);
+   REQUIRE(main.producer_views[0][*idx].best_message);
+   ViewChangeMessage sent = main.producer_views[0][*idx].best_message->data->unpack();
+   REQUIRE(sent.term == node.a().current_term);
+   CHECK(sent.best_prepared == joint.id());
+   CHECK(sent.best_prepared_term == 3);
+   CHECK(names(sent.prepares) == quorum);
+   REQUIRE(!!sent.nextPrepares);
+   CHECK(names(*sent.nextPrepares) == quorum);
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->getProdsAuthRevision(), state->blockId(), sent.prepares, *state->producers));
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->nextProducers->authState->revision, state->blockId(), *sent.nextPrepares,
+          *state->nextProducers));
+   }
+   // The record as it is on disk
+   {
+      auto  store  = peek(node.record);
+      auto* record = store.find(scriptProducer("a"));
+      REQUIRE(record);
+      CHECK(record->bestPrepared.id == joint.id());
+      // (the recorded three, and e's once a has taken its own view
+      // change back: never less than the proof it had)
+      CHECK(std::ranges::includes(names(record->prepares), quorum));
+      REQUIRE(!!record->nextPrepares);
+      CHECK(names(*record->nextPrepares) == quorum);
+   }
+}
+
 // The database can be behind the record: a loss of power with a database
 // that does not sync, a restored backup. The node then has a record of
 // blocks it does not have.
