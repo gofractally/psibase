@@ -184,10 +184,12 @@ No page of an app and no plugin can reach that object.
 - A push in a role is filed under the role's account, not the person's.
 - Rows are plain at rest in the browser.
 - A NAME WITH NO SPELLING IN ITS NUMBER (long names: an account or a method whose name does
-  not fit the number is a hash of it) is written in a row as the codec writes such a number,
-  `#` and 13 characters. The row's own `account` and `app` are spelled, since the host knows
-  them; an action's sender, service and method are read from the bytes, and the log does not
-  ask Accounts for a spelling.
+  not fit the number is a hash of it) is written in an action as the codec writes such a
+  number, `#` and 13 characters: an action's sender, service and method are read from the
+  bytes, and the log does not ask Accounts for a spelling. The log itself is the account's by
+  either text (`filedAs` in `signed-rows.ts`): a row the plugin pushed is filed by the sender
+  in its bytes, the person reads by name, and the row is handed over under the name asked by.
+  Leave to read is kept the same way.
 - Fuel per transaction in a row (a row is additive: it has room).
 
 ## Tests
