@@ -233,8 +233,8 @@ FAULTS_2CD = [
  ('IN5', 'C4b: the test without the exact margin of the positions beside the weakest', [(D, '            ff: ff0 + ff0.div_ceil(atoms),\n', '            ff: ff0 + 0 * atoms,\n')], 'stage2_interest_bound'),
  ('IN6', 'C3: the rate steps while BORROW is closed', [(D, '            if borrow {\n                let d = &mut self.debt[t];\n', '            if true {\n                let d = &mut self.debt[t];\n')], 'stage2_rate'),
  ('IN7', 'C3: no gate (the rate steps from before BORROW opened)', [(D, '            if borrow && d.stepped < borrow_since {\n', '            if false {\n')], 'stage2_rate_gate'),
- ('IN8', 'C3: the steps of the rate are not bounded by rate_steps_max', [(FG, '    for _ in 0..passed.min(p.rateStepsMax) {\n', '    for _ in 0..passed {\n')], 'stage2_rate_catch_up'),
- ('IN9', 'C3: at the debt limit the rate moves as anywhere else', [(FG, '    let dev: i128 = if at_limit || noticed {\n', '    let dev: i128 = if noticed {\n')], 'stage2_rate'),
+ ('IN8', 'C3: the steps of the rate are not bounded by rate_steps_max (no vector tells: in rate-catch-up the rate is at a clamp; the figures\' own test, on a rate that still moves)', [(FG, '    for _ in 0..passed.min(p.rateStepsMax) {\n', '    for _ in 0..passed {\n')], 'the_rate_steps_as_the_models_does'),
+ ('IN9', 'C3: at the debt limit the rate moves as anywhere else (at the defaults the gain says the same there: the figures\' own test, with a gain of 1%)', [(FG, '    let dev: i128 = if at_limit || noticed {\n', '    let dev: i128 = if noticed {\n')], 'the_rate_steps_as_the_models_does'),
  # ---- payBack (rule 15)
  ('PB1', "rule 15: the sale goes under the position's own break-even (the audit: rule 15)", [(D, '                own: Some(own),\n', '                own: None.or(Some(own)).filter(|_| false),\n')], 'stage2_payback_not_under_break_even'),
  ('PB2', 'rule 15: the sale is not bounded by the band nor by what is lent', [(D, '                bounded: true,\n', '                bounded: false,\n')], 'stage2_payback_outside_and_band'),
@@ -244,7 +244,7 @@ FAULTS_2CD = [
  ('PB6', 'rule 15: payBack may leave a position under the least position', [(D, '        // What it leaves owing is of size.\n        self.sized(&p)?;\n', '        // What it leaves owing is of size.\n')], 'stage2_'),
  ('PB7', 'rule 15: `stopped` says 0 where the amount was not raised', [(D, '            stopped: if s.raised >= target { 0 } else { s.stopped },\n', '            stopped: 0,\n')], 'stage2_payback_short'),
  # ---- the weakest index, K3 to K5
- ('CV1', 'the weakest index: keyed by what is held of the token owed, not by the collateral (the audit: the walk)', [(FG, '        (1, rkey(held[0], ds[1]))\n', '        (1, rkey(held[1], ds[1]))\n')], 'stage2_line_weakest_order'),
+ ('CV1', 'the weakest index: keyed by what is held of the token owed, not by the collateral (the audit: every owing position is in the index at the model\'s key; the first entry alone agrees here, the tie going the same way)', [(FG, '        (1, rkey(held[0], ds[1]))\n', '        (1, rkey(held[1], ds[1]))\n')], 'stage2_line_weakest_order'),
  ('CV2', 'K3: a cover step always covers the whole debt', [(D, '        let target = self.least_cover(who, t, d, least, ahead, action.as_ref());\n', '        let target = d.max(least.min(0)).max(action.map_or(0, |_| 0));\n')], 'stage2_least_cover_partial'),
  ('CV3', 'K3: a remainder that is not of size is left', [(D, '        if target < d && !sized {\n            d\n        } else {\n            target\n        }\n', '        let _ = sized;\n        target\n')], 'stage2_least_cover'),
  ('CV4', "K4: a cover's sale passes cover_levels_max (the audit: I13)", [(D, '                levels: par.coverLevelsMax,\n', '                levels: u32::MAX,\n')], 'stage2_cover_step_levels'),

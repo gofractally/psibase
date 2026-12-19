@@ -837,7 +837,11 @@ ends a leg, the pool keeps all the interest.
     `payBack` says, and for a covered position no more than it owed). NOT AS TIGHT AS THE MODEL'S:
     the model knows what each cover raised, the rig only whom it covered.
   - THE WEAKEST INDEX against a walk over every position (the model's `rkey`, then the account
-    number).
+    number): its first entry of each token; EVERY position owing the token found in the index at
+    exactly the model's key (the index is asked for that one key); and no entry more than there
+    are positions owing it. (The first entry alone was not enough: a planted key of the wrong
+    holding made every key 0 in `line-weakest-order`, and the tie by account number named the same
+    position.)
   - I8: the reserve is under what is lent by no more than it was, with the clock step's interest
     and for each cover step what it raised over the debt and two atoms.
   - S2 and I10 by the transfers: another account's margin row is debited only by a look's

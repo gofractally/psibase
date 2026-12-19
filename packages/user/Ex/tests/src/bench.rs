@@ -717,6 +717,22 @@ impl Bench {
             .range((market, t, 0, first)..=(market, t, u128::MAX, last))
             .next()
     }
+    /// The weakest index's entries of a market and the place of a token
+    /// from one `(key, account)` to another, both within, in the index's
+    /// order: the index is read, no row is scanned.
+    pub fn weak_range(
+        &self,
+        market: u32,
+        t: u8,
+        from: (u128, AccountNumber),
+        to: (u128, AccountNumber),
+    ) -> Vec<PositionRow> {
+        self.chain
+            .open::<PositionRow, PositionTable>()
+            .get_index::<(u32, u8, u128, AccountNumber)>(1)
+            .range((market, t, from.0, from.1)..=(market, t, to.0, to.1))
+            .collect()
+    }
 
     /// THE AUDIT OF STAGE 2's ROWS (`actions-2.md` section 2), as far as
     /// this build goes. I9: a margin row holds at least what `ex` has
@@ -819,6 +835,38 @@ impl Bench {
                     faults.push(format!(
                         "the weakest index, market {} token {t}: its first entry is {indexed:?}; a walk over the positions finds {walked:?}",
                         m.id
+                    ));
+                }
+                // EVERY position owing the token stands in the index AT EXACTLY THE MODEL'S KEY (the index is
+                // asked for that one key: a first entry alone agrees with a wrong key wherever the account
+                // numbers break the tie the same way), and the index holds no entry more.
+                for (key, account, _) in &owing {
+                    let at = (*key, *account);
+                    let found: Vec<AccountNumber> = self
+                        .weak_range(m.id, t as u8, at, at)
+                        .iter()
+                        .map(|p| p.account)
+                        .collect();
+                    if found != [*account] {
+                        faults.push(format!(
+                            "the weakest index, market {} token {t}: {account} is not at its key {key} (its collateral a debt share); the index has {found:?} there",
+                            m.id
+                        ));
+                    }
+                }
+                let entries = self
+                    .weak_range(
+                        m.id,
+                        t as u8,
+                        (0, AccountNumber::new(0)),
+                        (u128::MAX, AccountNumber::new(u64::MAX)),
+                    )
+                    .len();
+                if entries != owing.len() {
+                    faults.push(format!(
+                        "the weakest index, market {} token {t}: {entries} entries, {} positions owe the token",
+                        m.id,
+                        owing.len()
                     ));
                 }
             }

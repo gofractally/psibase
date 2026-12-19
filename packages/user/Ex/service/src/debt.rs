@@ -358,8 +358,49 @@ mod tests {
             rate_after(50_000, 0, 7_199, 0, 1_000_000, 0, &p),
             (47_500, 3_600)
         );
-        // At the debt limit it rises 5% a period whatever the gain says.
-        assert_eq!(rate_step(50_000, 500_000, 1_000_000, &p, false), 52_500);
+        // AT THE DEBT LIMIT it rises `rate_max_up_ppm` a period WHATEVER THE
+        // GAIN SAYS. (At the defaults the gain says the same there, so the
+        // defaults cannot tell.) A gain of 1%: an atom under the limit the
+        // formula gives 10,000 * (499,999 - 105,573) / 105,573 = 37,360 ppm.
+        let mut g = MarginParams::DEFAULTS;
+        g.rateGainPpm = 10_000;
+        assert_eq!(rate_step(50_000, 499_999, 1_000_000, &g, false), 51_868);
+        assert_eq!(rate_step(50_000, 500_000, 1_000_000, &g, false), 52_500);
+        // THE BOUND OF A CATCH-UP, on a rate that still moves (no floor, no
+        // ceiling reached): two steps allowed, three periods passed: two
+        // steps are made and `stepped` is the clock step's time; with two
+        // periods passed, the same two steps and `stepped` is their end.
+        let mut b = MarginParams::DEFAULTS;
+        b.rateStepsMax = 2;
+        assert_eq!(
+            rate_after(50_000, 0, 10_801, 0, 1_000_000, 0, &b),
+            (45_125, 10_801)
+        );
+        assert_eq!(
+            rate_after(50_000, 0, 7_201, 0, 1_000_000, 0, &b),
+            (45_125, 7_200)
+        );
+        // Both, against the model's functions, on rates and debts that
+        // reach no clamp within the steps.
+        for q in [g, b] {
+            let m = model_params(&q);
+            for rate in [20_000u32, 50_000, 777_777] {
+                for sd in [0u64, 50_000, 105_573, 300_000, 499_999, 500_000, 900_000] {
+                    assert_eq!(
+                        rate_step(rate, sd, 1_000_000, &q, false),
+                        model::rate_step(rate, sd, 1_000_000, &m, false),
+                        "rate_step({rate}, {sd}) under {q:?}"
+                    );
+                    for now in [7_200u32, 10_800, 10_801, 40_000] {
+                        assert_eq!(
+                            rate_after(rate, 0, now, sd, 1_000_000, 0, &q),
+                            model::rate_after(rate, 0, now, sd, 1_000_000, 0, &m),
+                            "rate_after({rate}, 0, {now}, {sd}) under {q:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The shares and the keys, against the model's functions and by hand.
