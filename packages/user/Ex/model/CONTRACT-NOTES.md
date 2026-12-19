@@ -4040,6 +4040,163 @@ few least positions of a token has no borrowers of that token, and nothing says 
 `create`; shapes: nothing more; the page says it from the pool's row and `minPosition`; a
 refusal of its own.
 
+### 19 Dec: the leaver's-wait trial (MEASURED, NOT A RULE; nothing adopted)
+
+The coordinator's question on finding 3 (a leaver's wait has no bound in time): what the waiting
+founder is paid as built, and what the wait becomes, and costs borrowers, if a waiting exit
+counted as a notice exactly as a lender's notice does. A switch in the model's stage 2 state
+(`s2.leaver`, `LeaverTrial`, off by default; no vector, rule text or default sets it; with it
+off nothing of it runs: `ex-vec check` 209 vectors, 0 failed, no vector and no pin moved).
+Printed by two tests that assert nothing: `adv_leavers_wait` (tests/adv.rs, `--ignored`, about
+100 s) and `the_leavers_wait_trial_in_the_streams` (tests/fuzz2.rs, `--ignored`).
+
+**The plain answer on "at its end".** A lender's notice at its end (rule 16b as built) makes,
+before the order leaves, one cover step for each position that would NOT be inside its line
+(M3) with the order's counted size out of `B`: weakest first, the least amount after which it
+is inside without the order, penalty to the fee pot, within `covers_per_action`. So it DOES
+reach a position that is inside its line as the state stands: exactly those that are inside
+only because the order is counted. It reads the line and nothing else. IT HAS NOTHING FOR THE
+DEBT LIMIT (`SD * 1,000,000 <= debt_limit_ppm * R`): a lend order is no part of `R`, so a
+lender's leaving cannot break that limit and nothing at a notice's end asks it. And the debt
+limit is the one thing that holds the founder in the drain walks: there the largest borrower
+is inside his line nearly twice over (400,000,000 base against 50,000,000 quote owed), and
+not one share can leave because `SD` is half of `R` already.
+
+**The shapes measured.** In all three a request stands as a notice of `notice_secs` (a day; the
+rate of both tokens climbs until then, `notice_until`), the queue's own rate goes on as built,
+and at or after the end a PRESS (anybody's `poke`, as `endNotice`; the leaver's `claimExit`)
+makes K1, K1a's test, the covers the leaving causes, then a slice of the request's own
+generation for what the floors and the debt limit allow.
+- **B1, the literal transfer:** the covers are rule 16b's with the request's reserve for the
+  order: a position that would not be inside its line with both reserves less the WHOLE
+  request's part gets the least cover after which it is (the whole debt if no amount does).
+  The debt limit only cuts the slice afterwards; what it cuts waits on, and every later
+  press covers again.
+- **B2:** the same, and the covers go on (weakest first, the least amount) until the whole
+  request fits the debt limit too.
+- **B0:** as B1, but covers are asked only for the shares the debt limit lets leave as the
+  state stands (nobody is covered for reserve that then stays).
+
+**What B1 does where the leaver is the whole pool.** With every share gone there is nothing left
+to cover from, so no position that owes is "inside its line without the leaving reserve":
+every debt is covered WHOLE before he leaves, and then the debt limit holds nothing. That is
+why B1 and B2 are the same in the first three walks; they part where the leaver is a part of
+the pool (the fourth walk, 30%).
+
+**The walks** (a pool of 100,000,000 a side, fee 1,000 ppm; the founder holds every share; a
+poke every 600 s, which under a shape is also the press). Worth is counted at the price
+outside (1 quote a base); "paid" is against the 200,049,951 all his shares were worth at
+the request. In every row: I16 held after every step, also at the pool as it stands, K6
+booked nothing, nobody was outside after a leaving.
+
+1. `adv-drain`, nobody else trades, 20 days: ann owes 10,000,000 quote, mal the most the rules
+   allow; `SD` 50,000,000 of `R` 100,000,000 (the limit is half: `R` may not fall at all;
+   without his shares `R` would be 0).
+
+| | the wait | the founder | the borrowers |
+|---|---|---|---|
+| nobody asks to leave | | +12,472,288 (113.8% a year): 12,387,971 quote of interest and 10,208 base of fees and penalties in the fee pots | interest 12,387,971 quote (the rate climbs 5% an hour to its ceiling, 500% a year, because the debt stands at its limit); 638 cover steps, 6,589,099 base sold, penalties 6,380; mal -10,445,293, ann -2,401,240 |
+| A, as built | never: 100% of the request waits after 20 days, no slice ran | the same to the atom | the same to the atom |
+| B0 | as A | as A | as A |
+| B1 and B2 | all but the floors' 4,998 shares had left 86,400 s after the request, in 2 presses | got 200,240,912 base and 50,047,446 quote: +50,254,924 | 2 cover steps, both caused by the leaving, both of positions inside their own line, each the whole debt; 100,050,822 base sold to repay both debts whole (50,000,000 quote at the request and 12,702 of interest), penalties 100,050 (all to the fee pot); interest 12,702; mal -49,112,072, ann -1,138,852 |
+
+   So AS BUILT THE WAITING FOUNDER IS PAID WHAT HE WOULD BE PAID IF HE HAD NOT ASKED: the
+   request changes nothing while the debt stands at its limit. What he is paid is the
+   borrowers' interest at the ceiling rate, 113.8% a year of his shares' worth, for as long as
+   they do not repay. With an arbitrageur after every cover (the second `adv-drain` walk) the
+   figures are: as built +12,615,702 (115.1% a year), interest 12,572,801, 459 cover steps, mal
+   -10,411,546, ann -2,171,813; B1 and B2: left after 86,400 s, +50,280,796, mal -49,112,072,
+   ann -1,138,852.
+
+2. "Drained by pokes", 30 days: ann alone owes 40,040,000 quote of `R` 100,000,000 (`R` must
+   stay at or over 80,080,000). Played under the rules as they stand (the printed report of
+   the same name holds the clock's K1 back; this one does not).
+
+| | the wait | the founder | the borrower |
+|---|---|---|---|
+| nobody asks to leave | | +17,832,530 (108.5% a year), all of it interest | interest 17,832,530 quote, no cover; ann -17,832,530 |
+| A, as built | never: 18.8% left by the queue's rate until `R` stood at twice `SD`; 81.24% waits after 30 days | got 18,758,155 base and 18,788,775 quote; +16,889,029 (102.7% a year) | interest 16,655,321; 1,042 cover steps, 28,635,311 base sold, penalties 28,127; ann -24,304,257 (6,471,727 more than if nobody had asked) |
+| B0 | 80.10% waits: one press at the notice's end took the 15,021,775 shares the limit still allowed | +16,652,406 | 1,159 cover steps; ann -25,653,897 |
+| B1 and B2 | all but the floors' 5,789 shares had left 86,400 s after the request, 2 presses | got 169,304,346 base and 59,996,642 quote: +29,278,356 | 1 cover step, of a position inside its own line, the whole debt: 69,176,003 base sold to repay it (40,040,000 quote at the request and 10,171 of interest), penalty 69,176 (to the fee pot); ann -29,274,356 |
+
+3. `adv-drain` again, the founder asks for 30% of his shares (without them `R` would be
+   70,000,000; the limit allows none to leave), 20 days.
+
+| | the wait | the founder | the borrowers |
+|---|---|---|---|
+| A and B0 | never: 100% of the request waits, as in walk 1 | +12,472,288 | mal -10,445,293, ann -2,401,240 |
+| B1 | never: 53.77% of the request still waits after 20 days; 2,365 presses each took what the limit allowed after its covers | got 16,223,614 base and 12,389,244 quote; +9,209,007 | 2,711 cover steps, ALL caused by the leaving and ALL of positions inside their own line; 41,755,137 base sold, penalties 40,468; interest 8,462,668; mal -19,217,048, ann -2,302,642 |
+| B2 | all 30,000,000 shares left 86,400 s after the request, in 1 press | got 39,027,929 base and 23,089,855 quote; +9,307,847 | 2 cover steps caused by the leaving, both of positions inside their own line (ann, the weakest, first; then mal), 122 more by K1 in the 19 days after; 33,318,300 base sold, penalties 33,245; interest 7,000,740; mal -14,388,023, ann -1,138,852 |
+
+**The rate's climb** added nothing in any walk: the debt stands at its limit, or at four times
+the target, so the rate already climbs at its fastest under A (to 5,000,000 ppm a year).
+Under B1 and B2 the walks end the debt after a day, at 161,238 ppm (24 steps of 5% from
+50,000). In a pool lent at or under its target a day's notice multiplies the rate by 3.2.
+
+**No default under each shape:** held in every walk and every stream played (I16 after every
+step, also at the pool as it stands; K6 nothing; no leaving left anybody outside; no press was
+kept for want of cover steps, two borrowers and two steps an action).
+
+**The streams** (1,500 steps each; the generator's people press at random: a `poke` or the
+leaver's `claimExit` in that market). The three shapes gave THE SAME FIGURES in every run:
+the streams have no leaver held by the debt limit, so they do not tell the shapes apart;
+the walks do.
+
+| streams | shape | waits ended | the longest | their mean | still waiting at a stream's end | the longest so far |
+|---|---|---|---|---|---|---|
+| 6 seeds (11 to 16) of each of the 7 flavours | A | 3,400 | 132,727,401 s | 5,007,922 s | 130 | 227,929,638 s |
+| | B0, B1, B2 | 3,973 | 96,013,466 s | 2,918,230 s | 86 | 33,543,430 s |
+| 30 seeds (11 to 40) of flavours 5 and 6 (the borrowing ones) | A | 373 | 262,770,475 s | 13,733,023 s | 30 | 227,929,638 s |
+| | B0, B1, B2 | 405 | 65,679,918 s | 3,804,377 s | 10 | 31,536,677 s |
+
+Under the shapes: 1,025 and 158 presses moved shares; a leaving caused 1 and 4 cover steps,
+all of positions inside their own line; no press was kept; no stream failed a check.
+
+**How long a stream is in its own time, and how to read 262,770,475 s (3,041 days) against it.**
+A stream's clock (`tick`): of 40 steps about 16 share the block before, 12 come a second
+later, 5 within half a minute, 3 after ten minutes, 2 after an hour, 1 after a day and 1
+after a week (five times in six) or a year. Over 1,500 steps that is, first block to last:
+the shortest 80,458,976 s, the median 238,816,838 s (7.6 years), the longest 460,871,050 s
+(14.6 years) in the 60 borrowing streams; 20,217,142 s, 210,637,716 s and 435,974,381 s in
+the 42 of all flavours. So the longest wait is a request that stood through most of a long
+stream. It says little of days: rule 18 pays for at most `exit_gap_cap` (600 s) at each
+clock step, 0.035% of the pool's shares, whatever time has passed, and a stream makes an
+action about every 44 hours of its own time, in one of three markets; a request for a fifth
+of a pool needs some 640 such steps, more than the 500 a stream has for a market. The same
+is true under the shapes for the press: the longest a request had stood past its notice's
+end when a press came was 95,927,066 s (65,592,918 s in the borrowing streams). Every
+stream line now prints the stream's own time beside the two figures.
+
+**What the words did not decide** (each built as read, for the trial only):
+1. "Whatever the lender's notice does to the debt in its way": read as B1 (the line without
+   the whole request's reserve). B0 and B2 are the two other readings, measured beside it.
+2. Who presses: anybody's `poke` and the leaver's own `claimExit` (no new action). A request
+   leaves only by a press, as a lend order does; the queue's rate goes on beside it.
+3. A further request of an account that still waits restarts its notice (the later end).
+4. Each request waits in a generation of its own, so that it can leave by itself;
+   `exit_generations_max` is not asked under the switch (the checker's three lines that say
+   otherwise are not asked under it either: the rate's bound on a step's slices, the split of
+   a slice over all live generations, the generations' cap).
+5. A cover a leaving causes pays the fee pot and rewards nobody, as rule 16b's.
+
+**For the Linux machine** (the figures an owner is asked on come from there, not from the few
+seeds above; commit of this section; from the model's standalone crate; one run at a time,
+each about 40 minutes at the 2.25 s a seed measured here on 20 seeds):
+- as built: `EX_ALL=1 EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+- B1: `EX_LEAVER=B1 EX_ALL=1 EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+- B2: `EX_LEAVER=B2 EX_ALL=1 EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+  (`EX_LEAVER=B0` likewise). Each prints, near its end, the line `THE LEAVER'S WAIT, seeds
+  11..1011: waits ended …, the longest … s; still waiting at a stream's end … (the longest so
+  far … s); A STREAM'S OWN TIME, first block to last: the shortest … s, the median … s, the
+  longest … s`, and under a shape the line `THE LEAVER'S-WAIT TRIAL, seeds …: presses that
+  moved shares …, presses kept …, cover steps a leaving caused … (of positions inside their
+  own line …), shares that left by a press …`. A seed that breaks "no default" is printed
+  with its text and the run goes on (`EX_ALL`); under a shape that is a RESULT of the trial.
+- all seven flavours side by side, A and the three shapes in one table:
+  `EX_SEEDS=40 cargo test --test fuzz2 the_leavers_wait_trial_in_the_streams -- --ignored --nocapture`
+  (1,120 streams; about 30 minutes).
+- the walks (about 100 s; run here): `cargo test --test adv adv_leavers_wait -- --ignored --nocapture`.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4064,3 +4221,11 @@ place. Each line names where the contract states it; the contract's dated line d
    neither K6 nor K5's cap and never sends event 15 (service-2.schema at events 18, 19).
 4. `MarginParams`: `minPosition` is a field (after `protectWeakest`); `coverStepPpm` is not
    a field; `coversPerAction` is 1 to 8 (service-2.schema, the three dated lines there).
+5. **Page: a token that cannot be borrowed in a market** (the coordinator's decision of
+   19 Dec, at rule 21 in actions-2.md: nothing more in the rules, no refusal or notice of its
+   own at `createMarket`). The rules say nothing but `position too small` to the borrow
+   that tries. So the page says it beside the market, from two figures it already has, the
+   pool's row of the token and `minPosition`: the token cannot be borrowed there when the
+   pool holds only a few least positions of it (the debt limit is half the row), or when a
+   block's band passes less than one least position through the pool (a borrow is sold or
+   spent in the action that makes it, at least `minPosition` atoms at once).

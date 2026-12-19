@@ -75,6 +75,42 @@ impl Rng {
 }
 
 const PEOPLE: [&str; 6] = ["alice", "bob", "carol", "dave", "erin", "frank"];
+
+thread_local! {
+    /// THE LEAVER'S-WAIT TRIAL (run 5, 19 Dec; MEASURED, NOT A RULE): the shape the streams
+    /// of this thread run under. `Off`: the rules as they stand; nothing but the trial's own
+    /// test and the long runs' `EX_LEAVER` sets another.
+    static LEAVER: std::cell::Cell<ex_model::stage2::LeaverTrial> =
+        const { std::cell::Cell::new(ex_model::stage2::LeaverTrial::Off) };
+}
+
+/// `EX_LEAVER=B0|B1|B2`: a long run under one of the trial's shapes (unset: the rules).
+fn leaver_from_env() {
+    use ex_model::stage2::LeaverTrial;
+    let shape = match std::env::var("EX_LEAVER").as_deref() {
+        Ok("B0") => LeaverTrial::WithinLimit,
+        Ok("B1") => LeaverTrial::Notice,
+        Ok("B2") => LeaverTrial::ToLimit,
+        Ok(other) => panic!("EX_LEAVER is B0, B1 or B2, not {other}"),
+        Err(_) => LeaverTrial::Off,
+    };
+    if shape != LeaverTrial::Off {
+        println!("THE LEAVER'S-WAIT TRIAL: these streams run under {shape:?} (EX_LEAVER), not under the rules");
+    }
+    LEAVER.with(|c| c.set(shape));
+}
+
+/// A STREAM'S OWN TIME, from its first block to its last, over some streams: (the shortest,
+/// the median, the longest), in seconds. A stream's clock is `tick`: of 40 steps about 16
+/// share the block before, 12 come a second later, 5 within half a minute, 3 after ten
+/// minutes, 2 after an hour, 1 after a day and 1 after a week (five times in six) or a year.
+fn spans(of: &mut [u32]) -> (u32, u32, u32) {
+    of.sort();
+    match of.len() {
+        0 => (0, 0, 0),
+        n => (of[0], of[n / 2], of[n - 1]),
+    }
+}
 const RICH: u64 = 1 << 50;
 const ANY: [Ratio; 2] = [
     Ratio {
@@ -739,6 +775,18 @@ struct Seen {
     /// in seconds); (leavers still waiting at the stream's end, the longest so far).
     waits: (u32, u32),
     waiting: (u32, u32),
+    /// The stream's own time, from its first block to its last, in seconds; the seconds of
+    /// all its waits that ended, together.
+    span: u32,
+    wait_total: u64,
+    /// (The trial only.) The longest a request stood past its notice's end when a press
+    /// moved shares of it, with that step's own jump of the clock.
+    late: (u32, u32),
+    /// (The leaver's-wait trial only; all 0 under the rules.) Presses that moved shares of a
+    /// request past its notice's end; presses kept (the cover steps ran out); the cover
+    /// steps a leaving caused, and of them those of a position inside its own line; the
+    /// shares that left by a press.
+    leaver: [u64; 5],
     /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
     /// interest not charged.
     cut: u32,
@@ -1340,6 +1388,8 @@ fn stream_under(
     // Flavours 5 and 6 have BORROW and COVER open; the others run the parts of 2a, 2b and
     // 2f alone. Flavour 6 runs on the fixture with the grown coarse rows.
     let mut m = start_as(faults, if flavour >= 5 { 47 } else { 35 }, flavour == 6);
+    // (The leaver's-wait trial: `Off` unless the trial's own test or `EX_LEAVER` set it.)
+    m.s2.leaver = LEAVER.with(|c| c.get());
     check_state(&m)?;
     let mut seen = Seen::default();
     let mut shadow = Shadow::default();
@@ -1627,8 +1677,22 @@ fn stream_under(
                         seen.paid += paid as u128;
                     }
                 }
+                if out.more.leaver.left > 0 {
+                    for ((who, mk), ends) in &m.s2.exit_ends {
+                        let shares = |m: &Model| m.s2.exit_figures(who, *mk).map_or(0, |f| f.0);
+                        if *ends <= now && shares(&next) < shares(&m) && now - ends > seen.late.0 {
+                            seen.late = (now - ends, gap);
+                        }
+                    }
+                }
                 m = next;
                 leavers.after(&m, now);
+                let l = out.more.leaver;
+                seen.leaver[0] += (l.left > 0) as u64;
+                seen.leaver[1] += l.kept as u64;
+                seen.leaver[2] += l.covers as u64;
+                seen.leaver[3] += l.covers_inside as u64;
+                seen.leaver[4] += l.shares;
                 for (p1, p2) in pictures.iter_mut() {
                     if shadow_only {
                         break;
@@ -1659,6 +1723,8 @@ fn stream_under(
     seen.derived = pictures[0].1.derived;
     seen.waits = (leavers.ended, leavers.worst);
     seen.waiting = leavers.still(now);
+    seen.span = now - 1000;
+    seen.wait_total = leavers.total;
     Ok(seen)
 }
 
@@ -1827,8 +1893,11 @@ fn the_streams_hold_no_default_long() {
         .and_then(|t| t.parse().ok())
         .unwrap_or(11);
     let all = std::env::var("EX_ALL").is_ok();
+    leaver_from_env();
     let mut row = [0u64; 10];
     let mut failed = vec![];
+    let mut own_time = vec![];
+    let mut pressed = [0u64; 5];
     let (mut weak, mut paid) = (0u32, 0u32);
     let (mut raw, mut only, mut own, mut cases) = (0u32, 0u32, 0u32, vec![]);
     let mut before_sale = 0u32;
@@ -1844,6 +1913,10 @@ fn the_streams_hold_no_default_long() {
                 }
                 waits = (waits.0 + seen.waits.0, waits.1.max(seen.waits.1));
                 waiting = (waiting.0 + seen.waiting.0, waiting.1.max(seen.waiting.1));
+                own_time.push(seen.span);
+                for i in 0..5 {
+                    pressed[i] += seen.leaver[i];
+                }
                 cut_short += seen.cut_short;
                 nothing_sold += seen.nothing_sold;
                 weak += seen.weak;
@@ -1875,10 +1948,14 @@ fn the_streams_hold_no_default_long() {
     for t in &cases {
         println!("weaker by the raw figures: {t}");
     }
+    let span = spans(&mut own_time);
     println!(
-        "THE LEAVER'S WAIT, seeds {from}..{}: waits ended {}, the longest {} s; still waiting at a stream's end {} (the longest so far {} s)",
-        from + seeds, waits.0, waits.1, waiting.0, waiting.1
+        "THE LEAVER'S WAIT, seeds {from}..{}: waits ended {}, the longest {} s; still waiting at a stream's end {} (the longest so far {} s); A STREAM'S OWN TIME, first block to last: the shortest {} s, the median {} s, the longest {} s",
+        from + seeds, waits.0, waits.1, waiting.0, waiting.1, span.0, span.1, span.2
     );
+    if pressed != [0; 5] {
+        println!("THE LEAVER'S-WAIT TRIAL, seeds {from}..{}: presses that moved shares {}, presses kept {}, cover steps a leaving caused {} (of positions inside their own line {}), shares that left by a press {}", from + seeds, pressed[0], pressed[1], pressed[2], pressed[3], pressed[4]);
+    }
     assert_eq!(weak, 0, "rule 15: a repayment left its sender weaker");
     assert_eq!(
         raw,
@@ -2156,8 +2233,10 @@ fn seed_155_step_1332_by_hand() {
 fn the_streams_keep_every_invariant() {
     for flavour in 0..6 {
         let mut all = Seen::default();
+        let mut own_time = vec![];
         for seed in SEEDS {
             let seen = fuzz(seed, flavour, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+            own_time.push(seen.span);
             for (k, n) in seen.accepted {
                 *all.accepted.entry(k).or_default() += n;
             }
@@ -2193,9 +2272,10 @@ fn the_streams_keep_every_invariant() {
                 all.waiting.1.max(seen.waiting.1),
             );
         }
+        let own = spans(&mut own_time);
         println!(
-            "THE LEAVER'S WAIT, streams of flavour {flavour} (seeds {SEEDS:?}, {STEPS} steps each): waits ended {}, the longest {} s; still waiting at a stream's end {} (the longest so far {} s)",
-            all.waits.0, all.waits.1, all.waiting.0, all.waiting.1
+            "THE LEAVER'S WAIT, streams of flavour {flavour} (seeds {SEEDS:?}, {STEPS} steps each): waits ended {}, the longest {} s; still waiting at a stream's end {} (the longest so far {} s); a stream's own time, first block to last: the shortest {} s, the median {} s, the longest {} s",
+            all.waits.0, all.waits.1, all.waiting.0, all.waiting.1, own.0, own.1, own.2
         );
         println!("flavour {flavour}: accepted {:?}", all.accepted);
         println!("flavour {flavour}: refused {:?}", all.refused);
@@ -2594,4 +2674,88 @@ fn the_coarse_streams_hold_no_default_long() {
     println!("RULE 15, coarse seeds: repayments that left their sender weaker {}; weaker by the raw figures and not explained {}", rule15[0], rule15[1]);
     assert_eq!(row[2..6], [0, 0, 0, 0], "{row:?}");
     assert_eq!(rule15, [0, 0]);
+}
+
+/// THE LEAVER'S-WAIT TRIAL IN THE STREAMS (run 5, 19 Dec): MEASURED, NOT A RULE; printed,
+/// nothing promised. `EX_SEEDS` seeds (default 3) from `EX_FROM` (default 11) of each of the
+/// seven flavours, 1,500 steps each, under the rules (A) and under each of the trial's shapes
+/// (`s2.leaver`): the same two figures of the leaver's wait, a stream's own time, what a
+/// leaving's covers did, and whether every check held (a stream that fails one stops there:
+/// its seed and the text are a RESULT of the trial).
+#[test]
+#[ignore]
+fn the_leavers_wait_trial_in_the_streams() {
+    use ex_model::stage2::LeaverTrial;
+    let env = |name: &str, or: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(or)
+    };
+    let (seeds, from) = (env("EX_SEEDS", 3), env("EX_FROM", 11));
+    // `EX_FLAVOURS=5,6`: only these flavours (default: all seven).
+    let flavours: Vec<usize> = std::env::var("EX_FLAVOURS").map_or((0..7).collect(), |t| {
+        t.split(',').filter_map(|f| f.trim().parse().ok()).collect()
+    });
+    for (name, shape) in [
+        ("A  as built", LeaverTrial::Off),
+        ("B0 within the limit", LeaverTrial::WithinLimit),
+        ("B1 a lender's notice", LeaverTrial::Notice),
+        ("B2 to the debt limit", LeaverTrial::ToLimit),
+    ] {
+        LEAVER.with(|c| c.set(shape));
+        let (mut waits, mut waiting) = ((0u32, 0u32), (0u32, 0u32));
+        let (mut own_time, mut pressed, mut failed) = (vec![], [0u64; 5], vec![]);
+        let (mut covers, mut borrows, mut losses, mut broke) = (0u32, 0u32, 0u32, 0u32);
+        let mut by_flavour = vec![];
+        let (mut total, mut late) = (0u64, (0u32, 0u32));
+        for &flavour in &flavours {
+            let (mut w, mut still) = ((0u32, 0u32), (0u32, 0u32));
+            for seed in from..from + seeds {
+                match stream_under(seed, flavour, STEPS, Faults::NONE, false, false) {
+                    Ok(seen) => {
+                        w = (w.0 + seen.waits.0, w.1.max(seen.waits.1));
+                        still = (still.0 + seen.waiting.0, still.1.max(seen.waiting.1));
+                        own_time.push(seen.span);
+                        total += seen.wait_total;
+                        late = late.max(seen.late);
+                        for i in 0..5 {
+                            pressed[i] += seen.leaver[i];
+                        }
+                        covers += seen.covers;
+                        borrows += seen.borrows;
+                        losses += seen.losses;
+                        broke += seen.broke_real + seen.broke_dust;
+                    }
+                    Err(t) => failed.push(format!("flavour {flavour} seed {seed}: {t}")),
+                }
+            }
+            waits = (waits.0 + w.0, waits.1.max(w.1));
+            waiting = (waiting.0 + still.0, waiting.1.max(still.1));
+            by_flavour.push(format!(
+                "{flavour}: {} / {} s; {} / {} s",
+                w.0, w.1, still.0, still.1
+            ));
+        }
+        LEAVER.with(|c| c.set(LeaverTrial::Off));
+        let own = spans(&mut own_time);
+        println!(
+            "THE LEAVER'S-WAIT TRIAL, streams, {name} (seeds {from}..{} of flavours {flavours:?}, {STEPS} steps each): waits ended {}, the longest {} s, their mean {} s; still waiting at a stream's end {} (the longest so far {} s). A stream's own time: the shortest {} s, the median {} s, the longest {} s. Presses that moved shares {} (the longest a request had stood past its notice's end at such a press: {} s, in a step whose own jump of the clock was {} s), presses kept {}, cover steps a leaving caused {} (of positions inside their own line {}), shares that left by a press {}. All cover steps {}, takes that borrowed {}, K6's losses {}, steps short of no default {}. Streams that failed a check: {}{}",
+            from + seeds, waits.0, waits.1, total / waits.0.max(1) as u64, waiting.0, waiting.1, own.0, own.1, own.2,
+            pressed[0], late.0, late.1, pressed[1], pressed[2], pressed[3], pressed[4],
+            covers, borrows, losses, broke,
+            failed.len(),
+            failed.first().map_or(String::new(), |t| format!("; the first: {}", t.chars().take(600).collect::<String>()))
+        );
+        println!(
+            "    by flavour (ended / longest; still waiting / longest so far): {}",
+            by_flavour.join(" | ")
+        );
+        for t in failed.iter().skip(1) {
+            println!(
+                "    also failed: {}",
+                t.chars().take(300).collect::<String>()
+            );
+        }
+    }
 }
