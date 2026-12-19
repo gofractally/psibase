@@ -81,7 +81,9 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
         assert!(!in_roles(&chain, person, TEAM), "{person}");
         assert_eq!(invite_of(&chain, TEAM, person).unwrap().by, ALICE);
         assert_eq!(
-            Wrapper::push_from(&chain, person).mayAct(TEAM, person).get()?,
+            Wrapper::push_from(&chain, person)
+                .mayAct(TEAM, person)
+                .get()?,
             0
         );
     }
@@ -89,12 +91,7 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     refused(
         push(
             &chain,
-            vec![Wrapper::pack_from(BOB).propose(
-                TEAM,
-                vec![mint(TEAM, 1)],
-                "".into(),
-                None,
-            )],
+            vec![Wrapper::pack_from(BOB).propose(TEAM, vec![mint(TEAM, 1)], "".into(), None)],
             &[],
         ),
         "only a member who may propose",
@@ -105,7 +102,11 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     assert_eq!(issuer_of(&chain, 1), Some(TEAM));
 
     // Bob accepts: a member, told to the registry; two approvers, so 2.
-    ok(push(&chain, vec![Wrapper::pack_from(BOB).acceptInvite(TEAM)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(BOB).acceptInvite(TEAM)],
+        &[],
+    ));
     assert_eq!(members_of(&chain, TEAM), [(ALICE, APPROVE), (BOB, APPROVE)]);
     assert_eq!(numbers(&chain, TEAM), (2, 2));
     assert!(in_roles(&chain, BOB, TEAM));
@@ -114,15 +115,27 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 2)]);
     refused(send(&chain, TEAM, id), &no_authority(TEAM));
     // A viewer accepts: nothing more is needed for it.
-    ok(push(&chain, vec![Wrapper::pack_from(DAVE).acceptInvite(TEAM)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(DAVE).acceptInvite(TEAM)],
+        &[],
+    ));
     assert_eq!(numbers(&chain, TEAM), (2, 2));
     // Carol accepts: what was asked holds, 2 for a send and 3 for control.
-    ok(push(&chain, vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)],
+        &[],
+    ));
     assert_eq!(numbers(&chain, TEAM), (2, 3));
     assert_eq!(members_of(&chain, TEAM).len(), 4);
     // An invite is accepted once.
     refused(
-        push(&chain, vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)], &[]),
+        push(
+            &chain,
+            vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)],
+            &[],
+        ),
         "no such invite",
     );
     Ok(())
@@ -144,12 +157,24 @@ fn an_invite_is_the_persons_to_accept_or_decline_and_its_makers_to_withdraw(
         &[],
     ));
     refused(
-        push(&chain, vec![Wrapper::pack_from(ERIN).acceptInvite(TEAM)], &[]),
+        push(
+            &chain,
+            vec![Wrapper::pack_from(ERIN).acceptInvite(TEAM)],
+            &[],
+        ),
         "no such invite",
     );
-    ok(push(&chain, vec![Wrapper::pack_from(BOB).declineInvite(TEAM)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(BOB).declineInvite(TEAM)],
+        &[],
+    ));
     refused(
-        push(&chain, vec![Wrapper::pack_from(BOB).acceptInvite(TEAM)], &[]),
+        push(
+            &chain,
+            vec![Wrapper::pack_from(BOB).acceptInvite(TEAM)],
+            &[],
+        ),
         "no such invite",
     );
     refused(
@@ -166,7 +191,11 @@ fn an_invite_is_the_persons_to_accept_or_decline_and_its_makers_to_withdraw(
         &[],
     ));
     refused(
-        push(&chain, vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)], &[]),
+        push(
+            &chain,
+            vec![Wrapper::pack_from(CAROL).acceptInvite(TEAM)],
+            &[],
+        ),
         "no such invite",
     );
     assert_eq!(members_of(&chain, TEAM), [(ALICE, APPROVE)]);
@@ -194,9 +223,7 @@ fn an_invite_is_the_persons_to_accept_or_decline_and_its_makers_to_withdraw(
 // FAULT: an account under this service adds a member without its control
 // rule (one member invites alone), or the member it adds is one at once.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
-fn an_account_invites_by_its_control_rule(
-    chain: psibase::Chain,
-) -> Result<(), psibase::Error> {
+fn an_account_invites_by_its_control_rule(chain: psibase::Chain) -> Result<(), psibase::Error> {
     board_of_three(&chain);
     let invite_dave = || {
         Wrapper::pack_from(BOARD).inviteMembers(
@@ -208,20 +235,8 @@ fn an_account_invites_by_its_control_rule(
             }],
         )
     };
-    refused(
-        push(
-            &chain,
-            vec![invite_dave()],
-            &[],
-        ),
-        &no_authority(BOARD),
-    );
-    let id = propose(
-        &chain,
-        ALICE,
-        BOARD,
-        vec![invite_dave()],
-    );
+    refused(push(&chain, vec![invite_dave()], &[]), &no_authority(BOARD));
+    let id = propose(&chain, ALICE, BOARD, vec![invite_dave()]);
     assert!(stored(&chain, id).unwrap().control);
     refused(send(&chain, BOARD, id), &no_authority(BOARD));
     ok(push(&chain, vec![Wrapper::pack_from(BOB).approve(id)], &[]));
@@ -230,7 +245,11 @@ fn an_account_invites_by_its_control_rule(
     assert_eq!(invite_of(&chain, BOARD, DAVE).unwrap().by, ALICE);
     assert_eq!(members_of(&chain, BOARD).len(), 3);
     assert!(!in_roles(&chain, DAVE, BOARD));
-    ok(push(&chain, vec![Wrapper::pack_from(DAVE).acceptInvite(BOARD)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(DAVE).acceptInvite(BOARD)],
+        &[],
+    ));
     assert_eq!(members_of(&chain, BOARD).len(), 4);
     // A record that was set keeps its numbers: nothing more was asked.
     assert_eq!(numbers(&chain, BOARD), (2, 2));
@@ -256,9 +275,8 @@ fn invite_events(chain: &Chain) -> Vec<(auth_multi_core::ui::AuthMultiUi, Vec<u6
             event_wire::Audience::Public => panic!("a public event"),
         };
         readers.sort();
-        if let Some(
-            event @ (AuthMultiUi::Invited { .. } | AuthMultiUi::InviteClosed { .. }),
-        ) = AuthMultiUi::decode(1u64 << index, data)
+        if let Some(event @ (AuthMultiUi::Invited { .. } | AuthMultiUi::InviteClosed { .. })) =
+            AuthMultiUi::decode(1u64 << index, data)
         {
             list.push((event, readers));
         }
@@ -299,14 +317,18 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
         send(&chain, BOARD, id)
     };
     // One of them is a member already: neither is invited.
-    assert!(by_the_board(invite(&[(DAVE, APPROVE, ""), (CAROL, VIEW, "")]))
-        .error
-        .is_some());
+    assert!(
+        by_the_board(invite(&[(DAVE, APPROVE, ""), (CAROL, VIEW, "")]))
+            .error
+            .is_some()
+    );
     assert!(invite_of(&chain, BOARD, DAVE).is_none());
     // The same person twice in one list.
-    assert!(by_the_board(invite(&[(DAVE, APPROVE, ""), (DAVE, VIEW, "")]))
-        .error
-        .is_some());
+    assert!(
+        by_the_board(invite(&[(DAVE, APPROVE, ""), (DAVE, VIEW, "")]))
+            .error
+            .is_some()
+    );
     assert!(invite_of(&chain, BOARD, DAVE).is_none());
     invite_events(&chain);
 
@@ -316,8 +338,14 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
     ])));
     let dave = invite_of(&chain, BOARD, DAVE).unwrap();
     let erin = invite_of(&chain, BOARD, ERIN).unwrap();
-    assert_eq!((dave.level, dave.label.as_str(), dave.by), (APPROVE, "treasurer", ALICE));
-    assert_eq!((erin.level, erin.label.as_str(), erin.by), (VIEW, "auditor", ALICE));
+    assert_eq!(
+        (dave.level, dave.label.as_str(), dave.by),
+        (APPROVE, "treasurer", ALICE)
+    );
+    assert_eq!(
+        (erin.level, erin.label.as_str(), erin.by),
+        (VIEW, "auditor", ALICE)
+    );
     // Two invites, two events: each to its person, the members and the
     // account, and not to the other who was invited.
     let events = invite_events(&chain);
@@ -357,7 +385,11 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
     );
     // Neither is a member; each accepts for itself.
     assert_eq!(members_of(&chain, BOARD).len(), 3);
-    ok(push(&chain, vec![Wrapper::pack_from(ERIN).acceptInvite(BOARD)], &[]));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(ERIN).acceptInvite(BOARD)],
+        &[],
+    ));
     assert!(in_roles(&chain, ERIN, BOARD) && !in_roles(&chain, DAVE, BOARD));
     assert!(invite_of(&chain, BOARD, DAVE).is_some());
     Ok(())
@@ -431,7 +463,10 @@ fn the_record_adds_no_account_but_removes_relevels_and_takes_keys(
         vec![("board".to_string(), "view".to_string())]
     );
     // Members left out.
-    let fewer = vec![member(ALICE, APPROVE), key_member(&hardware, "hardware key")];
+    let fewer = vec![
+        member(ALICE, APPROVE),
+        key_member(&hardware, "hardware key"),
+    ];
     ok(by_the_board(fewer.clone(), 1, 2));
     let record = record_of(&chain, BOARD).unwrap();
     assert_eq!(record.members, fewer);

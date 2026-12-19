@@ -890,7 +890,10 @@ pub mod read {
             .get(&record.account)
             .filter(|wanted| wanted.changes == record.changes && record.definer.is_none())
             .map_or((record.needed, record.control), |wanted| {
-                (wanted.needed.max(record.needed), wanted.control.max(record.control))
+                (
+                    wanted.needed.max(record.needed),
+                    wanted.control.max(record.control),
+                )
             })
     }
 
@@ -1313,7 +1316,12 @@ pub mod service {
                         .map(|(account, level)| MemberLevel { account, level })
                         .collect(),
                 ),
-                keys: set.members.iter().filter(|m| m.key.is_some()).count().min(255) as u8,
+                keys: set
+                    .members
+                    .iter()
+                    .filter(|m| m.key.is_some())
+                    .count()
+                    .min(255) as u8,
                 needed: set.needed,
                 control: set.control,
                 public: read::record(account).is_some_and(|record| record.public),
@@ -1359,7 +1367,8 @@ pub mod service {
         use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
         let mut listed = set.accounts();
         listed.truncate(auth_multi_core::MAX_INVITE_MEMBERS);
-        let wanted = read::record(invite.account).map_or(set.needed, |record| read::wanted(&record).0);
+        let wanted =
+            read::record(invite.account).map_or(set.needed, |record| read::wanted(&record).0);
         AuthMultiUi::Invited {
             account: invite.account,
             person: invite.person,
@@ -1377,14 +1386,25 @@ pub mod service {
     }
 
     /// Who is told of an invite of `account` to `person`, and of its end.
-    fn invite_readers(account: AccountNumber, person: AccountNumber, set: &MemberSet) -> Vec<AccountNumber> {
+    fn invite_readers(
+        account: AccountNumber,
+        person: AccountNumber,
+        set: &MemberSet,
+    ) -> Vec<AccountNumber> {
         let members: Vec<AccountNumber> = set.accounts().iter().map(|(a, _)| *a).collect();
         auth_multi_core::told_of_an_invite(account, person, &members)
     }
 
     /// Stores the invite (replacing one to the same person) and says it.
     /// The checks every invite passes, however it is made.
-    fn make_invite(record: &Record, set: &MemberSet, person: AccountNumber, level: u8, label: String, by: AccountNumber) {
+    fn make_invite(
+        record: &Record,
+        set: &MemberSet,
+        person: AccountNumber,
+        level: u8,
+        label: String,
+        by: AccountNumber,
+    ) {
         use psibase::UiEvents;
         let account = record.account;
         check(
@@ -1392,7 +1412,10 @@ pub mod service {
             "a level is 1 (view), 2 (propose) or 3 (approve)",
         );
         check(label.len() <= MAX_LABEL_BYTES, "a label is too long");
-        check(person != account, "an account is not a member of its own record");
+        check(
+            person != account,
+            "an account is not a member of its own record",
+        );
         if !accounts::Wrapper::call().exists(person) {
             abort_message(&format!("member {} does not exist", person));
         }
@@ -1450,7 +1473,10 @@ pub mod service {
             auth_multi_core::may_be_wanted(needed, control, approvers),
             "the approvals needed are from 1 to the number who may approve, and no more for a send than for a change of control",
         );
-        check(name != sender, "an account is not a member of its own record");
+        check(
+            name != sender,
+            "an account is not a member of its own record",
+        );
         for (i, one) in invited.iter().enumerate() {
             check(one.person != sender, "you are a member already");
             check(
@@ -1579,7 +1605,11 @@ pub mod service {
         let Some(invite) = read::invite(account, get_sender()) else {
             abort_message("no such invite")
         };
-        close_invite(&invite, &invite_set(account), auth_multi_core::INVITE_DECLINED);
+        close_invite(
+            &invite,
+            &invite_set(account),
+            auth_multi_core::INVITE_DECLINED,
+        );
     }
 
     /// The invite of `account` to `person` is taken back: by whoever made
@@ -1594,7 +1624,11 @@ pub mod service {
             sender == invite.by || sender == account,
             "not authorized: only who made the invite, or the account",
         );
-        close_invite(&invite, &invite_set(account), auth_multi_core::INVITE_WITHDRAWN);
+        close_invite(
+            &invite,
+            &invite_set(account),
+            auth_multi_core::INVITE_WITHDRAWN,
+        );
     }
 
     /// The members an invite's end is told to: none if the account is no

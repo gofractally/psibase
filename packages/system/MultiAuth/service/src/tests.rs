@@ -305,7 +305,11 @@ pub fn invite_by_proposal(
         account,
         vec![Wrapper::pack_from(account).inviteMembers(account, invites_of(&people))],
     );
-    ok(push(chain, vec![Wrapper::pack_from(approver).approve(id)], &[]));
+    ok(push(
+        chain,
+        vec![Wrapper::pack_from(approver).approve(id)],
+        &[],
+    ));
     ok(send(chain, account, id));
     for member in &people {
         accept_invite(chain, member.account.unwrap(), account);
@@ -1303,7 +1307,11 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     // too, and whatever the level.
     let k = key(9);
     refused(
-        set(vec![key_member(&k, "hardware key"), member(ALICE, VIEW)], 1, 1),
+        set(
+            vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
+            1,
+            1,
+        ),
         "alice is not a member: invite them",
     );
     assert!(record_of(&chain, fresh).is_none());
