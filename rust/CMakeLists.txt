@@ -301,8 +301,16 @@ add_test(
     NAME Contacts-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
 )
-# The five build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests PROPERTIES
+# tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
+# the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
+# accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
+# (packages/user/Tokens/cli-view).
+add_test(
+    NAME Tokens-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
+)
+# The six build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests Tokens-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages

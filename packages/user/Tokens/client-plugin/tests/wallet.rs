@@ -2,6 +2,8 @@
 //! messages are delivered by hand (`rt::testing`) and what the plugin sends
 //! is read back.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
@@ -40,7 +42,7 @@ const SNAPSHOT: &str = r#"{"data":{
 /// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
     // (Nor the wait for a silence, which is the liveness's: its own tests.)
-    broker::sent()
+    played::sent_where_every_name_is_registered(plugin)
         .into_iter()
         .filter(|e| !(e.to == HOST && (e.method == "card_changed" || silence_wait(e))))
         .collect()
@@ -73,6 +75,7 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 /// the subscription's request.
 fn start() -> u64 {
     broker::reset();
+    played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
     let range = one(sent(), "table_range");
@@ -934,7 +937,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
             .count()
     };
     assert_eq!(
-        said(broker::sent()),
+        said(played::sent_where_every_name_is_registered(plugin)),
         1,
         "the tables were written: whoever shows a summary is told"
     );
@@ -949,7 +952,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         assert_eq!(
-            said(broker::sent()),
+            said(played::sent_where_every_name_is_registered(plugin)),
             0,
             "block {block}: nothing of alice's changed"
         );
@@ -975,7 +978,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         events: vec![body(paid)],
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
-    assert_eq!(said(broker::sent()), 1);
+    assert_eq!(said(played::sent_where_every_name_is_registered(plugin)), 1);
 }
 
 #[test]
@@ -1558,6 +1561,8 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
                 "40.0000",
                 400_000
             ),
+            // (In the order of the keepers' SPELLINGS, not of their
+            // numbers, the table's key.)
             ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
             ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
         ]
@@ -2023,6 +2028,8 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     reads_are_not_granted(&mut store, "bazaar");
     assert_eq!(
         readers(&mut store),
+        // (In the order of the apps' SPELLINGS, not of their numbers,
+        // the table's key.)
         [("bazaar".to_string(), false), ("shop".to_string(), true)]
     );
     // The first app's grant stands.
@@ -2061,6 +2068,183 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     );
 }
 
+/// THE GRANT IS THE APP'S, WHICHEVER TEXT NAMES IT: an app whose name is
+/// hashed is stamped by its spelling when it asks, and its row is found
+/// (and forgotten) by the account's NUMBER, so the `#` text of that
+/// number names the same row.
+#[test]
+fn a_grant_is_forgotten_by_either_text_of_the_apps_account() {
+    let app = "tkbznonku";
+    let number = psibase::AccountNumber::from_exact(app).unwrap();
+    assert!(number.is_hashed());
+    let numbered = number.to_string();
+    assert_ne!(numbered, app);
+    let mut store = wallet_of_alice();
+    for forgotten_as in [numbered.as_str(), app] {
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+        assert_eq!(readers(&mut store), [(app.to_string(), true)]);
+        asks(
+            &mut store,
+            VIEW,
+            "forget_reader",
+            psio::to_pssz(&(forgotten_as.to_string(),)),
+        )
+        .0
+        .unwrap();
+        assert_eq!(
+            readers(&mut store),
+            [],
+            "forgotten as {forgotten_as}: the app reads nothing more"
+        );
+        reads_are_not_granted(&mut store, app);
+    }
+}
+
+/// A LIST A PERSON READS IS IN THE ORDER OF ITS ACCOUNTS' SPELLINGS: the
+/// tables are keyed by the accounts' NUMBERS, and neither the order of
+/// the numbers nor that of the numbers' texts (a hashed account's is
+/// `#...`, before every letter) is the order a reader looks a name up in.
+/// Of an account whose name is hashed between two whose names are
+/// readable: what waits for the user, where a token can be paid from, and
+/// the apps that read the user's balances.
+// FAULT: a list in the order of its table's key (the numbers); a list in
+// the order of the texts its rows hold (`#...` first).
+#[test]
+fn a_list_a_person_reads_is_in_the_order_of_its_accounts_spellings() {
+    // By their letters: FIRST, HASHED, LAST.
+    const FIRST: &str = "tkaghnhqw";
+    const HASHED: &str = "tkbznonku";
+    const LAST: &str = "zed";
+    let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap();
+    assert!(number(HASHED).is_hashed());
+    assert!(!number(FIRST).is_hashed() && !number(LAST).is_hashed());
+    // The text of the hashed account's number, as the rows hold it.
+    let numbered = number(HASHED).to_string();
+    assert!(numbered.starts_with('#'), "{numbered}");
+    // The order of the three NUMBERS is not that of the spellings, nor is
+    // the order of the numbers' texts: a list in either is seen here.
+    let spelled = [FIRST, HASHED, LAST];
+    let mut by_number = spelled;
+    by_number.sort_by_key(|name| number(name).value);
+    assert_ne!(by_number, spelled);
+    let mut by_text = spelled.map(|name| number(name).to_string());
+    by_text.sort();
+    assert_ne!(by_text, spelled.map(|name| number(name).to_string()));
+
+    // Alice's wallet: her balance, and psi held for her by each of the
+    // three (a type under 16: hers to pay from).
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+    let row = |trustee: &str, kind: u8, amount: u64| {
+        format!(
+            r#"{{"node":{{"tokenId":1,"trustee":"{}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{},"orders":0,{token}}}}}"#,
+            number(trustee),
+            if kind == 0 { 3 } else { 2 },
+        )
+    };
+    let rows = [
+        row("alice", 0, 1_000_000),
+        row(LAST, 3, 30_000),
+        row(HASHED, 3, 20_000),
+        row(FIRST, 3, 10_000),
+    ];
+    let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
+    let end = at
+        + SNAPSHOT[at..]
+            .find(
+                r#"],
+    "pageInfo""#,
+            )
+            .expect("the end of the list");
+    let mut snapshot = SNAPSHOT.to_string();
+    snapshot.replace_range(at..end, &rows.join(","));
+    let subscription = start();
+    played::register(HASHED);
+    broker::reply(
+        plugin,
+        subscription,
+        NEXT,
+        psio::to_pssz(&host::Update {
+            block: 40,
+            answer: Some(snapshot.into_bytes()),
+            events: vec![],
+        }),
+    );
+    sent();
+
+    // WHAT WAITS FOR HER, one transfer of psi from each.
+    block(
+        subscription,
+        41,
+        vec![
+            waits(1, LAST, "alice", 0xa3, 3),
+            waits(1, HASHED, "alice", 0xa2, 2),
+            waits(1, FIRST, "alice", 0xa1, 1),
+        ],
+    );
+    assert_eq!(
+        waiting_now()
+            .into_iter()
+            .map(|w| (w.1, w.2))
+            .collect::<Vec<_>>(),
+        [
+            (FIRST.to_string(), "a1".to_string()),
+            (numbered.clone(), "a2".to_string()),
+            (LAST.to_string(), "a3".to_string()),
+        ],
+        "what waits, by the senders' spellings"
+    );
+
+    // WHERE PSI CAN BE PAID FROM, as an app she lets read is told.
+    let mut store = Store::new();
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+        .0
+        .unwrap();
+    let sources: Vec<api::Source> = psio::from_pssz(
+        &asks(
+            &mut store,
+            "shop",
+            "sources_of_user",
+            psio::to_pssz(&(1u32,)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("balance", "", "100.0000"),
+            ("holding", FIRST, "1.0000"),
+            ("holding", numbered.as_str(), "2.0000"),
+            ("holding", LAST, "3.0000"),
+        ],
+        "the sources, by the keepers' spellings"
+    );
+
+    // THE APPS THAT READ HER BALANCES: the three, and the shop.
+    for app in [LAST, HASHED, FIRST] {
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+    }
+    assert_eq!(
+        readers(&mut store)
+            .into_iter()
+            .map(|(app, _)| app)
+            .collect::<Vec<_>>(),
+        ["shop", FIRST, HASHED, LAST],
+        "the readers, by the apps' spellings"
+    );
+}
+
 #[test]
 fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     let mut store = wallet_of_alice();
@@ -2076,6 +2260,7 @@ fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     // The wallet is entered as bob, on a host that keeps one storage for
     // the device: alice's row is there, and is not bob's.
     broker::reset();
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     assert!(
@@ -2203,6 +2388,7 @@ fn a_request_asked_of_another_account_is_refused_as_an_id_nothing_is_under() {
     let id = shop_asks(&mut store);
     // The wallet is entered as bob, on a host that keeps one storage.
     broker::reset();
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     // Nothing says whose it is, or that it is there at all: the refusal
@@ -2843,7 +3029,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert_eq!(
         out.iter()
             .filter(|e| e.to == HOST && silence_wait(e))
@@ -2872,7 +3058,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(
         out.iter()
             .all(|e| e.method != "liveness_changed" && e.method != "sleep"),
@@ -3027,7 +3213,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
 }
 
 #[test]
-fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting() {
+fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it() {
     let subscription = start();
     answer(subscription, 40);
     let name = "abcdefghijklmnopqrstuvwx";
@@ -3041,36 +3227,26 @@ fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting()
     assert!(form.ready, "{form:?}");
     let body = psio::to_pssz(&(link.draft,));
 
-    for (request, registered) in [(31, "another-name-1"), (32, name)] {
-        broker::request(plugin, VIEW, request, "place", body.clone());
-        let out = sent();
-        assert!(out.iter().all(|e| e.method != "submit"));
-        let query = one(out, "query");
-        assert_eq!(
-            query_of(&query),
-            "query { registeredName(account: \"#ozfpdizuzqoya\") }"
-        );
-        let reply = format!(r#"{{"data":{{"registeredName":"{registered}"}}}}"#);
-        broker::reply(
-            plugin,
-            query.request,
-            OK,
-            psio::to_pssz(&reply.into_bytes()),
-        );
-        let out = sent();
-        if registered != name {
-            assert!(out.iter().all(|e| e.method != "submit"));
-            assert!(out
-                .iter()
-                .any(|e| e.in_reply_to == Some(request) && e.method == ERROR));
-        } else {
-            let submit = one(out, "submit");
-            let actions = psio::from_pssz::<args::submit>(&submit.body)
-                .unwrap()
-                .actions;
-            assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
-        }
-    }
+    // The host is asked whose the typed name is before anything is signed
+    // (here every typed name is registered: tests/played; a name nothing
+    // is stored under is tests/long_names.rs), and the transfer is to the
+    // account it answers: the name's hashed number.
+    assert!(psibase::AccountNumber::new(account(name)).is_hashed());
+    broker::request(plugin, VIEW, 32, "place", body);
+    let submit = one(sent(), "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body)
+        .unwrap()
+        .actions;
+    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    let to = tokens::Address::own(psibase::AccountNumber::new(account(name)));
+    let packed = psio::to_pssz(&to);
+    assert!(
+        actions[0]
+            .data
+            .windows(packed.len())
+            .any(|bytes| bytes == packed),
+        "the transfer is to the typed account"
+    );
 }
 
 #[test]
@@ -4655,7 +4831,7 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let first = sleeps(&broker::sent());
+    let first = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(first.len(), 1, "the first news starts the one wait");
     // News during the wait starts none beside it.
     broker::advance(1_000);
@@ -4669,16 +4845,16 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    assert!(sleeps(&broker::sent()).is_empty());
+    assert!(sleeps(&played::sent_where_every_name_is_registered(plugin)).is_empty());
     // The wait ends and news HAD come during it: one wait more, for that news.
     broker::advance(4_200);
     broker::reply(plugin, first[0].request, OK, Vec::new());
-    let second = sleeps(&broker::sent());
+    let second = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(second.len(), 1);
     // That wait ends and NOTHING came: silence is told once, and nothing waits any more.
     broker::advance(4_200);
     broker::reply(plugin, second[0].request, OK, Vec::new());
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(sleeps(&out).is_empty(), "no sleep without news: {out:?}");
     let (live,): (api::Liveness,) = psio::from_pssz(&one(out, "liveness_changed").body).unwrap();
     assert_eq!(live.state, api::live::SILENT);
@@ -4686,7 +4862,9 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     broker::advance(60_000);
     broker::tick();
     let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
-    assert!(broker::sent().iter().all(|e| e.method != "sleep"));
+    assert!(played::sent_where_every_name_is_registered(plugin)
+        .iter()
+        .all(|e| e.method != "sleep"));
     // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
     broker::reply(
         plugin,
@@ -4698,11 +4876,13 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let third = sleeps(&broker::sent());
+    let third = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(third.len(), 1, "the next news starts the one wait again");
     broker::reply(plugin, third[0].request, OK, Vec::new());
     assert!(
-        broker::sent().iter().all(|e| e.method != "sleep"),
+        played::sent_where_every_name_is_registered(plugin)
+            .iter()
+            .all(|e| e.method != "sleep"),
         "no news came: the wait is over, whatever the clock says"
     );
 }
@@ -5345,6 +5525,9 @@ fn three_wait(subscription: u64) {
 fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_order() {
     let subscription = with_two_tokens();
     three_wait(subscription);
+    // (The list's order: the token, then the SPELLINGS of the two
+    // accounts. Not the order of the table's key, which holds their
+    // numbers: carol's number is under bob's.)
     assert_eq!(
         waiting_now(),
         [

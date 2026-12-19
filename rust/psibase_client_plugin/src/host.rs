@@ -4,6 +4,7 @@
 
 use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
+use crate::names::AccountNumber;
 use crate::page::{Connection, Page};
 use crate::store::Write;
 use crate::Result;
@@ -382,6 +383,14 @@ crate::interface! {
         fn key_answer(from: String, app: String, ask: Vec<u8>) -> Vec<u8>;
         /// What `from`'s answer says. Use [`key_answer_open`].
         fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
+        // ---- what accounts are called (see [`account_names`]); a host
+        // without them answers "no such method" ----
+        /// The name of each account, in the order asked: at most
+        /// [`crate::names::MAX_ACCOUNT_NAMES`] numbers. Use [`account_names`].
+        fn account_names(numbers: Vec<u64>) -> Vec<String>;
+        /// The number of the account registered under exactly `spelling`;
+        /// none if there is none. Use [`account_of`].
+        fn account_of(spelling: String) -> Option<u64>;
     }
 }
 
@@ -1063,6 +1072,65 @@ pub fn finish_file(handle: u64) -> Call<()> {
 /// The host's services as a proxy: `host::proxy().query(text).await`.
 pub fn proxy() -> api::Proxy<Remote> {
     api::Proxy(Remote::new(HOST))
+}
+
+/// WHAT EACH ACCOUNT IS CALLED, in the order asked: the text to word a
+/// sentence with. A plugin holds and compares NUMBERS ([`crate::names`]);
+/// this is the one way from a number to a name a person reads.
+///
+/// - a number whose name is readable from the number is answered with
+///   that name, and the node is asked nothing for it;
+/// - a hashed account ([`AccountNumber::is_hashed`]) is answered with the
+///   spelling the Accounts service stores for it. The host reads it as the
+///   signed-in user, in one request for all the unknown ones of a call, and
+///   checks it: a spelling that is not this number's is not given;
+/// - a numbered account (`+N`) is its primary's name and `+N`;
+/// - an account with NO stored spelling (nobody registered it, or the node
+///   could not be believed) is answered with the text of its number,
+///   `#...`. That is an answer like any other: the call does not fail for
+///   it, and the rest is answered. Asked again later, it is read again.
+///
+/// At most [`crate::names::MAX_ACCOUNT_NAMES`] numbers a call: more is
+/// REFUSED, with a failure of the kind [`crate::kind::HOST`], and nothing
+/// is asked. The call fails otherwise only where the node could not be
+/// read.
+///
+/// A spelling never changes: what a plugin was answered it may keep. The
+/// host keeps what it read too, FOR THIS PLUGIN'S APP ONLY: a number
+/// another app already asked about costs this app its own request.
+///
+/// A host without the call answers "no such method"
+/// ([`crate::Error::is_unknown_method`]): then the text of the number
+/// ([`AccountNumber::text`]) is all there is.
+pub fn account_names(numbers: Vec<AccountNumber>) -> Call<Vec<String>> {
+    proxy().account_names(numbers.into_iter().map(|number| number.value).collect())
+}
+
+/// THE ACCOUNT A PERSON MEANS BY A NAME THEY TYPED: its number, if an
+/// account is registered under EXACTLY this spelling (a name, or a name
+/// with `+N`). None: nobody registered it; or the account that has this
+/// spelling's number is registered under ANOTHER spelling (two spellings
+/// can have one hashed number: the first registered holds it, and the
+/// other names nobody); or the text is no name at all (a capital letter, a
+/// space, a `#...` text, nothing), for which the node is not asked.
+///
+/// The host computes the number and reads the one row, as the signed-in
+/// user, every time it is asked: nothing of it is kept. The call fails
+/// only where the node could not be read.
+///
+/// For a number a plugin already holds, or the user's own
+/// ([`crate::rt::user_number`]), nothing needs asking.
+pub fn account_of(spelling: &str) -> Call<Option<AccountNumber>> {
+    Remote::new(HOST).call_as(
+        api::args::account_of {
+            spelling: spelling.to_string(),
+        },
+        account_of_result,
+    )
+}
+
+fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumber>> {
+    psio::from_pssz::<Option<u64>>(bytes).map(|number| number.map(AccountNumber::new))
 }
 
 /// A GraphQL query of the plugin's own service: the answer's text (JSON).

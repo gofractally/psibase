@@ -337,7 +337,7 @@ impl home::Guest for TokensPlugin {
         let consistent = view.apply_block(block, &events);
         supply_missing(&mut view)?;
         places.extend(logic::precisions(&view));
-        let notices = logic::notices(view.me, &places, &events)
+        let notices = logic::notices(view.me, &places, &events, &logic::account_name)
             .into_iter()
             .map(|notice| home::Notice {
                 title: notice.title,

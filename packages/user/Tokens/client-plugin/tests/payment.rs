@@ -3,6 +3,8 @@
 //! `decide_standing`): the rules, without a node and without a host. The
 //! broker's messages are delivered by hand; the host's storage is a map.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args, Allowed};
 use psibase_client_plugin::rt::testing as broker;
@@ -20,7 +22,7 @@ const SNAPSHOT: &str = r#"{"data":{
   "tokens":[]}}"#;
 
 fn sent() -> Vec<Envelope> {
-    broker::sent()
+    played::sent_where_every_name_is_registered(plugin)
         .into_iter()
         .filter(|e| !(e.to == HOST && e.method == "card_changed"))
         .collect()
@@ -71,6 +73,7 @@ fn enter(user: &str, store: &mut Store) {
 
 fn wallet_of_alice() -> Store {
     broker::reset();
+    played::reset();
     let mut store = Store::new();
     enter("alice", &mut store);
     store
@@ -384,6 +387,50 @@ fn a_payment_to_a_hashed_account_keeps_its_name_in_the_request_and_permission() 
     );
 }
 
+/// A DESTINATION IS KEPT AS THE SPELLING THE USER IS SHOWN AND APPROVES:
+/// the text of an account's number (`#...`) is no spelling, and a payment
+/// written with it is refused before anything is recorded. So no approval
+/// and no permission is ever keyed by the `#` text of a destination, and
+/// the spelling an app gives the next time cannot miss the row.
+#[test]
+fn a_destination_written_as_the_text_of_a_number_is_refused_and_nothing_is_kept() {
+    let mut store = wallet_of_alice();
+    let app = "abcdefghijklmnopqrstuvwx";
+    let numbered = account(app).to_string();
+    assert!(numbered.starts_with('#'), "{numbered}");
+    for to in [
+        Address::own(numbered.clone()),
+        Address {
+            trustee: numbered.clone(),
+            beneficiary: app.to_string(),
+            kind: 16,
+            ..Address::default()
+        },
+        Address {
+            trustee: app.to_string(),
+            beneficiary: numbered.clone(),
+            kind: 16,
+            ..Address::default()
+        },
+    ] {
+        let order = Buy {
+            to,
+            ..buy("1", app)
+        };
+        let (reply, out) = pays(&mut store, app, &order);
+        assert_eq!(reply, Err("Use the account's full name.".to_string()));
+        assert!(out.iter().all(|e| e.method != "present"));
+        assert_eq!(
+            (
+                rows(&store, "Asked"),
+                rows(&store, "Approved"),
+                rows(&store, "StandingTo")
+            ),
+            (0, 0, 0)
+        );
+    }
+}
+
 #[test]
 fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     let mut store = wallet_of_alice();
@@ -535,6 +582,7 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     // one storage for both.
     let hers = recorded(&mut store, "shop", &buy("3", "carol"));
     broker::reset();
+    played::reset();
     enter("bob", &mut store);
     assert_eq!(request(&mut store, &hers).unwrap_err(), NO_REQUEST);
     assert_eq!(decide(&mut store, &hers, true).unwrap_err(), NO_REQUEST);

@@ -61,6 +61,16 @@ pub fn account(name: &str) -> Result<AccountNumber> {
     }
 }
 
+/// Whether two texts name the same account: by NUMBER (a record holds an
+/// account as the text of its number, `#...` for a hashed one; a person
+/// is signed in under, and types, a spelling). A text that is no
+/// account's is the same as nothing but another empty text.
+pub fn same_account(a: &str, b: &str) -> bool {
+    let number = |text: &str| text.parse::<AccountNumber>().map_or(0, |n| n.value);
+    let (x, y) = (number(a), number(b));
+    x == y && (x != 0 || (a.is_empty() && b.is_empty()))
+}
+
 pub fn account_name(value: u64) -> String {
     if value == 0 {
         String::new()
@@ -732,31 +742,6 @@ pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
     ))
 }
 
-/// The name an account was registered with: asked before a send to an
-/// account whose number is a hash of its name.
-pub fn registered_name_query(account: AccountNumber) -> String {
-    format!("query {{ registeredName(account: \"{account}\") }}")
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RegisteredNameData {
-    registered_name: Option<String>,
-}
-
-pub fn registered_name_from_json(json: &str) -> Result<Option<String>> {
-    Ok(data::<RegisteredNameData>(json)?.registered_name)
-}
-
-/// Whether `typed` names the account a send to it would reach. A number
-/// that spells its name is that name's alone. A hashed number is the
-/// account of whoever registered it first, under the name it was
-/// registered with: another name with the same hash, the number written
-/// in hex, and a name nobody registered yet are not that account.
-pub fn names_recipient(typed: &str, account: AccountNumber, registered: Option<&str>) -> bool {
-    !account.is_hashed() || registered == Some(typed)
-}
-
 #[derive(Deserialize)]
 struct HolderData {
     #[serde(deserialize_with = "standing")]
@@ -932,15 +917,27 @@ pub fn token_name(text: &str) -> Result<TokenName> {
 /// issuer and the label of the token of that number as it was read.
 /// `Err`: the number was written with an account that is not the token's
 /// issuer ("bob.#3 is not a token: token 3 is alice.gold.").
+///
+/// THE TWO ACCOUNTS ARE COMPARED BY NUMBER: `written` is a spelling (or
+/// the `#` text of a number) and `issuer` is the text a record holds the
+/// account as, which for a hashed account is another text of the same
+/// number. (Whether an account is STORED under the spelling is not asked
+/// here: the client plugin asks its host before it comes here.)
 pub fn number_is_of(written: Option<&str>, id: u32, issuer: &str, called: &str) -> Result<()> {
+    let number = |text: &str| account_value(text).unwrap_or(0);
     match written {
-        Some(written) if !tokens_core::name::is_issuers(Some(written), issuer) => Err(
-            ErrorType::NotIssuersToken(tokens_core::name::not_issuers(written, id, called)),
-        ),
+        Some(written) if !tokens_core::name::is_issuers(Some(number(written)), number(issuer)) => {
+            Err(ErrorType::NotIssuersToken(tokens_core::name::not_issuers(
+                written, id, called,
+            )))
+        }
         _ => Ok(()),
     }
 }
 
+/// The token `issuer` named `name`. `issuer`: a text of the account's
+/// number (the service reads it as an account: a spelling's number is the
+/// same account's as its `#` text).
 pub fn token_by_name_query(issuer: &str, name: &tokens_core::name::TokenName) -> String {
     // (A name made by `typed` is a text's exact code.)
     let name = name.text().unwrap_or_default();
@@ -1030,8 +1027,8 @@ pub fn first_fuel_from_json(
     };
     let node = edge.node;
     if node.token_id != token
-        || node.c != holder
-        || node.d != user
+        || !same_account(&node.c, holder)
+        || !same_account(&node.d, user)
         || node.to_kind != FUEL_KIND
         || node.to_tag != 0
     {
@@ -1905,6 +1902,10 @@ pub struct Notice {
 
 /// HOW A TOKEN IS CALLED, everywhere the wallet says it
 /// (`tokens_core::name::label`: "psi", "mybank.usd-savings", "alice.#7").
+/// THE ISSUER HERE IS THE TEXT OF ITS NUMBER, which is all this file has:
+/// a hashed issuer's token is `#lahl5g6q6hxia.gold`. What a person is
+/// SHOWN is worded with the issuer's spelling by whoever can ask for it
+/// (the client plugin's `names::called`).
 pub fn token_label(id: u32, info: &TokenInfo) -> String {
     tokens_core::name::label(&account_name(info.issuer), info.name.as_ref(), id)
 }
@@ -1932,7 +1933,15 @@ pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
 /// certain somebody else acted, there is a notice. A transfer says whose
 /// act it was (`by`): one out of an address by an account that is no
 /// party of it is the token's issuer using its right to take.
-pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Event]) -> Vec<Notice> {
+///
+/// `name`: what an account is WRITTEN as, from its number (the caller's:
+/// the number's own text is not the name of a hashed account).
+pub fn notices(
+    me: u64,
+    precisions: &BTreeMap<u32, (u8, String)>,
+    events: &[Event],
+    name: &dyn Fn(u64) -> String,
+) -> Vec<Notice> {
     let amount = |token: u32, raw: u64| match precisions.get(&token) {
         Some((places, label)) => format!("{} {label}", decimal::format(raw, *places)),
         None => format!("{} of token #{token}", decimal::format(raw, 0)),
@@ -1966,12 +1975,12 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     } else if from.beneficiary == me {
                         format!(
                             "The issuer took {what} that {} held for you",
-                            account_name(from.trustee)
+                            name(from.trustee)
                         )
                     } else {
                         format!(
                             "The issuer took {what} that you held for {}",
-                            account_name(from.beneficiary)
+                            name(from.beneficiary)
                         )
                     };
                     told.push(notice(title, memo));
@@ -1979,7 +1988,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                 }
                 // Sent to me, and waiting for me to accept.
                 if to.is_pending() && to.beneficiary == me && to.trustee != me {
-                    let by = account_name(to.trustee);
+                    let by = name(to.trustee);
                     told.push(notice(format!("{by} sent you {what}"), memo));
                 }
                 // Sent to me, and in my balance. (What I move there
@@ -1990,7 +1999,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && from.beneficiary != me
                 {
-                    let by = account_name(from.trustee);
+                    let by = name(from.trustee);
                     told.push(notice(format!("You received {what} from {by}"), memo));
                 }
                 // What I sent and was waiting: accepted by its receiver.
@@ -1999,7 +2008,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && to.is_own()
                     && to.trustee == from.beneficiary
                 {
-                    let by = account_name(from.beneficiary);
+                    let by = name(from.beneficiary);
                     told.push(notice(format!("{by} accepted {what}"), ""));
                 }
                 // What was waiting for me went back to its sender. (If
@@ -2015,7 +2024,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && from.beneficiary != me
                 {
-                    let by = account_name(to.trustee);
+                    let by = name(to.trustee);
                     told.push(notice(format!("{by} now holds {what} more for you"), memo));
                 } else if !from.is_own()
                     && !from.is_pending()
@@ -2023,7 +2032,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && !(to.is_own() && to.trustee == me)
                 {
-                    let by = account_name(from.trustee);
+                    let by = name(from.trustee);
                     told.push(notice(
                         format!("{by} took {what} from what it held for you"),
                         memo,
@@ -2449,7 +2458,8 @@ pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'sta
 /// from somebody else's balance, a waiting transfer accepted by its
 /// receiver as its sender sees it).
 pub fn effect_on(me: &str, from: (&str, &str, u8), to: (&str, &str, u8)) -> &'static str {
-    let own = |a: (&str, &str, u8)| a.0 == me && a.1 == me && a.2 == kind::NONE;
+    let own =
+        |a: (&str, &str, u8)| same_account(a.0, me) && same_account(a.1, me) && a.2 == kind::NONE;
     if own(to) {
         "incoming"
     } else if own(from) {
