@@ -520,13 +520,17 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
 - `MarginParams` is ONE STRUCT, read once per action by the clock step (`Act::params`); no constant of
   stage 2 is in the rules. The P table's defaults are `MarginParams::DEFAULTS`, which the service's
   `Config2Row.defaults` starts as and `setParams(0, ..)` replaces.
-- `MarginParams` HAS 38 FIELDS (2026-12-19, with the model at 6b68675be9): `minPosition` (atoms,
-  default 10,000) stands after `protectWeakest`, in the middle of the struct, as `service-2.schema`
-  has it. It is a field of the two stored rows (`Config2Row.defaults`, `ParamsRow`), of
-  `setParams`' argument and of event 16, so a row or an event of the 37 fields does not read as
-  one of the 38: said here because the 37 were pushed. NO CHAIN RUNS STAGE 2; an upgrade from a
-  stage 1 package finds no such row (`tests/src/upgrade.rs`). In this build the field is stored,
-  said and bounded and no rule reads it: what it bounds is a position that owes (M4 (h)).
+- `MarginParams` HAS 37 FIELDS (2026-12-19, with the model at 76226001a9), and they are NOT the 37
+  that were first pushed: `minPosition` (atoms, default 10,000) came in after `protectWeakest`, in
+  the middle of the struct, as `service-2.schema` has it (with the model at 6b68675be9: 38 fields,
+  also pushed), and `coverStepPpm` is STRUCK (the coordinator's 22:30 decision, D: no rule reads it
+  since K3 takes the least that leaves the position inside); the order of the others is unchanged
+  (`coverRewardPpm`, then `coversPerAction`). The struct is the two stored rows
+  (`Config2Row.defaults`, `ParamsRow`), `setParams`' argument and event 16, so a row or an event
+  of either earlier shape does not read as one of this. NO CHAIN RUNS STAGE 2; an upgrade from a
+  stage 1 package finds no such row (`tests/src/upgrade.rs`).
+- `coversPerAction` IS FROM 1 TO 8 (22:30, G): 0 is `bad params` also where nothing can be
+  borrowed. Vector `tie-covers-per-action`.
 - RULE 21's TIE (`MarginParams::tied`, asked with the bounds by `valid`; `actions-2.md` rule 21,
   the lines (1) to (4)) is whole in this build although nothing can be borrowed in it: the
   parameters a market keeps are the ones the later parts will find. `setParams` is the only

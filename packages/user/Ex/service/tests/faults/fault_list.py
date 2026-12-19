@@ -97,6 +97,9 @@ FAULTS_2AB = [
  ('PA9', 'tie (4): a least position under its floor is accepted', [(P, '                && p.least_position_floor()\n                    .is_some_and(|floor| p.minPosition as u64 >= floor))\n', '                && true)\n')], 'stage2_least_floor'),
  ('PA9u', 'the same, against the unit test of the tie', [(P, '                && p.least_position_floor()\n                    .is_some_and(|floor| p.minPosition as u64 >= floor))\n', '                && true)\n')], 'the_tie_holds_where'),
  ('PA10', 'the least position of the defaults is 0, not 10,000', [(P, '        minPosition: 10_000,\n', '        minPosition: 0,\n')], 'stage2_params_set'),
+ # ---- rule 21, G: at least one cover step an action (the model's CoversNone)
+ ('PA11', 'rule 21: no cover step an action is accepted', [(P, '            && (1..=8).contains(&p.coversPerAction)\n', '            && (0..=8).contains(&p.coversPerAction)\n')], 'stage2_tie_covers_per_action'),
+ ('PA11u', 'the same, against the unit test of the defaults', [(P, '            && (1..=8).contains(&p.coversPerAction)\n', '            && (0..=8).contains(&p.coversPerAction)\n')], 'the_defaults_are_accepted'),
  # ---- rule 20
  ('SO1', 'setOpen: anybody', [(TW, 'pub fn set_open<W: World>(w: &mut W, bits: u32) -> R<()> {\n    if w.sender() != w.ex() {\n', 'pub fn set_open<W: World>(w: &mut W, bits: u32) -> R<()> {\n    if false {\n')], 'set_open_is_exs'),
  ('SO2', 'setOpen: a part the build lacks can be opened', [(TW, '    if bits & !part::BUILT != 0 {\n', '    if false {\n')], 'set_open_is_exs'),

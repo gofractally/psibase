@@ -249,7 +249,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
                 .unwrap_or_else(|e| panic!("a setParams step: {e}"));
             assert_eq!(
                 args["params"].as_object().map(|o| o.len()),
-                Some(38),
+                Some(37),
                 "a setParams step carries every field"
             );
             one(ex.setParams(market(), params), Out::Nothing)

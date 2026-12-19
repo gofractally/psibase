@@ -75,7 +75,8 @@ pub struct MarginParams {
     pub minPosition: u32,
     pub penaltyPpm: u32,
     pub coverRewardPpm: u32,
-    pub coverStepPpm: u32,
+    /// The cover steps one action makes before its own legs (K1): at least
+    /// one (rule 21).
     pub coversPerAction: u32,
     pub coverMax: u32,
     pub coverLevelsMax: u32,
@@ -121,7 +122,6 @@ impl MarginParams {
         minPosition: 10_000,
         penaltyPpm: 1_000,
         coverRewardPpm: 500_000,
-        coverStepPpm: 100_000,
         coversPerAction: 2,
         coverMax: 8,
         coverLevelsMax: 8,
@@ -205,8 +205,9 @@ impl MarginParams {
             && p.slowWindow >= 1
             && p.exitDay >= 1
             && p.exitRatePpm <= PPM
-            && (1..=PPM).contains(&p.coverStepPpm)
-            && p.coversPerAction <= 8
+            // At least one cover step an action: a market where anything can be
+            // owed is never one where nobody is covered.
+            && (1..=8).contains(&p.coversPerAction)
             && p.coverMax <= 32
             && (1..=max_levels).contains(&p.coverLevelsMax)
             && (1..=256).contains(&p.edgeWalkMax)
@@ -272,6 +273,27 @@ mod tests {
         assert!(!MarginParams {
             maintenanceMarginPpm: 1_027_499,
             ..unlent
+        }
+        .valid(32));
+        // At least one cover step an action, at most eight.
+        assert!(!MarginParams {
+            coversPerAction: 0,
+            ..d
+        }
+        .valid(32));
+        assert!(MarginParams {
+            coversPerAction: 1,
+            ..d
+        }
+        .valid(32));
+        assert!(MarginParams {
+            coversPerAction: 8,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            coversPerAction: 9,
+            ..d
         }
         .valid(32));
         // `cover_levels_max` is tested against the level limit as it stands.
