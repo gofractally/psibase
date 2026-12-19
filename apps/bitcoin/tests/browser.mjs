@@ -97,7 +97,13 @@ const confirmedAt = (height) => ({ confirmed: true, block_height: height, block_
 const someone = { scriptpubkey: "0014" + "ab".repeat(20), scriptpubkey_address: addressOf("0014" + "ab".repeat(20)), value: 500000 };
 /** Transactions as Esplora tells them, newest last. */
 const txs = [];
-const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout];
+/**
+ * Coins of BEFORE THIS RUN: outputs the bridge held when the walk began, on a chain that stays up (what an earlier
+ * walk left it), which a payout may spend beside this run's deposit. Their values are the bridge's own plan's
+ * (side.sh gather); a real Esplora knows every coin, and says no transaction's fee without them.
+ */
+const before = new Map();
+const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout] ?? before.get(`${txid}:${vout}`);
 const esploraTx = (tx, status, prevout) => {
     const vin = Array.from({ length: tx.inputsLength }, (_, i) => {
         const input = tx.getInput(i);
@@ -525,7 +531,10 @@ await step(a, 'the withdrawal in progress names its batch and its signatures: "b
     await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
-    payout.raw = side("gather").raw;
+    const gathered = side("gather");
+    payout.raw = gathered.raw;
+    // (What the payout spends that this run never saw: the bridge's, by its plan.)
+    for (const input of gathered.inputs) if (!coinAt(input.txid, input.vout)) before.set(`${input.txid}:${input.vout}`, { ...someone, value: input.value });
     await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`], false);
     await shot("08-withdraw-signed");
 });
