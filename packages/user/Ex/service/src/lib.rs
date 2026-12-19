@@ -2,7 +2,12 @@
 //! is one constant-product pool and one limit book on a 10-bit price grid;
 //! the orders of a price are pooled and filled in proportion.
 //!
+//! STAGE 2 (`mocks/trade/build2/actions-2.md`), the sub-stages this build
+//! has ([`params::part::BUILT`]): 2a, the margin account without debt, and
+//! 2b, the clock and the band. Each is behind its bit of rule 20.
+//!
 //! - [`math`]: the numbers, exact, with every rounding direction.
+//! - [`params`]: stage 2's numbers (`MarginParams`) and the parts of rule 20.
 //! - [`rules`]: the actions, over a `World` (so the query service can ask
 //!   "what would this do" of the same code).
 //! - [`chain`]: the world on the chain: the tables below, the token
@@ -14,12 +19,16 @@
 //! what rests at a price in LEVEL `{ex, ex, 19, market << 32 | side << 24 |
 //! rank}`, unclaimed proceeds in PAID `{ex, ex, 22, market}`. The figures
 //! in the tables below are `ex`'s own count of those rows (I1 to I3).
+//! Stage 2 adds a person's margin account of a market, MARGIN `{ex, person,
+//! 17, market}`, a row per token of the pair.
 #![allow(non_snake_case)]
 
 pub mod chain;
 pub mod index;
 pub mod math;
+pub mod params;
 pub mod rules;
+pub use params::MarginParams;
 #[cfg(test)]
 #[path = "../../tests/src/mod.rs"]
 mod tests;
@@ -69,12 +78,21 @@ pub struct OrderInput {
 
 /// What a `take` did: base and quote traded (quote without the fee), the
 /// fee in the asset paid, the level legs that traded.
+///
+/// Stage 2 (rule 9) added the last four at the end: what a margin take
+/// borrowed and repaid, the cover steps the action ran first, and why it
+/// ended with base left: 0 it did not, or the limit did; 1 the level limit;
+/// 2 a lend level the weakest position needs (K2); 3 the band (9b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct TakeResult {
     pub base: u64,
     pub quote: u64,
     pub fee: u64,
     pub levels: u32,
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub covers: u32,
+    pub stopped: u8,
 }
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
@@ -116,6 +134,48 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
+    // Stage 2 (`actions-2.md` section 5). 7, 9, 11 to 15 are later sub-stages'.
+    pub const CLOCK_CHANGED: u8 = 8;
+    pub const POSITION_CHANGED: u8 = 10;
+    pub const PARAMS_CHANGED: u8 = 16;
+    pub const OPEN_CHANGED: u8 = 17;
+
+    /// 8: a market's clock step advanced its clock (C1, C2). `slow`: log2
+    /// of the reference price, Q48.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ClockChanged {
+        pub market: u32,
+        pub slow: i64,
+        pub time: u32,
+    }
+
+    /// 10, to the account only: its margin account of a market as `ex`
+    /// counts it. All zero: no row.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct PositionChanged {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub heldBase: u64,
+        pub heldQuote: u64,
+        pub sharesBase: u128,
+        pub sharesQuote: u128,
+        pub lendOrders: u16,
+    }
+
+    /// 16: a market's parameters (market 0: the defaults new markets start with).
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ParamsChanged {
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// 17: rule 20. `built`: the parts this build has.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct OpenChanged {
+        pub open: u32,
+        pub built: u32,
+        pub borrowSince: u32,
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct ConfigChanged {
@@ -379,14 +439,81 @@ pub mod tables {
             (self.owner, self.id)
         }
     }
+
+    // STAGE 2. Every row of stage 2 is in a table of its own: no table of
+    // stage 1 gains a field or an index, so a stage 1 chain upgrades as it
+    // is (the package's check refuses any change of an index, and any field
+    // that is not optional and last).
+
+    /// The service's one row of stage 2: the parts that are open (rule
+    /// 20), when BORROW was last opened (0: never), and the parameters a
+    /// new market starts with (rule 21 with market 0). Not there: nothing
+    /// is open and the defaults are `MarginParams::DEFAULTS`.
+    #[table(name = "Config2Table", index = 9)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Config2Row {
+        pub open: u32,
+        pub borrow_since: u32,
+        pub defaults: crate::MarginParams,
+    }
+    impl Config2Row {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A market's parameters (P): written at `createMarket` and by rule 21.
+    /// A market made before stage 2 has none until its first clock step.
+    #[table(name = "ParamsTable", index = 10)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ParamsRow {
+        #[primary_key]
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// A market's clock (C1, C2): the time of its last clock step and the
+    /// average `slow`, log2 of the reference price in Q48. Written once
+    /// per block time, by the first action that names the market.
+    #[table(name = "ClockTable", index = 11)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ClockRow {
+        #[primary_key]
+        pub market: u32,
+        pub time: u32,
+        pub slow: i64,
+    }
+
+    /// A POSITION: a person's margin account of a market as `ex` has
+    /// counted it (M1). `held_*`: of the two MARGIN rows (I9: a row holds
+    /// at least this). `ds_*`: debt shares; `lend_orders`: the account's
+    /// lendable orders in the market (both 0 in a build without 2c, 2e).
+    /// A position that is all zero has no row. The key is the one index:
+    /// one person's position of a market, and one person's positions.
+    #[table(name = "PositionTable", index = 12)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct PositionRow {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub held_base: u64,
+        pub held_quote: u64,
+        pub ds_base: u128,
+        pub ds_quote: u128,
+        pub lend_orders: u16,
+    }
+    impl PositionRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.market)
+        }
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
 pub mod service {
     use crate::chain::OnChain;
     use crate::math;
-    use crate::rules::{self, OrderIn, R};
-    use crate::{EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult};
+    use crate::rules::{self, two, OrderIn, R};
+    use crate::{EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult};
     use psibase::*;
 
     fn done<T>(r: R<T>) -> T {
@@ -402,6 +529,10 @@ pub mod service {
 
     fn ratio(r: Ratio) -> math::Ratio {
         math::Ratio { quote: r.quote, base: r.base }
+    }
+
+    fn taken(o: rules::TakeOut) -> TakeResult {
+        TakeResult { base: o.base, quote: o.quote, fee: o.fee, levels: o.levels, borrowed: o.borrowed, repaid: o.repaid, covers: o.covers, stopped: o.stopped }
     }
 
     /// Rule 0. `ex` accepts `token` if it has not, then opens the
@@ -470,10 +601,11 @@ pub mod service {
 
     /// Rule 9. Trades `amount` of base now (side 0: buys it, 1: sells
     /// it), not beyond `worstPrice` and over at most the level limit.
+    /// `mode`: 0 from and into the spot row; any other (9m), from and into
+    /// the sender's margin account of the market.
     #[action]
     fn take(market: u32, mode: u8, side: u8, amount: u64, worstPrice: Ratio, atLeast: u64) -> TakeResult {
-        let o = done(rules::take(&mut OnChain::new(), market, mode, side, amount, ratio(worstPrice), atLeast));
-        TakeResult { base: o.base, quote: o.quote, fee: o.fee, levels: o.levels }
+        taken(done(rules::take(&mut OnChain::new(), market, mode, side, amount, ratio(worstPrice), atLeast)))
     }
 
     /// Rule 11. Only `ex` itself.
@@ -482,22 +614,80 @@ pub mod service {
         done(rules::set_max_levels(&mut OnChain::new(), n))
     }
 
-    /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.
+    /// Rule 12. The sender's spot row to its margin account of the market.
     #[action]
-    #[allow(unused_variables)]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(two::moves(&mut OnChain::new(), two::Move::ToMargin, market, token, amount))
     }
 
+    /// Rule 12. The sender's margin account of the market back to its spot row.
     #[action]
-    #[allow(unused_variables)]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(two::moves(&mut OnChain::new(), two::Move::ToSpot, market, token, amount))
     }
 
+    /// Rule 12. The sender's margin account of the market to its own
+    /// balance in the token service (which may refuse it).
     #[action]
-    #[allow(unused_variables)]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(two::moves(&mut OnChain::new(), two::Move::Withdraw, market, token, amount))
+    }
+
+    /// Rule 22. Opens the sender's margin row of the market for one of its
+    /// two tokens, empty; a deposit is the sender's own transfer into it.
+    #[action]
+    fn openMargin(market: u32, token: u32) {
+        done(two::open_margin(&mut OnChain::new(), market, token))
+    }
+
+    /// Rule 23. Counts what the sender's two margin rows of the market
+    /// hold (M1), so that a deposit `ex` did not make is in the position.
+    #[action]
+    fn credit(market: u32) {
+        done(two::credit(&mut OnChain::new(), market))
+    }
+
+    /// Rule 19. Anybody: the market's clock step and nothing else.
+    #[action]
+    fn poke(market: u32) {
+        done(two::poke(&mut OnChain::new(), market))
+    }
+
+    /// Rule 20. Only `ex`. `bits`: the parts that are open from now on.
+    #[action]
+    fn setOpen(bits: u32) {
+        done(two::set_open(&mut OnChain::new(), bits))
+    }
+
+    /// Rule 21. Only `ex`. A market's parameters; market 0: the defaults
+    /// a new market starts with.
+    #[action]
+    fn setParams(market: u32, params: MarginParams) {
+        done(two::set_params(&mut OnChain::new(), market, params))
+    }
+
+    /// Rule 15: sub-stage 2d. The shape exists; with nothing owed by
+    /// anybody in this build it answers `nothing owed`.
+    #[action]
+    fn payBack(market: u32, amount: u64, worstPrice: Ratio) -> TakeResult {
+        taken(done(two::pay_back(&mut OnChain::new(), market, amount, ratio(worstPrice))))
+    }
+
+    /// Rule 14: sub-stage 2d. The shape exists; its part is not open.
+    #[action]
+    fn cover(market: u32, max: u32) -> u32 {
+        done(two::cover(&mut OnChain::new(), market, max))
+    }
+
+    /// Rule 18b: sub-stage 2f. The shape exists; its part is not open.
+    #[action]
+    fn claimExit(market: u32) {
+        done(two::claim_exit(&mut OnChain::new(), market, false))
+    }
+
+    /// Rule 18c: sub-stage 2f. The shape exists; its part is not open.
+    #[action]
+    fn cancelExit(market: u32) {
+        done(two::claim_exit(&mut OnChain::new(), market, true))
     }
 }

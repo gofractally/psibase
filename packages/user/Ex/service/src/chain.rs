@@ -14,6 +14,7 @@ use event_wire::{Audience, Kind};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::services::tokens::{Address, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens};
 use psibase::services::transact::Wrapper as Transact;
+use crate::MarginParams;
 use psibase::{AccountNumber, Memo, ServiceWrapper, Table};
 use psio::pjson::Value;
 
@@ -188,6 +189,37 @@ impl World for OnChain {
         OrderTable::new().get_index::<(AccountNumber, u32, u64)>(1).range((owner, market, 0)..=(owner, market, u64::MAX)).take(limit).collect()
     }
 
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::new().get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: MarginParams::DEFAULTS })
+    }
+    fn put_config2(&mut self, c: &Config2Row) {
+        Config2Table::new().put(c).unwrap();
+    }
+    fn params(&mut self, market: u32) -> Option<MarginParams> {
+        ParamsTable::new().get_index_pk().get(&market).map(|r| r.params)
+    }
+    fn put_params(&mut self, market: u32, p: &MarginParams) {
+        ParamsTable::new().put(&ParamsRow { market, params: *p }).unwrap();
+    }
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        ClockTable::new().get_index_pk().get(&market)
+    }
+    fn put_clock(&mut self, c: &ClockRow) {
+        ClockTable::new().put(c).unwrap();
+    }
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        PositionTable::new().get_index_pk().get(&(account, market))
+    }
+    fn put_position(&mut self, p: &PositionRow) {
+        PositionTable::new().put(p).unwrap();
+    }
+    fn del_position(&mut self, account: AccountNumber, market: u32) {
+        let table = PositionTable::new();
+        if let Some(p) = table.get_index_pk().get(&(account, market)) {
+            table.remove(&p);
+        }
+    }
+
     fn token(&mut self, id: u32) -> Option<TokenInfo> {
         Tokens::call().getToken(id).map(|t| TokenInfo { precision: t.precision, listable: listable(t.flags, t.may_proxy) })
     }
@@ -264,6 +296,21 @@ impl World for OnChain {
                     open,
                 };
                 stream(&Audience::of(&[o.owner.value]), ui::ORDER_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::ClockChanged(c) => {
+                let e = ui::ClockChanged { market: c.market, slow: c.slow, time: c.time };
+                stream(&Audience::Public, ui::CLOCK_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::PositionChanged(p) => {
+                let e = ui::PositionChanged { account: p.account, market: p.market, heldBase: p.held_base, heldQuote: p.held_quote, sharesBase: p.ds_base, sharesQuote: p.ds_quote, lendOrders: p.lend_orders };
+                // To the account only: a public event names no account.
+                stream(&Audience::of(&[p.account.value]), ui::POSITION_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::ParamsChanged(market, params) => {
+                stream(&Audience::Public, ui::PARAMS_CHANGED, &psio::to_pssz(&ui::ParamsChanged { market, params }));
+            }
+            Event::OpenChanged { open, built, borrow_since } => {
+                stream(&Audience::Public, ui::OPEN_CHANGED, &psio::to_pssz(&ui::OpenChanged { open, built, borrowSince: borrow_since }));
             }
         }
     }

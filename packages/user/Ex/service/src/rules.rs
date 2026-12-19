@@ -9,9 +9,23 @@
 //! CUSTODY (`tokens-contract.md` A): every amount is in a row of the token
 //! service. [`debit_spot`] is the ONE function that takes from a person's
 //! spot row (rule S1).
+//!
+//! STAGE 2 (`actions-2.md`), what this file gains for it:
+//! - C1, the clock step, is ONE function, [`Act::clock_step`], and it is
+//!   the first thing [`Act::new`] does once the market is known. The
+//!   actions C1's own list leaves out make their `Act` with [`Act::quiet`].
+//! - The market's `MarginParams` are read once an action, there.
+//! - [`debit_margin`] is the ONE function that takes from a margin row
+//!   (rule S2, the wall I10).
+//! - 9b, the band, bounds every pool leg ([`Act::band`]).
+//! Stage 2's own actions are in [`two`].
 
-use crate::math::{self, Bound, Price, Ratio, ASK, BID};
+pub mod two;
+
+use crate::math::{self, Band, Bound, Price, Ratio, ASK, BID};
+use crate::params::part;
 use crate::tables::*;
+use crate::MarginParams;
 use core::cmp::Ordering;
 use psibase::services::tokens::{Address, Kind, Tag};
 use psibase::AccountNumber;
@@ -25,6 +39,9 @@ pub const CROSS: &str = "would cross";
 pub const NOTHING: &str = "nothing done";
 pub const NO_MARKET: &str = "no market";
 pub const MARGIN: &str = "margin not open";
+pub const BORROWING: &str = "borrowing not open";
+/// A closed part other than MARGIN, BORROW and LEND (`actions-2.md` section 4).
+pub const NOT_OPEN: &str = "not open";
 
 /// The kinds of `ex`'s rows in the token service, and their terms.
 pub const KIND_SPOT: u8 = 16;
@@ -33,6 +50,8 @@ pub const KIND_POOL: u8 = 18;
 pub const KIND_LEVEL: u8 = 19;
 pub const KIND_PAID: u8 = 22;
 pub const TERMS_SPOT: u8 = 0x23;
+/// D14: only the trustee withdraws, anybody deposits, the row is kept at zero.
+pub const TERMS_MARGIN: u8 = 0x25;
 pub const TERMS_POOL: u8 = 0x21;
 pub const TERMS_LEVEL: u8 = 0x01;
 pub const TERMS_PAID: u8 = 0x21;
@@ -41,6 +60,10 @@ pub const TERMS_OWN: u8 = 0;
 
 pub fn spot(ex: AccountNumber, a: AccountNumber) -> Address {
     Address { trustee: ex, beneficiary: a, kind: Kind(KIND_SPOT), tag: Tag(0) }
+}
+/// MARGIN(a, M): a person's margin account of a market, a row per token of the pair.
+pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
+    Address { trustee: ex, beneficiary: a, kind: Kind(KIND_MARGIN), tag: Tag(market as u64) }
 }
 pub fn pool_row(ex: AccountNumber, market: u32) -> Address {
     Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_POOL), tag: Tag(market as u64) }
@@ -100,6 +123,7 @@ impl Leg {
             "enter" => "Pool entry",
             "exit" => "Pool exit",
             "dust" => "Rounding to the pool",
+            "move" => "Margin transfer",
             _ => "",
         }
     }
@@ -118,6 +142,15 @@ pub enum Event {
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
     ConfigChanged(u32),
+    // Stage 2 (`actions-2.md` section 5).
+    /// 8: a market's clock step advanced its clock.
+    ClockChanged(ClockRow),
+    /// 10, to the account only: its position as the action left it (all zero: no row).
+    PositionChanged(PositionRow),
+    /// 16: a market's parameters (market 0: the defaults).
+    ParamsChanged(u32, MarginParams),
+    /// 17.
+    OpenChanged { open: u32, built: u32, borrow_since: u32 },
 }
 
 pub trait World {
@@ -157,6 +190,20 @@ pub trait World {
     fn del_order(&mut self, o: &OrderRow);
     /// An account's orders of a market, lowest id first.
     fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow>;
+
+    // Stage 2.
+    /// The parts that are open and the defaults; before rule 20 or 21
+    /// wrote it: nothing open, `MarginParams::DEFAULTS`.
+    fn config2(&mut self) -> Config2Row;
+    fn put_config2(&mut self, c: &Config2Row);
+    /// None: a market made before stage 2 that has had no clock step yet.
+    fn params(&mut self, market: u32) -> Option<MarginParams>;
+    fn put_params(&mut self, market: u32, p: &MarginParams);
+    fn clock(&mut self, market: u32) -> Option<ClockRow>;
+    fn put_clock(&mut self, c: &ClockRow);
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow>;
+    fn put_position(&mut self, p: &PositionRow);
+    fn del_position(&mut self, account: AccountNumber, market: u32);
 
     // The token service, asked as `ex`.
     fn token(&mut self, id: u32) -> Option<TokenInfo>;
@@ -214,6 +261,20 @@ fn debit_spot<W: World>(w: &mut W, owner: AccountNumber, token: u32, to: &Addres
         return Err("fault: spot");
     }
     let from = spot(w.ex(), owner);
+    send(w, token, &from, to, amount, terms, leg);
+    Ok(())
+}
+
+/// RULE S2, THE ONE DEBIT OF A MARGIN ROW (I10, the wall). `ex` takes
+/// funds out of MARGIN(owner, market) only inside an action whose sender
+/// is `owner`. No other function of this build names a margin row as
+/// `from`. (The text's other case, a cover step of that position, is 2d:
+/// it is added HERE and nowhere else.)
+fn debit_margin<W: World>(w: &mut W, owner: AccountNumber, market: u32, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
+    if w.sender() != owner {
+        return Err("fault: margin");
+    }
+    let from = margin_row(w.ex(), owner, market);
     send(w, token, &from, to, amount, terms, leg);
     Ok(())
 }
@@ -328,6 +389,15 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
     let now = w.now();
+    // Rule 3 (stage 2): the market starts with the defaults, and
+    // `createMarket` is its clock step of this block: the average starts
+    // at the pool's price (C2). Events 16 and 8 after 0.
+    let params = w.config2().defaults;
+    let clock = ClockRow { market: id, time: now, slow: math::slow_at(p.x, p.y) };
+    w.put_params(id, &params);
+    w.put_clock(&clock);
+    w.emit(Event::ParamsChanged(id, params));
+    w.emit(Event::ClockChanged(clock));
     w.index(pool_record(&p, now));
     w.emit(Event::PoolChanged(p, now));
     Ok(id)
@@ -351,6 +421,8 @@ pub struct Legs {
     pub left: u64,
     /// The level of the final fill; none when the pool made it (list 13).
     pub last_level: Option<Price>,
+    /// 9b: the pool leg last worked out was cut short by the band.
+    pub band_cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -359,6 +431,32 @@ pub struct TakeOut {
     pub quote: u64,
     pub fee: u64,
     pub levels: u32,
+    // Stage 2 (rule 9). The first three are 0 in a build without debt.
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub covers: u32,
+    /// Why the take ended with base left: 0 it did not, or its limit
+    /// ended it; 1 the level limit; 3 the band (2 is K2's, 2d).
+    pub stopped: u8,
+}
+
+/// A POSITION's figures (`actions-2.md` section 2), base then quote:
+/// what `ex` has counted of the two margin rows, the debt shares, the
+/// account's lendable orders. All zero: no row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Position {
+    pub held: [u64; 2],
+    pub ds: [u128; 2],
+    pub lend_orders: u16,
+}
+
+impl Position {
+    fn of(row: Option<PositionRow>) -> Position {
+        row.map_or(Position::default(), |r| Position { held: [r.held_base, r.held_quote], ds: [r.ds_base, r.ds_quote], lend_orders: r.lend_orders })
+    }
+    fn row(&self, account: AccountNumber, market: u32) -> PositionRow {
+        PositionRow { account, market, held_base: self.held[0], held_quote: self.held[1], ds_base: self.ds[0], ds_quote: self.ds[1], lend_orders: self.lend_orders }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -442,10 +540,43 @@ pub struct Act<'a, W: World> {
     seq: Option<u64>,
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
+
+    // STAGE 2. What the clock step read, once ([`Act::clock_step`]). An
+    // action made with [`Act::quiet`] has read none of it: nothing is open
+    // for it and it makes no pool leg.
+    /// The parts that are open (rule 20).
+    pub open: u32,
+    /// The market's parameters (P).
+    pub params: MarginParams,
+    /// The market's clock after this action's clock step.
+    pub clock: ClockRow,
+    /// The clock step advanced the clock in this action: event 8.
+    stepped: bool,
+    /// The market's parameters were written in this action: event 16.
+    params_said: bool,
+    /// 9m: THE ACTION IS IN MARGIN MODE. What it pays comes from the
+    /// sender's margin account of this market and what it is paid goes
+    /// into it; it names no spot row (I10).
+    margin: bool,
+    /// The sender's position of the market: as it was stored when the
+    /// action read it, and as the action leaves it. None: not read.
+    position: Option<(Position, Position)>,
+    /// Rule 23: event 10 is sent whether the position changed or not.
+    said: bool,
 }
 
 impl<'a, W: World> Act<'a, W> {
+    /// An action that names a market: `no market`, then C1 FIRST.
     pub fn new(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
+        let mut act = Act::quiet(w, market)?;
+        act.clock_step();
+        Ok(act)
+    }
+
+    /// The actions C1's own list leaves out (`cancel`, `claim` and
+    /// `cancelAll` of orders that are not lendable): no clock step, and
+    /// nothing of stage 2 is read.
+    pub fn quiet(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
         let m = w.market(market).ok_or(NO_MARKET)?;
         let p = w.pool(market).ok_or(NO_MARKET)?;
         let max_levels = w.config().max_levels;
@@ -464,7 +595,124 @@ impl<'a, W: World> Act<'a, W> {
             tape: None,
             seq: None,
             dry: false,
+            open: 0,
+            params: MarginParams::DEFAULTS,
+            clock: ClockRow { market, time: 0, slow: 0 },
+            stepped: false,
+            params_said: false,
+            margin: false,
+            position: None,
+            said: false,
         })
+    }
+
+    /// C1, THE CLOCK STEP, AND THE ONE PLACE IT IS. Once per market and
+    /// block time, before anything else of an action that names the
+    /// market; a second action at that time finds `now = clock.time` and
+    /// does nothing. It is the only place the block's time decides
+    /// anything, and it sends no transfer. It runs whatever parts are
+    /// open (rule 20's bits gate actions and bounds, not the clock).
+    ///
+    /// It is also where an action reads the parts that are open, the
+    /// market's parameters and its clock: once.
+    fn clock_step(&mut self) {
+        let id = self.id();
+        let config = self.w.config2();
+        self.open = config.open;
+        self.params = match self.w.params(id) {
+            Some(p) => p,
+            None => {
+                // A market made before stage 2: it gets the defaults as
+                // they stand at its first clock step (event 16).
+                self.w.put_params(id, &config.defaults);
+                self.params_said = true;
+                config.defaults
+            }
+        };
+        let (x, y, now) = (self.p.x, self.p.y, self.now);
+        match self.w.clock(id) {
+            Some(c) if now <= c.time => {
+                self.clock = c;
+                return;
+            }
+            Some(c) => {
+                // C2: the average moves toward the pool's price as the
+                // block found it: what the last action of an earlier
+                // block left.
+                let dt = now - c.time;
+                self.clock = ClockRow { market: id, time: now, slow: math::slow_after(c.slow, x, y, self.params.slowWindow, dt) };
+            }
+            // A market made before stage 2: its clock starts here, at the
+            // pool's price, as a new market's does at `createMarket`.
+            None => self.clock = ClockRow { market: id, time: now, slow: math::slow_at(x, y) },
+        }
+        // (For each token C4 then C3: 2c. C5, the exit slice: 2f. C6: 2e.)
+        self.w.put_clock(&self.clock);
+        self.stepped = true;
+    }
+
+    /// 9b: what bounds a pool leg beside rule 9's own bounds, read from
+    /// the pool as it stands before the leg. While the part BAND is
+    /// closed, or `speed_ppm` is 0: nothing.
+    fn band(&self) -> Band {
+        if self.open & part::BAND == 0 || self.params.speedPpm == 0 {
+            return Band::NONE;
+        }
+        Band::of(self.p.x, self.p.y, self.clock.slow, self.params.speedPpm)
+    }
+
+    /// M1 FOR THE SENDER: its position of this market, with what its two
+    /// margin rows hold above `held` added to it (a deposit `ex` did not
+    /// make). Read once an action; written when the action is done.
+    /// (M2, the repayment of what a position holds of the token it owes,
+    /// is 2c: no position of this build owes.)
+    fn count(&mut self) -> Position {
+        if let Some((_, p)) = self.position {
+            return p;
+        }
+        let stored = Position::of(self.w.position(self.sender, self.id()));
+        let mut p = stored;
+        let row = margin_row(self.ex, self.sender, self.id());
+        for (t, token) in [self.m.base, self.m.quote].into_iter().enumerate() {
+            p.held[t] = p.held[t].max(self.w.look(token, &row).amount);
+        }
+        self.position = Some((stored, p));
+        p
+    }
+
+    /// The sender's position as the action leaves it (after [`Act::count`]).
+    fn set_position(&mut self, p: Position) {
+        if let Some((_, now)) = &mut self.position {
+            *now = p;
+        }
+    }
+
+    /// Rule 21 for this market, after its clock step ran with the old values.
+    fn set_params(&mut self, params: MarginParams) {
+        self.params = params;
+        self.w.put_params(self.m.id, &params);
+        self.params_said = true;
+    }
+
+    /// WHAT THE ACTION TAKES FROM ITS SENDER: from the spot row (S1), or
+    /// in margin mode from the margin account of this market (S2).
+    fn debit(&mut self, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
+        if self.margin {
+            debit_margin(self.w, self.sender, self.m.id, token, to, amount, terms, leg)
+        } else {
+            debit_spot(self.w, self.sender, token, to, amount, terms, leg)
+        }
+    }
+
+    /// WHAT THE ACTION PAYS ITS SENDER: into the spot row (E6), or in
+    /// margin mode into the margin account of this market (9m).
+    fn deliver(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) {
+        if self.margin {
+            let to = margin_row(self.ex, self.sender, self.m.id);
+            send(self.w, token, from, &to, amount, TERMS_MARGIN, leg);
+        } else {
+            pay_person(self.w, token, from, self.sender, amount, leg);
+        }
     }
 
     fn id(&self) -> u32 {
@@ -610,8 +858,16 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// The action is done: the pool's row and `poolChanged` if it
-    /// changed, the levels' events, and E4.
+    /// changed, the levels' events, and E4. With stage 2's events in the
+    /// fixed order (`actions-2.md` section 5): 16, 8, then 1, 2, 4, the
+    /// action's 3, then 10.
     pub fn done(mut self) -> R<()> {
+        if self.params_said {
+            self.w.emit(Event::ParamsChanged(self.m.id, self.params));
+        }
+        if self.stepped {
+            self.w.emit(Event::ClockChanged(self.clock.clone()));
+        }
         let mut pool_changed = false;
         // A record goes to the index service when the action traded or
         // changed the pool's figures: counted in the row before it is written.
@@ -644,6 +900,21 @@ impl<'a, W: World> Act<'a, W> {
         } else if pool_changed && !self.dry {
             let r = pool_record(&self.p, self.w.now());
             self.w.index(r);
+        }
+        if let Some((stored, now)) = self.position.take() {
+            // The position: written when it changed, and said to its
+            // account (10) when it changed or was asked for (rule 23).
+            let (account, market) = (self.sender, self.m.id);
+            if now != stored {
+                if now == Position::default() {
+                    self.w.del_position(account, market);
+                } else {
+                    self.w.put_position(&now.row(account, market));
+                }
+            }
+            if now != stored || self.said {
+                self.w.emit(Event::PositionChanged(now.row(account, market)));
+            }
         }
         if self.paid_touched && !self.dry {
             // E4: PAID holds exactly what is unclaimed, or the action is refused.
@@ -732,6 +1003,10 @@ impl<'a, W: World> Act<'a, W> {
             }
             let level = level.filter(|(p, _)| math::within(buy, *p, limit));
             let (x, y) = (self.p.x, self.p.y);
+            // 9b: one more bound on the pool leg. Level legs are not
+            // bounded by it: orders the pool cannot reach are still filled.
+            let band = self.band();
+            l.band_cut = false;
             let pool_within = if buy { math::pool_cheaper_than_limit(x, y, limit) } else { math::pool_better_than_limit(x, y, limit) };
             if level.is_none() && !pool_within {
                 break;
@@ -752,7 +1027,9 @@ impl<'a, W: World> Act<'a, W> {
                     None => Bound::Exact(limit),
                 };
                 if buy {
-                    let dx = math::buy_pool_leg(x, y, l.left, bound, minx);
+                    let free = math::buy_pool_leg(x, y, l.left, bound, minx);
+                    let dx = band.buy_leg(x, y, free);
+                    l.band_cut = dx < free;
                     if dx > 0 {
                         let dy = amount_of(math::buy_cost(x, y, dx))?;
                         let fee = self.fee(dy);
@@ -768,7 +1045,9 @@ impl<'a, W: World> Act<'a, W> {
                         continue;
                     }
                 } else {
-                    let dx = math::sell_pool_leg(x, y, l.left, bound);
+                    let free = math::sell_pool_leg(x, y, l.left, bound);
+                    let dx = band.sell_leg(x, y, free);
+                    l.band_cut = dx < free;
                     // A pool leg that would pay nothing is not made (TS H2,
                     // N1): the take goes on with the level.
                     let dy = math::sell_proceeds(x, y, dx);
@@ -828,6 +1107,22 @@ impl<'a, W: World> Act<'a, W> {
         Ok(l)
     }
 
+    /// Rule 9's `stopped`: why the legs ended with base left. The level
+    /// limit goes before the band; 3 exactly when the take ended with
+    /// base left, was not ended by the level limit, and the last pool leg
+    /// worked out was cut by 9b. (2, K2, is 2d.)
+    fn stopped(&self, l: &Legs) -> u8 {
+        if l.left == 0 {
+            0
+        } else if l.levels + l.passed >= self.max_levels {
+            1
+        } else if l.band_cut {
+            3
+        } else {
+            0
+        }
+    }
+
     /// What the legs take from SPOT(sender), in the token paid.
     /// What the legs take from the spot row, fee included. It is only
     /// compared with the balance, never paid as one amount: a sum beyond
@@ -854,19 +1149,20 @@ impl<'a, W: World> Act<'a, W> {
         let leg = Leg { mk: self.id(), s: Some(side), o: Some(order), bq: Some((l.base, l.quote)), t, ..Default::default() };
         let (pays, gets) = if buy { (self.m.quote, self.m.base) } else { (self.m.base, self.m.quote) };
         let book = if buy { ASK } else { BID };
+        // (In margin mode the sender's pocket is its margin account: 9m.)
         for (rank, out) in &l.fills {
             let from = self.level(book, *rank);
-            pay_person(self.w, gets, &from, self.sender, *out, &Leg { w: "fill", p: Some(Price::from_rank(*rank)), ..leg });
+            self.deliver(gets, &from, *out, &Leg { w: "fill", p: Some(Price::from_rank(*rank)), ..leg });
         }
         let pay = Leg { w: "pay", ..leg };
         let (paid, pool) = (self.paid_at(), self.pool_at());
-        debit_spot(self.w, self.sender, pays, &paid, l.level_pay, TERMS_PAID, &pay)?;
+        self.debit(pays, &paid, l.level_pay, TERMS_PAID, &pay)?;
         if l.level_pay != 0 {
             self.paid_touched = true;
         }
         let (to_pool, from_pool) = if buy { (add(l.pool_quote, l.fee)?, l.pool_base) } else { (add(l.pool_base, l.fee)?, l.pool_quote) };
-        debit_spot(self.w, self.sender, pays, &pool, to_pool, TERMS_POOL, &Leg { f: Some(l.fee), ..pay })?;
-        pay_person(self.w, gets, &pool, self.sender, from_pool, &Leg { w: "fill", ..leg });
+        self.debit(pays, &pool, to_pool, TERMS_POOL, &Leg { f: Some(l.fee), ..pay })?;
+        self.deliver(gets, &pool, from_pool, &Leg { w: "fill", ..leg });
         Ok(())
     }
 
@@ -878,24 +1174,49 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// Rule 9.
+    /// Rule 9, and in margin mode 9m.
     pub fn take(&mut self, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeOut> {
         let buy = side == math::BUY;
+        if self.margin {
+            // 9m step 1: M1 for the sender. (K1 is 2d.)
+            self.count();
+        }
+        // 9m step 2: the legs exactly as mode 0.
         let l = self.legs(buy, amount, limit)?;
-        let cost = Self::cost(buy, &l);
-        let pays = if buy { self.m.quote } else { self.m.base };
-        self.need_sum(pays, cost)?;
+        if !self.margin {
+            let cost = Self::cost(buy, &l);
+            let pays = if buy { self.m.quote } else { self.m.base };
+            self.need_sum(pays, cost)?;
+        }
         if l.base < at_least {
             return Err("filled too little");
         }
         if l.base == 0 {
+            // (A take the band stops wholly: this.)
             return Err(NOTHING);
+        }
+        if self.margin {
+            // 9m step 3: what the legs pay, fees included, against what
+            // is held of it. What the account cannot pay would be
+            // borrowed from the pool: 2c, a part this build does not
+            // have and so cannot open.
+            let (pays, gets) = if buy { (1, 0) } else { (0, 1) };
+            let pay = add(if buy { l.quote } else { l.base }, l.fee)?;
+            let mut p = self.count();
+            if pay > p.held[pays] {
+                return Err(BORROWING);
+            }
+            // Step 4: what the legs deliver is added to `held`, from the
+            // amounts the legs name (I9 holds with equality after it).
+            p.held[pays] -= pay;
+            p.held[gets] = add(p.held[gets], if buy { l.base } else { l.quote })?;
+            self.set_position(p);
         }
         if !self.dry {
             self.settle_legs(buy, &l, 0)?;
         }
         self.traded(side, &l);
-        Ok(TakeOut { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels })
+        Ok(TakeOut { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels, borrowed: 0, repaid: 0, covers: 0, stopped: self.stopped(&l) })
     }
 
     /// The checks of a resting order of `base` at `price` (TS 6 with A2,
@@ -1156,6 +1477,10 @@ impl<'a, W: World> Act<'a, W> {
                     break;
                 }
                 let (x, y) = (self.p.x, self.p.y);
+                // 9b bounds the conversion's pool legs as a take's (not
+                // its level legs). Whether the PROPORTION is what ended a
+                // pool leg (`stopped` below) does not look at the band.
+                let band = self.band();
                 let pool_beats = match &level {
                     None => true,
                     Some((p, _)) => {
@@ -1176,7 +1501,7 @@ impl<'a, W: World> Act<'a, W> {
                             s <= a && math::cmp_mul(a - s, ry - dy, b + dy, rx + s) != Ordering::Less
                         };
                         let hi = u64::MAX - x;
-                        let dx = math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx));
+                        let dx = math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx) && band.sell_fits(x, y, dx));
                         let stopped = dx < hi && !even(dx + 1);
                         let dy = math::sell_proceeds(x, y, dx);
                         let made = dx > 0 && dy > 0;
@@ -1211,7 +1536,7 @@ impl<'a, W: World> Act<'a, W> {
                             s <= b && math::cmp_mul(b - s, rx - dx as u128, a + dx as u128, ry + s) != Ordering::Less
                         };
                         let hi = x.saturating_sub(minx);
-                        let dx = math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));
+                        let dx = math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx) && band.buy_fits(x, y, dx));
                         let stopped = dx < hi && !even(dx + 1);
                         if dx > 0 {
                             let dy = amount(math::buy_cost(x, y, dx))?;
@@ -1467,17 +1792,28 @@ pub fn place_checks(o: &OrderIn) -> R<()> {
 /// Rule 6.
 pub fn place_limit<W: World>(w: &mut W, o: &OrderIn) -> R<PlaceOut> {
     let mut act = Act::new(w, o.market)?;
+    if o.mode != 0 && act.open & part::MARGIN != 0 {
+        // 6m (D17). Any mode but 0 is margin mode.
+        return Err("margin cannot rest");
+    }
     place_checks(o)?;
     let out = act.place(o)?;
     act.done()?;
     Ok(out)
 }
 
-/// The argument checks of rule 9.
+/// The argument checks of rule 9 for a take from the spot row: any other
+/// mode is `margin not open` here (while the part MARGIN is open
+/// [`take`] goes by 9m instead).
 pub fn take_checks(mode: u8, side: u8, amount: u64, worst: Ratio) -> R<()> {
     if mode != 0 {
         return Err(MARGIN);
     }
+    take_args(side, amount, worst)
+}
+
+/// The argument checks rule 9 and 9m share.
+fn take_args(side: u8, amount: u64, worst: Ratio) -> R<()> {
     if side > 1 {
         return Err("bad side");
     }
@@ -1490,10 +1826,16 @@ pub fn take_checks(mode: u8, side: u8, amount: u64, worst: Ratio) -> R<()> {
     Ok(())
 }
 
-/// Rule 9.
+/// Rule 9. `no market`; C1; then by mode.
 pub fn take<W: World>(w: &mut W, market: u32, mode: u8, side: u8, amount: u64, worst: Ratio, at_least: u64) -> R<TakeOut> {
     let mut act = Act::new(w, market)?;
-    take_checks(mode, side, amount, worst)?;
+    if mode != 0 && act.open & part::MARGIN != 0 {
+        // 9m. Any mode but 0 is margin mode.
+        act.margin = true;
+        take_args(side, amount, worst)?;
+    } else {
+        take_checks(mode, side, amount, worst)?;
+    }
     let out = act.take(side, amount, worst, at_least)?;
     act.done()?;
     Ok(out)
@@ -1510,14 +1852,16 @@ fn own_order<W: World>(w: &mut W, order: u64) -> R<u32> {
 /// Rules 7 and 8.
 pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
     let market = own_order(w, order)?;
-    let mut act = Act::new(w, market)?;
+    // (C1's list: no clock step for an order that is not lendable; a
+    // lendable order is 2e.)
+    let mut act = Act::quiet(w, market)?;
     act.cancel_or_claim(order, claim)?;
     act.done()
 }
 
 /// Rule 7b.
 pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
-    let mut act = Act::new(w, market)?;
+    let mut act = Act::quiet(w, market)?;
     let n = act.cancel_all()?;
     act.done()?;
     Ok(n)
@@ -1566,6 +1910,15 @@ mod tests {
         fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { unimplemented!() }
+        fn config2(&mut self) -> Config2Row { unimplemented!() }
+        fn put_config2(&mut self, _: &Config2Row) { unimplemented!() }
+        fn params(&mut self, _: u32) -> Option<MarginParams> { unimplemented!() }
+        fn put_params(&mut self, _: u32, _: &MarginParams) { unimplemented!() }
+        fn clock(&mut self, _: u32) -> Option<ClockRow> { unimplemented!() }
+        fn put_clock(&mut self, _: &ClockRow) { unimplemented!() }
+        fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { unimplemented!() }
+        fn put_position(&mut self, _: &PositionRow) { unimplemented!() }
+        fn del_position(&mut self, _: AccountNumber, _: u32) { unimplemented!() }
         fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
         fn accept(&mut self, _: u32) { unimplemented!() }
         fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }
@@ -1590,5 +1943,19 @@ mod tests {
         assert!(w.sent.is_empty(), "funds left another account's spot row: {:?}", w.sent);
         assert_eq!(debit_spot(&mut w, alice, 7, &to, 5, TERMS_POOL, &Leg::default()), Ok(()));
         assert_eq!(w.sent, vec![(spot(account("ex"), alice), to, 5)]);
+    }
+
+    /// S2: the one debit of a margin row refuses any owner but the
+    /// sender, and sends nothing then. (No action of this build asks it
+    /// for another account's row, so no chain test can reach the refusal.)
+    #[test]
+    fn a_margin_row_is_debited_only_in_its_owners_action() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let mut w = Sender { sender: alice, sent: Vec::new() };
+        let to = pool_row(account("ex"), 1);
+        assert_eq!(debit_margin(&mut w, bob, 1, 7, &to, 5, TERMS_POOL, &Leg::default()), Err("fault: margin"));
+        assert!(w.sent.is_empty(), "funds left another account's margin row: {:?}", w.sent);
+        assert_eq!(debit_margin(&mut w, alice, 1, 7, &to, 5, TERMS_POOL, &Leg::default()), Ok(()));
+        assert_eq!(w.sent, vec![(margin_row(account("ex"), alice, 1), to, 5)]);
     }
 }

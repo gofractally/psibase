@@ -125,6 +125,28 @@ impl World for Reader {
         OrderTable::with_service(EX).get_index::<(AccountNumber, u32, u64)>(1).range((owner, market, 0)..=(owner, market, u64::MAX)).take(limit).collect()
     }
 
+    // Stage 2: the parts that are open, the market's parameters and its
+    // clock as they are stored, so that a dry run is bounded by the band
+    // as the action would be. A dry run steps no clock (`now` is 0) and
+    // reads no position.
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::with_service(EX).get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: ex::MarginParams::DEFAULTS })
+    }
+    fn put_config2(&mut self, _: &Config2Row) {}
+    fn params(&mut self, market: u32) -> Option<ex::MarginParams> {
+        ParamsTable::with_service(EX).get_index_pk().get(&market).map(|r| r.params)
+    }
+    fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        ClockTable::with_service(EX).get_index_pk().get(&market)
+    }
+    fn put_clock(&mut self, _: &ClockRow) {}
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> {
+        None
+    }
+    fn put_position(&mut self, _: &PositionRow) {}
+    fn del_position(&mut self, _: AccountNumber, _: u32) {}
+
     // The token service is not asked: a dry run reads no funds and sends nothing.
     fn token(&mut self, _: u32) -> Option<TokenInfo> {
         None

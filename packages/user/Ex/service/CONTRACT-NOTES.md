@@ -427,3 +427,67 @@ in 8kb circular buffer in a single row in the DB".
   service only. `service/build.rs` lists the vector files (the tester has no folder listing).
 - `tests/run.sh [filter]` after `build/env.sh`. There is one generated test per vector file:
   `vector_<name>` (dashes as underscores), so a vector runs alone.
+
+## Stage 2 (package B2), sub-stages 2a and 2b: what `actions-2.md` did not decide, and what the service does
+
+Built: the margin account (rules 12, 22, 23, M1), the wall (S2, I10), the clock and the average (C1,
+C2), the band (9b's price bound), a margin take that borrows nothing (9m), 6m, rule 19 (`poke`), rule
+20 (`setOpen`), rule 21 (`setParams`), events 8, 10, 16, 17. `BUILT` = MARGIN | BAND = 3
+(`service/src/params.rs`).
+
+- STATE. Everything stage 2 stores is in NEW tables (9 `Config2Table`, 10 `ParamsTable`, 11
+  `ClockTable`, 12 `PositionTable`); no table, row or index of stage 1 is changed. The chain's upgrade
+  check (`Packages::setSchema`) refuses a removed table, a row that does not evolve and any change of
+  an index; it does not look at actions or UI events, which `tests/src/upgrade.rs` covers by sending
+  stage 1's actions packed by stage 1's schema.
+- A MARKET MADE BEFORE STAGE 2 has no parameters and no clock. At its FIRST clock step it gets the
+  defaults AS THEY STAND THEN (written; event 16) and its clock starts at the pool's price with
+  `time = now` (event 8), as a new market's does at `createMarket`. A market nobody names is not
+  touched.
+- C1 IS ONE FUNCTION (`Act::clock_step`), called by `Act::new` right after `no market`, so before the
+  action's other checks. A refusal undoes it, so the order cannot be observed. `cancel`, `claim` and
+  `cancelAll` make their `Act` with `Act::quiet` (no clock step, nothing of stage 2 read); `open`,
+  `openMargin` and `setMaxLevels` make no `Act`.
+- S2 IS ONE FUNCTION (`rules::debit_margin`): the only code that names a margin row as `from`. Its
+  callers in this build: rule 12's two moves out, and the sender's own payments in a margin take. The
+  cover step (2d) is to be added inside it.
+- `MarginParams` is ONE STRUCT, read once per action by the clock step (`Act::params`); no constant of
+  stage 2 is in the rules. The P table's defaults are `MarginParams::DEFAULTS`, which the service's
+  `Config2Row.defaults` starts as and `setParams(0, ..)` replaces.
+- THE KERNEL (`log2_q32`, `exp2_int`, `decay`, `pow_q64`, `ema`) is the model crate's
+  (`ex_model::clock`), one copy for the model, the service and the plugin, like `px_of_pool`. What C2
+  and 9b make of it (`math::slow_after`, `math::ref_reserves`, `math::Band`) is written in the service
+  from the text, not taken from the model.
+- `built` IS EACH BUILD'S OWN. Event 17 says this build's. The vectors were written by a model whose
+  `built` is larger: the driver checks that the event says this build's `BUILT` and does not compare it
+  with the vector's.
+- RULE 20's ORDER (`not owner`; `not built`; `missing part`) makes a part this build lacks answer `not
+  built`, also where the same bits would miss a needed part.
+- DECLARED NOW, BUILT LATER: `payBack`, `cover`, `claimExit`, `cancelExit` are actions of this build so
+  that their shapes are fixed, and answer what the rules give while their part is closed or nothing is
+  owed (`margin not open`, `bad price`, `nothing owed`; `not open`). `TakeResult` has its four new
+  fields (`borrowed`, `repaid`, `covers`, `stopped`); the first three are 0 in this build.
+- A margin take that needs more than the account holds answers `borrowing not open` (9m step 3): BORROW
+  is not a part of this build, so it cannot be opened.
+- THE QUERY SERVICE is package C2's. Changed here: `config.marginOpen` reads bit 1 of `open` (it was
+  the constant `false`), and the dry runs (`quote`, `entry`) read the stored parameters and clock and
+  step nothing (their `now` is 0): with BAND open they bound a pool leg by the average as it was
+  stored, which an action of a later block first moves.
+- STAGE 1's JOIN (`tests/src/join/rig.rs`) compares the chain's events with stage 1's mock byte for
+  byte: the events stage 2 adds (16 and 8 at `createMarket`, 8 whenever a clock advances, whatever is
+  open) are left out of that comparison and still sent to the plugin, which passes over a number it
+  does not know (`client-plugin/src/wire.rs`, `event`).
+
+### The stage 2 vector driver (`tests/src/driver2.rs`)
+
+- One block per distinct `time` of a vector, at exactly that time (C1 reads it); steps of one time are
+  transactions of one block, with a marker (`setOpen` of the value that stands) between them so that
+  the block's events can be cut per step and compared IN ORDER.
+- A vector is NOT PLAYED, and says so, when it is `modelOnly` or needs a part this build lacks: the
+  test then passes having compared nothing. The line "played, N steps" is the only evidence of a run.
+- The final queries only stage 2's query service answers are not asked; those that are a stored
+  figure (`config { open built borrowSince defaults }`, a market's `clock` and `params`,
+  `me.position`, `me.margin`) are compared with the service's own rows.
+- Not checked: that a refused step changed nothing (a refused action cannot keep a change, so no
+  fault in the service could make that check fail); S2 on the transfers (no action of this build takes
+  from another account's margin row at all: S2's function has a unit test instead).
