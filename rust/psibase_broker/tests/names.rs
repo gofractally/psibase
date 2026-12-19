@@ -68,7 +68,9 @@ mod namer {
             host::account_names(numbers.into_iter().map(AccountNumber::new).collect()).await
         }
         async fn number(&self, spelling: String) -> Result<Option<u64>> {
-            Ok(host::account_of(&spelling).await?.map(|number| number.value))
+            Ok(host::account_of(&spelling)
+                .await?
+                .map(|number| number.value))
         }
         async fn mine(&self, spelling: String) -> Result<bool> {
             Ok(host::account_of(&spelling).await? == Some(pcp::rt::user_number()))
@@ -100,7 +102,11 @@ fn ask<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(
             break;
         }
         for call in calls {
-            assert!(!call.notification, "{}: a call that is answered", call.method);
+            assert!(
+                !call.notification,
+                "{}: a call that is answered",
+                call.method
+            );
             match host
                 .host_call(&call.app, &call.method, &call.body)
                 .unwrap_or_else(|| panic!("the host is asked only for names here: {}", call.method))
@@ -143,8 +149,17 @@ fn both_calls_reach_the_host_as_the_asking_app_and_their_answers_the_plugin_that
 
     // One app's plugin: the order asked, and what has no row by its number's text.
     assert_eq!(
-        names(&mut broker, &mut host, "tokens", &[long | 2, alice, unknown.value]),
-        ["a-very-long-account-name+2", "alice", unknown.text().as_str()]
+        names(
+            &mut broker,
+            &mut host,
+            "tokens",
+            &[long | 2, alice, unknown.value]
+        ),
+        [
+            "a-very-long-account-name+2",
+            "alice",
+            unknown.text().as_str()
+        ]
     );
     assert_eq!(host.requests, asked_as("tokens", &[long, unknown.value]));
 
@@ -166,25 +181,48 @@ fn both_calls_reach_the_host_as_the_asking_app_and_their_answers_the_plugin_that
 
     // A typed name to its number, and none where no account is spelled so.
     let number = |broker: &mut Broker, host: &mut Played, spelling: &str| {
-        let answer = ask(broker, host, "favor", "number", &(spelling.to_string(),)).expect("looked up");
+        let answer =
+            ask(broker, host, "favor", "number", &(spelling.to_string(),)).expect("looked up");
         psio::from_pssz::<Option<u64>>(&answer).unwrap()
     };
-    assert_eq!(number(&mut broker, &mut host, "a-very-long-account-name"), Some(long));
-    assert_eq!(number(&mut broker, &mut host, "another-long-name-12345"), None);
+    assert_eq!(
+        number(&mut broker, &mut host, "a-very-long-account-name"),
+        Some(long)
+    );
+    assert_eq!(
+        number(&mut broker, &mut host, "another-long-name-12345"),
+        None
+    );
     assert_eq!(
         host.requests,
-        [asked_as("favor", &[long]), asked_as("favor", &[unknown.value])].concat()
+        [
+            asked_as("favor", &[long]),
+            asked_as("favor", &[unknown.value])
+        ]
+        .concat()
     );
     // The plugin knows the user by number: the name it was signed in with.
     for (spelling, mine) in [("a-very-long-account-name", true), ("alice", false)] {
-        let answer = ask(&mut broker, &mut host, "tokens", "mine", &(spelling.to_string(),)).unwrap();
-        assert_eq!(psio::from_pssz::<bool>(&answer).unwrap(), mine, "{spelling}");
+        let answer = ask(
+            &mut broker,
+            &mut host,
+            "tokens",
+            "mine",
+            &(spelling.to_string(),),
+        )
+        .unwrap();
+        assert_eq!(
+            psio::from_pssz::<bool>(&answer).unwrap(),
+            mine,
+            "{spelling}"
+        );
     }
 
     // More than the host names at once: its refusal is the plugin's call's failure, and the node was asked nothing.
     host.requests.clear();
     let crowd: Vec<u64> = (1..=65u64).map(|i| long + (i << 8)).collect();
-    let why = pcp::Error::new(ask(&mut broker, &mut host, "tokens", "names", &(crowd,)).unwrap_err());
+    let why =
+        pcp::Error::new(ask(&mut broker, &mut host, "tokens", "names", &(crowd,)).unwrap_err());
     assert_eq!(why.kind(), pcp::kind::HOST, "{why}");
     assert!(why.to_string().contains("at most 64"), "{why}");
     assert!(host.requests.is_empty());
