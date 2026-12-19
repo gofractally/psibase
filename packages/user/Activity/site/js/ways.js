@@ -43,6 +43,8 @@
      * "ok", "wait", "no", "alert" or ""). `now`: the time (ms).
      */
     const stateOf = (row, now) => {
+        // NOT SENT FROM THIS DEVICE: the network says it was applied as the person, and this device has no record of sending it.
+        if (row.path === "elsewhere") return { key: "elsewhere", label: "Not from here", note: "applied as you", mark: "alert" };
         // The network named another transaction than the one that was sent: said before anything else.
         if (row.differs) return { key: "differs", label: "Another id", note: "the network named a different transaction", mark: "alert" };
         const answer = row.answer || {};
@@ -69,15 +71,22 @@
 
     /** What a row is of: the first action as `service · method`, and how many more there were. */
     const titleOf = (row) => {
+        // (Of a transaction this device did not send only the id is known: no action can be named.)
+        if (row.path === "elsewhere") return { title: "Applied as you", more: "" };
         const first = row.actions && row.actions[0];
         if (!first) return { title: "Not a transaction", more: "" };
         const rest = (row.actionCount || row.actions.length) - 1;
         return { title: `${first.service} · ${first.method}`, more: rest > 0 ? `+${rest} more` : "" };
     };
 
+    /** The block the network named for a row: in its answer to the push, else in its event; null: none. */
+    const blockOf = (row) => (row.answer && row.answer.block ? row.answer.block.number : row.applied ? row.applied.block : null);
+
     /** The line under a row's title: the block the network named, and the app whose page sent it where that is another than the first action's. */
     const underOf = (row) => {
-        const block = row.answer && row.answer.block ? `block ${count(row.answer.block.number)}` : "no block";
+        const number = blockOf(row);
+        const block = number === null ? "no block" : `block ${count(number)}`;
+        if (row.path === "elsewhere") return `${block} · id ${String(row.id || "").slice(0, 8)}…`;
         const first = row.actions && row.actions[0];
         const via = row.app && (!first || row.app !== first.service) ? ` · from ${row.app}` : "";
         const role = row.as ? ` · as ${row.as}` : "";
@@ -93,6 +102,7 @@
 
     /** Whose page sent it, in words: the app, and where that app was shown when it was not at its own address. */
     const pageOf = (row) => {
+        if (row.path === "elsewhere") return "not this device";
         if (!row.app) return "not recorded";
         if (!row.shell || row.shell === row.app) return row.app;
         return `${row.app}, shown in ${row.shell === "home" ? "Home" : row.shell === "cli" ? "the terminal" : row.shell}`;
@@ -110,11 +120,19 @@
     };
     const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-    /** The four figures over the list, counted from the rows that are loaded. */
+    /**
+     * The four figures over the list, counted from the rows that are loaded; and `elsewhere`: how many of the rows
+     * are of transactions this device did not send, which are in none of the four.
+     */
     const tally = (rows, now) => {
-        const t = { sent: rows.length, in: 0, notIn: 0, open: 0 };
+        const t = { sent: 0, in: 0, notIn: 0, open: 0, elsewhere: 0 };
         for (const row of rows) {
             const key = stateOf(row, now).key;
+            if (key === "elsewhere") {
+                ++t.elsewhere;
+                continue;
+            }
+            ++t.sent;
             if (key === "in-block" || key === "final") ++t.in;
             else if (key === "not-in") ++t.notIn;
             else ++t.open;
@@ -150,12 +168,20 @@
         notIn: { text: "The network said these were refused, failed or expired. That is its word too.", to: "how-word" },
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This device only. Another browser or phone keeps a list of its own.", to: "how-device" },
+        elsewhere: { text: "The network says these were applied as you. This device did not send them.", to: "how-elsewhere" },
+    };
+
+    /** What the page says of a transaction this device did not send, on its own screen. */
+    const ELSEWHERE = {
+        sentence: "This device did not send this.",
+        more: "The network says it was applied as you. Another browser, a phone or the command line may have sent it. If none of yours did, someone else has a key of your account.",
+        known: "Only its id is known here: not the app, not the action.",
     };
 
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, blockOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, ELSEWHERE, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

@@ -80,6 +80,7 @@ import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
 import { type AskEnd, asksPerson, signedAsks } from "./signed-ask";
 import { type DockSignedAnswer, type DockSignedRequest, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
+import { answerFolds } from "./signed-log";
 import { type SignedWhose, readSigned, signedWhose } from "./signed-reader";
 import { idbOutside } from "./outside-store";
 import { notInBackground, notTold } from "./background";
@@ -538,13 +539,27 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * own address, a page of the dock that is not this frame's parent at the top, the dock entered as another account
      * since) is posted nothing.
      */
-    const tellActed = async (key: string, to: Window, origin: string, channel: string, payload: Extract<Payload, { kind: "dock-background-acted" }>) => {
+    /**
+     * The same gate for A TRANSACTION APPLIED AS THE ACCOUNT THAT THIS BROWSER DID NOT SEND (`dock-signed-elsewhere`;
+     * host.ts `elsewhere`, ./signed-applied.ts): the dock's top page entered as that account, and nobody else, AND AN
+     * ID ONCE (`toldElsewhere`): the hosts of the person and of a role they act in may both have a channel here, and
+     * either may be the one that found it.
+     */
+    const MOST_TOLD_ELSEWHERE = 512;
+    const toldElsewhere = new Set<string>();
+    const tellActed = async (key: string, to: Window, origin: string, channel: string, payload: Extract<Payload, { kind: "dock-background-acted" | "dock-signed-elsewhere" }>) => {
         const page = pages.get(key);
         if (!page || page.closed || page.window !== to || page.origin !== origin) return;
         const as = page.host ? page.user : undefined;
         if (!(await hearsActed({ ...dockTop(), user: dockUser }, { origin, window: to }, as))) return;
         // (The page left, or its host is another account's by now.)
         if (page.closed || page.user !== as) return;
+        if (payload.kind === "dock-signed-elsewhere") {
+            if (payload.account !== as || toldElsewhere.has(payload.id)) return;
+            toldElsewhere.add(payload.id);
+            // (The latest are remembered: the same id comes again within moments or not at all.)
+            if (toldElsewhere.size > MOST_TOLD_ELSEWHERE) toldElsewhere.delete(toldElsewhere.values().next().value as string);
+        }
         try {
             to.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel, payload }, origin);
         } catch {
@@ -561,7 +576,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const key = `${event.origin} ${request.channel}`;
         const post = (payload: Payload) => {
             // (Only the dock's top page hears that an app sent a transaction in the background: `tellActed`.)
-            if (payload.kind === "dock-background-acted") return void tellActed(key, from, event.origin, request.channel, payload);
+            if (payload.kind === "dock-background-acted" || payload.kind === "dock-signed-elsewhere") return void tellActed(key, from, event.origin, request.channel, payload);
             from.postMessage(
                 {
                     type: CLIENT_PLUGIN_MESSAGE,
@@ -860,6 +875,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * Every refusal is answered to the window that posted, at its origin; an answer holds nothing but the lines
      * of the dock's own channel's app, and only when every check passed.
      */
+    // (A host that the chain told of a transaction it does not know asks this origin's pages to move their notes to
+    // the rows: this frame answers, with the fold of its notes: ./signed-log.ts `answerFolds`.)
+    answerFolds();
     /** The log of what this browser sent (./signed-rows.ts), loaded when it is first asked for: it reads transactions, and most pages never ask. */
     const signedDeps = {
         chain: () => chainIdPromise,

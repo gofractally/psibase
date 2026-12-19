@@ -7,6 +7,10 @@ and adds what the node answered. The record is the person's, kept in the browser
 **No proof is in it.** Every answer in a row is the node's word. A proof that a block holds
 the transaction, checked on the device, is a later stage; a row has room for it.
 
+**No surprises.** The chain tells an account of every transaction applied as it. One this
+browser did not send gets a row that says so, and Home is told at once (below, "No
+surprises").
+
 ## What is kept
 
 | | |
@@ -14,13 +18,17 @@ the transaction, checked on the device, is a later stage; a row has room for it.
 | a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
 | a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
+| the chain's event | on a row, `applied: { block, at }`: `transact` said the transaction was applied as the account in that block; `at` is when this browser heard it |
+| a row "elsewhere" | `path: "elsewhere"`: a transaction applied as the account that this browser did not send. Its id, the block, when it was heard. No bytes, no app, no action: the event names none |
+| a mark | store `sent`, at `[chain, "#" + account, id]`: where the row with that id is. It is how the event finds its row |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
 browser kept" removes it; clearing one app's host state removes that app's line.
 
 A row's `state` is one word for what the node said: `sent` (no answer recorded), `unknown`
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
-the node answered with another id than the one that was sent.
+the node answered with another id than the one that was sent. A row the chain's event is on
+is `in-block` at least, whatever its answer said and where none came.
 
 ## The seam: every place that pushes
 
@@ -48,6 +56,39 @@ that pushes and does not note fails that test.
 
 If the browser refuses the note (storage full or off), the push still goes. It is held in the
 page's memory and folded from there, so it is lost only if the page ends first.
+
+## No surprises: applied as you, and not sent from here
+
+`host/signed-applied.ts`. `transact` tells each account a transaction was applied as that it
+was (its history event `applied`: the id, to the top-level senders; nothing for one that
+failed). The host of a signed-in person opens its event connection with its first page and
+holds each id against the log:
+
+| | |
+|---|---|
+| a row has the id | the event is written on it (`applied`). A push whose answer never came is `in-block` from then |
+| a page of this browser said it is sending it | it is this browser's and is never called anything else. The event goes on its row when the page has written it |
+| neither | the pages are asked to write their notes down. The id is still not there 400 ms after one said it did, or 5 s after the event if none answered: a row "elsewhere" is written and Home is told |
+
+**How a host knows what a page is sending.** The event can come before the push's answer
+(seen on a node: 20 to 150 ms before), and the page that sent is waiting in its push. So
+`noteSending` also says it on this origin's `BroadcastChannel`
+`psibase-client-host-signed-sending`: `{ sending: name, note, bytes? }` (the bytes beside the
+note where the note is too small for them, up to 20 MiB, which is the most a node takes in a
+request). A host reads the id from the bytes.
+For what was sent before it listened it posts `{ fold: n }`; a page moves the notes to the
+rows and answers `{ folded: n }` (`answerFolds`, in every `/host.html` frame).
+
+**One telling for a browser.** Several hosts may hear one event (one for each account and
+role, in the worker or in frames), and the node may hand an event twice. The row is written
+by one find-or-insert in the log's database (`sawApplied`), and only the context whose call
+inserted it tells. A page that writes the same id down later (it was this browser's after
+all) takes the row "elsewhere" away, and its own row carries the event.
+
+**What it means.** "Not sent from this browser" is said of every transaction sent as the
+account from another browser, another device or the command line. Until a person's devices
+tell each other what they send, this browser cannot tell those from one nobody of theirs
+sent. It is the word of the node this browser is connected to.
 
 ## For a page: reading
 
@@ -133,6 +174,21 @@ A refusal is `{ id, ok: false, why }` and nothing changed:
 | `not-asked` | on `dock`: the app has no line. Settings turns the switch of an app that asked, and of no other |
 | `unavailable` | the browser refused the storage |
 
+**The notice.** A transaction applied as the person that this browser did not send:
+
+```ts
+{ kind: "dock-signed-elsewhere", session, account, id, block, at }
+```
+
+`id` is the transaction's (64 hex digits), `block` the block the node named, `at` when this
+browser heard it (ms). It comes on one of the channels Home's top page holds to the host,
+whichever (on a node it came on `dock/appstore`): Home listens on all of them. It is posted
+only to the dock's top page entered as `account`, and an id once to a frame. Each notice is
+one transaction; nothing is batched here. The row is `signedLog`'s, at `path` "elsewhere"
+with that `id`. What must be true in Home's words: it was applied as the account and was not
+sent from this browser. Not "not by you" (their phone may have sent it), and not "final".
+With Home closed nobody is told; the row is there, and Activity shows it.
+
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
 press made in the page above it.
@@ -165,6 +221,23 @@ No page of an app and no plugin can reach that object.
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log: older rows go past 5,000. It cannot pick which.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
+- It cannot raise the notice of a transaction "not sent from this browser", and cannot keep
+  one from being raised: the channel is this origin's, and what an app sends through the
+  supervisor has a row. A transaction an app sends as the person is the person's own row,
+  with the app's name on it.
+
+WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
+
+- is written down, by the id, in every browser of the person that has a page of the network
+  open as the account at that time; Home there, if it is open, is told within about half a
+  second of the node's answer to the sender (261 to 390 ms on a node);
+- is NOT seen where no page was open (below, "Not built"), and, on a chain without
+  gofractally/psibase#2720's fix, NOT where the transaction has more than 64 other senders
+  before the account: such a chain tells the first 64 (`maxUiEventAudience`; `Transact.cpp`).
+  With the fix the chain says it in one event for each 64 senders, all of the same id, and
+  every sender is in one of them; the reader takes the one that names its account and needs
+  no change (`signed-applied.test.ts`, "MORE THAN 64 SENDERS");
+- can crowd the log: each transaction is a row, and past 5,000 the person's oldest go.
 
 ## Not built
 
@@ -178,8 +251,21 @@ No page of an app and no plugin can reach that object.
   node's answer on with the rest of what it carries to Home.)
 - Any other page that signs and sends by itself with the page library's `rpc.ts`
   (`signAndPushTransactionToBlock`): it holds its own key and does not pass this origin.
-- Telling the person of a transaction applied as them that this device did not send, and one
-  device telling the person's others what it sent ("no surprises", the owner, 2026-12-19).
+- WHAT WAS APPLIED WHILE NO PAGE LISTENED (the browser closed, the connection down) is not
+  noticed. It takes a reading of the chain's history of `applied` for the account when the
+  connection is back, from the block it last heard.
+- A person's devices telling each other what they send ("no surprises", the owner,
+  2026-12-19). Until then every send from another device is "not sent from this browser".
+- Home's notification itself (its words, the system notification) is Home's. With Home
+  closed, nothing is shown until Activity is opened; a notice with no page open is the push
+  service's.
+- More than 64 senders in one transaction: the chain tells the first 64, until
+  gofractally/psibase#2720's fix is on it.
+- An action a service takes AS the account inside another's transaction is not announced:
+  the event is about who sent.
+- A sign-up's first transaction as the new account is sent by the invite's page (above) and
+  has no row. It is applied before the account has a host here, so nothing is said of it. One
+  whose answer was lost and that lands later would be called "not sent from this browser".
 - A log in the command-line client.
 - A push in a role is filed under the role's account, not the person's.
 - Rows are plain at rest in the browser.
@@ -193,6 +279,11 @@ actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
 `page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+No surprises: `signed-applied.test.ts` (the event as a node sent it, pinned; own, said,
+asked, elsewhere, twice, several hosts, the late row), `signed-said.test.ts` (the channel, on
+a real `BroadcastChannel`), `host-applied.test.ts` (the host opens its connection and tells
+the dock, and only it), `frame-background.test.ts` (the frame's gate), `signed-erase.test.ts`
+(the eraser).
 
 ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
@@ -210,3 +301,18 @@ transaction from the App Store's page inside Home names the App Store, shown in 
 out, nothing is read and the rows are kept. The leave is written by the walk in this
 origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
 one that does not note the node's answer.
+
+ON A NODE, ONE ACCOUNT ON TWO DEVICES: `ui/e2e/signed-applied.mjs`, two Chromium profiles
+that share nothing and an account held by a key file imported on both:
+
+```
+PSIBASE_HOST=<host> PSIBASE=<the psibase client> CHAIN_DIR=<the node's directory> PLAYWRIGHT_CORE=<dir> node signed-applied.mjs <https-port>
+```
+
+What device A sends is its own row with the event on it, and Home is posted nothing. Device B
+sends: device A, which did nothing, has a row "elsewhere" with the id that left B and the
+block the node told B, and Home's top window on A is posted one notice. The other way round.
+A payment TO the account is nobody's row. Home loaded again, and every tab closed and opened
+again: nothing is posted twice, and the next one is posted once. An app with leave reads the
+row. It was seen to fail on a supervisor without this (no event on the row) and on one that
+tells at the first miss (Home is posted a notice for the device's own send).
