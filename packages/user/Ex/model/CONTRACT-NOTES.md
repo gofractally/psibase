@@ -364,3 +364,89 @@ each while a pot holds something).
 states written down, with levels better than the pool on either side, and states reached by
 actions; the eight planted faults of family `proportion`, each found), `tests/hand.rs` (typed
 figures), the four `proportion-` vectors.
+
+## Rule 4c: the entry `enterInProportion` (2026-12-19; numbered and worded in this tree)
+
+`actions.md` has no such rule. Another service must put a whole amount of one token into a pool
+with exactly enough of the other beside it, selling nothing either way, in one transaction. Read
+(rule 4b) and then enter (rule 4) is exact while nothing runs between the two; an action that
+does work of its own before it enters can move the proportion after the read. So ONE action
+takes the proportion itself, after everything it does first. The number, and the two texts `too
+much` and `fault: leg`, are this tree's.
+
+**`enterInProportion(market, token, amount, atMost) -> EnterResult`**, by anybody who holds the
+funds, paid from SPOT(sender) as rule 4 is:
+
+1. `no market`.
+2. `token` is neither the market's base nor its quote: `not this market's token`.
+3. `amount = 0`: `zero amount`.
+4. `other = ceil(amount * O / G)`: EXACTLY rule 4b's figure, by rule 4b's own function
+   (`Model::proportion`, one function for the read and for this), on the pool's rows as they
+   stand when the action takes it. `overflow` when it does not fit a u64.
+5. `other > atMost`: `too much`. `atMost = other` is accepted. No fund has been looked at yet:
+   an account that holds nothing is told `too much`, not `insufficient funds`.
+6. Rule 4's entry of exactly `amount` of `token` and `other` of the other token, each on its own
+   side in the market's order, with `atLeast` 0: rule 4's own code (`Run::enter`), so its
+   refusals (`insufficient funds` where SPOT(sender) holds less than either of the two amounts;
+   `too few shares` where they do not pay for one share; Tokens' own where a row is frozen), its
+   shares, its transfers and its events.
+7. If that entry made a leg (anything sold or bought, a fee, a level traded with, a `traded`):
+   `fault: leg`, and the whole action is refused. It never sells silently.
+
+**What the answer is.** `shares`: what was minted. `paidIn`: the two amounts that left
+SPOT(sender) for the pool, of the given token at most `amount`, of the other at most `other`
+(so at most `atMost`). `sold` and `bought` are `{0, 0}`, `fee` and `levels` are 0, and `returned`
+is `{0, 0}`. Rule 4 calls "returned" what the sender offered and the shares did not cost; here
+the sender offers no second amount (he states a bound) and the action takes nothing it does not
+pay in, so nothing is returned: what a caller needs is `paidIn`.
+
+**`paidIn` is NOT `(amount, other)` in general.** Shares are whole, and rule 4 mints the most
+shares the two amounts pay for, each of the pool's four figures paid rounded up. What the shares
+do not cost stays in the sender's row: of the given token under `G / T + max(2, 2 * G / O)`
+atoms, of the other under `O / T + max(2, 1 + 2 * O / G)` (rule 4b's "What comes back", the same
+entry). So "the whole of `amount`" goes in only where the shares happen to cost it: 1,000,000
+base in `proportion-enter-both-tokens` (all of it, with 99,874,783 of the 99,874,938 quote);
+250,000,000 quote there (249,999,961: 39 atoms stay); 123,456,789,012 base in
+`proportion-enter-far-apart` (123,456,750,285: 38,727 atoms stay). A caller that must account
+for every atom reads `paidIn`.
+
+**What stays in the sender's row:** everything but `paidIn`. What he held above `other`, the
+room between `other` and `atMost`, and the atoms of the two amounts that whole shares do not
+cost never leave it (rule 4: only the net of each token is sent). What he must HOLD is the two
+amounts, `amount` and `other` (rule 4's one read of SPOT(sender) a token), never `atMost`: a
+bound of 2^64 - 1 is "no bound" and nobody holds it (`proportion-enter-refusals`, frank).
+
+**Why no leg.** Rule 4b's proof ("No leg, whatever the book holds"): with `other` the given
+token is not in excess and the other is over by less than one of its atoms, and rule 4 converts
+whole atoms and never past the proportion. Step 7 is the rule's own promise all the same, so
+that no later change of rule 4's conversion can turn this action into a sale. No action reaches
+it: the tests reach it with a planted fault that enters with `atMost` instead of `other`.
+
+**What rule 4 does besides, and what is sent and said.** As rule 4b's section says of
+`enterPool` with the answer: when `token` is the QUOTE and the figure is not exact, base is over
+by under an atom, rule 4 looks at the bids, and a best bid that cannot buy an atom is closed and
+passed over (TS G1; one `levelChanged` each, `open = false`). That is no leg and `levels` stays
+0 (`proportion-enter-at-a-level`). Otherwise the action says `poolChanged` and nothing else, and
+sends rule 4's three transfers with no trade named: SPOT -> POOL of each token, ISSUER -> SPOT
+of the shares (`data`: `w: enter`, `b` and `q` = `paidIn`, `f` 0, no `t`). No new event, no new
+table, and no declared action, event or field changes.
+
+**Stage 2 adds (NOT BUILT):** the action's own clock step and its covers run first, and step 4
+takes the figure on the rows they leave.
+
+**`check_step`** holds an accepted `enterInProportion` to rule 4 itself: the other token's
+amount worked out there from the token service's rows by its own arithmetic is not over
+`atMost`; nothing of the action is a trade (the result, the tape, the transfers' `t`, the
+block's count of trades, the market's last price); and the state, the transfers and the events
+are exactly those of `enterPool(amount, other)` in the market's order as the rules with NO
+fault planted make it, the result being that entry's `shares` and `paidIn` and nothing
+returned.
+
+**Held by:** `tests/proportion.rs` (over the states and the amounts of rule 4b's property: one
+atom under the figure is `too much` for anybody; the figure, one atom over it, all the entrant
+holds and no bound at all give the model's own `enterPool` of the two amounts or its refusal;
+no leg; the sender's rows fall by `paidIn` and nothing else; the seven planted faults of family
+`proportion-enter`, each found; `a_leg_is_refused_never_sold` for step 7 and
+`EnterProportionLegNotRefused`), `tests/hand.rs` (typed figures; the step check line by line),
+the five `proportion-enter-` vectors. In a vector the action is `enterInProportion` with
+`market`, `token`, `amount`, `atMost`; its result is rule 4's.

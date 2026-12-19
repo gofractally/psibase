@@ -93,6 +93,15 @@ faults! {
     ProportionZeroAnswered = "proportion", "inProportion answers a zero amount";
     ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
     ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
+    // Rule 4c, `enterInProportion`.
+    EnterProportionTakesAtMost = "proportion-enter", "enterInProportion enters with atMost of the other token instead of the proportion (the leg rule 4 then makes is refused)";
+    EnterProportionSells = "proportion-enter", "enterInProportion enters with atMost and sells the excess as enterPool would";
+    EnterProportionRoundsDown = "proportion-enter", "enterInProportion's other amount rounded down";
+    EnterProportionSidesSwapped = "proportion-enter", "enterInProportion's other amount taken from the pool's two rows swapped";
+    EnterProportionOrderSwapped = "proportion-enter", "enterInProportion enters each of its two amounts on the other token's side";
+    EnterProportionAtMostIgnored = "proportion-enter", "atMost of enterInProportion not tested";
+    EnterProportionReturnedKept = "proportion-enter", "enterInProportion answers rule 4's `returned` instead of nothing";
+    EnterProportionLegNotRefused = "", "enterInProportion does not refuse a leg (with EnterProportionTakesAtMost: a silent sale)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
