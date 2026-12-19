@@ -100,8 +100,29 @@ pub mod tables {
             (self.provider, self.id)
         }
     }
+    /// A key whose owner asked to be told of each signature published
+    /// under it (`tellOwner`). No row: nobody is told.
+    #[table(name = "ToldTable", index = 4)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Told {
+        #[primary_key]
+        pub key: u32,
+    }
 }
 pub use tables::*;
+
+/// What a key's owner implements to be told of a signature (`tellOwner`):
+/// the action `publishSig` calls, and the rule it is called under.
+pub use signing_owner as owner;
 fn must<T>(r: signing_core::Result<T>) -> T {
     r.unwrap_or_else(|e| abort_message(&e))
 }
@@ -257,6 +278,35 @@ pub mod service {
         r.signature = signature;
         r.complete = true;
         HashRequestTable::read_write().put(&r).unwrap();
+        // The key's owner, if it asked: told last, when everything is
+        // stored, and free to read this service while it is told.
+        if ToldTable::read().get_index_pk().get(&r.key).is_some() {
+            let owner = KeyTable::read()
+                .get_index_pk()
+                .get(&r.key)
+                .expect("Unknown signing key")
+                .owner;
+            let _reentry = psibase::recurse();
+            owner::Wrapper::call_to(owner).sigPublished(request);
+        }
+    }
+    /// The owner of `key` asks to be told of each signature published
+    /// under it (`on`), or no longer (`!on`): see [`owner`]. Only a
+    /// service can be told; an owner that is not one, and asks, has no
+    /// signature published until it asks no longer.
+    #[action]
+    fn tellOwner(key: u32, on: bool) {
+        let k = KeyTable::read()
+            .get_index_pk()
+            .get(&key)
+            .expect("Unknown signing key");
+        assert_eq!(get_sender(), k.owner, "Only key owner chooses to be told");
+        let told = Told { key };
+        if on {
+            ToldTable::read_write().put(&told).unwrap();
+        } else {
+            ToldTable::read_write().remove(&told);
+        }
     }
     #[action]
     fn getKey(key: u32) -> Key {

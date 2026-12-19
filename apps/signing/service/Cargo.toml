@@ -19,6 +19,7 @@ psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signing-core = { path = "../core" }
+signing-owner = { path = "../owner" }
 
 [dev-dependencies]
 # The tests install the whole package on a simulated chain.

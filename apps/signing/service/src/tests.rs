@@ -213,6 +213,92 @@ fn only_the_owner_asks_and_only_the_right_signature_is_stored(
     Ok(())
 }
 
+/// An owner that asked is CALLED when a signature of its key is stored.
+/// Shown here with an owner that cannot be called at all (an account with
+/// no service): while it asks to be told nothing is published under its
+/// key, and under nobody else's key anything changes. An owner that is a
+/// service, told and gathering, is the Bitcoin bridge's own chain test
+/// (`apps/bitcoin/service/src/tests.rs`).
+#[psibase::test_case(packages("Signing"))]
+fn an_owner_that_asked_is_told_of_a_signature_and_only_the_owner_asks(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let other = account!("other");
+    chain.new_account(other)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    let others = Wrapper::push_from(&chain, other).newKey(alice).get()?;
+    made_final(&chain);
+    for key in [key, others] {
+        Wrapper::push_from(&chain, alice)
+            .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+            .get()?;
+    }
+
+    // Only the key's owner chooses, and of a key that exists.
+    assert!(
+        refused(Wrapper::push_from(&chain, bob).tellOwner(key, true).get())
+            .contains("Only key owner chooses to be told")
+    );
+    assert!(
+        refused(Wrapper::push_from(&chain, bridge).tellOwner(99, true).get())
+            .contains("Unknown signing key")
+    );
+    Wrapper::push_from(&chain, bridge)
+        .tellOwner(key, true)
+        .get()?;
+
+    let request = Wrapper::push_from(&chain, bridge)
+        .requestHash(key, vec![0, 9], DIGEST.to_string())
+        .get()?;
+    let of_other = Wrapper::push_from(&chain, other)
+        .requestHash(others, vec![0, 9], DIGEST.to_string())
+        .get()?;
+    made_final(&chain);
+    let signature = signing_core::sign(SEED, key, &[0, 9], DIGEST).unwrap();
+
+    // The owner is called, and here it cannot be: nothing is stored.
+    assert!(Wrapper::push_from(&chain, alice)
+        .publishSig(request, signature.clone())
+        .get()
+        .is_err());
+    assert!(
+        !Wrapper::push_from(&chain, bridge)
+            .getRequest(request)
+            .get()?
+            .complete
+    );
+    // Another owner's signature, which nobody is told of, is stored as ever.
+    Wrapper::push_from(&chain, alice)
+        .publishSig(
+            of_other,
+            signing_core::sign(SEED, others, &[0, 9], DIGEST).unwrap(),
+        )
+        .get()?;
+    assert!(
+        Wrapper::push_from(&chain, other)
+            .getRequest(of_other)
+            .get()?
+            .complete
+    );
+
+    // Asked no longer, the same signature is stored.
+    chain.start_block();
+    Wrapper::push_from(&chain, bridge)
+        .tellOwner(key, false)
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .publishSig(request, signature)
+        .get()?;
+    assert!(
+        Wrapper::push_from(&chain, bridge)
+            .getRequest(request)
+            .get()?
+            .complete
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("Signing"))]
 fn a_providers_daemon_is_shown_what_waits_for_it_and_nothing_else(
     chain: psibase::Chain,
