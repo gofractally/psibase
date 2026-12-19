@@ -66,10 +66,24 @@ pub enum Group {
     ForOthers,
 }
 
+/// Whether two texts are of ONE ACCOUNT: by number. The host says who is
+/// signed in by name; the service says an account whose name does not fit
+/// its number as the text of the number (`#...`). Text that is no
+/// account's is nobody's.
+pub fn same(one: &str, other: &str) -> bool {
+    match (
+        pcp::AccountNumber::from_text(one),
+        pcp::AccountNumber::from_text(other),
+    ) {
+        (Some(a), Some(b)) => a.value == b.value,
+        _ => false,
+    }
+}
+
 pub fn group(p: &Proposal, user: &str) -> Group {
     if p.complete {
         Group::Ready
-    } else if p.can_still_approve.iter().any(|m| m == user) {
+    } else if p.can_still_approve.iter().any(|m| same(m, user)) {
         Group::ForYou
     } else {
         Group::ForOthers
@@ -113,7 +127,7 @@ fn level_words(level: &str) -> &'static str {
 }
 
 fn proposal_lines(p: &Proposal, user: &str, selected: bool, details: bool) -> Vec<String> {
-    let by = if p.proposer == user {
+    let by = if same(&p.proposer, user) {
         "you".to_string()
     } else {
         p.proposer.clone()
@@ -277,7 +291,7 @@ pub fn to_approve(m: &Model) -> std::result::Result<u64, String> {
             "Proposal {} has the approvals it needs; it waits to be sent.",
             p.id
         )),
-        Group::ForOthers if p.approved.iter().any(|a| a.member == m.user) => {
+        Group::ForOthers if p.approved.iter().any(|a| same(&a.member, &m.user)) => {
             Err(format!("You have approved proposal {} already.", p.id))
         }
         Group::ForOthers => Err(format!("Proposal {} is not yours to approve.", p.id)),

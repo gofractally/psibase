@@ -403,10 +403,12 @@ pub fn new_account_args(
             "A shared account cannot be named {name} yet. Try a shorter or simpler name."
         )));
     }
+    // (By number: the maker is who is signed in, said by name; somebody invited may be said as the text of a number.)
+    let (maker, made) = (account(maker)?, account(name)?);
     let mut packed: Vec<PackedInvited> = Vec::new();
     for one in invited {
         let person = account(&one.person)?;
-        if one.person == maker || one.person == name || packed.iter().any(|p| p.person == person) {
+        if person == maker || person == made || packed.iter().any(|p| p.person == person) {
             return Err(Error::new(format!("{} is named twice", one.person)));
         }
         packed.push(PackedInvited {
@@ -420,7 +422,7 @@ pub fn new_account_args(
             "the approvals needed are from 1 to the number who may approve",
         ));
     }
-    Ok(psio::to_pssz(&(account(name)?, needed, control, packed)))
+    Ok(psio::to_pssz(&(made, needed, control, packed)))
 }
 
 /// One person an account invites, as `inviteMembers` takes it.
@@ -437,10 +439,11 @@ pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec
     if invites.is_empty() {
         return Err(Error::new("nobody is invited"));
     }
+    let role = account(account_name)?;
     let mut packed: Vec<PackedInvite> = Vec::new();
     for one in invites {
         let person = account(&one.person)?;
-        if one.person == account_name || packed.iter().any(|p| p.person == person) {
+        if person == role || packed.iter().any(|p| p.person == person) {
             return Err(Error::new(format!("{} is named twice", one.person)));
         }
         packed.push(PackedInvite {
@@ -449,7 +452,7 @@ pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec
             label: String::new(),
         });
     }
-    Ok(psio::to_pssz(&(account(account_name)?, packed)))
+    Ok(psio::to_pssz(&(role, packed)))
 }
 
 /// An action as the chain keeps one.
@@ -472,7 +475,8 @@ pub fn propose_args(
     let role = account(account_name)?;
     let mut list = Vec::new();
     for act in actions {
-        if act.sender != account_name {
+        // (By number: the account and an action's sender may each be said by name or as the text of a number.)
+        if account(&act.sender)? != role {
             return Err(Error::new(format!(
                 "a proposal's actions are sent by the account: {} is not {account_name}",
                 act.sender

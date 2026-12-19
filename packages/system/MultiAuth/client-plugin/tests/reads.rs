@@ -701,3 +701,46 @@ fn this_services_own_method_is_said_by_its_own_spelling() {
         "Propose to larimerllc: auth-multi · sendPreApproved"
     );
 }
+
+/// ACCOUNTS ARE COMPARED BY NUMBER (gofractally/psibase#2718 item 8). An
+/// account with a hashed name has two texts: its name, which the host and
+/// a person say, and the text of its number (`#` and 13 characters), which
+/// the service says. What is checked before an action is sent is checked
+/// of the ACCOUNT, whichever text names it.
+#[test]
+fn an_account_named_by_the_text_of_its_number_is_the_same_account() {
+    // tkbznonku, and the team whose own name is long.
+    let (person, team) = ("tkbznonku", "our-team-of-2026-treasur");
+    let said = |account: &str| name(account).to_string();
+    let invite = |who: &str| Invite {
+        person: who.to_string(),
+        level: "approve".to_string(),
+    };
+    // Whoever makes an account is not invited to it, by either text.
+    assert_eq!(
+        new_account_args(person, "ourteam12", 1, 1, &[invite(&said(person))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(person))
+    );
+    // Nobody is invited twice, by either text.
+    assert_eq!(
+        invite_members_args("larimerllc", &[invite(person), invite(&said(person))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(person))
+    );
+    // An account is not invited to itself, by either text.
+    assert_eq!(
+        invite_members_args(team, &[invite(&said(team))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(team))
+    );
+    // A proposal's actions are the account's own, whichever text each is said by.
+    let own = [act(team, "tokens", "credit", &[1])];
+    assert_eq!(
+        propose_args(&said(team), &own, "", None).map(|_| ()),
+        Ok(())
+    );
+}

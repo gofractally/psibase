@@ -250,3 +250,28 @@ fn what_public_opens_is_said_with_the_account_and_with_the_proposal_not_behind_d
         text(&m)
     );
 }
+
+/// The person is the member with their NUMBER (gofractally/psibase#2718
+/// item 8): the host says who is signed in by name, and the service says a
+/// member whose name does not fit the number as the text of the number
+/// (`#` and 13 characters). They are one account.
+#[test]
+fn a_person_whose_name_the_service_says_as_a_number_is_that_member() {
+    // tkbznonku, as the service says them.
+    let (person, said) = ("tkbznonku", "#lahl5g6q6hxia");
+    let waiting = proposal(9, "alice", &["alice"], &[said, "carol"], false);
+    let mut theirs = proposal(7, said, &[said], &["alice"], false);
+    theirs.reason = "rent for May".to_string();
+    let mut m = model(vec![theirs, waiting]);
+    m.user = person.to_string();
+    // What they may still approve is for them, first; their own approval is not asked again.
+    assert_eq!(shown(&m).iter().map(|p| p.id).collect::<Vec<_>>(), [9, 7]);
+    // What they proposed is said as theirs.
+    assert!(text(&m).contains("proposed by you"), "{}", text(&m));
+    // `a` on the one they approved says so.
+    m.selected = 1;
+    assert_eq!(
+        to_approve(&m),
+        Err("You have approved proposal 7 already.".to_string())
+    );
+}
