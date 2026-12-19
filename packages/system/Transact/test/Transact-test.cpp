@@ -3260,3 +3260,150 @@ TEST_CASE("push_transaction: a sequenced transaction this node knows to be in a 
       CHECK(*answer->error == "The transaction expired before it was in a block.");
    }
 }
+
+// EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD (gofractally/psibase#2720).
+// `applied(Audience who, Checksum256 id)` names at most 64 accounts
+// (maxUiEventAudience), so a transaction with more distinct top-level
+// senders is announced with one event for each 64 of them, in action order
+// by first occurrence: every sender is in exactly one event's audience. A
+// sender left out is not told that a transaction was applied as it, which
+// is what a holder of its key and of 64 other accounts would want.
+namespace
+{
+   struct AppliedEvent
+   {
+      Checksum256                id;
+      std::vector<AccountNumber> audience;
+   };
+   // The `applied` events of the blocks since the last takeEvents, in order
+   std::vector<AppliedEvent> takeApplied(TestChain& t)
+   {
+      const auto appliedType = eventKindBit(EventKind::history) | transactionAppliedBit;
+      std::vector<AppliedEvent> result;
+      for (const auto& e : t.takeEvents())
+      {
+         if (e.service != Transact::service ||
+             e.kind != static_cast<std::uint32_t>(EventKind::history))
+            continue;
+         auto event = psio::from_pssz<UiEvent>(e.event);
+         auto body  = event.body.decode();
+         if (body.type != appliedType)
+            continue;
+         REQUIRE(body.data.size() > eventNameSize);
+         auto args = psio::from_pssz<std::tuple<Audience, Checksum256>>(
+             std::span<const char>{body.data}.subspan(eventNameSize));
+         // Who the node sends it to is who the event says
+         auto readers = std::get<EventReaders>(event.audience).accounts;
+         CHECK((readers == std::get<0>(args).readers));
+         CHECK(!std::get<0>(args).everyone);
+         result.push_back({std::get<1>(args), std::move(readers)});
+      }
+      return result;
+   }
+   // A chain with `count` accounts, in a block of its own that tests fill
+   struct SendersChain
+   {
+      DefaultTestChain           t;
+      std::vector<AccountNumber> senders;
+      explicit SendersChain(std::size_t count)
+      {
+         t.setAutoBlockStart(false);
+         t.startBlock();
+         for (std::size_t i = 0; i < count; ++i)
+         {
+            std::string name = "snd";
+            name += static_cast<char>('a' + i / 26);
+            name += static_cast<char>('a' + i % 26);
+            senders.push_back(t.addAccount(AccountNumber{name}));
+         }
+         t.startBlock();
+         t.takeEvents();
+      }
+      // One action as each of the senders, in their order
+      std::vector<Action> actions() const
+      {
+         std::vector<Action> result;
+         for (std::size_t i = 0; i < senders.size(); ++i)
+            result.push_back(nopOf(senders[i], static_cast<std::uint32_t>(i)));
+         return result;
+      }
+   };
+   // Applies a transaction with one action as each of `count` accounts and
+   // checks who was told: every sender once, in action order, 64 to an event
+   void checkEverySenderIsTold(std::size_t count)
+   {
+      SendersChain c{count};
+      auto&        t   = c.t;
+      auto         trx = t.signTransaction(t.makeTransaction(c.actions(), 5));
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+      t.startBlock();
+      auto applied = takeApplied(t);
+      std::vector<AccountNumber> told;
+      for (const auto& event : applied)
+      {
+         CHECK(event.id == trxIdOf(trx));
+         CHECK(!event.audience.empty());
+         CHECK(event.audience.size() <= maxUiEventAudience);
+         told.insert(told.end(), event.audience.begin(), event.audience.end());
+      }
+      // Every sender in exactly one event, none twice, none left out
+      CHECK((told == c.senders));
+      CHECK(applied.size() == (count + maxUiEventAudience - 1) / maxUiEventAudience);
+   }
+}  // namespace
+
+TEST_CASE("Transact applied: three senders, one of them twice: one event")
+{
+   SendersChain c{3};
+   auto&        t       = c.t;
+   auto         actions = c.actions();
+   actions.push_back(nopOf(c.senders[0], 99));
+   auto trx = t.signTransaction(t.makeTransaction(std::move(actions), 5));
+   REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   t.startBlock();
+   auto applied = takeApplied(t);
+   REQUIRE(applied.size() == 1);
+   CHECK(applied[0].id == trxIdOf(trx));
+   CHECK((applied[0].audience == c.senders));
+}
+
+TEST_CASE("Transact applied: 64 senders: one event")
+{
+   checkEverySenderIsTold(64);
+}
+
+TEST_CASE("Transact applied: the 65th sender is told, in a second event")
+{
+   checkEverySenderIsTold(65);
+}
+
+TEST_CASE("Transact applied: 130 senders: three events, every sender in exactly one")
+{
+   checkEverySenderIsTold(130);
+}
+
+TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
+{
+   SendersChain c{65};
+   auto&        t = c.t;
+   // The last action fails: the transaction is in no block
+   auto actions = c.actions();
+   actions.push_back(Action{.sender = c.senders[0], .service = AccountNumber{"no-such-svc"}});
+   auto failed = t.signTransaction(t.makeTransaction(std::move(actions), 5));
+   CHECK(Result<void>{t.pushTransaction(failed)}.failed(""));
+   // A trial run of one that would be applied
+   auto trx = t.signTransaction(t.makeTransaction(c.actions(), 6));
+   {
+      transactor<Transact> transact{RTransact::service, Transact::service};
+      Action               act = transact.execTrx(trx.transaction, true);
+      auto trial = psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
+      INFO(trial.error.value_or(""));
+      CHECK(!trial.error);
+   }
+   t.startBlock();
+   CHECK(takeApplied(t).empty());
+   // (and applied, it is announced: the trial above was of this one)
+   REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   t.startBlock();
+   CHECK(takeApplied(t).size() == 2);
+}
