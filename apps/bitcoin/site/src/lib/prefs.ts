@@ -53,3 +53,11 @@ export const saveReceiveIndex = (
     xpub: string,
     index: number,
 ) => set(receiveKey(network, type, xpub), String(index));
+
+/**
+ * Whether this page brings the account's own proofs to the bridge (a
+ * deposit's, with the Bitcoin headers the relay lacks) as soon as each can
+ * be made. On unless the person turned it off.
+ */
+export const loadOwnProofs = (): boolean => get("btcwallet.ownProofs") !== "off";
+export const saveOwnProofs = (on: boolean) => set("btcwallet.ownProofs", on ? "on" : "off");

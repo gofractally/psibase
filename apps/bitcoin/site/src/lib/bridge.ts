@@ -76,11 +76,13 @@ export const outpointOf = (payment: Pick<DepositPayment, "txid" | "vout">) => `$
 export const depositsInProgress = (payments: DepositPayment[], credited: readonly boolean[] | null | undefined) =>
     payments.filter((_, i) => credited?.[i] !== true);
 
-/** "3 of 6 confirmations": how far a deposit is, of what the bridge needs. */
-export const depositProgressText = (confirmations: number, required: number) =>
-    confirmations >= required
-        ? `${required} of ${required} confirmations, waiting for its proof here`
-        : `${confirmations} of ${required} confirmations`;
+/**
+ * "3 of 6 confirmations": how far a deposit is, of what the bridge needs.
+ * Once Bitcoin has made it deep enough, what is left is its proof here:
+ * `proof` says how far that is (lib/proofs.ts `proofStateText`).
+ */
+export const depositProgressText = (confirmations: number, required: number, proof = "waiting for its proof here") =>
+    confirmations >= required ? `${required} of ${required} confirmations, ${proof}` : `${confirmations} of ${required} confirmations`;
 
 /** "batch 12, signed 2 of 3": how far a withdrawal is. */
 export const withdrawalProgressText = (w: Pick<Withdrawal, "status" | "batch" | "signed">) =>
@@ -106,6 +108,13 @@ export const depositFeeText = (bridge: Pick<Bridge, "depositFeeBps" | "nextFeeBp
     bridge.nextFeeAt > 0n && bridge.nextFeeBps !== bridge.depositFeeBps
         ? `${shareText(bridge.depositFeeBps)} of the amount (${shareText(bridge.nextFeeBps)} from ${day(Number(bridge.nextFeeAt))})`
         : `${shareText(bridge.depositFeeBps)} of the amount`;
+
+/**
+ * The unit of what the bridge holds: the token's own symbol, in the small
+ * letters this network writes a token in. The wallet's bitcoin is written
+ * BTC (tBTC, sBTC, rBTC on a test network): the two are never the same word.
+ */
+export const BRIDGE_UNIT = "btc";
 
 /** What the relay calls a Bitcoin network, as the page names it. */
 export const bridgeNetworkName = (relayName: string) =>

@@ -5,7 +5,7 @@
 //
 // The page is a VIEW of the plugin. Everything it SHOWS of the bridge is
 // the answer of a live query (lib/live.ts, src/queries); what it DOES is
-// one of the three intents below. The wallet's keys are asked for by the
+// one of the five intents below. The wallet's keys are asked for by the
 // `wallet_` methods (keys-plugin.ts reads the answers).
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
@@ -19,6 +19,9 @@ type Methods = {
     deposit_address: { args: Record<string, never>; result: string };
     withdraw: { args: { address: string; amount: number | string; max_fee: number | string }; result: string };
     cancel: { args: { request: number | string }; result: string };
+    // A person's own proof (lib/proofs.ts puts it together): hex text, as a Bitcoin server gives it.
+    prove_deposit: { args: { headers: string[]; raw: string; block: string; siblings: string[]; position: number; vout: number }; result: string };
+    bring_headers: { args: { headers: string[] }; result: string };
     // The wallet's keys (bytes are hex text here).
     wallet_status: { args: Record<string, never>; result: number };
     wallet_xpub: { args: { key: VaultKey }; result: string };

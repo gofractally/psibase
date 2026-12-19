@@ -45,11 +45,13 @@
 //!
 //! THE BITCOIN RELAY'S FIGURES in `bridge` (`required`, `relayHeight`,
 //! `relayTime`, `relayPaused`) are another app's, which says them itself:
-//! the plugin keeps ONE live query of the relay's plugin open (`relay`,
-//! anybody's to ask), and while the relay's plugin is kept current its
-//! word is what `bridge` says of the relay. Otherwise they are as of when
-//! the bridge was read. This plugin follows no events but its own
-//! service's.
+//! the plugin keeps ONE live query of the relay's plugin open (`relay`
+//! and `headers`, anybody's to ask), and while the relay's plugin is kept
+//! current its word is what `bridge` says of the relay. Otherwise they are
+//! as of when the bridge was read. The same answer is what the `relay`
+//! field shows: the relay's state and the newest blocks it has, each with
+//! whether a proof may name it yet. This plugin follows no events but its
+//! own service's.
 //!
 //! Everything is read again when the subscription was lost and made again
 //! (events may have been missed), when another account signed in, and,
@@ -64,7 +66,7 @@
 //! again"), or when something is said to have changed.
 
 use crate::api::live::MAX_OUTPOINTS;
-use crate::api::{Bridge, DepositAddress, Mine, Withdrawal};
+use crate::api::{Bridge, DepositAddress, Mine, RelayBlock, Withdrawal};
 use btcbridge::ui::{status, BridgeUi};
 use psibase::UiEvents;
 use psibase_client_plugin::live::Live;
@@ -75,6 +77,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The most deposit addresses, and withdrawals, of one account that are
 /// kept (the query service's own bound).
 pub const MAX_ROWS: usize = 50;
+/// The most blocks of the relay's that are shown (the relay's own bound).
+pub const MAX_BLOCKS: usize = 100;
 /// The wallet's app: whose plugin says what this app holds for an account.
 pub const WALLET: &str = "tokens";
 /// The Bitcoin relay's app: whose plugin says the relay's newest block.
@@ -163,9 +167,23 @@ struct Wallet {
     ended: bool,
 }
 
-/// What the relay's plugin says of the relay, as `bridge` shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the relay's plugin says of the relay: its state, and the newest
+/// blocks of the chain it selected (newest first).
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RelaySaid {
+    network: String,
+    required: u32,
+    first: u32,
+    height: u32,
+    time: u32,
+    paused: bool,
+    reason: String,
+    blocks: Vec<RelayBlock>,
+}
+
+/// The relay's figures that `bridge` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RelayFigures {
     required: u32,
     height: u32,
     time: u32,
@@ -190,17 +208,46 @@ struct Relay {
 
 /// The relay's word, where it is in force: its plugin is kept current and
 /// has said the relay's state.
-fn relay_held() -> Option<RelaySaid> {
+fn relay_held() -> Option<RelayFigures> {
     RELAY_WATCH
         .try_with(|relay| {
             relay
                 .borrow()
                 .as_ref()
                 .filter(|r| r.followed && !r.ended)
-                .and_then(|r| r.said)
+                .and_then(|r| r.said.as_ref())
+                .map(|said| RelayFigures {
+                    required: said.required,
+                    height: said.height,
+                    time: said.time,
+                    paused: said.paused,
+                })
         })
         .ok()
         .flatten()
+}
+
+/// What the `relay` field is answered from.
+enum RelayShown {
+    /// The relay's plugin has not answered yet, or the relay is not set up.
+    Nothing,
+    /// The relay's plugin ended the query.
+    Ended,
+    /// What it last said, and whether it is kept current.
+    Said(bool, RelaySaid),
+}
+
+fn relay_shown() -> RelayShown {
+    RELAY_WATCH
+        .try_with(|relay| match relay.borrow().as_ref() {
+            Some(r) if r.ended => RelayShown::Ended,
+            Some(r) => match &r.said {
+                Some(said) => RelayShown::Said(r.followed, said.clone()),
+                None => RelayShown::Nothing,
+            },
+            None => RelayShown::Nothing,
+        })
+        .unwrap_or(RelayShown::Nothing)
 }
 
 #[derive(Default)]
@@ -266,6 +313,18 @@ pub fn own_command() {
         return;
     }
     kept(|k| k.mine += 1);
+    tell();
+}
+
+/// The plugin's own proof of a deposit was applied. While the service's
+/// events are followed the event says which output is credited, and
+/// nothing is read; otherwise whether each output is credited is read
+/// again (with what is the account's own: [`own_command`]).
+pub fn own_proof() {
+    if FOLLOWED.try_with(Cell::get).unwrap_or(false) {
+        return;
+    }
+    kept(|k| k.credited.clear());
     tell();
 }
 
@@ -671,28 +730,51 @@ fn watch_wallet() {
 
 // -------------------------------------------------- what the relay says
 
-/// The relay's prepared query of its own state, against the schema the
-/// relay's plugin publishes.
+/// The relay's prepared query of its own state and of the newest blocks
+/// it has, against the schema the relay's plugin publishes.
 mod relay {
     psio_pql_macros::pql_query! {
         pub mod state,
         schema = "relay-schema.bin",
-        query = "{ relay { ready height time required paused } }",
+        query = "{ relay { ready network height time required first paused reason } headers { height id time confirmations provable } }",
     }
 }
 
-/// An answer of the relay's plugin to the query above, as it writes one.
-/// For this crate's tests, which play the relay's plugin.
+/// The relay's trusted block in the answers this crate's tests play.
+#[doc(hidden)]
+pub const PLAYED_FIRST: u32 = 11;
+
+/// An answer of the relay's plugin to the query above, as it writes one:
+/// a relay on regtest whose trusted block is [`PLAYED_FIRST`], with the
+/// blocks from it to `height` (newest first, ten minutes apart). For this
+/// crate's tests, which play the relay's plugin.
 #[doc(hidden)]
 pub fn relay_answer(ready: bool, height: u32, time: u32, required: u32, paused: bool) -> Vec<u8> {
+    let headers = (PLAYED_FIRST.min(height)..=height)
+        .rev()
+        .map(|h| {
+            let confirmations = height + 1 - h;
+            relay::state::DataHeaders {
+                height: h as _,
+                id: format!("{h:064x}"),
+                time: time.saturating_sub((height - h) * 600) as _,
+                confirmations: confirmations as _,
+                provable: confirmations >= required,
+            }
+        })
+        .collect();
     let data = psio::to_pssz(&relay::state::Data {
         relay: Some(Some(relay::state::DataRelay {
             ready,
+            network: "regtest".to_string(),
             height: height as _,
             time: time as _,
             required: required as _,
+            first: PLAYED_FIRST as _,
             paused,
+            reason: if paused { "stopped for a test".to_string() } else { String::new() },
         })),
+        headers: Some(headers),
     });
     let mut answer = vec![0u8];
     answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -707,53 +789,75 @@ fn relay_state(answer: &[u8]) -> Option<RelaySaid> {
     let Ok(relay::state::Answer::Data {
         data: Some(relay::state::Data {
             relay: Some(Some(relay)),
+            headers,
         }),
         ..
     }) = relay::state::read(answer)
     else {
         return None;
     };
-    relay.ready.then_some(RelaySaid {
+    relay.ready.then(|| RelaySaid {
+        network: relay.network,
         required: relay.required as u32,
+        first: relay.first as u32,
         height: relay.height as u32,
         time: relay.time as u32,
         paused: relay.paused,
+        reason: relay.reason,
+        blocks: headers
+            .unwrap_or_default()
+            .into_iter()
+            .take(MAX_BLOCKS)
+            .map(|h| RelayBlock {
+                height: h.height as u32,
+                id: h.id,
+                time: h.time as u32,
+                confirmations: h.confirmations as u32,
+                provable: h.provable,
+            })
+            .collect(),
     })
 }
 
 /// An answer of the relay's live query, or its end.
 fn relay_said(item: Result<Live>) {
     let was = relay_held();
-    let _ = RELAY_WATCH.try_with(|watch| {
-        let mut watch = watch.borrow_mut();
-        let Some(relay) = watch.as_mut() else {
-            return;
-        };
-        match item {
-            Ok(item) => {
-                relay.followed = item.followed;
-                if relay.last.as_ref() != Some(&item.answer) {
-                    relay.said = relay_state(&item.answer);
-                    relay.last = Some(item.answer);
+    // (What the `relay` field shows: whether it is kept current, that it
+    // ended, and what it said.)
+    let shown = |r: &Relay| (r.followed, r.ended, r.said.clone());
+    let changed = RELAY_WATCH
+        .try_with(|watch| {
+            let mut watch = watch.borrow_mut();
+            let Some(relay) = watch.as_mut() else {
+                return false;
+            };
+            let before = shown(relay);
+            match item {
+                Ok(item) => {
+                    relay.followed = item.followed;
+                    if relay.last.as_ref() != Some(&item.answer) {
+                        relay.said = relay_state(&item.answer);
+                        relay.last = Some(item.answer);
+                    }
+                }
+                // (Ended: nothing retries on a clock. It is opened again with
+                // the next query a view opens.)
+                Err(_) => {
+                    relay.ended = true;
+                    relay.said = None;
                 }
             }
-            // (Ended: nothing retries on a clock. It is opened again with
-            // the next query a view opens.)
-            Err(_) => {
-                relay.ended = true;
-                relay.said = None;
-            }
-        }
-    });
+            shown(relay) != before
+        })
+        .unwrap_or(false);
     let now = relay_held();
-    if now == was {
-        return;
-    }
-    if now.is_none() {
+    if now.is_none() && was.is_some() {
         // The relay's word is no longer in force: the bridge is read.
         kept(|k| k.bridge += 1);
     }
-    tell();
+    if changed || now != was {
+        tell();
+    }
 }
 
 /// KEEPS THE RELAY'S LIVE ANSWER open (once), where the bridge is set up.
@@ -891,6 +995,37 @@ impl Root {
             }
             _ => None,
         })
+    }
+
+    /// The Bitcoin relay the bridge reads, as the relay's own app says
+    /// it: the network it follows, its newest block, the confirmations a
+    /// proof needs, its trusted block (the first a proof may name),
+    /// whether it is stopped, and the newest blocks it has (at most 100,
+    /// newest first), each with whether a proof may name it yet.
+    /// Anybody's to see. Null until the relay's app has answered, and
+    /// where the bridge or the relay is not set up; this field's failure
+    /// when the relay's app stopped answering. Answered again as the
+    /// relay takes each Bitcoin block (the relay's app's live answer; no
+    /// read).
+    fn relay(&self) -> std::result::Result<Option<crate::api::Relay>, String> {
+        // (The relay is asked where the bridge is set up: the bridge is
+        // read. A failure of that read is the bridge field's.)
+        let _ = self.get(Need::Bridge);
+        match relay_shown() {
+            RelayShown::Nothing => Ok(None),
+            RelayShown::Ended => Err("the Bitcoin relay's app stopped answering".to_string()),
+            RelayShown::Said(current, said) => Ok(Some(crate::api::Relay {
+                current,
+                network: said.network,
+                height: said.height,
+                time: said.time,
+                required: said.required,
+                first: said.first,
+                paused: said.paused,
+                reason: said.reason,
+                blocks: said.blocks,
+            })),
+        }
     }
 
     /// For each Bitcoin output (`<txid>:<index>`, the id as Bitcoin shows

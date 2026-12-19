@@ -45,6 +45,9 @@ mined() { # [root]
     push "[{\"sender\":\"publisher\",\"service\":\"btcrelay\",\"method\":\"headers\",\"data\":{\"headers\":[\"$(echo "$block" | field raw)\"]}}]" >&2 || return 1
     echo "$block"
 }
+# One more block on the chain (with `root`, if given) that NOBODY brings to the relay: the relay
+# learns of it only from whoever proves something in it. Prints {"raw","id"}.
+mined_quietly() { $BTC mine "$W/bitcoin.json" "$@"; }
 height() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))) - 1)' "$W/bitcoin.json"; }
 daemons() { local i; for i in 0 1 2; do "$DAEMON" once "$W/daemon-$i.json" || true; done; }
 until_true() { # <tries> <test command...>: one pass of each daemon, then the test

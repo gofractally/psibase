@@ -33,6 +33,19 @@ type Query {
   """
   mine: Mine
   """
+  The Bitcoin relay the bridge reads, as the relay's own app says
+  it: the network it follows, its newest block, the confirmations a
+  proof needs, its trusted block (the first a proof may name),
+  whether it is stopped, and the newest blocks it has (at most 100,
+  newest first), each with whether a proof may name it yet.
+  Anybody's to see. Null until the relay's app has answered, and
+  where the bridge or the relay is not set up; this field's failure
+  when the relay's app stopped answering. Answered again as the
+  relay takes each Bitcoin block (the relay's app's live answer; no
+  read).
+  """
+  relay: Relay
+  """
   For each Bitcoin output (`<txid>:<index>`, the id as Bitcoin shows
   it), in the order given: whether the bridge has credited it. At
   most 32; more, or one that is no output's name, is this field's
@@ -149,4 +162,54 @@ type Withdrawal {
   signed: Int!
   "The signed-in account may still cancel it: it is in no batch."
   canCancel: Boolean!
+}
+
+"""
+The Bitcoin relay the bridge reads, as the relay's own app says it:
+the block headers it has, and which of them a proof may name.
+"""
+type Relay {
+  """
+  The relay's app is told each block as the relay takes it. False:
+  this is as of when the relay's app last read it.
+  """
+  current: Boolean!
+  "The Bitcoin network it follows: `bitcoin`, `signet` or `regtest`."
+  network: String!
+  """
+  The newest block of the chain the relay selected (the one with
+  the most work from its trusted block), and that block's own time
+  (seconds since 1970).
+  """
+  height: Int!
+  time: Int!
+  "The confirmations a block needs before a proof in it counts."
+  required: Int!
+  """
+  The relay's trusted block: the first block a proof may name. The
+  relay keeps every header from it on.
+  """
+  first: Int!
+  "The relay is stopped: no header is taken and no proof counts."
+  paused: Boolean!
+  "Why it stopped, in the relay's words; empty while it runs."
+  reason: String!
+  "The newest blocks of that chain, newest first: at most 100."
+  blocks: [RelayBlock!]!
+}
+
+"A Bitcoin block of the chain the relay selected."
+type RelayBlock {
+  height: Int!
+  "The block's hash as Bitcoin shows it."
+  id: String!
+  "The block's own time, as its header says it (seconds since 1970)."
+  time: Int!
+  "How deep it is: 1 for the newest block."
+  confirmations: Int!
+  """
+  A proof may name it: it is the relay's trusted block or after
+  it, and it has the confirmations a proof needs.
+  """
+  provable: Boolean!
 }

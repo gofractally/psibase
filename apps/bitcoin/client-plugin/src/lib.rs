@@ -16,10 +16,12 @@
 //! then each new answer, and never asks again. What keeps the answers
 //! current is the bridge's own UI events, which the plugin follows, and
 //! the wallet's word on what the bridge holds for the account. A view
-//! DOES three things, each ONE transaction of the bridge's own service
+//! DOES five things, each ONE transaction of the bridge's own service
 //! (`btc`) that the host signs as the signed-in account: a deposit
-//! address, a withdrawal, a cancellation. What they change comes back to
-//! every open view through its queries.
+//! address, a withdrawal, a cancellation; and, so that a person needs
+//! nobody's help for their own deposit, the proof of a payment (with the
+//! Bitcoin block headers the relay lacks) and headers alone. What they
+//! change comes back to every open view through its queries.
 //!
 //! Only this app's own view is answered: another app's plugin is refused.
 
@@ -232,11 +234,107 @@ pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
 /// reaches the views through their live queries: the service's event says
 /// it, or, where no events are sent, it is read again.
 async fn send(action: psibase::Action) -> Result<()> {
+    send_all(vec![action]).await
+}
+
+/// One transaction of these actions of the bridge's service, in order.
+async fn send_all(actions: Vec<psibase::Action>) -> Result<()> {
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    for action in actions {
+        transaction.add(action.method.to_string(), action.rawData.to_vec());
+    }
     transaction.submit().await?;
     live::own_command();
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// BRINGING YOUR OWN PROOF
+//
+// What the page read from a Bitcoin server is a stranger's word. Nothing of
+// it is believed here: it is checked to be hex of the right length, so that
+// what is signed is what was meant, and the chain checks what it says.
+// ---------------------------------------------------------------------------
+
+/// The most headers one transaction brings: the relay's own bound.
+pub const MAX_HEADERS: usize = 32;
+/// The most siblings a Merkle branch has: the service's own bound.
+pub const MAX_SIBLINGS: usize = 32;
+/// The largest transaction the bridge reads, in bytes.
+pub const MAX_RAW: usize = 400_000;
+
+/// `text` as lower-case hex of `bytes` bytes (0: any whole number of
+/// bytes, at least one and at most [`MAX_RAW`]).
+fn hex_of(text: &str, bytes: usize, what: &str) -> Result<String> {
+    let text = text.trim();
+    let fits = if bytes == 0 {
+        !text.is_empty() && text.len() % 2 == 0 && text.len() <= MAX_RAW * 2
+    } else {
+        text.len() == bytes * 2
+    };
+    if !fits || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::new(format!("that is not {what}")));
+    }
+    Ok(text.to_ascii_lowercase())
+}
+
+/// Block headers as the relay takes them: each 80 bytes, at most 32.
+pub fn headers_checked(headers: &[String]) -> Result<Vec<String>> {
+    if headers.len() > MAX_HEADERS {
+        return Err(Error::new("At most 32 block headers at a time."));
+    }
+    headers
+        .iter()
+        .map(|h| hex_of(h, 80, "a Bitcoin block header"))
+        .collect()
+}
+
+/// The actions that bring headers alone, and the sentence for them.
+pub fn bringing(headers: &[String]) -> Result<(Vec<psibase::Action>, String)> {
+    let headers = headers_checked(headers)?;
+    if headers.is_empty() {
+        return Err(Error::new("There is no block header to bring."));
+    }
+    let said = brought(headers.len());
+    Ok((vec![Service::pack().relayHeaders(headers)], said))
+}
+
+fn brought(count: usize) -> String {
+    format!(
+        "Brought {count} Bitcoin block header{} to the relay",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+/// The actions that prove a payment to a deposit address, checked as far
+/// as this side can: the headers the relay lacks first (if any), then the
+/// proof. And the sentence that says what was done.
+pub fn proving(
+    headers: &[String],
+    raw: &str,
+    block: &str,
+    siblings: &[String],
+    position: u32,
+    vout: u32,
+) -> Result<(Vec<psibase::Action>, String)> {
+    let headers = headers_checked(headers)?;
+    let raw = hex_of(raw, 0, "a Bitcoin transaction")?;
+    let block = hex_of(block, 32, "a Bitcoin block's hash")?;
+    if siblings.len() > MAX_SIBLINGS {
+        return Err(Error::new("That is not a Merkle branch of a Bitcoin block."));
+    }
+    let siblings = siblings
+        .iter()
+        .map(|s| hex_of(s, 32, "a Merkle branch of a Bitcoin block"))
+        .collect::<Result<Vec<String>>>()?;
+    let mut actions = Vec::new();
+    let mut said = "Proved the deposit".to_string();
+    if !headers.is_empty() {
+        said = format!("{} and proved the deposit", brought(headers.len()));
+        actions.push(Service::pack().relayHeaders(headers));
+    }
+    actions.push(Service::pack().deposit(raw, block, siblings, position, vout));
+    Ok((actions, said))
 }
 
 /// A withdrawal as asked, checked as far as this side can: the action,
@@ -316,6 +414,31 @@ impl ApiHandler for Bitcoin {
         signed_in()?;
         send(Service::pack().cancel(request)).await?;
         Ok(format!("Cancelled withdrawal {request}"))
+    }
+
+    async fn prove_deposit(
+        &self,
+        headers: Vec<String>,
+        raw: String,
+        block: String,
+        siblings: Vec<String>,
+        position: u32,
+        vout: u32,
+    ) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        let (actions, did) = proving(&headers, &raw, &block, &siblings, position, vout)?;
+        send_all(actions).await?;
+        live::own_proof();
+        Ok(did)
+    }
+
+    async fn bring_headers(&self, headers: Vec<String>) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        let (actions, did) = bringing(&headers)?;
+        send_all(actions).await?;
+        Ok(did)
     }
 
     // The wallet's keys: this app's own view asks, the host answers. (The
@@ -430,6 +553,53 @@ mod tests {
         assert!(withdrawing(to, 0, 10_000).is_err());
         assert!(withdrawing(to, 500_000, 0).is_err());
         assert!(withdrawing(to, 500_000, 10_000_001).is_err());
+    }
+
+    /// A proof is the headers the relay lacks and then the deposit, in
+    /// that order, in the service's own actions; and nothing that is not
+    /// hex of the right length is signed.
+    #[test]
+    fn a_proof_is_the_headers_first_and_then_the_deposit() {
+        let header = "0a".repeat(80);
+        let (raw, block, sibling) = ("02000000".to_string() + &"ab".repeat(60), "CD".repeat(32), "ef".repeat(32));
+        let (actions, did) = proving(&[header.clone(), header.clone()], &raw, &block, &[sibling.clone()], 1, 0).unwrap();
+        let methods: Vec<String> = actions.iter().map(|a| a.method.to_string()).collect();
+        // (A method's name as the chain compresses it: without capitals.)
+        assert_eq!(methods, ["relayheaders", "deposit"]);
+        assert_eq!(
+            actions[0].rawData.to_vec(),
+            Service::pack().relayHeaders(vec![header.clone(), header.clone()]).rawData.to_vec()
+        );
+        // (A hash is written in small letters, as the chain's own text is.)
+        assert_eq!(
+            actions[1].rawData.to_vec(),
+            Service::pack()
+                .deposit(raw.clone(), "cd".repeat(32), vec![sibling.clone()], 1, 0)
+                .rawData
+                .to_vec()
+        );
+        assert_eq!(did, "Brought 2 Bitcoin block headers to the relay and proved the deposit");
+        // The relay has the blocks: the proof alone.
+        let (actions, did) = proving(&[], &raw, &block, &[sibling.clone()], 1, 0).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(did, "Proved the deposit");
+        // Headers alone.
+        let (actions, did) = bringing(&[header.clone()]).unwrap();
+        assert_eq!(actions[0].method.to_string(), "relayheaders");
+        assert_eq!(did, "Brought 1 Bitcoin block header to the relay");
+        assert!(bringing(&[]).is_err());
+
+        let many = vec![header.clone(); MAX_HEADERS + 1];
+        assert!(proving(&many, &raw, &block, &[], 0, 0).is_err());
+        assert!(bringing(&many).is_err());
+        for bad in ["", "0a", &"0a".repeat(81), &"zz".repeat(80), &format!("{}\"}}", "0a".repeat(79))] {
+            assert!(bringing(&[bad.to_string()]).is_err(), "{bad:?} was taken as a header");
+        }
+        assert!(proving(&[], "", &block, &[], 0, 0).is_err());
+        assert!(proving(&[], "abc", &block, &[], 0, 0).is_err());
+        assert!(proving(&[], &raw, "cd", &[], 0, 0).is_err());
+        assert!(proving(&[], &raw, &block, &["ef".to_string()], 0, 0).is_err());
+        assert!(proving(&[], &raw, &block, &vec![sibling; MAX_SIBLINGS + 1], 0, 0).is_err());
     }
 
     #[test]

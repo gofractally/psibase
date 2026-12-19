@@ -672,6 +672,15 @@ pub mod service {
         DepositFeesTable::read_write().put(&row).unwrap();
         say_terms(&c);
     }
+    /// Hands Bitcoin block headers on to the relay, as they are. It is here so that whoever
+    /// proves a payment can bring the headers the proof needs IN THE SAME TRANSACTION, with
+    /// nobody else's help: an app's plugin adds actions of its own service only. The relay takes
+    /// nobody's word for a header and checks each of these as it checks any, so this adds
+    /// nothing to what the relay accepts; a header it already has is passed over.
+    #[action]
+    fn relayHeaders(headers: Vec<String>) {
+        btcrelay::Wrapper::call().headers(headers);
+    }
     #[action]
     fn deposit(raw: String, block: String, siblings: Vec<String>, position: u32, vout: u32) {
         let mut c = live();

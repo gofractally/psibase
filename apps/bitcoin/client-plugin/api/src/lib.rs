@@ -1,6 +1,6 @@
 //! THE CLIENT PLUGIN'S INTERFACE: what the Bitcoin app's page reads of the
-//! bridge (live queries), the three things a person does with it, and the
-//! wallet's keys.
+//! bridge (live queries), the three things a person does with it, the two
+//! by which a person brings their own proof, and the wallet's keys.
 //!
 //! The app has two halves. The WALLET (a person's own bitcoin) is the
 //! page's: it reads Bitcoin from public servers, builds each payment and
@@ -122,6 +122,52 @@ pub struct Mine {
     pub withdrawals: Vec<Withdrawal>,
 }
 
+/// A Bitcoin block of the chain the relay selected.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
+pub struct RelayBlock {
+    pub height: u32,
+    /// The block's hash as Bitcoin shows it.
+    pub id: String,
+    /// The block's own time, as its header says it (seconds since 1970).
+    pub time: u32,
+    /// How deep it is: 1 for the newest block.
+    pub confirmations: u32,
+    /// A proof may name it: it is the relay's trusted block or after
+    /// it, and it has the confirmations a proof needs.
+    pub provable: bool,
+}
+
+/// The Bitcoin relay the bridge reads, as the relay's own app says it:
+/// the block headers it has, and which of them a proof may name.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
+pub struct Relay {
+    /// The relay's app is told each block as the relay takes it. False:
+    /// this is as of when the relay's app last read it.
+    pub current: bool,
+    /// The Bitcoin network it follows: `bitcoin`, `signet` or `regtest`.
+    pub network: String,
+    /// The newest block of the chain the relay selected (the one with
+    /// the most work from its trusted block), and that block's own time
+    /// (seconds since 1970).
+    pub height: u32,
+    pub time: u32,
+    /// The confirmations a block needs before a proof in it counts.
+    pub required: u32,
+    /// The relay's trusted block: the first block a proof may name. The
+    /// relay keeps every header from it on.
+    pub first: u32,
+    /// The relay is stopped: no header is taken and no proof counts.
+    pub paused: bool,
+    /// Why it stopped, in the relay's words; empty while it runs.
+    pub reason: String,
+    /// The newest blocks of that chain, newest first: at most 100.
+    pub blocks: Vec<RelayBlock>,
+}
+
 /// A LIVE QUERY'S SCHEMA (`live(query)`): the file `schema.bin` beside this
 /// crate's manifest; the same as text, with every field's description, is
 /// `schema.graphql`.
@@ -164,6 +210,33 @@ interface! {
         /// Cancels a withdrawal of the account's that is in no batch yet:
         /// what was set aside for it is held for the account again.
         fn cancel(request: u64) -> String;
+
+        // BRINGING YOUR OWN PROOF. Nobody's word is taken here for what
+        // happened on Bitcoin, and nobody's help is needed to say it:
+        // whoever has a Bitcoin server to ask can bring the block headers
+        // the relay lacks and the proof of a payment, as the signed-in
+        // account. The page reads them from the wallet's own servers;
+        // every one of them is checked on the chain (a header by its
+        // proof of work, a payment by its place in a block), so a server
+        // that lies can only make the transaction fail.
+
+        /// PROVES A PAYMENT TO A DEPOSIT ADDRESS. ONE transaction: the
+        /// Bitcoin block headers the relay lacks (`headers`, each 80
+        /// bytes as hex, oldest first, at most 32; none where the relay
+        /// has them), then the proof that the transaction `raw` (hex) is
+        /// in the block `block` (its hash as Bitcoin shows it) at
+        /// `position`, by its Merkle branch `siblings` (as Bitcoin shows
+        /// each), for its output `vout`. The account the address was made
+        /// for is credited, whoever proves; who proves is paid the
+        /// proof's share of the deposit fee. Answers a sentence saying
+        /// what was done.
+        fn prove_deposit(headers: Vec<String>, raw: String, block: String, siblings: Vec<String>, position: u32, vout: u32) -> String;
+        /// BRINGS BITCOIN BLOCK HEADERS TO THE RELAY: ONE transaction,
+        /// `headers` as above (at least one). The relay takes each that
+        /// links to a block it has and carries its proof of work, and
+        /// passes over one it already has. Answers a sentence saying what
+        /// was done.
+        fn bring_headers(headers: Vec<String>) -> String;
 
         // THE WALLET'S KEYS: this app's own sub-seeds in the account's
         // vault (`psibase_client_plugin::host::vault_sign` says what they

@@ -5,6 +5,7 @@
 #
 #   side.sh height                  the simulated chain's height
 #   side.sh mine [RAWTX]            one block, holding RAWTX if given, brought to the relay: {"id","height"}
+#   side.sh quiet [RAWTX]           the same block, brought to the relay by NOBODY: {"id","height"}
 #   side.sh deposit RAWTX BLOCK VOUT   the publisher proves RAWTX's output VOUT is in BLOCK
 #   side.sh batch                   anyone makes the batch due and asks two providers to sign: {"batch"}
 #   side.sh gather                  the providers' daemons sign; their signatures are gathered: {"raw","inputs"}
@@ -19,6 +20,15 @@ mine)
         block=$(mined "$(field root < "$W/proof.json")") || exit 1
     else
         block=$(mined) || exit 1
+    fi
+    echo "{\"id\":\"$(echo "$block" | field id)\",\"height\":$(height)}"
+    ;;
+quiet)
+    if [ -n "${2:-}" ]; then
+        $BTC proof "$($BTC txid "$2")" > "$W/proof.json" || exit 1
+        block=$(mined_quietly "$(field root < "$W/proof.json")") || exit 1
+    else
+        block=$(mined_quietly) || exit 1
     fi
     echo "{\"id\":\"$(echo "$block" | field id)\",\"height\":$(height)}"
     ;;

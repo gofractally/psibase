@@ -1,13 +1,16 @@
 # Bitcoin
 
-One app, the account `btc`, with two parts on one page
-(gofractally/psibase#2335):
+One app, the account `btc`, with two holdings that are never shown as one
+(gofractally/psibase#2335), and what this network knows of Bitcoin:
 
 - **Wallet**: a person's own bitcoin. Its keys are the vault's
   (gofractally/psibase#2334): the page asks the vault for public keys and
   signatures and never holds a private key. It has no part on the chain.
 - **Bridge**: bitcoin held in a 2-of-3 wallet, a token here, every deposit
   and payment proven through the Bitcoin relay.
+- **Relay**: the Bitcoin block headers this network has, as they arrive,
+  and which of them a proof may name. A person brings their own proof:
+  the page does it for the account's own deposits.
 
 They were two apps (`apps/btc-wallet`, pages only, and `apps/btc-bridge`,
 services only). They are one because a deposit IS a payment from the
@@ -39,6 +42,10 @@ apps/bitcoin/
     src/lib/bitcoin/      addresses, coins, fees, transactions, the Esplora client; unit tests beside each
     src/lib/keys-vault.ts the only way to a key: the vault, through the client plugin (keys-plugin.ts)
     src/lib/bridge.ts     what the page makes of the bridge's answers; bridge-plugin.ts reaches the plugin
+    src/lib/relay.ts      what the Relay screen makes of the relay's answer
+    src/lib/proofs.ts     a person's own proof: the headers the relay lacks and a payment's place in its block,
+                          from the wallet's Bitcoin server; hooks/use-own-proofs.tsx acts on it
+    src/pages/about.tsx   the write-up the screens' "i" notes link to
   tools/page-queries.mjs  prepares the page's queries (PSIO's compiler, built here where the build tree has none)
   tests/walk.sh       the first-time walk: sets the bridge up from the command line, then browser.mjs
   tests/browser.mjs   the browser walk, in the dock; each check says the fault it catches
@@ -61,28 +68,82 @@ On a build tree configured for the Rust tester, `build.sh` runs
 
 ## The page
 
-As approved on 2026-12-13 ("build it as shown"):
+Three screens for three things, and Settings:
 
 ```
- [ Wallet ]  [ Bridge ]  [ Settings ]        ( Testnet4 v )
+ [ Wallet ]  [ Bridge ]  [ Relay ]  [ Settings ]      ( Regtest v )
 
- WALLET  your own bitcoin, keys in your vault
-   Balance   0.0150 tBTC              [ Send ]  [ Receive ]
+ WALLET  bitcoin on Regtest, spent only by your keys  (i)
+   Balance   0.0150 rBTC              [ Send ]  [ Receive ]
    Activity
- BRIDGE  bitcoin held 2-of-3, a token on this network
-   On this network   0.0050 BTC  held for you
+
+ BRIDGE  a token on this network, backed by bitcoin three signers hold  (i)
+   0.0050 btc  [token]  held for you
+   Backed by bitcoin on Regtest, paid out by 2 of 3 signers.
    [ Move bitcoin in ]            [ Move bitcoin out ]
-   In progress
-     Deposit   0.0020   3 of 6 confirmations
+   In progress  (look at Bitcoin again)
+     Deposit   0.0020   2 of 2 confirmations, bringing its proof…
      Withdraw  0.0010   batch 12, signed 2 of 3
-   Relay: Bitcoin block 91,204, 4 minutes ago
+   Relay: Bitcoin block 91,204, 4 minutes ago   Headers
+
+ RELAY  the Bitcoin block headers this network has  (i)
+   Bitcoin block  91,204   4 minutes ago on Regtest   ( Live )
+   A proof may name               Blocks 90,000 to 91,203
+   Confirmations a proof needs    2
+   Headers kept                   1,205, from block 90,000
+   Your part  (i)
+     Bring my own proofs                    ( on )
+     Bitcoin, as your server says           block 91,206
+     The relay                              2 blocks behind
+     [ Bring 2 headers ]
+   Headers  the newest 100
+     91,204   000000…a1b2c3d4e5   4 minutes ago    1 more block
+     91,203   000000…0f9e8d7c6b   12 minutes ago   Proof may name it
 ```
 
-What the drawing left open, and what was chosen (each is small to change):
+It was first built as ONE page with the Wallet and Bridge parts under
+each other (approved on 2026-12-13, "build it as shown"). On 2026-12-19
+the owner asked why the Bridge tab looked the same as the Wallet's, how a
+person tells bitcoin under their own keys from the bridge's token, and
+where the relay's headers and a person's part in it were. Since then:
 
-- **One page.** The Wallet and Bridge parts are one scrolling page, as
-  drawn. The Wallet and Bridge places of the first line are that page at
-  the part named (`/` and `/bridge`); Settings is a screen of its own.
+- **Two holdings, two screens, two units.** The Wallet screen shows a
+  person's own bitcoin and nothing of the bridge's. The Bridge screen
+  shows the token: its figure is written `btc` (the wallet's is `BTC`,
+  `tBTC`, `sBTC`, `rBTC`), marked "token", with the Bitcoin network whose
+  coins back it and who pays it out. Each heading has an **i**: a few
+  lines on what the thing is, and a link to the write-up.
+- **The write-up** (`/about`, "What you hold here"): the two holdings side
+  by side (what it is, who can move it, where it is written, how it is
+  lost), then the wallet, the bridge, the relay and proofs. The screens say
+  figures; the write-up says what the figures are.
+- **The Relay screen** (`/relay`): the relay's newest block, the blocks a
+  proof may name, how many headers it keeps, and the newest 100 headers,
+  each with whether a proof may name it yet. It is ONE live query's answer
+  (`src/queries/relay.graphql`): the relay's own app says each block as the
+  relay takes it, this app's plugin hands it on, and the screen reads
+  nothing. The relay keeps every header from its trusted block on; the
+  screen lists the newest 100 and says so.
+- **Each person brings their own proof** ("Your part" on the Relay screen;
+  on unless turned off). When a deposit of the account's is deep enough on
+  Bitcoin, the page reads from the wallet's own Bitcoin server the headers
+  the relay lacks and the payment's place in its block, and the plugin
+  sends them as ONE transaction signed as the account (`prove_deposit`:
+  the bridge's `relayHeaders`, then `deposit`). Nobody's relayer or
+  publisher is waited for. Nothing the server says is believed: the relay
+  checks each header's proof of work and the bridge the payment's place in
+  its block, so a server that lies can only make the transaction fail.
+  The deposit's line says how far its proof is, and has "Prove it now" or
+  "Try again" where the page is not doing it by itself. Nothing runs on a
+  clock: a proof is tried when the wallet found the payment deep enough or
+  the relay said another block, once for each such state. "Bring N
+  headers" brings the relay the blocks it lacks, for whoever wants it
+  current (`bring_headers`). Not on Signet, where a header needs its
+  block's signature. A PAYOUT's steps (make the batch, ask for and gather
+  the signatures, broadcast, prove) are not the page's yet.
+
+What else was chosen (each is small to change):
+
 - **Settings** holds what the wallet's held: the Bitcoin network, the kind
   of address, the account's wallets, the recovery phrase, the vault, the
   Bitcoin data servers, appearance. Nothing of the bridge is a setting.
@@ -101,9 +162,10 @@ What the drawing left open, and what was chosen (each is small to change):
   relay requires. A withdrawal is the account's request until it is
   paid; while it is in no batch yet its line has Cancel.
 - **Which Bitcoin network.** A bridge holds its bitcoin on ONE network,
-  the relay's. Where the wallet is looking at another, the Bridge part
+  the relay's. Where the wallet is looking at another, the Bridge screen
   still shows what is held and says so, with one button that switches the
-  wallet; the two Move buttons are offered only on the bridge's network.
+  wallet; the two Move buttons, and bringing headers and proofs, are
+  offered only on the bridge's network.
 - **Regtest.** The relay knows `bitcoin`, `signet` and `regtest`; the
   wallet knew Bitcoin, Testnet4 and Signet. Regtest is added to the
   wallet, offered only where this network's bridge is on it (a development
@@ -184,8 +246,11 @@ What the drawing left open, and what was chosen (each is small to change):
   which the account may withdraw into its own balance once it has accepted
   the token. A withdrawal's allowance is taken out of what is held. Nothing
   is minted to, credited to or debited from an account's balance.
-- **Somebody with a Bitcoin node**, to bring headers and proofs and to
-  broadcast the signed transactions. Anyone can.
+- **A Bitcoin server each person chooses** (the wallet's own, in
+  Settings), from which the page brings the headers and the proof of the
+  account's own deposits. For a PAYOUT, somebody must still make the
+  batch, ask for and gather the signatures, broadcast the transaction and
+  prove it. Anyone can.
 
 ## Custody and signing
 
@@ -260,7 +325,16 @@ held for the owner, and the service fee to what is held for the treasury.
   of any account (`/snapshot?owner=`), as it did; the page no longer uses
   it. The pql door answers an account its own rows only.
 - **The relay's `protect` is called by this account by name.**
-- **Nobody is paid to bring headers and proofs or to broadcast**, and
-  nothing in the page does it: somebody with a Bitcoin node must.
+- **A payout still needs somebody else.** The page brings the headers and
+  the proof of the account's own deposit; the steps of a payout (batch,
+  signatures, broadcast, proof) are nobody's in the page, and nobody is
+  paid for them.
+- **The Move-in screen does not say the proof's share.** Who proves a
+  deposit is paid the proof's share of the deposit fee; a person whose
+  page proves their own deposit is charged less than the fee the screen
+  names. The share is not among the bridge's figures the page is told.
+- **What an account took into its own balance is not shown.** The Bridge
+  screen shows what the bridge holds for the account; the same token in
+  the account's own balance is the wallet app's (`tokens`) to show.
 - **Not launch-ready**: three providers on one machine are not three
   custodians; no key rotation; no audit.

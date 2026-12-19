@@ -11,9 +11,11 @@ mod live_host;
 
 use btcbridge::ui::{status, BridgeUi};
 use live_host::*;
+use psibase_client_plugin::envelope::ERROR;
 
 const BRIDGE: &str = include_str!("../../site/src/queries/bridge.graphql");
 const CREDITED: &str = include_str!("../../site/src/queries/credited.graphql");
+const RELAY: &str = include_str!("../../site/src/queries/relay.graphql");
 
 const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
@@ -96,6 +98,24 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     );
     wallet_says(wallet, 43, true, 7, "0.01007800");
     kept("bridge.paid.answer", &items(b).pop().expect("paid").answer);
+
+    // The Relay screen: nothing until the relay's app has answered, then
+    // its blocks, each with whether a proof may name it yet.
+    let relay = Prepared::new(RELAY);
+    kept("relay.request", &relay.request("{}"));
+    let r = open(9, relay.request("{}"));
+    serve_with(&node);
+    kept("relay.waiting.answer", &items(r).pop().expect("no relay yet").answer);
+    let watch = relay_queries()[0].0;
+    relay_says(watch, 44, true, 14, 1_700_001_200, 2);
+    let item = items(r).pop().expect("the relay's blocks");
+    let read = relay.read(&item.answer);
+    assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
+    assert_eq!(read["data"]["relay"]["blocks"][1]["provable"], true, "{read}");
+    kept("relay.answer", &item.answer);
+    reply(watch, ERROR, psio::to_pssz(&"the relay's plugin stopped".to_string()));
+    serve_with(&node);
+    kept("relay.failed.answer", &items(r).pop().expect("the relay's failure").answer);
 
     // A read the node refuses: the field's failure, in words.
     start("alice");

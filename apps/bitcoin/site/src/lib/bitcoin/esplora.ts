@@ -1,9 +1,11 @@
-// The two things the wallet asks an Esplora server (mempool.space,
-// blockstream.info, or a node the user runs) itself: what fees are going,
-// and to take a signed transaction. Finding the wallet's coins and history
-// is BDK's work, through its own Esplora client (coins.ts). These two stay
-// here because each endpoint is tried in turn and a refusal's own words are
-// kept, which is what a person needs when a payment is not accepted.
+// What the wallet asks an Esplora server (mempool.space, blockstream.info,
+// or a node the user runs) itself: what fees are going, to take a signed
+// transaction, and what a proof of a payment is made of (a block's header,
+// a transaction, its place in its block). Finding the wallet's coins and
+// history is BDK's work, through its own Esplora client (coins.ts). These
+// stay here because each endpoint is tried in turn and a refusal's own
+// words are kept, which is what a person needs when a payment is not
+// accepted.
 import { z } from "zod";
 
 const txid = z.string().regex(/^[0-9a-f]{64}$/);
@@ -33,6 +35,42 @@ export interface ChainSource {
     broadcast(txHex: string): Promise<string>;
 }
 
+const blockHash = z.string().regex(/^[0-9a-f]{64}$/);
+const headerHex = z.string().regex(/^[0-9a-f]{160}$/);
+const rawTx = z.string().regex(/^([0-9a-f]{2})+$/);
+const height = z.coerce.number().int().nonnegative();
+const merkleProof = z.object({
+    block_height: z.number().int().nonnegative(),
+    merkle: z.array(blockHash).max(32),
+    pos: z.number().int().nonnegative(),
+});
+
+/** Where a transaction is in its block: the block's height, the hashes beside its path to the block's root (as Bitcoin shows each), and its place. */
+export interface MerkleProof {
+    blockHeight: number;
+    merkle: string[];
+    pos: number;
+}
+
+/**
+ * WHAT A PROOF IS MADE OF, read from a Bitcoin server (lib/proofs.ts puts
+ * it together). THE SERVER'S WORD IS NOT BELIEVED: the chain checks every
+ * header by its proof of work and every payment by its place in a block,
+ * so a server that lies can only make the proof fail. Faked in tests.
+ */
+export interface ProofSource {
+    /** The height of the newest block the server has. */
+    tipHeight(): Promise<number>;
+    /** The hash of its block at `height`; undefined: it has none there. */
+    blockHashAt(height: number): Promise<string | undefined>;
+    /** A block's 80-byte header, as hex. */
+    blockHeader(hash: string): Promise<string>;
+    /** A transaction, whole, as hex. */
+    txHex(txid: string): Promise<string>;
+    /** Where a transaction is in its block; undefined: it is in none yet. */
+    merkleProof(txid: string): Promise<MerkleProof | undefined>;
+}
+
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface EsploraOptions {
@@ -42,7 +80,7 @@ export interface EsploraOptions {
     retryWaitsMs?: number[];
 }
 
-export class Esplora implements ChainSource {
+export class Esplora implements ChainSource, ProofSource {
     private readonly bases: string[];
     private readonly fetch: FetchLike;
     private readonly timeoutMs: number;
@@ -112,8 +150,37 @@ export class Esplora implements ChainSource {
         return this.request(path, async (res) => schema.parse(await res.json()));
     }
 
+    private text<T>(path: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+        return this.request(path, async (res) => schema.parse((await res.text()).trim()));
+    }
+    /** `ask`, where "there is none" (the server's 404) is an answer and not a failure. */
+    private async found<T>(ask: Promise<T>): Promise<T | undefined> {
+        try {
+            return await ask;
+        } catch (e) {
+            if (e instanceof EsploraRejected && e.httpStatus === 404) return undefined;
+            throw e;
+        }
+    }
+
     feeEstimates() {
         return this.json("/fee-estimates", feeEstimates);
+    }
+    tipHeight() {
+        return this.text("/blocks/tip/height", height);
+    }
+    blockHashAt(at: number) {
+        return this.found(this.text(`/block-height/${at}`, blockHash));
+    }
+    blockHeader(hash: string) {
+        return this.text(`/block/${blockHash.parse(hash)}/header`, headerHex);
+    }
+    txHex(id: string) {
+        return this.text(`/tx/${txid.parse(id)}/hex`, rawTx);
+    }
+    async merkleProof(id: string) {
+        const proof = await this.found(this.json(`/tx/${txid.parse(id)}/merkle-proof`, merkleProof));
+        return proof && { blockHeight: proof.block_height, merkle: proof.merkle, pos: proof.pos };
     }
     broadcast(txHex: string) {
         return this.request(

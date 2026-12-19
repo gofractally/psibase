@@ -24,6 +24,7 @@ const BRIDGE: &str = "{ bridge { ready network token paused reason required rela
 const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed canCancel } } }";
 const HELD: &str = "{ user mine { held } }";
 const CREDITED: &str = "query($outpoints: [String!]!) { credited(outpoints: $outpoints) }";
+const RELAY_SHOWN: &str = "{ relay { current network height time required first paused reason blocks { height id time confirmations provable } } }";
 
 const TOKEN: u32 = 7;
 const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -487,6 +488,135 @@ fn the_relays_figures_follow_the_relays_own_word_and_are_read_when_it_falls_sile
     open(7, bridge.request("{}"));
     serve_with(&|_| Ok(bridge_says(false)));
     assert!(relay_queries().is_empty());
+}
+
+/// The faults this catches: the relay's blocks read again (by the page or
+/// by this plugin) for every Bitcoin block; a relay that is not kept
+/// current shown as if it were; a block shown as one a proof may name
+/// before it is deep enough; a relay whose app stopped answering shown as
+/// a relay with no blocks.
+#[test]
+fn the_relays_blocks_are_the_relays_own_word_with_no_read() {
+    start("alice");
+    let shown = Prepared::new(RELAY_SHOWN);
+    let r = open(7, shown.request("{}"));
+    let subscription = subscription();
+    serve_with(&node);
+    block(subscription, 40, vec![]);
+    // Nothing to show until the relay's app has answered: null, no failure.
+    let said = shown.read(&last(r).expect("an answer").answer);
+    assert_eq!((&said["data"]["relay"], &said["errors"]), (&json!(null), &json!(null)), "{said}");
+    let watches = relay_queries();
+    assert_eq!(watches.len(), 1, "one watch of the relay");
+    let relay = watches[0].0;
+    let blocks_of = |request: u64| {
+        let said = shown.read(&last(request).expect("an answer").answer);
+        assert_eq!(said["errors"], json!(null), "{said}");
+        let now = said["data"]["relay"].clone();
+        let blocks: Vec<(u64, u64, bool)> = now["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                (
+                    b["height"].as_u64().unwrap(),
+                    b["confirmations"].as_u64().unwrap(),
+                    b["provable"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        (now, blocks)
+    };
+    // As the relay's app read it: shown, and said not to be current.
+    relay_says(relay, 40, false, 13, 1_700_000_600, 2);
+    let (now, blocks) = blocks_of(r);
+    assert_eq!(
+        (&now["current"], &now["network"], &now["height"], &now["required"], &now["first"]),
+        (&json!(false), &json!("regtest"), &json!(13), &json!(2), &json!(11)),
+        "{now}"
+    );
+    assert_eq!(blocks, [(13, 1, false), (12, 2, true), (11, 3, true)]);
+    assert_eq!(now["blocks"][0]["id"], json!(format!("{:064x}", 13)), "{now}");
+    // Kept current, and the next block: the newest is not deep enough
+    // yet, and the one before it now is.
+    relay_says(relay, 41, true, 14, 1_700_001_200, 2);
+    let (now, blocks) = blocks_of(r);
+    assert_eq!((&now["current"], &now["time"]), (&json!(true), &json!(1_700_001_200)), "{now}");
+    assert_eq!(blocks, [(14, 1, false), (13, 2, true), (12, 3, true), (11, 4, true)]);
+    assert!(queries().is_empty(), "nothing is read for the relay's blocks");
+    assert!(relay_queries().is_empty(), "the one watch is the bridge line's too");
+
+    // The relay's app ends the query: the field's failure, in words, and
+    // not a relay with no blocks.
+    reply(relay, ERROR, psio::to_pssz(&"the relay's plugin stopped".to_string()));
+    serve_with(&node);
+    let said = shown.read(&last(r).expect("the failure").answer);
+    assert_eq!(said["data"]["relay"], json!(null), "{said}");
+    assert!(said["errors"].to_string().contains("stopped answering"), "{said}");
+    // Opened anew (the view's "Try again"): asked again.
+    let again = open(8, shown.request("{}"));
+    serve_with(&node);
+    let watches = relay_queries();
+    assert_eq!(watches.len(), 1, "watched again when a view opens the query");
+    relay_says(watches[0].0, 42, true, 14, 1_700_001_200, 2);
+    assert_eq!(blocks_of(again).1.len(), 4);
+}
+
+/// The faults this catches: a proof that needs two transactions (the
+/// headers land and the proof does not, and the person is left to notice);
+/// the proof signed before the headers it stands on; another app's plugin
+/// proving in the signed-in account's name; a visitor asked to sign.
+#[test]
+fn a_persons_own_proof_is_one_transaction_with_the_headers_the_relay_lacks_first() {
+    start("alice");
+    let header = "0a".repeat(80);
+    let proof = |headers: Vec<String>| {
+        psio::to_pssz(&args::prove_deposit {
+            headers,
+            raw: "02000000".to_string() + &"ab".repeat(60),
+            block: "cd".repeat(32),
+            siblings: vec!["ef".repeat(32)],
+            position: 1,
+            vout: 0,
+        })
+    };
+    // Another app's plugin is refused, and nothing is signed.
+    call_as(30, "other", "other", "prove_deposit", proof(vec![]));
+    assert!(answered(30).is_some_and(|said| said.is_err()));
+    assert!(submitted().is_empty());
+
+    call(31, "prove_deposit", proof(vec![header.clone(), header.clone()]));
+    let sent = submitted();
+    assert_eq!(sent.len(), 1, "one transaction");
+    assert_eq!(sent[0].1, ["relayheaders", "deposit"]);
+    applied(sent[0].0);
+    let did: String = psio::from_pssz(&answered(31).expect("an answer").expect("applied")).unwrap();
+    assert_eq!(did, "Brought 2 Bitcoin block headers to the relay and proved the deposit");
+
+    // The relay has the blocks: the proof alone.
+    call(32, "prove_deposit", proof(vec![]));
+    let sent = submitted();
+    assert_eq!(sent[0].1, ["deposit"]);
+    applied(sent[0].0);
+    answered(32).expect("an answer").expect("applied");
+
+    // Headers alone, for whoever wants the relay current.
+    call(33, "bring_headers", psio::to_pssz(&args::bring_headers { headers: vec![header] }));
+    let sent = submitted();
+    assert_eq!(sent[0].1, ["relayheaders"]);
+    applied(sent[0].0);
+    let did: String = psio::from_pssz(&answered(33).expect("an answer").expect("applied")).unwrap();
+    assert_eq!(did, "Brought 1 Bitcoin block header to the relay");
+    // What is not a header is not signed.
+    call(34, "bring_headers", psio::to_pssz(&args::bring_headers { headers: vec!["0a".to_string()] }));
+    assert!(answered(34).is_some_and(|said| said.is_err()));
+    assert!(submitted().is_empty());
+
+    // A visitor signs nothing.
+    start("");
+    call(35, "prove_deposit", proof(vec![]));
+    assert!(answered(35).is_some_and(|said| said.is_err()));
+    assert!(submitted().is_empty());
 }
 
 /// The faults this catches: another app's plugin, or its page, reading

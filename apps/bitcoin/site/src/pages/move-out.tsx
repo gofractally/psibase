@@ -7,7 +7,7 @@ import { useBridge } from "@/hooks/use-bridge";
 import { useWallet } from "@/hooks/use-wallet";
 import { AddressError, parseRecipient } from "@/lib/bitcoin/address";
 import { AmountError, formatBtc, parseBtc } from "@/lib/bitcoin/format";
-import { DEFAULT_MAX_FEE, bridgeNetworkName } from "@/lib/bridge";
+import { BRIDGE_UNIT, DEFAULT_MAX_FEE, bridgeNetworkName } from "@/lib/bridge";
 import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
 
 import { Input } from "@shared/shadcn/ui/input";
@@ -110,10 +110,10 @@ export const MoveOut = () => {
             ) : (
                 <>
                     <p className="text-sm" data-testid="move-out-held">
-                        Held for you: <span className="figures font-semibold">{formatBtc(held)} BTC</span>
+                        Held for you: <span className="figures font-semibold">{formatBtc(held)} {BRIDGE_UNIT}</span>
                     </p>
                     <div className="space-y-2">
-                        <Label htmlFor="move-out-amount">Amount (BTC)</Label>
+                        <Label htmlFor="move-out-amount">Amount ({BRIDGE_UNIT})</Label>
                         <Input
                             id="move-out-amount"
                             data-testid="move-out-amount"
@@ -152,7 +152,7 @@ export const MoveOut = () => {
                         )}
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="move-out-fee">The most you will pay in network fees (BTC)</Label>
+                        <Label htmlFor="move-out-fee">The most you will pay in network fees ({BRIDGE_UNIT})</Label>
                         <Input
                             id="move-out-fee"
                             data-testid="move-out-fee"

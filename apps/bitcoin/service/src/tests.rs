@@ -405,6 +405,59 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
     Ok(())
 }
 
+/// The faults this catches: a depositor who must wait for somebody else to
+/// bring Bitcoin's blocks here before their own proof counts; the bounty of
+/// a proof going to anybody but who brought it; a header taken through the
+/// bridge that the relay itself would refuse.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    let token = set_up(&chain, &world)?;
+    let alice = || Wrapper::push_from(&chain, world.alice);
+    let address = alice().newAddress().get()?;
+    let tx = paying(&address.script, 1_000_000);
+    let (block, siblings) = world.bitcoin.block_holding(&tx);
+    let on_top = world.bitcoin.block();
+    let (raw_tx, id) = (
+        btc::bitcoin::consensus::encode::serialize_hex(&tx),
+        block.block_hash().to_string(),
+    );
+    // NOBODY BROUGHT THE BLOCKS: the relay has not heard of the payment's.
+    let before = btcrelay::Wrapper::push(&chain).getState().get()?.height;
+    assert!(alice()
+        .deposit(raw_tx.clone(), id.clone(), siblings.clone(), 1, 0)
+        .get()
+        .is_err());
+
+    // A header with no proof of work is refused through the bridge as it
+    // is at the relay.
+    let mut forged = on_top;
+    forged.prev_blockhash = block.block_hash();
+    forged.nonce = forged.nonce.wrapping_add(1);
+    while forged.validate_pow(forged.target()).is_ok() {
+        forged.nonce = forged.nonce.wrapping_add(1);
+    }
+    assert!(alice().relayHeaders(vec![raw(&block), raw(&forged)]).get().is_err());
+    assert_eq!(btcrelay::Wrapper::push(&chain).getState().get()?.height, before);
+
+    // Alice brings them herself, and her proof: the relay has both
+    // blocks, and the bridge holds the deposit for her.
+    alice().relayHeaders(vec![raw(&block), raw(&on_top)]).get()?;
+    assert_eq!(btcrelay::Wrapper::push(&chain).getState().get()?.height, before + 2);
+    // (Brought again by somebody else meanwhile: passed over, not refused.)
+    alice().relayHeaders(vec![raw(&on_top)]).get()?;
+    alice().deposit(raw_tx, id, siblings, 1, 0).get()?;
+    let (hers, treasury) = (
+        held(&chain, token, world.alice),
+        held(&chain, token, world.treasury),
+    );
+    // Who proves is paid the proof's share of the fee: here that is the
+    // depositor, and nothing is held for the publisher.
+    assert_eq!(hers + treasury, 1_000_000, "{hers} + {treasury}");
+    assert_eq!(held(&chain, token, world.publisher), 0);
+    Ok(())
+}
+
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     chain: Chain,
