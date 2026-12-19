@@ -14,7 +14,9 @@ RELAY_DIR=$REPO/apps/btc-relay
 SIGNING_DIR=$REPO/apps/signing
 DAEMON=$SIGNING_DIR/offchain/daemon/target/release/signing-daemon
 W=$(dirname "$LOGS")/walk-bitcoin
-BTC="python3 $APP_DIR/tests/bitcoin.py"
+# (A chain that stays up names a player of its own, WALK_BTC: one that takes
+# bitcoin.py's commands and mines at the clock's time.)
+BTC=${WALK_BTC:-"python3 $APP_DIR/tests/bitcoin.py"}
 P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
 push() { echo "$1" | P push --trace error -; }
 fuel() { bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" "$1"; }
