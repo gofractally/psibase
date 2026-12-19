@@ -13,7 +13,7 @@
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
-import { type Methods, flag, intent, plugin, proceed, shape, watch } from "./plugin-live";
+import { type Methods, flag, intent, plugin, shape, watch } from "./plugin-live";
 import autoPermissionQuery from "./queries/auto-permission.graphql";
 import balancesQuery from "./queries/balances.graphql";
 import bookQuery from "./queries/book.graphql";
@@ -32,6 +32,7 @@ import sidePoolsOfQuery from "./queries/side-pools-of.graphql";
 import stampQuery from "./queries/stamp.graphql";
 import stopsQuery from "./queries/stops.graphql";
 import tradesQuery from "./queries/trades.graphql";
+import walletTokensQuery from "./queries/wallet-tokens.graphql";
 
 type Artifact = typeof bookQuery;
 const u64 = (v: bigint): string => v.toString();
@@ -57,7 +58,8 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN, ask: null });
+const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null };
+const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =
     <T>(value: T): H.Live<T> =>
@@ -89,21 +91,54 @@ export const hooks: H.ExHooks = {
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),
     auto_permission: live<boolean>(autoPermissionQuery, {}, "autoPermission"),
     balances: (tokens) => live<H.Balance[]>(balancesQuery, { tokens }, "balances", []),
-    history: (market, what, order, last, before) =>
-        live<H.Entry[]>(historyQuery, { market, what, order: order === null ? null : u64(order), last, before: before === null ? null : u64(before) }, "history", []),
+    // (Null is an answer here: the wallet has not let this app read. A list that could not be had is handed on the same.)
+    wallet_tokens: (handler) =>
+        watch<object, { walletTokens?: unknown }, H.Balance[] | null>(
+            walletTokensQuery,
+            {},
+            (data) => (data.walletTokens === undefined || data.walletTokens === null ? undefined : (shape(data.walletTokens) as H.Balance[])),
+            handler,
+            undefined,
+            () => null,
+        ),
+    // (A history that could not be read is not an empty one: whatever failed the read, it is handed on as unread.)
+    history: (market, what, order, last, before) => (handler) =>
+        watch<object, { history?: unknown }, H.Entry[] | H.Unread>(
+            historyQuery,
+            { market, what, order: order === null ? null : u64(order), last, before: before === null ? null : u64(before) },
+            (data) => (data.history === undefined || data.history === null ? undefined : (shape(data.history) as H.Entry[])),
+            handler,
+            undefined,
+            (unread) => ({ unread }),
+        ),
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
-    quote: (order, at_least) =>
-        live<H.Quote>(quoteQuery, {
-            market: order.market, mode: order.mode, side: order.side, amount: u64(order.amount), limitQuote: u64(order.limit.quote), limitBase: u64(order.limit.base),
-            kind: order.kind, atLeast: at_least === null ? null : u64(at_least),
-        }, "quote"), // prettier-ignore
+    // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the
+    // quote is a refusal in the words of whoever failed it, and the price is not one.)
+    quote: (order, at_least) => (handler) =>
+        watch<object, { quote?: unknown }, H.Quote>(
+            quoteQuery,
+            {
+                market: order.market, mode: order.mode, side: order.side, amount: u64(order.amount), limitQuote: u64(order.limit.quote), limitBase: u64(order.limit.base),
+                kind: order.kind, atLeast: at_least === null ? null : u64(at_least),
+            }, // prettier-ignore
+            (data) => (data.quote === undefined || data.quote === null ? undefined : (shape(data.quote) as H.Quote)),
+            handler,
+            undefined,
+            (why) => ({ ...NO_QUOTE, refused: why || "no answer" }),
+        ),
     pool_entry: (market, base, quote) => live<H.PoolEntry>(poolEntryQuery, { market, base: u64(base), quote: u64(quote) }, "poolEntry"),
     parse_price: (market, side, text) => (handler) =>
-        watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(parsePriceQuery, { market, side, text }, (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)), handler),
+        watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(
+            parsePriceQuery,
+            { market, side, text },
+            (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)),
+            handler,
+            undefined,
+            () => null,
+        ),
 
     // ---- intents
-    open_wallet: (ask) => proceed(ask),
     request_read: () => intent("request_read", {}),
     deposit: (token, amount, target, market, standing) => intent("deposit", { token, amount: u64(amount), target, market, standing }),
     withdraw: (token, amount) => intent("withdraw", { token, amount: u64(amount) }),

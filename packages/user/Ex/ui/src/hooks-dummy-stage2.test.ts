@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Balance, Live, OrderInput, Position, Ratio } from "./hooks";
 import { BUILT, type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
-import { first } from "./lib/history";
+import { first, rowsOf } from "./lib/history";
 import { compare, parsePrice } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -71,7 +71,7 @@ describe("a transfer", () => {
         expect((await d.transfer(1, USD, spot, "SPOT", "MARGIN")).state).toBe("APPLIED");
         expect(await row(d, USD)).toMatchObject({ spot: 0n, margin: 80_000_000n + spot, wallet: 820_000_000n });
         expect((await pos(d)).holding.quote).toBe(80_000_000n + spot);
-        const [line] = await now(d.history(null, null, null, 1, null));
+        const [line] = rowsOf(await now(d.history(null, null, null, 1, null)));
         expect(line).toMatchObject({ what: "MOVE", market: 1, token: USD, amount: spot, memo: "Margin transfer" });
     });
     it("Margin to Spot and Margin to the wallet: Max is what is free there, to the unit", async () => {
@@ -84,7 +84,7 @@ describe("a transfer", () => {
         expect((await now(d.move_preview(1, USD, "MARGIN", "WALLET", null))).max).toBe(50_000_000n);
         expect((await d.transfer(1, USD, 50_000_000n, "MARGIN", "WALLET")).state).toBe("APPLIED");
         expect(await row(d, USD)).toMatchObject({ spot: 280_000_000n, margin: 0n, wallet: 870_000_000n });
-        expect((await now(d.history(null, null, null, 1, null)))[0]).toMatchObject({ what: "WITHDRAW", token: USD, amount: 50_000_000n });
+        expect(rowsOf(await now(d.history(null, null, null, 1, null)))[0]).toMatchObject({ what: "WITHDRAW", token: USD, amount: 50_000_000n });
     });
     it("between any other two pockets, or of nothing, is refused", async () => {
         const d = dummy({ open: ["margin"] }), before = await row(d, USD); // prettier-ignore
@@ -122,7 +122,7 @@ describe("an order on the Margin account", () => {
         expect((await pos(d)).holding).toEqual({ base: q.base, quote: 80_000_000n - q.quote - q.fee });
         expect((await row(d, USD)).spot).toBe(spot.spot);
         expect((await now(d.orders(null))).length).toBe(4);
-        expect((await now(d.history(null, null, null, 1, null)))[0]).toMatchObject({ what: "FILL", side: "BUY", base: q.base, quote: q.quote });
+        expect(rowsOf(await now(d.history(null, null, null, 1, null)))[0]).toMatchObject({ what: "FILL", side: "BUY", base: q.base, quote: q.quote });
     });
     it("a limit far over the market buys at the market's prices, not at the limit; one on the wrong side of the market trades nothing", async () => {
         const d = dummy({ open: ["margin"] }), far = margin("BUY", "70000", 1_000_000n); // prettier-ignore

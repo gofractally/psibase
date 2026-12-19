@@ -28,6 +28,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         ("stops", json!({ "market": 1 })),
         ("auto-permission", json!({})),
         ("balances", json!({ "tokens": null })),
+        ("wallet-tokens", json!({})),
         ("history", json!({ "market": null, "what": null, "order": null, "last": 20, "before": null })),
         ("has-permission", json!({ "token": 1 })),
         ("quote", json!({ "market": 1, "mode": "SPOT", "side": "BUY", "amount": "15000", "limitQuote": "19", "limitBase": "10", "kind": "STANDARD", "atLeast": null })),
@@ -84,6 +85,36 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             "spot": host.chain.model.ledger.balance(&Address::spot("alice"), BASE).to_string(),
         }),
     );
+    // THE HISTORY WHERE IT HAS NO ROWS, AND WHERE IT COULD NOT BE READ (the token service answers no read
+    // of one pair's transfers): the two answers a page must tell apart, as the plugin writes them. The
+    // first has an empty list; the second has no list, and the words of whoever failed it.
+    let text = std::fs::read_to_string(format!("{QUERIES}/history.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let request = prepared.request(&json!({ "market": null, "what": null, "order": null, "last": 20, "before": null }).to_string());
+    let mut none = Host::with_market();
+    let watch = none.watch(request.clone());
+    let item = none.watched(watch).pop().expect("history-none: no answer");
+    let read = prepared.read(&item.answer);
+    assert_eq!(read["data"]["history"], json!([]), "{read}");
+    fixture.insert("history-none".into(), json!({ "answer": hex(&item.answer), "data": read["data"] }));
+    let mut refused = Host::with_market();
+    refused.chain.tokens.counterparty_index.clear();
+    let watch = refused.watch(request);
+    let item = refused.watched(watch).pop().expect("history-unread: no answer");
+    let read = prepared.read(&item.answer);
+    assert!(read["data"]["history"].is_null() && read["errors"][0]["message"].as_str().is_some_and(|m| !m.is_empty()), "{read}");
+    fixture.insert("history-unread".into(), json!({ "answer": hex(&item.answer), "errors": read["errors"] }));
+    // THE WALLET'S LIST WHERE THE WALLET HAS NOT LET THIS APP READ: null, and no failure of anybody's (a page
+    // must tell it from a list with no lines).
+    let text = std::fs::read_to_string(format!("{QUERIES}/wallet-tokens.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let mut unread = Host::with_market();
+    unread.wallet.read = None;
+    let watch = unread.watch(prepared.request("{}"));
+    let item = unread.watched(watch).pop().expect("wallet-tokens-unread: no answer");
+    let read = prepared.read(&item.answer);
+    assert!(read["data"]["walletTokens"].is_null() && read.get("errors").is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())), "{read}");
+    fixture.insert("wallet-tokens-unread".into(), json!({ "answer": hex(&item.answer), "data": read["data"] }));
     let text = serde_json::to_string_pretty(&Value::Object(fixture)).unwrap() + "\n";
     let file = format!("{QUERIES}/answers.fixture.json");
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {

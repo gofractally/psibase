@@ -48,8 +48,10 @@ pub enum Want {
     HistoryOlder(u64),
     /// A token's name and places, from the wallet.
     Token(u32),
-    /// The person's own balance of a token and the app's permissions, from the wallet.
+    /// What is in the person's wallet of a token, from the wallet's live `userBalances`.
     Wallet(u32),
+    /// The person's tokens as the wallet lists them (its own list), under the read grant.
+    WalletList,
 }
 
 /// How far back a series (or the tape) was read: no older page exists.
@@ -86,16 +88,60 @@ pub struct Held {
     pub failed: Option<String>,
 }
 
+/// WHAT IS IN THE PERSON'S WALLET, as the wallet's live `userBalances` says
+/// it (`seam_purse`): the one source of the figure "In wallet". No call
+/// reads it: the wallet says it again whenever its own tables say another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Purse {
+    /// The tokens a view asked the figure of since the person signed in:
+    /// the query on the wallet names them, and is kept open from then on.
+    pub wanted: BTreeSet<u32>,
+    /// The tokens the query that is open names; and whether one is open.
+    pub asked: Vec<u32>,
+    pub open: bool,
+    /// By token: the figure as last said (a token that was asked and is no
+    /// token's is not among them).
+    pub own: BTreeMap<u32, u64>,
+    /// The tokens that answer was for.
+    pub answered: BTreeSet<u32>,
+    /// Whether the person lets this app read their balances, as the wallet
+    /// last said; none: it has not said.
+    pub granted: Option<bool>,
+    /// The query that is open has said nothing yet.
+    pub fresh: bool,
+    /// The query is open and the wallet says the node sends it its events.
+    pub followed: bool,
+    /// Why the figures could not be read, in the wallet's words.
+    pub failed: Option<String>,
+}
+
+impl Purse {
+    /// The wallet has said of `token` what it has to say: its figure, or
+    /// that this app may not read (it says again, by itself, when it may).
+    pub fn said(&self, token: u32) -> bool {
+        self.granted == Some(false) || self.answered.contains(&token)
+    }
+
+    /// What is in the wallet of `token`. None: this app may not read it
+    /// (nothing is held then), it is not said yet, or the number is no
+    /// token's.
+    pub fn figure(&self, token: u32) -> Option<u64> {
+        self.own.get(&token).copied()
+    }
+}
+
 /// Everything a query is answered from.
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub picture: Picture,
     pub tokens: BTreeMap<u32, TokenMeta>,
-    /// The person's own balance per token as the wallet last said it;
-    /// none: this app may not read it.
-    pub wallet: BTreeMap<u32, Option<u64>>,
-    /// The wallet's read grant for this app, as last said.
-    pub read_grant: bool,
+    pub purse: Purse,
+    /// THE WALLET'S OWN LIST of the person's tokens (the lines of its
+    /// balance table, as far as it lists them), as last said: WHICH tokens,
+    /// not how much of each (that is the purse's). Outer none: no view
+    /// asked for it yet. Inner none: this app may not read it. Nothing of
+    /// the exchange says which tokens a person has.
+    pub listed: Option<Option<Vec<u32>>>,
     pub expiries: BTreeMap<u64, Expiry>,
     /// Orders whose permitted cancel the host did not send when the plugin
     /// asked of its own accord (nobody's call to send it in): it is sent
@@ -130,6 +176,8 @@ pub struct World {
 pub struct Touched {
     pub markets: BTreeSet<u32>,
     pub history: bool,
+    /// The wallet's list of the person's tokens.
+    pub listed: bool,
 }
 
 pub struct Root {
@@ -522,14 +570,14 @@ impl Root {
                 .iter()
                 .map(|token| {
                     let (in_orders, claimable) = orders.get(token).copied().unwrap_or((0, 0));
-                    if !w.wallet.contains_key(token) {
+                    if !w.purse.said(*token) {
                         missing.push(Want::Wallet(*token));
                     }
                     let spot = self.spot(w, *token).unwrap_or_else(|why| {
                         unsaid = Some(why);
                         None
                     });
-                    Balance { token: self.token(w, *token), wallet: w.wallet.get(token).copied().flatten(), spot: spot.unwrap_or(0), in_orders, claimable }
+                    Balance { token: self.token(w, *token), wallet: w.purse.figure(*token), spot: spot.unwrap_or(0), in_orders, claimable }
                 })
                 .collect();
             (rows, missing, unsaid)
@@ -545,6 +593,28 @@ impl Root {
         }
     }
 
+    /// The person's tokens AS THE WALLET LISTS THEM (the wallet's own
+    /// list: its first hundred lines, a line that holds nothing included),
+    /// each as `balances` has it. What a new market can be made of: its
+    /// first liquidity is paid from the exchange balance and, for what
+    /// that lacks, from the wallet (`create_market`). Null: the wallet has
+    /// not let this app read (`request_read`).
+    fn wallet_tokens(&self) -> Result<Option<Vec<Balance>>, String> {
+        self.signed_in()?;
+        // (Whoever runs the query has the list read when the query is opened: a view that opens it sees what the
+        // wallet lists now, also a token the person got since the list was last read.)
+        self.touched.borrow_mut().listed = true;
+        let listed = self.world.borrow().listed.clone();
+        match listed {
+            None => {
+                self.want(Want::WalletList)?;
+                Ok(None)
+            }
+            Some(None) => Ok(None),
+            Some(Some(tokens)) => self.balances(Some(tokens)).map(Some),
+        }
+    }
+
     /// The person's history with the exchange, ONE LINE AN ACTION (a
     /// match: the transfers one action made, with the deal's average
     /// price), newest first, at most 100 a page; `before`: an entry's seq,
@@ -556,7 +626,10 @@ impl Root {
         self.touched.borrow_mut().history = true;
         let w = self.world.borrow();
         // What is newer than the device holds is asked for when a view opens the history, and then on the person's own events.
-        if !w.history_ready || ((w.history.due || w.history.saved.resume != 0) && w.history.asked.is_none()) {
+        // A WALK THAT IS UNDER WAY IS WAITED FOR like one that is due: the rows held are not said meanwhile as if
+        // they were the answer. Of a history that was never read they are none, and "none" would be said of what
+        // is not known (met on a node, 2026-12-18: "No history" for a moment after every movement of a balance).
+        if !w.history_ready || w.history.due || w.history.saved.resume != 0 || w.history.asked.is_some() {
             let ready = w.history_ready && !w.history.rows.is_empty();
             drop(w);
             // (Records the device holds are shown though the node could not be asked for newer ones.)
@@ -576,18 +649,19 @@ impl Root {
     }
 
     /// `read`: the wallet lets this app read the person's balances, as
-    /// the wallet last said (an action or a navigation). `deposit`:
+    /// the wallet last said on the live query this plugin keeps open on
+    /// it (it says again, by itself, when the person lets it). `deposit`:
     /// false. (The wallet tells an app nothing of a standing permission
     /// for a destination: whether a deposit is asked each time is seen
     /// when it is made.)
     fn has_permission(&self, token: Option<u32>) -> Result<Permission, String> {
         self.signed_in()?;
         let w = self.world.borrow();
-        let known = token.is_none_or(|t| w.wallet.contains_key(&t));
-        let answer = Permission { read: w.read_grant, deposit: false };
+        let unsaid = token.filter(|t| !w.purse.said(*t));
+        let answer = Permission { read: w.purse.granted == Some(true), deposit: false };
         drop(w);
-        if !known {
-            let _ = self.want(Want::Wallet(token.unwrap_or(0)));
+        if let Some(token) = unsaid {
+            let _ = self.want(Want::Wallet(token));
         }
         Ok(answer)
     }

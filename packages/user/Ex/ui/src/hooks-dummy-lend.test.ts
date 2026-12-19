@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { LendOrder, Live, OrderInput, PlanInput, Ratio } from "./hooks";
 import { type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
-import { first } from "./lib/history";
+import { first, rowsOf } from "./lib/history";
 import { compare, gridRatio, parsePrice, samePrice } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -160,7 +160,7 @@ describe("stage 2e: lending", () => {
         expect(await d.tick()).toBe(true);
         expect((await lending(d)).map((o) => o.id)).toEqual([9102n]);
         expect(await spot(d, USD)).toBe(usd + 31_914_063n);
-        expect((await now(d.history(1, ["CANCEL"], null, 5, null)))[0]).toMatchObject({ what: "CANCEL", order: 9101n, amount: 31_914_063n });
+        expect(rowsOf(await now(d.history(1, ["CANCEL"], null, 5, null)))[0]).toMatchObject({ what: "CANCEL", order: 9101n, amount: 31_914_063n });
         // a time set on an order that is lent: at that time it is not cancelled, the person is asked
         const f = dummy();
         expect((await f.set_expiry(9101n, f.now() + 10, true)).state).toBe("APPLIED");
@@ -223,7 +223,7 @@ describe("stage 2e: lending", () => {
         expect((Number(gridRatio(moved.price).quote) / Number(gridRatio(moved.price).base)) * 1e4).toBeCloseTo(63_828.125 + 78.125, 3);
         // what the bigger order offers beyond the old one came from Spot, to the unit
         expect(await spot(d, USD)).toBe(usd + 31_914_063n - moved.remaining);
-        expect((await now(d.history(1, ["PLACE"], null, 5, null)))[0]).toMatchObject({ what: "PLACE", order: moved.id, amount: moved.remaining, price: moved.price });
+        expect(rowsOf(await now(d.history(1, ["PLACE"], null, 5, null)))[0]).toMatchObject({ what: "PLACE", order: moved.id, amount: moved.remaining, price: moved.price });
         // and the book has it at its new price, and no more at the old one
         expect([moved.price, await level(from), await level(to)]).toEqual([to, there - 31_914_063n, was + moved.remaining]);
         // the free one moves anywhere; a move that would trade is refused; an order that is not there, or not a lend order
@@ -247,7 +247,7 @@ describe("stage 2e: lending", () => {
         expect((await d.claim(9101n)).state).toBe("APPLIED");
         expect(await one(d, 9101n)).toMatchObject({ interest: 0n, interest_paid: a.interest });
         expect(await spot(d, USD)).toBe(usd + a.interest);
-        expect((await now(d.history(1, ["INTEREST"], null, 5, null)))[0]).toMatchObject({ what: "INTEREST", order: 9101n, token: USD, amount: a.interest, incoming: true });
+        expect(rowsOf(await now(d.history(1, ["INTEREST"], null, 5, null)))[0]).toMatchObject({ what: "INTEREST", order: 9101n, token: USD, amount: a.interest, incoming: true });
         expect(await d.claim(9101n)).toMatchObject({ state: "REFUSED", refused: "nothing done" });
     });
 });

@@ -6,12 +6,16 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LendOrder, Position } from "./hooks";
+import type { LendOrder, Live, Position } from "./hooks";
 import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { parseAmount } from "./lib/num";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// THE DEVICE'S ZONE, as in app.test.tsx: fourteen hours ahead of UTC all year. A time on the page is the device's own,
+// written the device's way, so a test reads its numbers and not its marks.
+vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
+const numbers = (text: string | null | undefined) => ((text ?? "").match(/\d+/g) ?? []).map(Number).sort((a, b) => a - b);
 type Happy = { happyDOM: { setURL(url: string): void } };
 
 let root: Root | null = null;
@@ -145,6 +149,42 @@ describe("stage 2, margin open: Spot and Margin", () => {
         expect(take.mock.calls.map((c) => [c[0], c[1], c[2], c[4], c[5]])).toEqual([[1, "BUY", 5_000_000n, 0n, "MARGIN"]]);
         expect($("#toast")?.textContent).toBe("Bought 0.05 BTC");
     });
+    it("in Margin too a press never does nothing: pressed before the plugin has read what is typed, the order typed leaves with mode MARGIN, or the form says why not", async () => {
+        await page("open=margin");
+        // THE PLUGIN ANSWERS A MOMENT AFTER IT IS ASKED, as a real one does: its reading of what is typed is not there at the press.
+        const late = <A extends unknown[], T>(ask: (...a: A) => Live<T>) => (...a: A): Live<T> => (handler) => {
+            let stop: (() => void) | null = null;
+            const timer = setTimeout(() => (stop = ask(...a)(handler)), 40);
+            return () => { clearTimeout(timer); stop?.(); }; // prettier-ignore
+        }; // prettier-ignore
+        hooks.parse_price = late(hooks.parse_price.bind(hooks));
+        hooks.margin_quote = late(hooks.margin_quote.bind(hooks));
+        const take = vi.spyOn(hooks, "take"), placed = vi.spyOn(hooks, "place_limit"), spot = vi.spyOn(hooks, "quote"); // prettier-ignore
+        const go = () => $<HTMLButtonElement>("#go")!;
+        // (Until the press is over: the button is not to be pressed while it is under way.)
+        const settle = async () => {
+            for (let i = 0; i < 200 && go().disabled; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        await press("#modes button:nth-child(2)");
+        await press(".types button:nth-child(2)");
+        // Typed and pressed in one go: the form has no preview of the order yet.
+        await type("#amount", "0.05");
+        await press("#go");
+        expect([take.mock.calls.length, go().disabled]).toEqual([0, true]);
+        await settle();
+        expect(take.mock.calls.map((c) => [c[0], c[1], c[2], c[4], c[5]])).toEqual([[1, "BUY", 5_000_000n, 0n, "MARGIN"]]);
+        expect([$("#toast")?.textContent, $("#msg")?.textContent, go().disabled]).toEqual(["Bought 0.05 BTC", "", false]);
+        // What the plugin answers to the order is looked at, though it came after the press: more than the Margin
+        // account can pay is said, and nothing leaves.
+        await press(".types button:nth-child(1)");
+        await type("#price", "70000");
+        await type("#amount", "0.2");
+        await press("#go");
+        await settle();
+        expect([$("#msg")?.textContent, placed.mock.calls.length, take.mock.calls.length]).toEqual(["Not enough USD in Margin", 0, 1]);
+        // (What a Margin order would do is the Margin account's preview: the Spot one was not asked for either press.)
+        expect(spot.mock.calls.length).toBe(0);
+    });
     it("Max in Margin leaves room for the fee: what it fills in can be paid even if all of it trades at the worst price, and is nearly all there is", async () => {
         await page("open=margin");
         await press("#modes button:nth-child(2)");
@@ -167,7 +207,7 @@ describe("stage 2, margin open: Spot and Margin", () => {
         expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["Not enough USD in Margin", 0]);
         // a refusal that comes back with the receipt is said too
         await type("#amount", "0.01");
-        placed.mockResolvedValueOnce({ state: "REFUSED", id: null, refused: "margin cannot rest", ask: null });
+        placed.mockResolvedValueOnce({ state: "REFUSED", id: null, refused: "margin cannot rest" });
         await press("#go", 300);
         expect([$("#msg")?.textContent, $("#toast")?.textContent]).toEqual(["A Margin order does not wait", "A Margin order does not wait"]);
     });
@@ -203,7 +243,7 @@ describe("stage 2, margin open: the sheets", () => {
         await submit();
         expect([$("#dmsg")?.textContent, sent.mock.calls.length, $("#dlg") !== null]).toEqual(["Not enough balance", 0, true]);
         await type("#t-amt", "100");
-        sent.mockResolvedValueOnce({ state: "REFUSED", id: null, refused: "over the margin limit", ask: null });
+        sent.mockResolvedValueOnce({ state: "REFUSED", id: null, refused: "over the margin limit" });
         await submit();
         expect([$("#dmsg")?.textContent, sent.mock.calls.length, $("#dlg") !== null, cells(USD)[2]]).toEqual(["Over the margin limit", 1, true, "8,000"]);
     });
@@ -275,11 +315,12 @@ describe("stage 2f: leaving the pool through its queue", () => {
         await press('[data-pool="leave"]');
         await type("#x-amt", "3");
         // others have 0.42 shares waiting and 2.1 shares a day can leave: 3.42 shares take 39 h 5 min from 12-17 14:30
-        expect([$("#x-out")?.textContent, $("#x-ends")?.textContent]).toEqual(["≈ 3 BTC + 192,000 USD", "≈ 12-19 05:35"]);
+        // (UTC: the 19th at 05:35, which on this device is the 19th at 7:35 in the evening)
+        expect([$("#x-out")?.textContent, $("#x-ends")?.textContent?.startsWith("≈ "), numbers($("#x-ends")?.textContent)]).toEqual(["≈ 3 BTC + 192,000 USD", true, [7, 19, 35]]);
         await submit();
         expect(sent.mock.calls).toEqual([[1, 300_000_000n, 0n, 0n]]);
         expect($("#toast")?.textContent).toBe("Exiting");
-        expect(request()).toEqual(["Exiting · ends 12-19 05:35", "3 shares", "3 shares", "—"]);
+        expect(request()).toEqual([expect.stringMatching(/^Exiting · ends \D*19\D+7:35/), "3 shares", "3 shares", "—"]);
         expect([$("#x-claim"), $("#x-cancel")?.textContent, $("#myshares")?.textContent]).toEqual([null, "Cancel", "9 · 21.43%"]);
     });
     it("a slice arrives by itself: Waiting falls and Claim says what it pays; 'Paid out' is not said while a share waits; Claim sends the claim, and Paid is what reached Spot", async () => {
@@ -287,7 +328,7 @@ describe("stage 2f: leaving the pool through its queue", () => {
         const claimed = vi.spyOn(hooks, "claim_exit");
         // ten minutes at 5% of 42 shares a day: 0.01458333 shares, each 1 BTC and 64,000 USD
         await act(async () => hooks.elapse(600));
-        expect(request()).toEqual([expect.stringMatching(/^Exiting · ends 12-19 \d\d:\d\d$/), "3 shares", "2.9854 shares", "—"]);
+        expect(request()).toEqual([expect.stringMatching(/^Exiting · ends \D*19\D+\d+:\d\d/), "3 shares", "2.9854 shares", "—"]);
         expect([$("#x-claim")?.textContent, $("#x-cancel")?.textContent]).toEqual(["Claim 0.014583 BTC + 933.33 USD", "Cancel"]);
         await press("#x-claim", 400);
         expect(claimed.mock.calls).toEqual([[1]]);
@@ -307,15 +348,16 @@ describe("stage 2f: leaving the pool through its queue", () => {
         await act(async () => hooks.elapse(600));
         await press("#x-cancel", 400);
         expect(cancelled.mock.calls).toEqual([[1]]);
-        expect([$("#toast")?.textContent, $("#exitq"), $("#myshares")?.textContent]).toEqual(["Exit cancelled", null, expect.stringMatching(/^11\.9854 · /)]);
+        expect([$("#toast")?.textContent, $("#exitq"), $("#myshares")?.textContent]).toEqual(["Exit cancelled", null, expect.stringMatching(/^11\.98541667 · /)]);
         await tab("history");
         const lines = all("#acct tbody tr").slice(0, 3).map((r) => [r.children[1].textContent, r.children[3].textContent]);
-        expect(lines).toEqual([["Exit cancelled", "2.985417 shares"], ["Exit pool", "0.014583 BTC + 933.33 USD"], ["Exit pool", "3 shares"]]);
+        // (a line of the history writes an amount with its own token's places, to the last)
+        expect(lines).toEqual([["Exit cancelled", "2.98541667 shares"], ["Exit pool", "0.01458333 BTC + 933.3331 USD"], ["Exit pool", "3 shares"]]);
     });
     it("a refusal of Claim or of Cancel is said in a person's words, and the request stays as it is", async () => {
         await asked();
         await act(async () => hooks.elapse(600));
-        const no = (refused: string) => Promise.resolve({ state: "REFUSED" as const, id: null, refused, ask: null });
+        const no = (refused: string) => Promise.resolve({ state: "REFUSED" as const, id: null, refused });
         vi.spyOn(hooks, "claim_exit").mockReturnValueOnce(no("pool is lent out"));
         await press("#x-claim", 50);
         expect([$("#toast")?.textContent, $("#x-claim")?.textContent]).toEqual(["The pool is lent out. Try again later", "Claim 0.014583 BTC + 933.33 USD"]);
@@ -436,7 +478,7 @@ describe("stage 2c + 2d: borrowing", () => {
         expect(sent.mock.calls.map(([m, amount]) => [m, amount])).toEqual([[1, 100_000_000n]]);
         expect($("#pos-borrowed")?.textContent).toMatch(/^10,8\d\d(\.\d+)? USD$/);
         // a refusal the receipt brings
-        sent.mockReturnValueOnce(Promise.resolve({ state: "REFUSED", id: null, refused: "nothing done", ask: null }));
+        sent.mockReturnValueOnce(Promise.resolve({ state: "REFUSED", id: null, refused: "nothing done" }));
         await press("#closepos");
         await type("#pb-amt", "100");
         await submit();
@@ -640,7 +682,7 @@ describe("stage 2e: lending", () => {
         expect([$("#dlg h3")?.textContent, $<HTMLInputElement>("#e-price")?.value, $<HTMLInputElement>("#e-amt")?.value, $<HTMLButtonElement>("#ok")?.disabled, $("#ok")?.textContent]).toEqual(["Edit BTC/USD", "63828.13", "3191.4063", true, "Move"]);
         expect([$("#e-chip"), $("#e-r-ends")]).toEqual([null, null]);
         await type("#e-price", "63500");
-        expect([$("#ok")?.textContent, $<HTMLButtonElement>("#ok")?.disabled, $("#e-chip")?.textContent, $("#e-ends")?.textContent]).toEqual(["Give notice", false, "● Earning", "12-18 14:30"]);
+        expect([$("#ok")?.textContent, $<HTMLButtonElement>("#ok")?.disabled, $("#e-chip")?.textContent, numbers($("#e-ends")?.textContent)]).toEqual(["Give notice", false, "● Earning", [4, 19, 30]]);
         await submit();
         expect(moved.mock.calls.length).toBe(0);
         const [id, plan] = noticed.mock.calls[0];

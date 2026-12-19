@@ -18,6 +18,8 @@ use psibase_client_plugin::live::Live;
 /// The plugin was replaced by one with another schema while the view was open.
 pub const UPDATED: &str = "Exchange was updated: open it again.";
 pub const NOT_LIVE: &str = "Not live";
+/// The history could not be read just now: the page's words for it (components/account.tsx).
+pub const NOT_AVAILABLE: &str = "Not available";
 pub const TABS: [&str; 4] = ["Markets", "Orders", "Balances", "History"];
 pub const BOOK_ROWS: usize = 8;
 
@@ -743,6 +745,8 @@ impl Model {
         let listed = matches!(self.screen, Screen::Markets | Screen::Orders | Screen::Balances | Screen::History);
         match (self.screen, key) {
             (_, "r") if !self.not_live.is_empty() => return vec![Ask::Refresh],
+            // (The history that could not be read is asked for again by the same key.)
+            (Screen::History, "r") if self.unread.iter().any(|(screen, _)| *screen == Screen::History) => return vec![Ask::Refresh],
             (_, "1" | "2" | "3" | "4") if listed => {
                 let to = [Screen::Markets, Screen::Orders, Screen::Balances, Screen::History][key.parse::<usize>().unwrap() - 1];
                 self.go(to);
@@ -815,13 +819,14 @@ impl Model {
             (Screen::Order, "Enter") => return self.send_order(),
             (Screen::Order, _) => {
                 let Some(m) = self.shown() else { return Vec::new() };
-                let (bp, qp) = (m.row.base.precision, m.row.quote.precision);
+                // (A price is typed with the places that say something at its size, whatever the quote token's own.)
+                let (bp, qp) = (m.row.base.precision, m.row.quote.precision.max(8).max(Px::of(&m.row).decimals as u32));
                 let f = &mut self.order;
                 if f.field == 0 {
                     if Self::typed(&mut f.amount, key, bp) {
                         f.quoted = None;
                     }
-                } else if Self::typed(&mut f.price, key, qp.max(8)) {
+                } else if Self::typed(&mut f.price, key, qp) {
                     (f.parsed, f.quoted) = (None, None);
                 }
                 self.message.clear();
@@ -964,7 +969,16 @@ impl Px {
     fn of(m: &MarketRow) -> Px {
         let mut px = Px { bp: m.base.precision, qp: m.quote.precision, decimals: 5 };
         let at = m.last.as_ref().map(|p| p.value() / px.scale()).filter(|v| *v > 0.0).unwrap_or_else(|| px.ratio((m.pool.1, m.pool.0)));
-        px.decimals = if at >= 100.0 { 2 } else if at >= 1.0 { 3 } else { 5 };
+        // (The page's `priceDecimals`: far under 1, as many places as leave four digits that say something.)
+        px.decimals = if at >= 100.0 {
+            2
+        } else if at >= 1.0 {
+            3
+        } else if at > 0.0 {
+            (3 - at.log10().floor() as i32).clamp(5, 18) as usize
+        } else {
+            5
+        };
         px
     }
     fn scale(&self) -> f64 {
@@ -1042,8 +1056,8 @@ pub fn lines(model: &Model) -> Vec<String> {
                 let sell = o.side == "SELL";
                 // (A bid's remaining is quote, an ask's base; what is to collect is the other.)
                 let (left, collect) = match sell {
-                    true => (format!("{} {}", amount(o.remaining, px.bp, 4), model.token_label(&m.base)), format!("{} {}", amount(o.claimable, px.qp, 4), model.token_label(&m.quote))),
-                    false => (format!("{} {}", amount(o.remaining, px.qp, 4), model.token_label(&m.quote)), format!("{} {}", amount(o.claimable, px.bp, 4), model.token_label(&m.base))),
+                    true => (format!("{} {}", amount(o.remaining, px.bp, px.bp), model.token_label(&m.base)), format!("{} {}", amount(o.claimable, px.qp, px.qp), model.token_label(&m.quote))),
+                    false => (format!("{} {}", amount(o.remaining, px.qp, px.qp), model.token_label(&m.quote)), format!("{} {}", amount(o.claimable, px.bp, px.bp), model.token_label(&m.base))),
                 };
                 let (ends, limit) = o.expires.map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
                 out.push(format!("{} {:<18} {:<5} {:>12} {:>16} {:>16}  {}", mark(at), model.pair(m), side_word(&o.side), px.grid(o.price), left, collect, ends));
@@ -1071,8 +1085,8 @@ pub fn lines(model: &Model) -> Vec<String> {
                 out.push(format!("  {:<20} {:>16} {:>16} {:>16} {:>16}", "Token", "Available", "In orders", "To collect", "In wallet"));
                 for (at, b) in model.balances.iter().enumerate() {
                     let p = b.token.precision;
-                    let wallet = b.wallet.map(|w| amount(w, p, 4)).unwrap_or_else(|| "—".into());
-                    out.push(format!("{} {:<20} {:>16} {:>16} {:>16} {:>16}", mark(at), model.token_label(&b.token), amount(b.spot, p, 4), amount(b.in_orders, p, 4), amount(b.claimable, p, 4), wallet));
+                    let wallet = b.wallet.map(|w| amount(w, p, p)).unwrap_or_else(|| "—".into());
+                    out.push(format!("{} {:<20} {:>16} {:>16} {:>16} {:>16}", mark(at), model.token_label(&b.token), amount(b.spot, p, p), amount(b.in_orders, p, p), amount(b.claimable, p, p), wallet));
                 }
                 if !model.balances.is_empty() {
                     out.push(String::new());
@@ -1104,7 +1118,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                 let token = model.token(e.token);
                 let market = e.market.and_then(|id| model.row(id));
                 let pair = market.map(|m| model.pair(m)).unwrap_or_default();
-                let signed = format!("{}{} {}", if e.incoming { "+" } else { "−" }, amount(e.amount, token.precision, 4), model.token_label(&token));
+                let signed = format!("{}{} {}", if e.incoming { "+" } else { "−" }, amount(e.amount, token.precision, token.precision), model.token_label(&token));
                 // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never
                 // the market's last price, never one level's. A line that is no trade has none.
                 let price = market.zip(e.avg).map(|(m, avg)| Px::of(m).text(avg)).unwrap_or_else(|| "—".into());
@@ -1120,9 +1134,17 @@ pub fn lines(model: &Model) -> Vec<String> {
             },
         },
     }
-    if let Some((_, why)) = model.unread.iter().find(|(screen, _)| *screen == model.screen).filter(|_| !model.user.is_empty()) {
+    if let Some((screen, why)) = model.unread.iter().find(|(screen, _)| *screen == model.screen).filter(|_| !model.user.is_empty()) {
         out.push(String::new());
-        out.push(format!("  {why}"));
+        if *screen == Screen::History {
+            // THE HISTORY THAT COULD NOT BE READ, whatever failed the read: marked as a picture that is not
+            // live is, two words and the key that asks again, and never as an empty one. What the node said
+            // is not printed: it is no word of a person's, and the terminal has no place for details. (With
+            // "Not live" above, the key is said there.)
+            out.push(format!("  {NOT_AVAILABLE}{}", if model.not_live.is_empty() { "   r   Refresh" } else { "" }));
+        } else {
+            out.push(format!("  {why}"));
+        }
     }
     if !model.message.is_empty() {
         out.push(String::new());
@@ -1148,11 +1170,11 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let bids: Vec<&(String, P, u64)> = m.book.iter().filter(|l| l.0 == "BUY").take(BOOK_ROWS).collect();
     out.push("  Sellers".into());
     for l in asks.iter().rev() {
-        out.push(format!("             {:>14} {:>18}", px.grid(l.1), format!("{} {base}", amount(l.2, px.bp, 4))));
+        out.push(format!("             {:>14} {:>18}", px.grid(l.1), format!("{} {base}", amount(l.2, px.bp, px.bp))));
     }
     out.push("  Buyers".into());
     for l in &bids {
-        out.push(format!("             {:>14} {:>18}", px.grid(l.1), format!("{} {quote}", amount(l.2, px.qp, 4))));
+        out.push(format!("             {:>14} {:>18}", px.grid(l.1), format!("{} {quote}", amount(l.2, px.qp, px.qp))));
     }
     if m.book.is_empty() {
         out.push("  No orders".into());
@@ -1163,7 +1185,7 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         out.push("  No trades yet".into());
     }
     for (side, b, at, time) in &m.trades {
-        out.push(format!("    {}  {:<4} {:>14} {:>18}", clock(*time), side_word(side), places(at, px.decimals), amount(*b, px.bp, 4)));
+        out.push(format!("    {}  {:<4} {:>14} {:>18}", clock(*time), side_word(side), places(at, px.decimals), amount(*b, px.bp, px.bp)));
     }
     out.push(String::new());
     out.push("  b   Buy".into());
@@ -1232,12 +1254,12 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let (base, quote) = (model.token_label(&m.row.base), model.token_label(&m.row.quote));
     let f = &model.pool;
     out.push(format!("  {}   Pool", model.pair(&m.row)));
-    out.push(format!("  {:<12} {} {base} + {} {quote}", "Pool size", amount(m.row.pool.0 + m.fees.0, px.bp, 4), amount(m.row.pool.1 + m.fees.1, px.qp, 4)));
+    out.push(format!("  {:<12} {} {base} + {} {quote}", "Pool size", amount(m.row.pool.0 + m.fees.0, px.bp, px.bp), amount(m.row.pool.1 + m.fees.1, px.qp, px.qp)));
     let mine = model.spot(m.row.share_token);
     out.push(format!("  {:<12} {}", "Your shares", if model.user.is_empty() { "—".to_string() } else { grouped(&mine.to_string()) }));
     if mine > 0 && m.shares > 0 {
         let part = |all: u64| ((all as u128) * (mine as u128) / (m.shares as u128)) as u64;
-        out.push(format!("  {:<12} {} {base} + {} {quote}", "Your part", amount(part(m.row.pool.0 + m.fees.0), px.bp, 4), amount(part(m.row.pool.1 + m.fees.1), px.qp, 4)));
+        out.push(format!("  {:<12} {} {base} + {} {quote}", "Your part", amount(part(m.row.pool.0 + m.fees.0), px.bp, px.bp), amount(part(m.row.pool.1 + m.fees.1), px.qp, px.qp)));
     }
     out.push(String::new());
     if f.entering {

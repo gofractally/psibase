@@ -2,18 +2,21 @@
 // leaving the pool, a sale of pool shares, a new market, an order's time.
 // (Stage 2: a deposit or a withdrawal names Spot or the Margin account of the
 // market shown, and Transfer moves between the two, where margin is open.)
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import type { Balance, Market, MarketMargin, Open, Order, OrderId, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
-import { amount as show, clean, fieldText, parseAmount, pct, shortStamp, stamp } from "../lib/num";
+import { amount as show, clean, fieldText, parseAmount, pct, shortStamp, typedStamp } from "../lib/num";
 import { exitEnds, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, samePrice } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, RatioBar, dateTyped, expiryTime } from "./form";
 
-/** `open`, `marketMargin`: the parts of stage 2 open in the market shown, and that market's stage 2 side. */
-type Common = { close: () => void; market: Market; balances: Balance[]; open: Open; marketMargin: MarketMargin | null; orders: Order[] };
+/**
+ * `listed`: the person's tokens as the wallet lists them; null: the wallet has not let this app read; undefined: not said yet.
+ * `open`, `marketMargin`: the parts of stage 2 open in the market shown, and that market's stage 2 side.
+ */
+type Common = { close: () => void; market: Market; balances: Balance[]; listed: Balance[] | null | undefined; open: Open; marketMargin: MarketMargin | null; orders: Order[] };
 
 export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (!sheet) return null;
@@ -30,12 +33,20 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     return null;
 }
 
-/** The frame of a sheet. `send` gives the intent, or the words of why not; on an applied receipt the sheet closes. */
-function Frame(props: { title: string; ok: string; done: string; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void }) {
+/**
+ * An intent sent from INSIDE a sheet other than by its own button (the deposit's "Show"): what it answers is said in
+ * the sheet, where the person is. A sheet is modal: the word at the foot of the page is under it and takes no press.
+ */
+const SheetSend = createContext<(answer: Promise<string | null>) => void>(() => undefined);
+
+/**
+ * The frame of a sheet. `send` gives the intent, or the words of why not; on an applied receipt the sheet closes
+ * (`stay`: it does not; what was done was a step on the way, and the sheet goes on).
+ */
+function Frame(props: { title: string; ok: string; done: string; disabled?: boolean; stay?: boolean; close: () => void; send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState("");
-    const [ask, setAsk] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         const d = ref.current;
@@ -46,27 +57,35 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
         if (intent === null) return;
         if (typeof intent === "string") return setMsg(intent);
         setBusy(true);
-        const { refused, ask } = await page.send(intent, props.done);
+        const refused = await page.act(intent, props.done);
         setBusy(false);
-        // the wallet must ask first: its page is offered here, and the same button sends the intent again
-        setAsk(ask);
         if (refused) return setMsg(refused);
+        if (props.stay) return;
         props.after?.();
         props.close();
     };
+    const tell = (answer: Promise<string | null>) => void answer.then((refused) => setMsg(refused ?? ""));
     return (
+        <SheetSend.Provider value={tell}>
         <dialog id="dlg" ref={ref} onClose={props.close} onCancel={props.close}>
-            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => { setMsg(""); setAsk(null); }}>
+            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status">{msg}{ask && <button id="dask" type="button" className="mini" onClick={() => page.hooks.open_wallet(ask)}>Open wallet</button>}</div>
+                <div id="dmsg" role="status">{msg}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled}>{props.ok}</button>
                 </div>
             </form>
         </dialog>
+        </SheetSend.Provider>
     ); // prettier-ignore
+}
+
+/** "Show" in a sheet: the wallet is asked to let this app read the balances, and what it answers is said in the sheet. */
+function Show() {
+    const page = usePage(), tell = useContext(SheetSend); // prettier-ignore
+    return <button type="button" className="mini" id="d-read" onClick={() => tell(page.read())}>Show</button>;
 }
 
 function AmountField(props: { id: string; label: string; unit: string; dec: number; value: string; set: (v: string) => void }) {
@@ -120,7 +139,7 @@ function Fund({ what, token, close, market, balances, open }: Common & { what: "
             <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
                 {max === null
-                    ? <div><span>In wallet</span><button type="button" className="mini" id="d-read" onClick={() => void page.act(hooks.request_read(), "Wallet shown")}>Show</button></div>
+                    ? <div><span>In wallet</span><Show /></div>
                     : <Max id="d-max" label={deposit ? "In wallet" : mg ? "Can leave Margin" : "Available"} atoms={max} token={t} unit={label} set={setText} />}
             </div>
         </Frame>
@@ -253,7 +272,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
     if (!m || !px) return null;
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
     const spot = (tid: number) => balances.find((x) => x.token.id === tid)?.spot ?? 0n;
-    const converts = e ? (e.sold.base > 0n ? `about ${px.base(e.sold.base, 6)} ${b}` : e.sold.quote > 0n ? `about ${px.quote(e.sold.quote, 2)} ${q}` : null) : null;
+    const converts = e ? (e.sold.base > 0n ? `about ${px.base(e.sold.base)} ${b}` : e.sold.quote > 0n ? `about ${px.quote(e.sold.quote)} ${q}` : null) : null;
     const back = e ? [e.returned.base > 0n ? `${px.base(e.returned.base, px.bp)} ${b}` : "", e.returned.quote > 0n ? `${px.quote(e.returned.quote, px.qp)} ${q}` : ""].filter(Boolean).join(" + ") : "";
     const send = () => {
         if (!base && !quote) return "Enter an amount";
@@ -272,7 +291,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
                 <div><span>You receive</span><b id="p-shares">{e && e.shares > 0n ? `${show(e.shares, m.base.precision, 6)} shares` : "—"}</b></div>
                 {e && e.shares > 0n && <div><span>At least</span><b id="p-least">{show(least(e.shares, settings.tolerance), m.base.precision, 6)} shares</b></div>}
                 {back && <div><span>Returned</span><b id="p-back">{back}</b></div>}
-                {e && e.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b id="p-fee">{e.sold.base > 0n ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`}</b></div>}
+                {e && e.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b id="p-fee">{e.sold.base > 0n ? `${px.base(e.fee)} ${b}` : `${px.quote(e.fee)} ${q}`}</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -303,7 +322,7 @@ function ExitPool({ id, close, balances, market, open, marketMargin }: Common & 
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
-                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${queued ? "≈ " : ""}${px.base(out.base, 6)} ${b} + ${px.quote(out.quote, 2)} ${q}` : "—"}</b></div>
+                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${queued ? "≈ " : ""}${px.base(out.base)} ${b} + ${px.quote(out.quote)} ${q}` : "—"}</b></div>
                 {queued && <div id="x-r-ends"><span>Ends</span><b id="x-ends">{ends !== null ? "≈ " + shortStamp(ends) : "—"}</b></div>}
             </div>
         </Frame>
@@ -334,54 +353,74 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
             <div className="sum">
                 <Max id="s-max" label="Your shares" atoms={mine} token={m.base} unit="shares" set={setText} />
                 <div><span>You get</span><b id="s-get">{q && q.quote > 0n ? `≈ ${px.quote(q.quote, px.qp)} ${qn}` : "—"}</b></div>
-                {q && q.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b>{px.base(q.fee, 6)} shares</b></div>}
-                {q && q.returned > 0n && <div><span>Returned</span><b id="s-back">{px.base(q.returned, 6)} shares</b></div>}
+                {q && q.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b>{px.base(q.fee)} shares</b></div>}
+                {q && q.returned > 0n && <div><span>Returned</span><b id="s-back">{px.base(q.returned)} shares</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore
 }
 
 // -------------------------------------------------------------- new market
-/** Anybody may make a market: two tokens, a fee, and the first of its pool. */
-function NewMarket({ shares, close, balances }: Common & { shares?: { token: number; of: number } }) {
+/**
+ * Anybody may make a market: two tokens, a fee, and the first of its pool. (Also the one sheet of a network with no
+ * market yet: it needs none.) THE TOKENS ARE THE PERSON'S: what the wallet lists for them and what the exchange holds
+ * for them. The first of the pool is taken from the exchange balance, and what that lacks is paid in from the wallet
+ * in the same transaction (the wallet asks the person).
+ */
+export function NewMarket({ shares, close, balances, listed }: Pick<Common, "close" | "balances" | "listed"> & { shares?: { token: number; of: number } }) {
     const page = usePage(), { hooks } = page; // prettier-ignore
-    const tokens = balances.filter((b) => b.token.listable && b.spot > 0n).map((b) => b.token);
-    const first = shares?.token ?? tokens[0]?.id ?? 0;
-    const [base, setBase] = useState(first);
-    const [quote, setQuote] = useState(tokens.find((t) => t.id !== first && t.name)?.id ?? tokens.find((t) => t.id !== first)?.id ?? 0);
+    // (What the exchange holds first, in its order; then what only the wallet has.)
+    const rows = [...balances.map((b) => listed?.find((l) => l.token.id === b.token.id) ?? b), ...(listed ?? []).filter((l) => !balances.some((b) => b.token.id === l.token.id))];
+    const has = (b: Balance | undefined) => (b ? (b.wallet ?? 0n) + b.spot : 0n);
+    const tokens = rows.filter((b) => b.token.listable && has(b) > 0n).map((b) => b.token);
+    // (A token is the person's choice once they chose; until then the first two there are.)
+    const [chosenBase, setBase] = useState<number | null>(null);
+    const [chosenQuote, setQuote] = useState<number | null>(null);
+    const base = chosenBase ?? shares?.token ?? tokens[0]?.id ?? 0;
+    const quote = chosenQuote ?? (tokens.find((t) => t.id !== base && t.name) ?? tokens.find((t) => t.id !== base))?.id ?? 0;
     const [bt, setB] = useState("");
     const [qt, setQ] = useState("");
     const [fee, setFee] = useState("0.10");
     const T = (id: number) => tokens.find((t) => t.id === id);
     const tb = T(base), tq = T(quote); // prettier-ignore
-    const spot = (id: number) => balances.find((b) => b.token.id === id)?.spot ?? 0n;
+    const available = (id: number) => has(rows.find((b) => b.token.id === id));
     const feePpm = Math.round((fee === "" ? 0.1 : Number(fee)) * 1e4);
     // the fee is at most 10%: more than that is set back as it is typed
     const typeFee = (v: string) => setFee(Number(v) > 10 ? "10.00" : v);
     const options = tokens.map((t) => <option key={t.id} value={t.id}>{tokenLabel(t, page.markets)}</option>);
+    // THE WALLET HAS NOT LET THIS APP READ, and there are no two tokens without it: the one thing to do is to show it.
+    const unread = listed === null, show = unread && tokens.length < 2; // prettier-ignore
+    // (Until the wallet has answered, a sheet with no two tokens has nothing to fill in.)
+    const asking = listed === undefined && tokens.length < 2;
     const send = () => {
-        if (!tb || !tq) return "Deposit two tokens first";
+        if (show) return hooks.request_read();
+        if (!tb || !tq) return "Two tokens needed";
         if (base === quote) return "Pick two different tokens";
         const x = parseAmount(bt, tb.precision), y = parseAmount(qt, tq.precision); // prettier-ignore
         if (!x || !y) return "Enter both amounts";
-        if (x > spot(base) || y > spot(quote)) return "Not enough balance";
+        if (x > available(base) || y > available(quote)) return "Not enough balance";
         return hooks.create_market(base, quote, x, y, feePpm);
     };
     return (
-        <Frame title="New market" ok="Create" done="Market created" close={close} send={send} after={() => page.goWhenListed(base, quote, feePpm)}>
+        <Frame title="New market" ok={show ? "Show wallet" : "Create"} done={show ? "Wallet shown" : "Market created"} stay={show} disabled={asking} close={close} send={send} after={() => page.goWhenListed(base, quote, feePpm)}>
             <div className="two">
-                <label className="fld"><span>Token</span><select id="m-base" value={base} disabled={!!shares} onChange={(e) => setBase(Number(e.target.value))}>{options}</select></label>
-                <label className="fld"><span>Priced in</span><select id="m-quote" value={quote} onChange={(e) => setQuote(Number(e.target.value))}>{options}</select></label>
+                <label className="fld"><span>Token</span><select id="m-base" value={base} disabled={!!shares || show} onChange={(e) => setBase(Number(e.target.value))}>{options}</select></label>
+                <label className="fld"><span>Priced in</span><select id="m-quote" value={quote} disabled={show} onChange={(e) => setQuote(Number(e.target.value))}>{options}</select></label>
             </div>
-            <div className="two">
-                <AmountField id="m-b" label="Token amount" unit="" dec={tb?.precision ?? 8} value={bt} set={setB} />
-                <AmountField id="m-q" label="Priced-in amount" unit="" dec={tq?.precision ?? 4} value={qt} set={setQ} />
-            </div>
-            <div className="sum">
-                {tb && <Max id="m-bmax" label="Available" atoms={spot(base)} token={tb} unit={tokenLabel(tb, page.markets)} set={setB} />}
-                {tq && <Max id="m-qmax" label="Available" atoms={spot(quote)} token={tq} unit={tokenLabel(tq, page.markets)} set={setQ} />}
-            </div>
-            <AmountField id="m-fee" label="Fee" unit="%" dec={2} value={fee} set={typeFee} />
+            {!show && !asking && (
+                <>
+                    <div className="two">
+                        <AmountField id="m-b" label="Token amount" unit="" dec={tb?.precision ?? 8} value={bt} set={setB} />
+                        <AmountField id="m-q" label="Priced-in amount" unit="" dec={tq?.precision ?? 4} value={qt} set={setQ} />
+                    </div>
+                    <div className="sum">
+                        {tb && <Max id="m-bmax" label="Available" atoms={available(base)} token={tb} unit={tokenLabel(tb, page.markets)} set={setB} />}
+                        {tq && <Max id="m-qmax" label="Available" atoms={available(quote)} token={tq} unit={tokenLabel(tq, page.markets)} set={setQ} />}
+                        {unread && <div><span>In wallet</span><Show /></div>}
+                    </div>
+                    <AmountField id="m-fee" label="Fee" unit="%" dec={2} value={fee} set={typeFee} />
+                </>
+            )}
             <div style={{ height: 4 }} />
         </Frame>
     ); // prettier-ignore
@@ -391,7 +430,7 @@ function NewMarket({ shares, close, balances }: Common & { shares?: { token: num
 function Expiry({ order, close, orders }: Common & { order: bigint }) {
     const page = usePage(), { hooks } = page, o = orders.find((x) => x.id === order); // prettier-ignore
     const [expires, setExpires] = useState(o?.expires == null ? "none" : "custom");
-    const [at, setAt] = useState(o?.expires == null ? "" : stamp(o.expires));
+    const [at, setAt] = useState(o?.expires == null ? "" : typedStamp(o.expires));
     // The person's permission for the one cancel at that time: theirs to give with the time, and to withdraw here.
     const [then, setThen] = useState(o?.auto === "ASK" ? "ask" : "cancel");
     if (!o) return null;
@@ -401,14 +440,13 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
             <div className="fld">
                 <span>Expires</span>
                 <div className="kind">
-                    <select id="e-expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !at) setAt(stamp(hooks.now() + 86400)); }}>
+                    <select id="e-expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !at) setAt(typedStamp(hooks.now() + 86400)); }}>
                         {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                     </select>
                 </div>
                 {expires === "custom" && (
                     <div className="inp" style={{ marginTop: 8 }}>
                         <input id="e-expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={at} onChange={(e) => setAt(dateTyped(e.target.value))} />
-                        <em>UTC</em>
                     </div>
                 )}
             </div>

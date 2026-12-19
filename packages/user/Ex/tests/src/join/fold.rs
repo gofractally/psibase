@@ -26,7 +26,7 @@ const QUERIES: [&str; 4] = [
     "{ markets { id pool { base quote shares } last { m x } day { start base } prevClose { m x } } stamp { block } }",
     "{ market(id: 1) { id pool { base quote } bestBid { m x } bestAsk { m x } last { m x } } book(market: 1) { side price { m x } remaining } trades(market: 1) { seq side base quote time } }",
     "{ orders { id market side price { m x } remaining claimable open } }",
-    "{ balances { token { id } spot inOrders claimable } }",
+    "{ balances { token { id } wallet spot inOrders claimable } }",
 ];
 
 /// A fresh read of everything the plugin holds, from the REAL query
@@ -58,6 +58,7 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut done, mut refused, mut trades, mut fills, mut days) = (0, 0, 0, 0, 0);
     let mut spots: Vec<Vec<(u64, u64)>> = Vec::new();
+    let mut purses: Vec<Vec<(u64, Option<u64>)>> = Vec::new();
     for step in 0..200 {
         let who = PEOPLE[rng.below(3) as usize];
         for action in w.action(&mut rng, who).unwrap_or_default() {
@@ -90,6 +91,15 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
         let model: Vec<(u64, u64)> = said.iter().map(|(token, _)| (*token, ledger.balance(&model::Address::spot(ALICE), *token as u32))).collect();
         assert_eq!(said, model, "step {step}: her exchange balances as the view is shown them, and the ledger's");
         assert!(said.len() >= 3, "the three tokens of the two markets: {said:?}");
+        // WHAT IS IN HER WALLET is the token service's own row of her balance, said by the wallet's live
+        // `userBalances` (the rig answers it from the REAL token service, by the wallet's own query of one
+        // balance): the model's ledger at this block, token by token, with no call that reads a figure.
+        let own: Vec<(u64, Option<u64>)> = shown["data"]["balances"].as_array().unwrap().iter().map(|b| (b["token"]["id"].as_u64().unwrap(), (!b["wallet"].is_null()).then(|| number(&b["wallet"])))).collect();
+        let model_own: Vec<(u64, Option<u64>)> = said.iter().map(|(token, _)| (*token, Some(ledger.balance(&model::Address::wallet(ALICE), *token as u32)))).collect();
+        assert_eq!(own, model_own, "step {step}: what is in her wallet as the view is shown it, and the ledger's");
+        if purses.last() != Some(&own) {
+            purses.push(own);
+        }
         if spots.last() != Some(&said) {
             spots.push(said);
         }
@@ -106,7 +116,17 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     eprintln!("NOTE join fold: {done} actions done, {refused} refused, {trades} trades, {fills} filled-order observations, {days} days passed");
     assert!(done > 150 && trades > 40 && fills > 50 && days > 2, "the stream is too thin to say anything: {done} done, {trades} trades, {fills} fills, {days} days");
     assert!(spots.len() > 30, "her balances moved too seldom to say anything: {}", spots.len());
+    eprintln!("NOTE join fold: what is in her wallet moved {} times", purses.len() - 1);
+    assert!(purses.len() > 5, "what is in her wallet moved too seldom to say anything: {}", purses.len());
     assert_eq!((w.rig.wallet.opened.len(), w.rig.wallet.lives.len()), (1, 1), "ONE query on the wallet, opened once: {:?}", w.rig.wallet.opened);
+    // (And ONE for what is in her wallet. It names the tokens in view, so it is opened anew when a token comes
+    // into view, a new market's shares that she holds, and only then: every opening is for more tokens than
+    // the one before it, never for the same again, and the one that stands names every token shown.)
+    let shown: Vec<u32> = purses.last().unwrap().iter().map(|(token, _)| *token as u32).collect();
+    let opened = &w.rig.wallet.own_opened;
+    assert_eq!((w.rig.wallet.own_lives.len(), opened.last()), (1, Some(&shown)), "{opened:?}");
+    assert!(opened.windows(2).all(|pair| pair[1].len() > pair[0].len() && pair[0].iter().all(|token| pair[1].contains(token))), "the query on the wallet was opened anew for no new token: {opened:?}");
+    assert!(w.rig.wallet.calls.iter().all(|call| call != "balances_of_user"), "no call read her balances: {:?}", w.rig.wallet.calls);
     // EVENTS ONLY: the node was not read once more, and nothing was subscribed to again.
     assert_eq!(w.rig.reads_taken(), Vec::<String>::new());
     assert!(w.rig.subscribed_taken().is_empty());

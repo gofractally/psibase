@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 
 import type { Level, Market, MarketMargin, Mode, Order, Stamp } from "../hooks";
-import { clock, fixed, pct, trim, units } from "../lib/num";
+import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
 import { pairName, prices, tokenLabel, usePage } from "../view";
@@ -18,8 +18,9 @@ export type ChartMode = "price" | "depth" | "rate" | "pool";
 export function Strip({ market, stamp, punit, marketMargin: mm, mode }: { market: Market; stamp: Stamp | undefined; punit: number; marketMargin: MarketMargin | null; mode: Mode }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
-    // since 00:00 UTC: the last price against the last one before today, and today's candle
-    const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0; // prettier-ignore
+    // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
+    const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
+    const since = day?.start ?? clockNow - (clockNow % 86400);
     const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
     const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
     const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
@@ -31,11 +32,11 @@ export function Strip({ market, stamp, punit, marketMargin: mm, mode }: { market
                 <span className="car" />
             </button>
             <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
-            <div className="stat" title="Since 00:00 UTC"><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
+            <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{trim(volume, 2)} {base}</b></div>
-            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{trim(size, punit ? 2 : 0)} {punit ? base : quote}</b></div>
+            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} {base}</b></div>
+            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} {punit ? base : quote}</b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             {mm?.open.borrow && mode === "MARGIN" && (
                 <>
@@ -183,7 +184,7 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, book, stamp, orders, marketMargin }: { market: Market; book: Level[]; stamp: Stamp | undefined; orders: Order[]; marketMargin: MarketMargin | null }) {
+export function Details({ market, book, stamp, orders, marketMargin, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; orders: Order[]; marketMargin: MarketMargin | null; unread: string | null }) {
     const mm = marketMargin, parts = mm ? (Object.keys(mm.open) as (keyof MarketMargin["open"])[]).filter((k) => mm.open[k]) : []; // prettier-ignore
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
@@ -199,6 +200,8 @@ export function Details({ market, book, stamp, orders, marketMargin }: { market:
         `change, high, low and volume are since 00:00 UTC`,
         `and sends: place_limit · take · cancel · cancel_all · claim · set_expiry · deposit · withdraw · enter_pool · exit_pool · create_market`,
         `history rows are kept on this device once final; only newer ones are asked for`,
+        // (The words of whoever failed the read, as they came. Nothing reads them.)
+        ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
         // stage 2 (build2/plugin-2.schema): said only where a part of it is open in this market
         ...(mm && parts.length
             ? [

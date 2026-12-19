@@ -7,13 +7,13 @@
 import { hooks } from "#hooks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Account, type AccountTab } from "./components/account";
+import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
 import { SPANS, zoomFor } from "./components/charts";
-import { Sheets } from "./components/dialogs";
+import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
-import { HistoryPages, first } from "./lib/history";
+import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
 import { wakeAt } from "./lib/wake";
 import { CLOSED, type Page, PageContext, type Pending, type Sheet, words } from "./view";
@@ -49,7 +49,7 @@ export function App() {
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
     const [sheet, setSheet] = useState<Sheet | null>(null);
-    const [toast, setToast] = useState<{ text: string; ask?: string; n: number } | null>(null);
+    const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
     const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
@@ -59,6 +59,8 @@ export function App() {
     const orders = useLive(`orders:${user}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${user}`, user ? () => hooks.stops(null) : null) ?? [];
     const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
+    // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
+    const listed = useLive(`listed:${user}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
     // STAGE 2: the market says which of its parts are open; a view whose part is closed is not drawn and asks nothing.
     const marketMargin = useLive(`mm:${id}`, id !== null ? () => hooks.market_margin(id) : null) ?? null;
     const open = marketMargin?.open ?? CLOSED;
@@ -66,6 +68,9 @@ export function App() {
     const exit = useLive(`exit:${user}:${id}`, user && id !== null && open.exit_queue ? () => hooks.exit(id) : null) ?? null;
     const lending = useLive(`lending:${user}`, user && open.lend ? () => hooks.lending(null) : null) ?? [];
     const mode: Mode = open.margin ? modeChosen : "SPOT";
+    // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
+    const tail = useLive(`history:${user}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
+    const unread = tail && isUnread(tail) ? tail.unread : null;
 
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
@@ -103,12 +108,12 @@ export function App() {
     }, [wanted, markets]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const say = useCallback((text: string, ask?: string) => {
-        setToast((t) => ({ text, ask, n: (t?.n ?? 0) + 1 }));
+    const say = useCallback((text: string) => {
+        setToast((t) => ({ text, n: (t?.n ?? 0) + 1 }));
         if (hide.current) clearTimeout(hide.current);
-        hide.current = setTimeout(() => setToast(null), ask ? 8000 : 2200);
+        hide.current = setTimeout(() => setToast(null), 2200);
     }, []);
-    const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before))), []);
+    const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before)).then(rowsOf)), []);
 
     const page = useMemo<Page>(
         () => ({
@@ -118,16 +123,16 @@ export function App() {
             user,
             markets: markets ?? [],
             toast: say,
-            async send(intent: Promise<Receipt>, done: string) {
-                const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e), ask: null }));
-                if (r.state === "APPLIED") return say(done), { refused: null, ask: null };
-                // the wallet must ask first: its own sentence and ONE button to its page; the person presses again after
-                const refused = r.state === "NEEDS_USER" ? (r.refused ?? "Approve in your wallet") : words(r.refused ?? "refused");
-                say(refused, r.state === "NEEDS_USER" ? (r.ask ?? undefined) : undefined);
-                return { refused, ask: r.state === "NEEDS_USER" ? r.ask : null };
-            },
+            // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             async act(intent: Promise<Receipt>, done: string) {
-                return (await this.send(intent, done)).refused;
+                const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e) }));
+                if (r.state === "APPLIED") return say(done), null;
+                const refused = words(r.refused ?? "refused");
+                say(refused);
+                return refused;
+            },
+            read() {
+                return this.act(hooks.request_read(), "Wallet shown");
             },
             go(m: MarketId) {
                 setMarketId(m);
@@ -139,7 +144,26 @@ export function App() {
         [features, settings, user, markets, say],
     );
 
-    if (!market) return <main id="app" data-ntab={ntab} />;
+    const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
+    // (No answer yet: nothing is said of the markets.)
+    if (!markets) return <main id="app" data-ntab={ntab} />;
+    // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.
+    if (!market)
+        return (
+            <PageContext.Provider value={page}>
+                <main id="app" data-markets="none">
+                    <section className="panel" id="nomarkets">
+                        <div className="empty">
+                            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 38h32M12 30l8-9 7 6 9-13" /></svg>
+                            No markets
+                            <button className="first" id="firstmarket" onClick={() => (user ? setSheet({ kind: "new" }) : hooks.sign_in())}>{user ? "New market" : "Sign in"}</button>
+                        </div>
+                    </section>
+                </main>
+                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
+                {toasted}
+            </PageContext.Provider>
+        ); // prettier-ignore
 
     const pick = (l: Level) => {
         setPicked((p) => ({ price: l.price, n: (p?.n ?? 0) + 1 }));
@@ -182,17 +206,12 @@ export function App() {
                 <Account
                     market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode} exit={exit} lending={lending}
                     pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
-                    punit={punit} setPunit={setPunit} pages={pages}
+                    punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null}
                 />
-                <Details market={market} book={book} stamp={stamp} orders={orders} marketMargin={marketMargin} />
+                <Details market={market} book={book} stamp={stamp} orders={orders} marketMargin={marketMargin} unread={unread} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} open={open} marketMargin={marketMargin} orders={orders} />
-            {toast && (
-                <div id="toast" role="status" key={toast.n}>
-                    {toast.text}
-                    {toast.ask && <> <button type="button" className="mini" onClick={() => hooks.open_wallet(toast.ask!)}>Open wallet</button></>}
-                </div>
-            )}
+            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} open={open} marketMargin={marketMargin} orders={orders} />
+            {toasted}
         </PageContext.Provider>
     ); // prettier-ignore
 }

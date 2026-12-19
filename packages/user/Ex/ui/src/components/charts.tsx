@@ -6,15 +6,14 @@ import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import type { Candle, Depth, Level, Market, Order, PoolPoint, Ppm, Price, RatePoint } from "../hooks";
-import { fixed, pct, shortStamp, trim, units } from "../lib/num";
+import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
 import { prices } from "../view";
 
 const R = 74; // the price axis at the right
-const iso = (t: number) => new Date(t * 1000).toISOString();
-const tickText = (t: number, iv: number) => (iv >= 86400 ? iso(t).slice(5, 10) : iso(t).slice(11, 16));
+const tickText = (t: number, iv: number) => (iv >= 86400 ? dayText(t) : timeText(t));
 
 /** A box that knows its size and where the pointer is over it. */
 /** What a chart draws: the line of figures that goes with it (placed by the panel that owns the chart), and the picture. */
@@ -286,7 +285,7 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
                 type Row = PoolRow & { time: number };
                 const rows: Row[] = carried(points, interval, now, Math.floor((W - R) / (W < 500 ? 5 : 8))).map((r) => ({ ...r, time: r.start }));
                 if (rows.length < 2) return [null, <Empty>No history yet</Empty>]; // prettier-ignore
-                const price = (r: Row) => units(r.quote, px.qp) / (units(r.base, px.bp) || 1), dec = inBase ? Math.min(4, px.bp) : 0, fd = inBase ? 6 : 2; // prettier-ignore
+                const price = (r: Row) => units(r.quote, px.qp) / (units(r.base, px.bp) || 1), dec = inBase ? Math.min(4, px.bp) : 0, fd = inBase ? 6 : 2, most = inBase ? px.bp : px.qp; // prettier-ignore
                 const part = (v: { quote: bigint; base: bigint }, precision: number) => (v.base > 0n ? Number(v.quote) / Number(v.base) / 10 ** (precision - px.bp) : 0);
                 const size = (r: Row) => (inBase ? 2 * units(r.base, px.bp) : units(r.size_quote, px.qp));
                 // fees are taken in both tokens (a buy's in quote, a sell's in base): shown in one, at the interval's price
@@ -305,8 +304,8 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
                     return (
                         <g key={name}>
                             <line className="grid" x1="0" x2={W - R} y1={y(hi)} y2={y(hi)} />
-                            <text x={W - R + 6} y={y(hi) + 4}>{trim(hi, d)}</text>
-                            {kind !== "bars" && <text x={W - R + 6} y={y(lo) + 4}>{trim(lo, d)}</text>}
+                            <text x={W - R + 6} y={y(hi) + 4}>{about(hi, most, d)}</text>
+                            {kind !== "bars" && <text x={W - R + 6} y={y(lo) + 4}>{about(lo, most, d)}</text>}
                             {kind === "bars" && rows.map((r) => <rect key={r.time} className="feebar" x={x(r.time) - bw / 2} y={y(f(r))} width={bw} height={Math.max(0.5, base + h - y(f(r)))} rx="1" fill="var(--pool)" opacity=".75" />)}
                             {kind === "area" && <path d={`${dd}L${x(t1)},${base + h}L${x(t0)},${base + h}Z`} fill="var(--pool-soft)" />}
                             {kind !== "bars" && <path className="poolline" d={dd} fill="none" stroke="var(--pool)" strokeWidth="2" strokeDasharray={kind === "area" ? undefined : "6 4"} />}
@@ -319,10 +318,10 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
                 const r = hover ?? rows[rows.length - 1], every = Math.ceil(rows.length / (W < 500 ? 3 : 6)); // prettier-ignore
                 return [
                             <>
-                                <span className="key">Pool size <b>{trim(size(r), dec)} {unitName}</b></span>
-                                <span className="key">Fees <b>{trim(fees(r), fd)}</b></span>
-                                <span className="key">Shown <b className="feetotal">{trim(total, fd)}</b></span>
-                                <span className="key">One share <b>{trim(share(r), fd)}</b></span>
+                                <span className="key">Pool size <b>{about(size(r), most, dec)} {unitName}</b></span>
+                                <span className="key">Fees <b>{about(fees(r), most, fd)}</b></span>
+                                <span className="key">Shown <b className="feetotal">{about(total, most, fd)}</b></span>
+                                <span className="key">One share <b>{about(share(r), most, fd)}</b></span>
                                 <span className="faint">{shortStamp(r.time)}</span>
                             </>
                         , // prettier-ignore

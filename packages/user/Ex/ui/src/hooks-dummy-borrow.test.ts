@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Balance, Live, OrderInput, Position, Ratio } from "./hooks";
 import { type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
-import { first } from "./lib/history";
+import { first, rowsOf } from "./lib/history";
 import { parsePrice } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -151,7 +151,7 @@ describe("stage 2c: borrowing on the Margin account", () => {
         expect((await d.pay_back(1, null, worst)).state).toBe("APPLIED");
         expect(await pos(d)).toMatchObject({ side: "NONE", borrowed: { base: 0n, quote: 0n }, holding: { base: p.holding.base - all.base - all.fee, quote: all.quote - all.repay }, ratio_ppm: null, line: null });
         expect(await d.pay_back(1, null, worst)).toMatchObject({ state: "REFUSED", refused: "nothing owed" });
-        const lines = (await now(d.history(1, ["REPAY"], null, 10, null))).map((e) => [e.what, e.amount, e.base]);
+        const lines = rowsOf(await now(d.history(1, ["REPAY"], null, 10, null))).map((e) => [e.what, e.amount, e.base]);
         expect(lines).toEqual([["REPAY", all.repay, all.base], ["REPAY", part.quote, part.base]]); // prettier-ignore
     });
     it("interest: what is owed grows at the rate, at a clock step and not between", async () => {
@@ -177,7 +177,7 @@ describe("stage 2c: borrowing on the Margin account", () => {
         expect(paid).toBe((plain * 1_002_000n + 999_999n) / 1_000_000n);
         expect(Number(paid) / 1e8).toBeGreaterThan(0.326);
         expect(Number(paid) / 1e8).toBeLessThan(0.328);
-        const line = (await now(d.history(1, ["COVER"], null, 10, null)))[0];
+        const line = rowsOf(await now(d.history(1, ["COVER"], null, 10, null)))[0];
         expect(line).toMatchObject({ what: "COVER", side: "SELL", token: USD, amount: 208_330_000n, base: paid, quote: 208_330_000n, avg: { quote: 208_330_000n, base: paid } });
     });
     it("the pool's borrowing: what is borrowed against the pool, the rate, and whether it climbs; the rate's history is there", async () => {

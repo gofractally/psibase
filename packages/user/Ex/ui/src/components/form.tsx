@@ -10,8 +10,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, Market, Mode, Open, OrderInput, OrderKind, Position, Ppm, Price, Quote, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
+import { first } from "../lib/history";
 import { useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
 
@@ -26,12 +27,12 @@ export const dateTyped = (text: string) => {
     for (let i = 0; i < d.length; i++) o += (cut.includes(i) ? sep[cut.indexOf(i)] : "") + d[i];
     return o;
 };
-/** The time an order is cancelled at, from the choice: null for "Until cancelled"; a typed date is brought to at least a minute from now. */
+/** The time an order is cancelled at, from the choice: null for "Until cancelled"; a typed date (the device's time) is brought to at least a minute from now. */
 export const expiryTime = (choice: string, typed: string, now: number): number | null => {
     if (choice === "none") return null;
     if (choice !== "custom") return now + Number(choice);
-    const t = Date.parse(typed.replace(" ", "T") + ":00Z") / 1000;
-    return Math.max(now + 60, isNaN(t) ? now + 86400 : t);
+    const t = typedTime(typed);
+    return Math.max(now + 60, t === null ? now + 86400 : t);
 };
 
 export function OrderForm(props: {
@@ -68,7 +69,9 @@ export function OrderForm(props: {
 
     const bestOf = (s: "BUY" | "SELL") => book.find((l) => l.side === s)?.price ?? null;
     const bestNumber = (s: "BUY" | "SELL") => { const p = bestOf(s); return p ? px.num(p) : 0; }; // prettier-ignore
-    const priceField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
+    // (A price has the places that say something at its size, whatever the quote token's own; a total is an amount of the quote token.)
+    const priceField = (v: number) => (v ? String(+v.toFixed(Math.max(px.decimals, 2))) : "");
+    const totalField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
     /** The person has typed a price: it is theirs, and is not replaced. */
     const typed = useRef(false);
 
@@ -91,7 +94,7 @@ export function OrderForm(props: {
         typed.current = true;
         setPrice(priceField(v));
         const a = Number(amountText) || 0;
-        if (a) setTotal(priceField(a * v));
+        if (a) setTotal(totalField(a * v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
     // A stop is the Spot account's.
@@ -137,16 +140,16 @@ export function OrderForm(props: {
     // ---- the fields
     const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : Number(price) || 0);
     const typePrice = (text: string) => {
-        const v = clean(text, px.qp);
+        const v = clean(text, px.typed);
         typed.current = true;
         setPrice(v); setMsg(""); // prettier-ignore
         const a = Number(amountText) || 0;
-        if (a) setTotal(priceField(a * (Number(v) || 0)));
+        if (a) setTotal(totalField(a * (Number(v) || 0)));
     };
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
         setAmount(v); setMsg(""); // prettier-ignore
-        setTotal(priceField((Number(v) || 0) * refPrice()));
+        setTotal(totalField((Number(v) || 0) * refPrice()));
     };
     const typeTotal = (text: string) => {
         const v = clean(text, px.qp), p = refPrice(); // prettier-ignore
@@ -166,7 +169,7 @@ export function OrderForm(props: {
         const a = buy ? (p ? Number(have) / 10 ** px.qp / p / fee : 0) : Number(have) / 10 ** px.bp / fee;
         const v = Math.floor(a * (part / 100) * 1e6) / 1e6;
         setAmount(v ? String(v) : "");
-        setTotal(priceField(v * p));
+        setTotal(totalField(v * p));
         setMsg("");
     };
 
@@ -184,7 +187,7 @@ export function OrderForm(props: {
     const restsQuote = q?.rests_at && q.rests > 0n ? (buy ? quoteCeil(q.rests, q.rests_at) : quoteFloor(q.rests, q.rests_at)) : 0n;
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
     const under = !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
-    const minimumText = under && q ? `Minimum ${px.base(q.minimum, 6)} ${base} at this price` : "";
+    const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -198,42 +201,60 @@ export function OrderForm(props: {
         v.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}`
         : v.refused === "borrowing not open" ? `Not enough ${buy ? quote : base} in Margin`
         : v.refused === "debt too small" ? `Too little to borrow: transfer ${buy ? quote : base} or buy more`
-        : v.refused === "filled too little" ? `Not filled: ${px.base(v.base, 6)} ${base} available at that price`
+        : v.refused === "filled too little" ? `Not filled: ${px.base(v.base)} ${base} available at that price`
         : words(v.refused ?? ""); // prettier-ignore
+    /**
+     * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
+     * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
+     * for it and waits for the answer: an order leaves, or the word under the button says why not. Never nothing.
+     * Resolves to the words of why not, or null.
+     */
+    const place = async (text: string, noPrice: string): Promise<string | null> => {
+        const read = (type === "market" ? worstParsed : parsed) ?? (await first(hooks.parse_price(market.id, side, text)));
+        if (!read) return noPrice;
+        const limit = read.limit;
+        if (type === "stop") {
+            // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
+            const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
+            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: worstPrice, at_least: 0n, auto: true }), "Stop placed");
+            if (refused) return refused;
+            setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
+            return null;
+        }
+        // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
+        const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: kindNow, expires: null, auto: true };
+        // (In Margin the preview is the Margin account's: nothing of it rests.)
+        const does: Quote = (order && q) || (mg ? { ...(await first(hooks.margin_quote(sent, atLeast))), levels: 0, rests_at: null, rests: 0n, minimum: 0n, reach: null } : await first(hooks.quote(sent, atLeast)));
+        if (does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
+        if (does.refused) return refusal(does);
+        const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
+        const pendingKey = nextKey.current++;
+        if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
+        const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base)} ${base}` : "Order placed";
+        // (In Margin a limit order is sent as it is typed: the plugin sends the take whose worst price is the limit.)
+        const intent =
+            type !== "market" ? hooks.place_limit({ ...sent, expires: type === "limit" && !mg && !lending ? expiry() : null })
+            : mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n, "MARGIN")
+            : hooks.take(market.id, side, amount, limit, atLeast ?? 0n); // prettier-ignore
+        const refused = await page.act(intent, done);
+        if (rests) props.onPending(null, pendingKey);
+        if (refused) return refused;
+        setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
+        props.onPlaced(!!rests);
+        return null;
+    };
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
         if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id });
         if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
         if (!amount) return setMsg("Enter an amount");
-        if (!limit) return setMsg(type === "market" ? "Enter a worst price" : "Enter a price");
+        const text = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
+        if (!text) return setMsg(noPrice);
         setMsg("");
-        if (type === "stop") {
-            // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
-            const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
-            setBusy(true);
-            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: worstPrice, at_least: 0n, auto: true }), "Stop placed");
-            setBusy(false);
-            if (refused) return setMsg(refused);
-            setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
-            return;
-        }
-        if (!q || !order) return;
-        if (under) return setMsg(minimumText);
-        if (q.refused) return setMsg(refusal(q));
-        const sent: OrderInput = { ...order, expires: type === "limit" && !mg && !lending ? expiry() : null };
-        const rests = q.rests > 0n && q.rests_at ? { price: q.rests_at, base: q.rests } : null;
-        const pendingKey = nextKey.current++;
-        if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         setBusy(true);
-        const done = q.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(q.base, 6)} ${base}` : "Order placed";
-        // (In Margin a limit order is sent as it is typed: the plugin sends the take whose worst price is the limit.)
-        const intent = type !== "market" ? hooks.place_limit(sent) : mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n, "MARGIN") : hooks.take(market.id, side, amount, limit, atLeast ?? 0n);
-        const refused = await page.act(intent, done);
+        const refused = await place(text, noPrice);
         setBusy(false);
-        if (rests) props.onPending(null, pendingKey);
-        if (refused) return setMsg(refused);
-        setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
-        props.onPlaced(!!rests);
+        if (refused) setMsg(refused);
     };
 
     return (
@@ -301,7 +322,7 @@ export function OrderForm(props: {
                 <>
                     <label className="fld" id="f-worst">
                         <span>Worst price</span>
-                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.qp)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
+                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
                     </label>
                     <label className="check" id="f-whole">
                         <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
@@ -313,14 +334,13 @@ export function OrderForm(props: {
                 <div className="fld" id="f-exp">
                     <span>Expires</span>
                     <div className="kind">
-                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(stamp(hooks.now() + 86400)); }}>
+                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
                             {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                         </select>
                     </div>
                     {expires === "custom" && (
                         <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
-                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(stamp(expiry() ?? hooks.now() + 86400))} />
-                            <em>UTC</em>
+                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
                         </div>
                     )}
                 </div>
@@ -348,7 +368,7 @@ export function OrderForm(props: {
                     <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" || mg ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
                 )}
                 {type !== "stop" && feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
-                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned, 6)} {base}</b></div>}
+                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} {base}</b></div>}
             </div>
             <button id="go" className={goClass} disabled={busy || (action === "trade" && full)} onClick={() => void submit()}>{goText}</button>
             <div id="msg" role="status">{msg || minimumText}</div>

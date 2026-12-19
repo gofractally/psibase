@@ -18,6 +18,24 @@ const appDirectory = path.resolve(__dirname);
 // build goes to mock-build/, and only a build that succeeded is moved over
 // the page, in one rename. EX_MOCK_OUT names another folder to put the page
 // in (the planted-fault runs, which must not be shown to anybody).
+//
+// THE MOCK HAS ITS OWN ENTRY, src/main-mock.tsx. The page's entry on a
+// network (src/main.tsx) hands the tab to Home when it is the top of a tab
+// on a host that has a network above it, and the mock is served on such
+// hosts (mocks.localhost): it would be sent to a Home that is not there.
+// The mock's entry draws the page where it is and imports nothing of the
+// network's library.
+const ENTRY = "/src/main.tsx", MOCK_ENTRY = "/src/main-mock.tsx"; // prettier-ignore
+const mockEntry = (): Plugin => ({
+    name: "ex-mock-entry",
+    transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+            if (!html.includes(`src="${ENTRY}"`)) throw new Error(`the mock's page does not name ${ENTRY}`);
+            return html.replace(`src="${ENTRY}"`, `src="${MOCK_ENTRY}"`);
+        },
+    },
+});
 const built = path.resolve(appDirectory, "mock-build");
 const shown = path.resolve(appDirectory, process.env.EX_MOCK_OUT ?? "mock-dist");
 const oneFile = (): Plugin => ({
@@ -57,7 +75,7 @@ const oneFile = (): Plugin => ({
 export default defineConfig({
     root: appDirectory,
     base: "./",
-    plugins: [oneFile()],
+    plugins: [mockEntry(), oneFile()],
     resolve: {
         alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
     },
