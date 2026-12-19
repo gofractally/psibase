@@ -177,7 +177,7 @@ EXECUTED=$(propose alice "Mint the membership badge" mint null)
 approve bob "$EXECUTED"
 printf '[{"sender":"acme","service":"auth-multi","method":"sendPreApproved","data":{"id":%s}}]' "$EXECUTED" | push
 
-step "an open proposal that waits for bob"
+step "an open proposal that waits for bob or carol"
 OPEN=$(propose alice "Mint a badge for the new office" mint null)
 
 step "an open change of control that waits for alice or bob"
