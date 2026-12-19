@@ -3536,6 +3536,284 @@ fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
     );
 }
 
+/// What an `enterPool` said: (shares, paidIn), then sold, bought, fee, levels, returned.
+fn entered(o: &ex_model::Outcome) -> ([u64; 3], [u64; 8]) {
+    let Answer::Enter(r) = &o.result else {
+        panic!("{:?}", o.result)
+    };
+    (
+        [r.shares, r.paid_in.base, r.paid_in.quote],
+        [
+            r.sold.base,
+            r.sold.quote,
+            r.bought.base,
+            r.bought.quote,
+            r.fee,
+            r.levels as u64,
+            r.returned.base,
+            r.returned.quote,
+        ],
+    )
+}
+
+/// Whether a vector's `enterPool` step brings amounts EXACTLY in the proportion of the rows
+/// the action finds (rule 4's own test).
+fn exact_on_its_rows(name: &str, step: usize) -> bool {
+    let v = file(name);
+    let args = &v["steps"][step]["args"];
+    let (rx, ry) = at(name, step, Faults::NONE).markets[&1].totals();
+    num(&args["base"]) as u128 * ry == num(&args["quote"]) as u128 * rx
+}
+
+/// ONE RULE FOR BOTH ENTRIES (run 5, the coordinator's decision of 19 Dec): `enterPool` makes
+/// its clock step and K1 FIRST, whatever its amounts; whether it converts is read from the
+/// rows they leave. Vector `cover-before-enter-exact`: three longs outside; alice's `poke`
+/// covers two; bob is still outside. Her entry brings the pool's own two rows, EXACTLY in
+/// proportion as the action finds them. THE RULE: K1 covers bob first (576,321 base for
+/// 56,970,260 quote, penalty 576, reward 288 to her), then the amounts are a conversion on
+/// the rows the cover left: 28,488,090 quote sold for 288,273 base, fee 28,489, 434 quote
+/// returned; five transfers, the cover's two first. The second exact entry: nobody outside,
+/// nothing converted, three transfers.
+/// PLANTED (EnterPoolNoCovers, the rule before): the exact entry makes no cover and converts
+/// nothing; bob is never covered. The vector fails at that step, and THE STEP CHECK names it:
+/// the action's transfers do not begin with those of its clock step and covers.
+#[test]
+fn an_entry_with_exact_amounts_makes_its_covers_first() {
+    let name = "cover-before-enter-exact";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (first, second) = (n - 3, n - 2);
+    assert_eq!(v["steps"][n - 4]["action"], "poke");
+    assert_eq!(refused(&v, n - 1), "nothing to cover");
+    assert!(exact_on_its_rows(name, first) && exact_on_its_rows(name, second));
+    assert_eq!(outside_of(&at(name, first, Faults::NONE)), ["bob"]);
+    let (after, out) = played(name, first, Faults::NONE).unwrap();
+    assert!(outside_of(&after).is_empty());
+    assert_eq!(
+        steps_of(&out),
+        [("bob".to_string(), 576_321, 56_970_260, 576, 288)]
+    );
+    assert_eq!(
+        entered(&out),
+        (
+            [999_999_363, 1_005_798_719, 99_425_630_768],
+            [0, 28_488_090, 288_273, 0, 28_489, 0, 0, 434]
+        )
+    );
+    assert_eq!(
+        transfers(&v, first),
+        [
+            t("ex.bob.17.1", "ex.ex.18.1", 1, "577186"),
+            t("ex.bob.17.1", "ex.alice.16.0", 1, "288"),
+            t("ex.alice.16.0", "ex.ex.18.1", 1, "1005510446"),
+            t("ex.alice.16.0", "ex.ex.18.1", 2, "99454147347"),
+            t("ex.ex.0.0", "ex.alice.16.0", 3, "999999363"),
+        ]
+    );
+    assert_eq!(checked(name, first, Faults::NONE), Ok(Ok(())));
+    // THE CALLER'S SIDE: with `atLeast` at the shares the two amounts are given where no
+    // cover comes first (1,000,000,000: the pool's own count), the entry is `too few
+    // shares`, because its own cover moved the rows; nothing stands, bob's cover neither,
+    // so the same entry is refused again until another action covers him.
+    let tight = |faults: Faults| {
+        let mut m = at(name, first, Faults::NONE);
+        m.faults = faults;
+        let action = Action::EnterPool {
+            market: 1,
+            base: 1_005_510_446,
+            quote: 99_454_147_781,
+            at_least: 1_000_000_000,
+        };
+        let time = v["steps"][first]["time"].as_u64().unwrap() as u32;
+        m.step(time, "alice", &action)
+            .map(|(_, o)| entered(&o).0[0])
+    };
+    assert_eq!(tight(Faults::NONE), Err("too few shares".to_string()));
+    // The second exact entry: nobody outside, no cover, nothing converted.
+    let (_, out) = played(name, second, Faults::NONE).unwrap();
+    assert!(steps_of(&out).is_empty());
+    assert_eq!(
+        entered(&out),
+        ([1_999_999_363, 2_011_598_078, 198_851_324_869], [0; 8])
+    );
+    assert_eq!(out.transfers.len(), 3);
+    // PLANTED (EnterPoolNoCovers): no cover, nothing converted: bob is never covered. (He
+    // is inside his line after it all the same: her entry made the pool twice as deep.)
+    let planted = Faults::one(Fault::EnterPoolNoCovers);
+    let (after, out) = played(name, first, planted).unwrap();
+    assert!(outside_of(&after).is_empty());
+    assert!(steps_of(&out).is_empty());
+    assert_eq!(
+        entered(&out),
+        ([1_000_000_000, 1_005_510_446, 99_454_147_781], [0; 8])
+    );
+    assert_eq!(tight(planted), Ok(1_000_000_000));
+    assert_eq!(
+        checked(name, first, planted),
+        Ok(Err(
+            "4: an entry's transfers do not begin with those of its clock step and covers (2 of them, in 1 cover steps)"
+                .to_string()
+        ))
+    );
+    // The vector's runner holds every step to the step check: it names the step.
+    match vector::check(&file(name), planted) {
+        Err(vector::Trouble::Invariant(step, text)) => assert_eq!(
+            (step, text.as_str()),
+            (first, "4: an entry's transfers do not begin with those of its clock step and covers (2 of them, in 1 cover steps)")
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// THE SAME RULE PAST THE COVER BOUND. Vector `cover-before-enter-exact-crowd`: five longs
+/// outside; alice's `poke` covers two; bob, erin and frank are still outside. Her exact
+/// entry's K1 covers erin and frank (two steps an action). Somebody is still outside after
+/// them, shown apart by a `cover` of two steps on the same state: bob, whom no step reached,
+/// and carol, dave and erin again, by a hair (a cover leaves its position nothing to spare,
+/// and the next cover's sale moves the pool). So K1a ends the conversion's legs before their
+/// first: the entry goes in with no leg, 999,064,676 shares for (1,005,304,033,
+/// 99,289,688,663), and 185,855,584 quote are returned. The pool is twice as deep then, and
+/// nobody is outside.
+/// PLANTED (EnterPoolNoCovers): no cover; all of its amounts go in.
+/// PLANTED (HoldSkipped, K1a skipped): the conversion's legs run while they are outside.
+#[test]
+fn an_exact_entry_past_the_cover_bound_goes_in_with_no_leg() {
+    let name = "cover-before-enter-exact-crowd";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (first, second) = (n - 3, n - 1);
+    assert_eq!(v["steps"][n - 4]["action"], "poke");
+    assert_eq!(refused(&v, n - 2), "nothing to cover");
+    assert!(exact_on_its_rows(name, first) && exact_on_its_rows(name, second));
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    let before = at(name, first, Faults::NONE);
+    assert_eq!(sorted(outside_of(&before)), ["bob", "erin", "frank"]);
+    // Two cover steps on that state leave bob outside.
+    let time = v["steps"][first]["time"].as_u64().unwrap() as u32;
+    let two = Action::Two(ex_model::stage2::Action2::Cover { market: 1, max: 2 });
+    let (covered, steps) = before.step(time, "gail", &two).unwrap();
+    let k1 = [
+        ("erin".to_string(), 467_601, 46_247_060, 467, 233),
+        ("frank".to_string(), 472_152, 46_653_555, 472, 236),
+    ];
+    assert_eq!(steps_of(&steps), k1);
+    assert_eq!(
+        sorted(outside_of(&covered)),
+        ["bob", "carol", "dave", "erin"]
+    );
+    // The entry: the same two covers, then no leg.
+    let (after, out) = played(name, first, Faults::NONE).unwrap();
+    assert_eq!(steps_of(&out), k1);
+    assert_eq!(
+        entered(&out),
+        (
+            [999_064_676, 1_005_304_033, 99_289_688_663],
+            [0, 0, 0, 0, 0, 0, 0, 185_855_584]
+        )
+    );
+    assert_eq!(out.transfers.len(), 7);
+    assert!(waits_of(&out).is_empty());
+    assert!(outside_of(&after).is_empty());
+    assert_eq!(checked(name, first, Faults::NONE), Ok(Ok(())));
+    // The next exact entry: nobody outside, nothing converted.
+    let (_, out) = played(name, second, Faults::NONE).unwrap();
+    assert!(steps_of(&out).is_empty());
+    assert_eq!(entered(&out).1, [0; 8]);
+    // PLANTED (EnterPoolNoCovers): no cover, and all of the amounts go in.
+    let planted = Faults::one(Fault::EnterPoolNoCovers);
+    let (_, out) = played(name, first, planted).unwrap();
+    assert!(steps_of(&out).is_empty());
+    assert_eq!(
+        entered(&out),
+        ([1_000_000_000, 1_005_304_033, 99_475_544_247], [0; 8])
+    );
+    assert_eq!(
+        checked(name, first, planted),
+        Ok(Err(
+            "4: an entry's transfers do not begin with those of its clock step and covers (4 of them, in 2 cover steps)"
+                .to_string()
+        ))
+    );
+    // PLANTED (HoldSkipped): K1a skipped: the legs run with bob outside.
+    let (_, out) = played(name, first, Faults::one(Fault::HoldSkipped)).unwrap();
+    assert_eq!(
+        entered(&out),
+        (
+            [999_999_049, 1_005_774_137, 99_429_046_628],
+            [0, 46_451_098, 470_104, 0, 46_452, 0, 0, 69]
+        )
+    );
+}
+
+/// THE STEP CHECK'S LINE NO PLAY REACHES (run 5, the coordinator's point 4 of 19 Dec): an
+/// entry ACCEPTED where the plain rules refuse its clock step and covers fails the check
+/// loudly, by its own words. The engine's own first half IS those rules, so no play reaches
+/// the line; a state made by hand with a build that skips the covers does. THE STATE BY
+/// HAND: the crowd state with bob outside, and alice's spot row of base put at 100 under the
+/// most a row holds: the reward of bob's cover (288, to the sender) does not fit it, so the
+/// rules refuse the entry's covers, `overflow`. A build that makes no covers accepts the
+/// entry (EnterNoCovers for `enterInProportion`, EnterPoolNoCovers for `enterPool` with
+/// exact amounts), and the check says so for both entries.
+/// PLANTED IN THE CHECK (CheckEntryRefusedQuiet): the line is a quiet accept again.
+#[test]
+fn an_entry_accepted_where_its_covers_are_refused_fails_the_check_loudly() {
+    let by_hand = |name: &str, step: usize, faults: Faults, action: Option<Action>| {
+        let v = file(name);
+        let s = &v["steps"][step];
+        let mut before = at(name, step, Faults::NONE);
+        let row = (ex_model::ledger::Address::spot("alice"), 1);
+        before.ledger.rows.get_mut(&row).unwrap().amount = u64::MAX - 100;
+        before.faults = faults;
+        let action = action
+            .unwrap_or_else(|| vector::action(s["action"].as_str().unwrap(), &s["args"]).unwrap());
+        let time = s["time"].as_u64().unwrap() as u32;
+        let (after, out) = before.step(time, "alice", &action)?;
+        Ok::<_, String>(ex_model::check::check_step(
+            &before, "alice", &action, &after, &out,
+        ))
+    };
+    let one = Faults::one;
+    // Rule 4c: `proportion-enter-crowd`, the entry from base that covers bob first.
+    let (crowd, made) = ("proportion-enter-crowd", {
+        let n = file("proportion-enter-crowd")["steps"]
+            .as_array()
+            .unwrap()
+            .len();
+        n - 3
+    });
+    assert_eq!(
+        by_hand(crowd, made, Faults::NONE, None),
+        Err("overflow".to_string())
+    );
+    let loud = |rule: &str| {
+        Ok(Err(format!(
+            "{rule}: accepted where its clock step and covers are refused `overflow` (no play reaches this; a state made by hand does)"
+        )))
+    };
+    assert_eq!(
+        by_hand(crowd, made, one(Fault::EnterNoCovers), None),
+        loud("4c")
+    );
+    let quiet = one(Fault::EnterNoCovers).with(Fault::CheckEntryRefusedQuiet);
+    assert_eq!(by_hand(crowd, made, quiet, None), Ok(Ok(())));
+    // Rule 4: `cover-before-enter-exact`, the exact entry that covers bob first.
+    let exact = "cover-before-enter-exact";
+    let first = file(exact)["steps"].as_array().unwrap().len() - 3;
+    assert_eq!(
+        by_hand(exact, first, Faults::NONE, None),
+        Err("overflow".to_string())
+    );
+    assert_eq!(
+        by_hand(exact, first, one(Fault::EnterPoolNoCovers), None),
+        loud("4")
+    );
+    let quiet = one(Fault::EnterPoolNoCovers).with(Fault::CheckEntryRefusedQuiet);
+    assert_eq!(by_hand(exact, first, quiet, None), Ok(Ok(())));
+}
+
 /// Rule 4c under stage 2 (run 5, the coordinator's point 4): what an entry in proportion
 /// refuses before anything of stage 2 (`no market`, `not this market's token`, `zero amount`)
 /// comes before its clock step and covers. A STATE BY HAND, the only kind where the clock

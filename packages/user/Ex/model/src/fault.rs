@@ -116,6 +116,8 @@ faults! {
     EnterNotNetted = "proportion-enter", "an entry in proportion does not net against the exit queue first (4n, stage 2)";
     EnterClockBeforeChecks = "", "enterInProportion makes its clock step and covers before `no market`, `not this market's token` and `zero amount` (stage 2; held by tests/hand2.rs)";
     CheckEnterFromBefore = "", "IN THE STEP CHECK: an entry in proportion is compared with the figure of the rows as the action found them, before its clock step and covers (stage 2; held by tests/hand2.rs)";
+    EnterPoolNoCovers = "cover-before", "enterPool makes K1 only before a conversion's legs, and reads whether it converts from the rows before K1 (the rule before the coordinator's 19 Dec decision, ONE RULE FOR BOTH ENTRIES): an entry whose two amounts are exactly in the pool's proportion makes no cover, whoever is outside";
+    CheckEntryRefusedQuiet = "", "IN THE STEP CHECK: an entry accepted where its own clock step and covers are refused by the plain rules passes the check quietly (a branch no play reaches, only a state made by hand; held by tests/hand2.rs)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";

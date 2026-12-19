@@ -4431,6 +4431,139 @@ is refused there as before, by another text where its other figures allowed. No 
 stream figure moved. tests/common/world.rs no longer puts `built` to 63 by hand.
 
 
+### 19 Dec: one rule for both entries: `enterPool` makes its clock step and K1 first, always (the coordinator's decision on the entries)
+
+The coordinator's five answers to what rule 4c's report left open are at rule 4 in
+actions-2.md (the line `COORDINATOR 2026-12-19, THE ENTRIES`, and the lines under it). Two of
+them ask for building (2 and 4), one for words to a caller (5), two keep what stood (1 and 3).
+
+**The rule before.** `enterPool` made its clock step, read whether its two amounts were in the
+proportion of the pool's rows AS THE ACTION FOUND THEM, and made K1 only where they were not
+(before the conversion's legs). The test is equality of two products (`base * RY` against
+`quote * RX`, rows with the fee pot), so an entry with an `inProportion` answer, which is
+rounded up, was almost never "in proportion" for it and covered already; an entry whose
+amounts were exactly so covered nobody, whoever was outside.
+
+**The rule now** (`Run::before2` and `Run::enter_first2`, src/stage2.rs; `Run::k1_enter2`,
+src/debt.rs). An `enterPool` is, in order: (i) its clock step (C1; K1c when interest was due);
+(ii) K1 by the turns, up to `coversPerAction` steps with the clock's, the sender's own position
+covered like any other: the SAME function as `enterInProportion`'s (`enter_first2`), its
+transfers and steps counted apart (`More::out`); (iii) rule 4's entry on the rows (i) and (ii)
+leave. Whether the entry converts is read THEN. A conversion keeps its own rules, and there is
+NO SECOND K1 in the action (one count, `coversPerAction`): K1b makes a cover its legs would
+cause ahead of them if a step is left, K2 reads the weakest, and K1a ends the legs before
+their first while somebody is still outside. `exitPool`, `inProportion` and every other action
+are as they were. Stage 1 has nobody outside and no clock: nothing of it changes.
+
+**(a) Amounts exact before a cover are a conversion after it.** A cover step sells the
+position's collateral into the pool, so the rows move, and two amounts that were exactly in
+proportion no longer are. What then happens is the conversion's own rules, and the arithmetic
+gives two cases, each pinned in a vector:
+
+- ONE OUTSIDE (`cover-before-enter-exact`; three longs, the block's `poke` covered two). The
+  entry brings the pool's own two rows, 1,005,510,446 base and 99,454,147,781 quote (their
+  ratio in lowest terms is the rows themselves here: the one pair surely exact). K1 covers bob:
+  576,321 base sold into the pool for 56,970,260 quote, penalty 576, reward 288 to the sender.
+  Nobody is outside then, so the conversion's legs RUN: there is too much quote now, and
+  28,488,090 quote are sold for 288,273 base, fee 28,489; 999,999,363 shares for
+  (1,005,798,719, 99,425,630,768), 434 quote returned; five transfers, the cover's two first.
+  With no cover first the same amounts are given 1,000,000,000 shares and nothing is traded.
+- THREE OUTSIDE, TWO STEPS AN ACTION (`cover-before-enter-exact-crowd`; five longs, the
+  block's `poke` covered two). K1 covers erin (467,601 base for 46,247,060 quote) and frank
+  (472,152 for 46,653,555). Somebody is still outside: bob, whom no step reached. So K1a ends
+  the conversion's legs before their first, and THE ENTRY GOES IN WITH NO LEG: nothing sold,
+  nothing bought, 999,064,676 shares for (1,005,304,033, 99,289,688,663) on the rows the
+  covers left, and the 185,855,584 quote that are over never leave the sender (`returned`).
+  An entry's result has no `stopped`, and it sends no event 18 (the coordinator's answer 3):
+  `returned` is what says it. Seven transfers: the two covers' four, then the entry's three.
+
+Two things the crowd vector also shows, neither new with this rule. A cover leaves its
+position nothing to spare, and the next cover's sale moves the pool: after erin's and frank's
+steps carol, dave and erin are a hair outside again beside bob (the typed test shows it with a
+`cover` of two steps on the same state). And an entry of the pool's own size makes the pool
+twice as deep, which puts everybody inside the line without a further cover: `cover` right
+after the entry is `nothing to cover`, and the next exact entry converts nothing.
+
+**(b) The planted fault and the checker.**
+
+| planted | seen |
+|---|---|
+| `EnterPoolNoCovers` (family `cover-before`): the rule before | red: `cover-before-enter-exact` and `cover-before-enter-exact-crowd`, at the exact entry's step, named by the step check: `4: an entry's transfers do not begin with those of its clock step and covers (2 of them, in 1 cover steps)`; typed: `an_entry_with_exact_amounts_makes_its_covers_first` (no cover, 1,000,000,000 shares, nothing traded; and the entry with `atLeast` 1,000,000,000 is accepted where the rule says `too few shares`), `an_exact_entry_past_the_cover_bound_goes_in_with_no_leg` (no cover; all of the amounts go in) |
+| `HoldSkipped` (K1a skipped; it stood) | typed, the crowd vector: the legs run while somebody is outside (46,451,098 quote sold for 470,104 base) |
+| `CheckEntryRefusedQuiet` (no family; planted in the check) | typed: `an_entry_accepted_where_its_covers_are_refused_fails_the_check_loudly` (below) |
+
+THE STEP CHECK (`check::entered_after_covers`, apart from the engine) holds every accepted
+`enterPool` to "clock step, K1, then the entry", as `entered_in_proportion` holds rule 4c's:
+it makes the first half (`Run::replay_entry` with no amounts) on the state before, by the
+rules the action ran under less the one fault that bends this order, and the action's
+transfers and its cover steps must BEGIN with that half's. What comes after (a cover made
+ahead, the conversion, the minting) is held by the vectors' figures, as before.
+
+**(c) What moved.** Nothing that was pinned. `ex-vec gen` wrote the two new files and changed
+no file that existed (221 vectors). Every typed figure of tests/fuzz2.rs and tests/lend.rs
+passed as it stood, none re-pinned, and no traced case lost its stream:
+`seed_155_books_nothing` with `seed_155_is_red_under_any_price` and
+`seed_155_step_1332_by_hand`; the raw cases of seeds 0 to 300 and seed 65
+(`the_raw_cases_are_the_clock_steps_interest`); the 12-seed rows
+(`the_streams_hold_no_default`); the coarse flavour's floors
+(`the_coarse_markets_borrow_cover_and_repay`); the lenders' tally (`streams_of_lenders`).
+WHY: the streams draw an entry "in proportion" as `(b, floor(b * Y / X))`, the reserves alone
+and rounded down, which is not exact on the rows with the fee pot, so such an entry covered
+already under the rule before. MEASURED (a run made once, not kept as a test): 24 streams
+(flavour 5, seeds 11 to 22; flavour 6, seeds 11 to 16; flavours 0 and 3, seeds 11 to 13)
+played under `EnterPoolNoCovers` with the step check on are the same as under the rule in
+everything the stream records, and the check names no step: no entry in them is exact with
+somebody outside. NO DEFAULT held in everything the suite plays (I16, K6 books nothing, rule
+15, I17, I18, asserted after every step of every stream and vector): nothing booked, nothing
+broken.
+
+**(d) `exitPool`, `inProportion` and every other action are not changed.** `inProportion`'s
+read after a `poke` that leaves nobody outside is still exact for a following `enterPool`
+(`proportion-after-poke`: 0 sold, 0 bought, three transfers; the file did not move). Past the
+cover bound it still is not, and the entry still behaves as `enterPool`, not as
+`enterInProportion`'s crowd case (`proportion-after-poke-crowd`: the entry's K1 covers the
+third long and it sells 56,511 quote for 572 base, fee 57; the file did not move, because the
+read's answer, rounded up, was not "exactly in proportion" for the rule before either, so that
+entry covered already; `enterInProportion` at the same state sells nothing and is bounded by
+`atMost`, `enterPool` converts the difference and is bounded by `atLeast`).
+
+**Point 4: the step check's line "accepted where its clock step and covers are refused".**
+As it stood it was not a quiet way to "accepted": the branch already failed the check
+(`return fail(...)`). What was missing was a state that reaches it, so nothing had ever seen it
+fire. It is kept, LOUD, with its own words, and now shared by both entries' checks
+(`check::first_half`): `4c: ...` or `4: accepted where its clock step and covers are refused
+`overflow` (no play reaches this; a state made by hand does)`. Why no play reaches it: the
+engine's own first half IS these rules, so an entry the engine accepted had a first half the
+rules accept; the line fires only where a build skips or bends its clock step or covers on a
+state where the rules refuse them. THE STATE BY HAND: the crowd state with bob outside, and the
+sender's spot row of base put at 100 under the most a row holds: the reward of bob's cover
+(288, to the sender) does not fit it, so by the rules the entry's covers are `overflow` and the
+entry with them. A build that makes no covers (`EnterNoCovers` for `enterInProportion` on
+`proportion-enter-crowd`; `EnterPoolNoCovers` for the exact `enterPool` on
+`cover-before-enter-exact`) accepts the entry there, and the check says the line for each.
+PLANTED IN THE CHECK (`CheckEntryRefusedQuiet`): the branch passes quietly, and the same two
+states pass the whole step check: seen red in
+`an_entry_accepted_where_its_covers_are_refused_fails_the_check_loudly` (tests/hand2.rs). The
+new check of rule 4 goes through the same function, so it has no quiet way either.
+
+**Not decided by the words; built as said.** (1) WHERE `enterPool`'S OWN REFUSALS STAND.
+`enterInProportion` refuses `no market`, `not this market's token` and `zero amount` BEFORE
+its clock step (the coordinator's point 4 for rule 4c). `enterPool` made its clock step before
+`zero amount` and `insufficient funds` already, and K1 now stands with the clock step, before
+them too; `no market` comes first. Shapes: (a) as built, the stage 2 part first, as every
+other stage 2 action; (b) `zero amount` and `insufficient funds` first, as rule 4c. A refused
+action changes nothing, so the two differ only where the clock step or a cover refuses, which
+in play they never do. Built: (a); nothing was moved. (2) AN ENTRY THAT K1a LEAVES WITHOUT ITS
+CONVERSION IS ACCEPTED with what its amounts pay for, and the rest returned; it is not refused
+and sends no event 18. That is K1a's rule for an entry as it stood (and the coordinator's
+answer 3); the new rule only makes it reachable with amounts that were exact. A caller who
+wants all of it in gives `atLeast`. (3) THE COVER BEFORE AN ENTRY THAT WOULD HAVE MADE IT
+UNNEEDED. In `cover-before-enter-exact` the entry makes the pool twice as deep, and with the
+rule before bob was inside his line after it without any cover; now he is covered first (576
+base of penalty). "Everything is covered first" decides it; it is the same for
+`enterInProportion` and for every entry whose amounts were not exact.
+
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4466,7 +4599,8 @@ place. Each line names where the contract states it; the contract's dated line d
 6. **`enterInProportion` under stage 2, for the service** (actions-2.md at rule 4, the 19 Dec
    line "RULE 4c UNDER STAGE 2"; no declared shape changes).
    - Order: `no market`, `not this market's token`, `zero amount`; then the clock step and K1
-     (always, even though `enterPool` in exact proportion makes none); then the figure from the
+     (always; `enterPool` makes them always too since the decision on the entries, item 12);
+     then the figure from the
      rows they leave (`overflow`, `too much`); then rule 4's entry of the two amounts with no
      K1 of its own; then 4n.
    - The leg guard reads the ENTRY alone. Stage 1's guard reads "the action traded"; under
@@ -4503,3 +4637,67 @@ place. Each line names where the contract states it; the contract's dated line d
 11. **Stage 1's `place-refusals`, steps 4 and 5, send kind 3** (they sent 2): `bad side` and
    `bad kind` as before. Both services play the file as it is; a stop-gap that skipped
    step 5 can go.
+12. **`enterPool` makes its clock step and K1 FIRST, whatever its amounts** (the coordinator's
+   decision of 19 Dec, ONE RULE FOR BOTH ENTRIES: actions-2.md at rule 4, the line
+   `COORDINATOR 2026-12-19, THE ENTRIES` and the line under it; no declared shape changes).
+   - Service, what to add: in `enterPool`, the clock step and then K1 (by the turns; up to
+     `coversPerAction` steps with the clock's; the sender's own position covered like any
+     other; the reward to the sender) in EVERY case, not only before a conversion's legs: the
+     same code as `enterInProportion`'s first half.
+   - Service: whether the entry converts is read AFTER them, from the rows they leave (rule
+     4's own test, `base * RY` against `quote * RX`, rows with the fee pot). For a conversion
+     only, and with no second K1: K1b's cover ahead of the legs if a step is left of
+     `coversPerAction`; K2's reading; K1a: while somebody is still outside the legs end before
+     their first, and the entry is given the shares its two amounts pay for as they are, the
+     rest returned (accepted; no `stopped` in `EnterResult`, no event 18).
+   - Service: transfers and events: the clock step's and the covers' first, then the entry's.
+     Stage 1's refusals of `enterPool` (`zero amount`, `insufficient funds`) stay where they
+     were, after the clock step.
+   - What a build with the rule before gets wrong: only an entry whose two amounts are EXACTLY
+     in proportion on the rows the action finds (it made no cover there). An entry with an
+     `inProportion` answer, rounded up, covered already.
+   - Vectors to play: `cover-before-enter-exact` (one outside: the cover, then the conversion
+     of what its move left over) and `cover-before-enter-exact-crowd` (three outside, two steps:
+     two covers, then no leg and 185,855,584 quote returned), both new, both red for the rule
+     before at the exact entry's step. `cover-before-enter`, `proportion-after-poke` and
+     `proportion-after-poke-crowd` did not move.
+   - Page: an entry with two amounts may pay its sender a cover reward and may convert a
+     little although the amounts matched the read; where somebody is still outside after its
+     covers, part of one amount comes back (`returned`) and nothing is traded. With `atLeast`
+     at the shares of the exact amounts the entry can be `too few shares` again and again
+     while its own cover moves the rows: send `cover` first, then read and enter.
+   - The model's planted faults are at 251 of 256 (`EnterPoolNoCovers`, family `cover-before`;
+     `CheckEntryRefusedQuiet`, planted in the step check).
+
+#### For the caller of enterInProportion (PSI-dev)
+
+`atMost` is a budget, not a price guard: `enterInProportion` sells nothing and buys nothing at
+any figure; it takes `amount` of the token you name and, of the other token, the pool's
+proportion as it stands when the entry is made, never more than `atMost`, and what is not
+needed never leaves your account. The figure can differ from an earlier `inProportion` read,
+because the entry first makes the market's clock step and covers positions that are outside
+their line (at most `coversPerAction` cover steps, 2 at the defaults), and both move the pool's
+rows. With somebody outside there is NO BOUND OF USE on how far the figure moves between a
+read and the entry: a cover step's trade is not bounded by the band. The read that is exact is
+the one made after a `poke` or a `cover` of that market that leaves nobody outside, in the
+same transaction: `poke`, then `inProportion`, then `enterInProportion` with `atMost` = the
+answer. An entry can also refuse itself: where its own cover raises the figure over `atMost`
+it is `too much`, nothing stands (the cover neither), and the same entry is refused again
+until another action makes that cover; so on `too much` send `cover(market, max)` first, then
+read and enter (a `poke` makes covers only as the market's first action at a block time, where
+interest was due; `cover` itself is refused `nothing to cover` when nobody is outside, so send
+it on `too much`, not blind). A caller that cannot poke first sizes its budget by what trade
+alone can do while nobody is outside: within one block the figure rises by at most `(1 + s) /
+(1 - s) * (1 + f)` over the read, with `s = speedPpm / 1,000,000` and `f = feePpm /
+1,000,000`: 5.2334% at the default figures with a fee of 1,000 ppm; across N seconds by at
+most that times `(1 + s)^(N / slowWindow)`, and times `1 + d * (e^(rho * N / 31,536,000) - 1)`
+for interest (`d` = the lent part of the other token's row, at most `debtLimitPpm /
+1,000,000`; `rho = rateCeilingPpm / 1,000,000`): 5.388% after 60 s and 7.756% after 600 s by
+the band's part; neither formula covers a cover step that comes between. THE SAME HOLDS FOR
+`enterPool` WITH TWO EXACT AMOUNTS since 19 Dec: it makes the same clock step and covers
+first, so amounts that were exactly in proportion at the read are a small conversion after
+them (a trade with its fee, which `atLeast` bounds), or, while somebody is still outside after
+its covers, go in with no trade and the part that is over stays yours (`returned`); an
+`atLeast` at the shares of the exact amounts can be `too few shares` again and again for the
+same reason, and the remedy is the same: `poke` or `cover` first, then read and enter in the
+same transaction.
