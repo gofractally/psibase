@@ -547,3 +547,48 @@ three bounds. `BUILT` = MARGIN | BAND | QUEUE = 35. The code is `service/src/rul
 - `audit2` after every step: I1' and I5' on the Tokens rows; the stored list of live generations
   against the rows; the count of exit rows; EXITDUE against the generations' sum; each generation's
   `n`, `QS` and `QS < 2^112` against its leavers; I12 with no rounding allowed.
+
+### Measured at 2a, 2b and 2f (`tests/src/measure2.rs`; `tests/run.sh measure_` prints the lines)
+
+How: a psitest chain that bills as a network does (`VirtualServer` enabled, a billing token of the
+test's), every measured action one transaction of its own block, paid by its sender. TIME is
+`total_time` of the `ex` action in the trace (the action with all it calls), the least of the runs
+(15 where the action repeats, else 3; the median is up to twice that on a machine that is building
+besides); BYTES are the billed bytes the transaction's actions stored, as `transact` settled them;
+FUEL is the billing event's cost in the billing token's smallest unit at a NEW chain's prices (about
+26.3 a billed byte, 1 for the time, the transaction's own bytes for the network). Taken on 2026-12-18
+on an Apple-silicon workstation, release build.
+
+| action | time | billed bytes stored | fuel | asks of `tokens` |
+|---|---|---|---|---|
+| `poke`: C1, 0 lend levels, no queue | 53 us | 0 | 69 | none |
+| `poke`: C1 and a slice over 1 live generation | 92 us | 0 | 69 | none |
+| the same over 2, 3, 4, 6, 8 generations (rows set by hand) | 110, 128, 147, 173, 202 us | 0 | 69 | none |
+| the same over 16, 32 | 304, 568 us | 0 | 69 to 70 | none |
+| the same over 3 generations MADE BY ACTIONS (`exit-queue-three-generations`' set-up) | 130 us | 0 | 69 | none |
+| `take` from the spot row, the pool alone (stage 1, for comparison) | 223 us | 948 | 25,042 | 2 transfers, 1 read |
+| `take` in margin mode, the pool alone | 234 us | 948 | 25,042 | 2 transfers, 2 reads |
+| the same, the first (it makes the margin row of what it buys) | 221 us | 1,065 | 28,119 | 2 transfers, 2 reads |
+| `take` in margin mode, the pool and one level leg | 540 us | +2,041 -213 | 48,189 | 4 transfers, 4 reads |
+| `toMargin` (the first makes the row and the position) | 153 us (130) | 390 (633) | 10,340 (16,732) | 1 transfer, 3 reads |
+| `toSpot` | 170 us | 390 | 10,340 | 1 transfer, 2 reads |
+| `credit` | 112 us | 0 | 69 | 2 reads |
+| `exitPool` behind QUEUE, the market's first | 164 us | 1,229 | 32,423 | 1 transfer, 1 read |
+| `exitPool` behind QUEUE, a further request | 191 us | 378 | 10,038 | 1 transfer, 1 read |
+| `claimExit`, a part (the row stays) | 257 us | 1,385 | 36,500 | 3 transfers, 1 burn, 2 reads |
+| `cancelExit` (the row and its generation go) | 289 us | +1,813 -632 | 31,134 | 4 transfers, 1 burn, 2 reads |
+| `enterPool` with 4n's net | 334 us | 1,715 | 45,205 | 3 transfers, 1 mint, 2 reads |
+
+- A SLICE costs about 78 us and 16 us a live generation (the two divisions of 256 bits and the row),
+  and stores nothing: every row is rewritten at its size. Each generation paid adds one event 12 of
+  169 bytes. Rule 18 (g)'s figure, a slice over 8 generations: 202 us, 0 billed bytes, 10 events
+  (1,536 bytes). EIGHT LIVE GENERATIONS CANNOT BE MADE BY ACTIONS (18 (g): never more than 6, 3 in a
+  pool under 2^48 shares), so the rows of 2 to 32 were written by the tester between blocks (one
+  generation's waiting shares spread over `k`); three made by actions cost the same as three set by
+  hand (130 and 128 us).
+- WHAT AN ACTION STORES IS THE TOKEN SERVICE'S LOG: one row a transfer, with the memo and the `data`
+  `ex` gives it (about 390 billed bytes for a move, 474 for a leg of a take), kept by the token
+  service for its retention. `ex`'s own rows are rewritten in place: C1, `credit` and a slice store
+  nothing. A margin take costs what a spot take costs (one more read).
+- NOT MEASURED HERE, because the parts are not built: a cover step, `cover`, C1 with lend levels and
+  rate steps, a take with cover steps in front, 5,000 positions in the weakest index.

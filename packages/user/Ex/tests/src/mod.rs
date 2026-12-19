@@ -13,5 +13,6 @@ mod driver2;
 mod events;
 mod indexed;
 mod join;
+mod measure2;
 mod queries;
 mod upgrade;
