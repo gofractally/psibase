@@ -1524,8 +1524,8 @@ fn a_level_and_a_time_are_said_in_the_pages_words_and_no_two_times_read_the_same
 }
 
 /// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8): the text of the
-/// number of a method with a long name is `#` and 16 digits, which is no
-/// name. Nothing gives a plugin another service's own spelling of its
+/// number of a method with a long name is `#` and the digits of a hash,
+/// which is no name. Nothing gives a plugin another service's own spelling of its
 /// method, so the line of such an action says its service alone; this
 /// service's own methods are said by its own spelling.
 fn proposing(service: &str, method: &str) -> String {
@@ -1551,5 +1551,50 @@ fn this_services_own_method_is_said_by_its_own_spelling() {
     assert_eq!(
         proposing("auth-multi", "sendPreApproved"),
         "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}
+
+/// The same rule on what `describe` says (the account page draws it): the
+/// title of an action this decoder cannot describe, and the actions a
+/// proposal holds, each by its service and its method.
+#[test]
+fn what_cannot_be_described_is_said_by_its_service_alone_where_the_method_has_no_name() {
+    // (As the service answers such a method: the text of its number.)
+    let described = describe(&act("larimerllc", "tokens", "#jnt2tw77jegaz", &[]), None);
+    assert_eq!(described.title, "tokens");
+}
+
+#[test]
+fn the_actions_a_proposal_holds_are_listed_by_service_and_method_under_the_same_rule() {
+    let held = [
+        act(
+            "larimerllc",
+            "tokens",
+            "transfer_from_account_to_account_with_memo_v2",
+            &[],
+        ),
+        act(
+            "larimerllc",
+            "auth-multi",
+            "sendPreApproved",
+            &psio::to_pssz(&(7u64,)),
+        ),
+        act("larimerllc", "tokens", "credit", &[]),
+    ];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &held, "", None).unwrap(),
+    );
+    let described = describe(&propose, None);
+    let listed: Vec<&str> = described.sections[0]
+        .lines
+        .iter()
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["tokens", "auth-multi: sendPreApproved", "tokens: credit"]
     );
 }

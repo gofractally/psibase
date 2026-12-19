@@ -408,24 +408,38 @@ fn short(text: String) -> String {
     }
 }
 
-/// The line of an action a proposal holds: its service and its method
-/// (gofractally/psibase#2718 item 8). A METHOD IS A NUMBER: the text of the
-/// number is the name in small letters where the name fits the number, and
-/// `#` and the digits of a hash where it does not, which is no name. This
-/// service's own method is said by its own spelling ([`method_name`]);
-/// another's by the text of its number, and where that is no name the
-/// line says the service alone (nothing gives a plugin another service's
-/// spelling of its method).
+/// THE METHOD OF AN ACTION AS A LINE MAY SAY IT (gofractally/psibase#2718
+/// item 8). A METHOD IS A NUMBER: the text of the number is the name in
+/// small letters where the name fits the number, and `#` and the digits of
+/// a hash where it does not, which is no name. This service's own method
+/// is said by its own spelling ([`method_name`]); another's by the text of
+/// its number, and where that is no name there is NONE to say: nothing
+/// gives a plugin another service's spelling of its method.
+pub fn method_said(service: &str, method: &str) -> Option<String> {
+    let method = if service == SERVICE_NAME {
+        method_name(method)
+    } else {
+        method.to_string()
+    };
+    (!method.starts_with('#')).then_some(method)
+}
+
+/// The plain "service: method" of an action nothing more is said of; the
+/// service alone where the method has no name to say ([`method_said`]).
+pub fn plain_title(service: &str, method: &str) -> String {
+    match method_said(service, method) {
+        Some(method) => format!("{service}: {method}"),
+        None => service.to_string(),
+    }
+}
+
+/// The line of an action a proposal holds, in a headline: its service and
+/// its method, under the same rule ([`method_said`]).
 pub fn sends_line(action: &Action) -> String {
     let service = action.service.to_string();
-    let mut method = action.method.to_string();
-    if service == SERVICE_NAME {
-        method = method_name(&method);
-    }
-    if method.starts_with('#') {
-        service
-    } else {
-        format!("{service} · {method}")
+    match method_said(&service, &action.method.to_string()) {
+        Some(method) => format!("{service} · {method}"),
+        None => service,
     }
 }
 
@@ -908,16 +922,12 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
     ]
 }
 
-/// The plain line of an action this decoder cannot say anything about: its service and its method, by name.
+/// The plain line of an action this decoder cannot say anything about: its service and its method, by name
+/// (the service alone where the method's number gives no name: `plain_title`).
 fn cannot_say(act: &Act) -> Described {
-    let method = if act.service == SERVICE_NAME {
-        method_name(&act.method)
-    } else {
-        act.method.clone()
-    };
     Described {
         known: false,
-        title: format!("{}: {method}", act.service),
+        title: plain_title(&act.service, &act.method),
         ..Described::default()
     }
 }
@@ -1010,7 +1020,10 @@ pub fn describe(act: &Act, now: Option<&RecordNow>) -> Described {
                     let mut lines: Vec<Line> = actions
                         .iter()
                         .map(|inner| Line {
-                            name: format!("{}: {}", inner.service, inner.method),
+                            name: plain_title(
+                                &inner.service.to_string(),
+                                &inner.method.to_string(),
+                            ),
                             ..Line::default()
                         })
                         .collect();

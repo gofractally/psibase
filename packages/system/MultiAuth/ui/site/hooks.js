@@ -184,7 +184,9 @@ export const hooks = {
                 compared: d.compared,
             };
         } catch {
-            return { title: `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
+            // (A method is a number, and the text of one whose name does not fit the number is `#` and the digits
+            // of a hash: no name. The plain line then says the service alone, as the plugin's own does.)
+            return { title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
     nameOf: (account) => account,
