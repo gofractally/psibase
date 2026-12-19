@@ -331,6 +331,8 @@ pub struct Host {
     pub fail_reads: bool,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
+    /// The device takes no write (its store is full, or gone): a table's write fails.
+    pub fail_writes: bool,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -593,6 +595,7 @@ impl Host {
             reads: Vec::new(),
             fail_reads: false,
             fail_after: None,
+            fail_writes: false,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -793,6 +796,7 @@ impl Host {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()))
                     }
+                    "table_apply" if self.fail_writes => (ERROR, failure("host", "the device could not be written")),
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.apply(&a.writes)))

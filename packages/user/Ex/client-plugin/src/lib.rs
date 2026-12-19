@@ -1455,12 +1455,22 @@ impl Drop for Selects {
     }
 }
 
+/// The rounds of one answer in which what the query wants is held (each
+/// round may want what the one before made known: a market, then its
+/// tokens, then their balances). What is wanted after them is held in the
+/// next answer.
+const ROUNDS: u32 = 12;
+/// The words of what was held in every round and is wanted still.
+const NOT_HELD: &str = "could not be read";
+
 /// One answer of a live query: the query run over what is held, after
 /// what it selects was held if it was not.
 async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
     restore().await?;
     let w = world();
     let mut round = 0;
+    // (In how many rounds of this answer each want was held, and held without a failure.)
+    let mut held_in: BTreeMap<Want, u32> = BTreeMap::new();
     loop {
         let user = host::user();
         let now = now_s();
@@ -1490,11 +1500,27 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         }
         selects.set(touched.markets, touched.history);
         round += 1;
-        if wants.is_empty() || round > 12 {
+        // WHAT WAS HELD IN EVERY ROUND AND IS WANTED STILL CANNOT BE HELD. It is recorded as the failure it is,
+        // and the query is answered once more, now without it (a field that has nothing to show says so).
+        // THE QUERY MUST COME TO REST: every round below announces a change, which has this very query
+        // evaluated again (`pcp::live::serve`); a want that no holding satisfies would otherwise be held,
+        // announced and wanted without end, with nothing else of the module getting a turn (the answer it
+        // waits for among it). What failed so is asked for again as any failure is: by the person's own
+        // action, Refresh, or a view that opens a query (`again`). (Not so a long row of DIFFERENT wants, a
+        // page after a page: that goes on in the next answer, as it did.)
+        let stuck: Vec<Want> = if round == ROUNDS + 1 { wants.iter().filter(|want| held_in.get(*want) == Some(&ROUNDS)).cloned().collect() } else { Vec::new() };
+        if wants.is_empty() || (round > ROUNDS && stuck.is_empty()) {
             let w = w.borrow();
             // Followed: every part held is, and the balances are where a view selected them.
             let followed = w.picture.followed() && (!w.held.wanted || w.held.followed);
             return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed, answer });
+        }
+        if !stuck.is_empty() {
+            let mut w = w.borrow_mut();
+            for want in stuck {
+                w.failed.entry(want).or_insert_with(|| NOT_HELD.to_string());
+            }
+            continue;
         }
         // The tokens whose balance is wanted are asked of the wallet together: one query, opened once.
         {
@@ -1527,8 +1553,11 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             let reading = Reading::of(&want);
             let held = hold(&want, &user).await;
             drop(reading);
-            if let Err(error) = held {
-                w.borrow_mut().failed.insert(want, error.text().to_string());
+            match held {
+                Ok(()) => *held_in.entry(want).or_default() += 1,
+                Err(error) => {
+                    w.borrow_mut().failed.insert(want, error.text().to_string());
+                }
             }
             announce();
         }

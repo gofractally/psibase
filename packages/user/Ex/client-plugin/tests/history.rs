@@ -518,10 +518,40 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
     assert!(said.iter().all(unread), "nothing is said of the history but that it is not read: {said:?}");
     // A view opens the history meanwhile (what failed before is asked for again): it waits for that page.
     let second = host.open(&history(None));
+    // (WAITS: it says nothing at all until the page came. Not "none", and not a failure of its own making.)
     let said: Vec<Value> = host.answers(&second).into_iter().map(|(_, _, answer)| answer).collect();
-    assert!(said.iter().all(unread), "the view that opened meanwhile is not told \"none\" either: {said:?}");
+    assert_eq!(said, Vec::<Value>::new(), "the view that opened meanwhile waits for the page that is out");
     // The node refuses the page; both say what the first said.
     host.answer_held();
     assert!(unread(&host.latest_response(&second)));
+    assert!(host.answers(&shown).iter().all(|(_, _, answer)| unread(answer)));
+}
+
+/// The same where NOTHING MARKS THE HISTORY DUE AGAIN while the page is out (no view of the balances: the
+/// wallet is not asked and says nothing). The walk begun beside the views took what was due with it; a view
+/// asked again meanwhile, by whatever else changed, must still not say "none" of what was never read.
+#[test]
+fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be_empty() {
+    let mut host = Host::with_market();
+    host.chain.tokens.counterparty_index.clear();
+    let orders = host.open("{ orders { id } }");
+    host.latest(&orders);
+    let shown = host.open(&history(None));
+    let unread = |answer: &Value| answer["data"]["history"].is_null() && answer["errors"].as_array().is_some_and(|e| !e.is_empty());
+    assert!(unread(&host.latest_response(&shown)), "the read is refused: not read, and not none");
+    let transfers = |host: &Host| host.reads.iter().filter(|read| read.contains("transfers(")).count();
+    assert_eq!(transfers(&host), 1);
+    host.hold = vec!["read", "read_at"];
+    // An order of alice's from another device of hers: her own event, and the walk for newer records begins.
+    host.act("alice", limit(1, 1, 1_000, 300, 100)).unwrap();
+    host.block();
+    assert_eq!((transfers(&host), host.held_out()), (2, 1), "the walk's page is out");
+    // The picture changes meanwhile (somebody's trade), and the history is asked again.
+    host.act("bob", take(1, 0, 1_000, 1_000, 1)).unwrap();
+    host.block();
+    let said: Vec<Value> = host.answers(&shown).into_iter().map(|(_, _, answer)| answer).collect();
+    assert!(said.iter().all(unread), "asked again while the walk's page is out, the history is said to be empty: {said:?}");
+    // The node refuses the page: it is what it was, not read.
+    host.answer_held();
     assert!(host.answers(&shown).iter().all(|(_, _, answer)| unread(answer)));
 }

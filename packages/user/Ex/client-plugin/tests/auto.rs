@@ -520,6 +520,29 @@ fn the_pages_call_that_arrives_while_the_plugins_own_attempt_is_out_waits_for_it
     assert_eq!((cancels(&host), host.refused.len()), (vec![id], 0));
 }
 
+/// HOWEVER THE PLUGIN'S OWN ATTEMPT ENDS, the page's call that waited for it is woken. Here the device takes no
+/// write when the attempt records that the permission is used: the attempt ends in that failure (nothing has
+/// left the device), nothing else says that anything changed, and the page's call must not be left waiting
+/// for a sending that is over.
+#[test]
+fn the_pages_call_that_waited_is_answered_when_the_plugins_own_attempt_ends_in_a_failure() {
+    let mut host = Host::with_market();
+    let (_orders, id, _) = placed(&mut host, true);
+    // The device takes no write, and its answer is on its way.
+    host.fail_writes = true;
+    host.hold = vec!["table_apply"];
+    host.wait(61_000);
+    assert_eq!((host.held_out(), cancels(&host)), (1, Vec::new()), "the plugin's own attempt is out: its use of the permission is being written");
+    // THE PAGE'S CALL, meanwhile: it waits for the attempt.
+    let tick = host.send("ex", VIEW, "tick", psio::to_pssz(&()));
+    assert!(!host.replies.contains_key(&tick), "the page's call waits for the attempt");
+    // The write fails: the attempt is over. The page's call is answered (and no cancel has left twice).
+    host.fail_writes = false;
+    host.answer_held();
+    assert_eq!(host.replies.get(&tick).map(|reply| reply.method.as_str()), Some(psibase_client_plugin::envelope::OK), "the page's call was left waiting for a sending that is over");
+    assert!(cancels(&host).iter().all(|order| *order == id) && cancels(&host).len() <= 1, "{:?}", cancels(&host));
+}
+
 #[test]
 fn an_overdue_cancel_the_host_did_not_send_at_the_opening_is_sent_in_the_pages_call_once() {
     let mut host = Host::with_market();

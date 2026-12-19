@@ -120,3 +120,25 @@ fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_f
     host.answer_held();
     assert_eq!((host.latest(&one)["orders"][0]["expires"].clone(), host.latest(&two)["orders"][0]["expires"].clone()), (json!(expires), json!(expires)));
 }
+
+/// A LONG ROW OF DIFFERENT WANTS IS NOT A WANT THAT CANNOT BE HELD. A view asks for markets far down the list:
+/// the pages before them are read one after another, more of them than one answer has rounds, each a want of
+/// its own. The row goes on in the next answer and comes to its end; nothing of it is said to have failed.
+#[test]
+fn a_page_far_down_a_long_list_is_reached_page_after_page_and_nothing_is_said_to_have_failed() {
+    let mut host = Host::start();
+    // 1,350 markets: one pair at 1,350 fees (the same pair at another fee is a market of its own).
+    for fee in 0..1_350u32 {
+        host.chain.act("carol", &Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: 10_000, quote_amount: 10_000, fee_ppm: fee }).unwrap();
+    }
+    host.block();
+    host.reads_taken();
+    let far = host.open("{ markets(first: 100, after: \"1300\") { id } }");
+    let answer = host.latest_response(&far);
+    assert!(answer.get("errors").is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())), "{answer}");
+    let ids: Vec<u64> = answer["data"]["markets"].as_array().expect("the page").iter().map(|m| m["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, (1_301..=1_350).collect::<Vec<u64>>());
+    // (Thirteen pages after the first: more than the rounds of one answer. Each was read once.)
+    let pages: Vec<String> = host.reads_taken().into_iter().filter(|read| read.contains("markets(")).collect();
+    assert_eq!(pages.len(), 13, "{pages:?}");
+}
