@@ -1,6 +1,7 @@
 // THE LOG OF WHAT THIS BROWSER SENT, AT THE SUPERVISOR'S FRAME (frame.ts `handle`): a page's `signed` is answered by
-// the frame itself, for the app of the page's ORIGIN and whom its host runs as; and the dock's three actions on who
-// may read are taken from the dock's top page only. (The rules themselves: signed-reader.test.ts.)
+// the frame itself, for the app of the page's ORIGIN and whom its host runs as; and the dock's actions on who may
+// read are taken from the dock's top page only. (The rules themselves: signed-reader.test.ts. A person signed in
+// and the question put to them: frame-signed-ask.test.ts.)
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, CLIENT_HOST_ANSWERS, isClientPluginRequest } from "@psibase/common-lib/messaging";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -76,7 +77,7 @@ describe("a page's `signed` at the supervisor's frame", () => {
     });
 });
 
-describe("the dock's three actions on who may read, at the frame", () => {
+describe("the dock's actions on who may read, at the frame", () => {
     it("from an app's page, whatever it names its channel, the leave is refused and the page is told only that", async () => {
         const page = pageWindow();
         from("activity", page.window, { action: "signed-allow", id: 4, app: "activity", asked: { app: "activity", shown_ms: 5000 } }, "dock/activity");

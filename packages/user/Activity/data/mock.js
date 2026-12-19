@@ -1,7 +1,7 @@
 // MADE-UP ROWS, in place of site/js/data.js, for looking at the page with no network behind it (tools/preview.sh).
 // The same two calls, answered from a list written here. `?state=` in the address picks what the page is shown:
-// rows (default), empty, leave (no leave given), away (Home does not pass the log yet), hostile (every word of a
-// row is markup: the page must show it as the text it is).
+// rows (default), empty, leave (no leave given), ask (Home's question is up, then answered yes), away (Home does
+// not pass the log yet), hostile (every word of a row is markup: the page must show it as the text it is).
 (function () {
     const ways = window.ActivityWays;
     const state = new URLSearchParams(location.search).get("state") || "rows";
@@ -48,8 +48,16 @@
         row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, name: "abc" }),
     ];
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
-    const rows = (before) => {
+    let asked = false;
+    const rows = (before, how) => {
         if (state === "leave") return refuse("no-leave", "");
+        // (The first reading waits on the person, as under Home; `?state=ask&for=<ms>` says how long.)
+        if (state === "ask" && !asked) {
+            asked = true;
+            if (how && how.asking) how.asking();
+            const wait = Number(new URLSearchParams(location.search).get("for")) || 1500;
+            return new Promise((resolve) => setTimeout(() => resolve(rows(before, how)), wait));
+        }
         if (state === "away") return refuse("unavailable", "this supervisor has no call that reads the log of what was sent");
         if (state === "empty") return Promise.resolve({ rows: [], more: false });
         const older = (state === "hostile" ? hostile : all).filter((r) => before === undefined || r.at < before);

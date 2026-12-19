@@ -239,9 +239,10 @@ const host = createClientPluginHost(
 
 // THE LOG OF WHAT THIS BROWSER SENT, FOR A DEVELOPER AND A TEST (host/signed-rows.ts): read, and an app's leave to
 // read it given or taken back, from HERE, the context of this frame, as the list above is: `signedLog.rows(user)`,
-// `signedLog.readers(user)` and `signedLog.setReader(user, app, allowed)` in the browser's console with this frame
-// chosen, or a test's script evaluated in it. No page of an app and no plugin can reach this object. The one message
-// that gives an app leave is the dock's top page's, for the app of its own channel (host/signed-dock.ts).
+// `signedLog.readers(user)`, `signedLog.setReader(user, app, allowed)` and `signedLog.forgetReader(user, app)` (as
+// if the app never asked) in the browser's console with this frame chosen, or a test's script evaluated in it. No
+// page of an app and no plugin can reach this object. The messages that give an app leave are the dock's top
+// page's (host/signed-dock.ts).
 (globalThis as { signedLog?: unknown }).signedLog = {
     rows: async (user: string, options?: { before?: number; limit?: number }) => {
         const rows = await import("./host/signed-rows");
@@ -250,6 +251,7 @@ const host = createClientPluginHost(
     },
     readers: async (user: string) => (await import("./host/signed-rows")).browserSigned().readers(await chainId, user),
     setReader: async (user: string, app: string, allowed: boolean) => (await import("./host/signed-rows")).browserSigned().setReader(await chainId, user, app, allowed),
+    forgetReader: async (user: string, app: string) => (await import("./host/signed-rows")).browserSigned().forgetReader(await chainId, user, app),
 };
 
 // As the legacy frame's `shouldHandleMessage` (main.ts): only the window

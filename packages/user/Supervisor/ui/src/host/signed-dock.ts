@@ -1,48 +1,69 @@
-// THE DOCK GIVES AN APP LEAVE TO READ THE PERSON'S LOG, AND TAKES IT BACK.
+// THE DOCK GIVES AN APP LEAVE TO READ THE PERSON'S LOG, TAKES IT BACK, AND LISTS THE APPS THAT ASKED.
 //
 // The log of what this browser sent (./signed-rows.ts) is read by no app until the person gives one leave
 // (./signed-reader.ts). The leave is a line [chain, account, app] in the log's own store. Nothing a page of an app
-// or a plugin can send writes it. This is its writer and its reader: three actions the `/host.html` frame answers
-// ONLY on a channel named `dock/<app>` and ONLY to the dock's top page, for THAT app, of who is signed in. They are
-// the same three, checked the same way, as the dock's on the list of outside hosts (./outside-dock.ts, whose head
-// says why the dock's word is taken for a press and why that adds no trust the dock does not already have).
+// or a plugin can send writes it. This is its writer and its reader: five actions the `/host.html` frame answers
+// ONLY to the dock's top page, of who is signed in. They are in the shape of the dock's actions on the list of
+// outside hosts (./outside-dock.ts, whose head says why the dock's word is taken for a press and why that adds no
+// trust the dock does not already have) and on the background switches (BACKGROUND-SEND.md, "For Home").
 //
-//   signed-leave  { id }                                → { id, ok: true, allowed, at? }   (`at`: when it was given)
-//   signed-allow  { id, app, asked: { app, shown_ms } } → { id, ok: true }   (said again: the same, nothing changes)
-//   signed-deny   { id, app }                           → { id, ok: true }   (not there: the same)
-//   refused                                             → { id, ok: false, why }
+//   signed-leave   { id }                                on `dock/<app>`
+//                  → { id, ok: true, allowed, at? }      the app's line (`at`: when it was written; none: never asked)
+//   signed-allow   { id, app, asked: { app, shown_ms } } → { id, ok: true }   (said again: the same, nothing changes)
+//   signed-deny    { id, app }                           → { id, ok: true }
+//                  each on ONE OF THREE channels:
+//                    - THE CHANNEL OF A PAGE of that app which the dock carries: where the dock answers the
+//                      question the frame put there (`dock-signed-ask`, ./signed-ask.ts). "Not now" and a question
+//                      closed with nothing pressed are a `signed-deny`: the app then has a line, and is listed;
+//                    - `dock/<app>`, the dock's own channel for that app: leave is given there only while the dock
+//                      carries a page of the app;
+//                    - `dock`, the dock's own: THE SWITCH IN ITS SETTINGS, with no page open, and only for an app
+//                      that HAS a line (`not-asked` for one that has none: the settings turn the switch of an app
+//                      that asked, and of no other). `shown_ms` is then how long the row was in view.
+//   signed-list    { id, live? }                         on `dock`
+//                  → { id, ok: true, apps: [{ app, allowed, at }] }: every app with a line, of who is signed in, by
+//                  name. With `live: true` THE SAME MESSAGE, WITH THE SAME ID, COMES AGAIN after every change of a
+//                  line, until `signed-unwatch` or another live list.
+//   signed-unwatch { id }                                on `dock` → { id, ok: true }: that live list is over.
+//   refused                                              → { id, ok: false, why }, and nothing changed.
 //
 // WHAT THE SUPERVISOR CHECKS ITSELF:
-//   - WHO SENT IT (`not-the-dock`): the origin is the dock's AND the window is this frame's parent AND that parent
-//     is the top window; and the channel is `dock/<app>`.
-//   - WHO IS SIGNED IN (`not-signed-in`): read by this frame from its own records, never from the message.
-//   - WHICH APP (`not-this-app`): the line's `app` is the channel's app; and leave is GIVEN only while the dock
-//     carries a page of that app to this frame (the app is one the person can be looking at). Asking and taking
-//     back need no page: the dock's settings read and remove the leave of an app that is not open.
+//   - WHO SENT IT (`not-the-dock`): the origin is the dock's (in this frame's scheme and port) AND the window is
+//     this frame's parent AND that parent is the top window; and the channel is one the action is taken on.
+//   - WHO IS SIGNED IN (`not-signed-in`): read by this frame from its own records at each message and at each
+//     change it tells, never from the message.
+//   - WHICH APP (`not-this-app`): on a page's channel and on `dock/<app>` the line's `app` is that channel's app;
+//     and on `dock/<app>` leave is GIVEN only while the dock carries a page of that app to this frame.
 //   - THE LINE (`not-a-line`): `app` is an account name; in an allow, `asked` names the same app with a number.
 //   - THE QUESTION WAS UP (`too-soon`): `shown_ms` at least 1200.
+//   - (`not-asked`) on `dock`: the app has no line.
+//   - (`unavailable`) the browser refused the storage.
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
 
 import { DOCK_APP, serviceFromOrigin } from "./origin";
-import type { SignedStore } from "./signed-rows";
+import type { Reader, SignedStore } from "./signed-rows";
 
 /** The least time the dock's question was on the screen when it was answered yes (ms): as for an outside host. */
 export const SHOWN_AT_LEAST_MS = 1200;
 
-const ACTIONS: ReadonlySet<unknown> = new Set(["signed-leave", "signed-allow", "signed-deny"]);
+const ACTIONS: ReadonlySet<unknown> = new Set(["signed-leave", "signed-allow", "signed-deny", "signed-list", "signed-unwatch"]);
+
+/** The dock's own channel: where its settings list the apps and turn a switch. */
+export const DOCK_CHANNEL = "dock";
 
 export type DockSignedRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
     channel: string;
-    action: "signed-leave" | "signed-allow" | "signed-deny";
+    action: "signed-leave" | "signed-allow" | "signed-deny" | "signed-list" | "signed-unwatch";
     id: number;
     app?: unknown;
     asked?: unknown;
+    live?: unknown;
 };
-export type DockSignedWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not-a-line" | "too-soon" | "unavailable";
-export type DockSignedAnswer = { id: number; ok: true; allowed?: boolean; at?: number } | { id: number; ok: false; why: DockSignedWhy };
+export type DockSignedWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not-a-line" | "too-soon" | "not-asked" | "unavailable";
+export type DockSignedAnswer = { id: number; ok: true; allowed?: boolean; at?: number; apps?: Reader[] } | { id: number; ok: false; why: DockSignedWhy };
 
-/** One of the three, with an id to answer by. (None is a request of the page library's.) */
+/** One of the five, with an id to answer by. (None is a request of the page library's.) */
 export const isDockSignedRequest = (data: unknown): data is DockSignedRequest => {
     const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown } | null;
     return !!m && m.type === CLIENT_PLUGIN_REQUEST && typeof m.channel === "string" && typeof m.id === "number" && ACTIONS.has(m.action);
@@ -62,12 +83,17 @@ export type DockSignedDeps = {
     mine: string;
     /** This frame's parent and the top window, as the browser has them. */
     frame: { parent: unknown; top: unknown };
-    /** Who the dock is entered as, read now from this origin's records ("": nobody). */
-    user(): Promise<string>;
+    /** Who the dock, at `origin`, is entered as, read now from this origin's records ("": nobody). */
+    user(origin: string): Promise<string>;
     chain(): Promise<string>;
     store(): Promise<SignedStore>;
-    /** Whether the dock carries a page of `app` to this frame now (outside-dock.ts `showsApp`). */
-    shows(app: string): boolean;
+    /** Whether the dock at `origin` carries a page of `app` to this frame now (outside-dock.ts `showsApp`). */
+    shows(app: string, origin: string): boolean;
+    /**
+     * The app of the page behind the channel named `channel`, which the window `source` at `origin` opened, where
+     * that is a page of an app the dock carries to this frame; undefined for any other channel.
+     */
+    pageApp(origin: string, source: unknown, channel: string): string | undefined;
 };
 
 const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -78,37 +104,99 @@ const channelApp = (channel: string): string | undefined => {
     return isApp(app) ? app : undefined;
 };
 
-/** Answers one of the three actions, checked in this order: who sent it, who is signed in, which app, the line, the question. */
-export const dockSigned = async (event: { origin: string; source: unknown; data: DockSignedRequest }, deps: DockSignedDeps): Promise<DockSignedAnswer> => {
-    const m = event.data;
-    const no = (why: DockSignedWhy): DockSignedAnswer => ({ id: m.id, ok: false, why });
-    const app = channelApp(m.channel);
-    const top = !!event.source && event.source === deps.frame.parent && deps.frame.parent === deps.frame.top;
-    if (!top || serviceFromOrigin(event.origin, deps.mine) !== DOCK_APP || !app) return no("not-the-dock");
-    try {
-        const user = await deps.user();
-        if (!user) return no("not-signed-in");
-        const [chain, store] = await Promise.all([deps.chain(), deps.store()]);
-        if (m.action === "signed-leave") {
-            const leave = (await store.readers(chain, user)).find((r) => r.app === app);
-            return leave ? { id: m.id, ok: true, allowed: true, at: leave.at } : { id: m.id, ok: true, allowed: false };
+/** THE DOCK'S TOP PAGE, by the browser's word: the origin is the dock's AND the window is this frame's parent AND that parent is the top window. */
+export const isDockTop = (deps: Pick<DockSignedDeps, "mine" | "frame">, origin: string, source: unknown): boolean =>
+    !!source && source === deps.frame.parent && deps.frame.parent === deps.frame.top && serviceFromOrigin(origin, deps.mine) === DOCK_APP;
+
+/**
+ * The dock's five actions for one frame. `answer` answers a message, checked in this order: who sent it, on which
+ * channel, who is signed in, which app, the line, the question. A LIVE LIST is one at a time: `tell` is given every
+ * later list, each read after the one before it was told (the last one told is the lines as they are).
+ */
+export const dockSigneds = (deps: DockSignedDeps) => {
+    let live: { id: number; stop(): void } | undefined;
+    const list = async (id: number, origin: string): Promise<DockSignedAnswer> => {
+        try {
+            const user = await deps.user(origin);
+            if (!user) return { id, ok: false, why: "not-signed-in" };
+            const [chain, store] = await Promise.all([deps.chain(), deps.store()]);
+            return { id, ok: true, apps: await store.readers(chain, user) };
+        } catch {
+            return { id, ok: false, why: "unavailable" };
         }
-        // A LINE IS FOR THE CHANNEL'S APP: the dock does not write another app's leave on this channel.
-        if (typeof m.app === "string" && m.app !== app) return no("not-this-app");
-        if (!isApp(m.app)) return no("not-a-line");
-        if (m.action === "signed-deny") {
-            await store.setReader(chain, user, app, false);
+    };
+    const unwatch = (id?: number) => {
+        if (!live || (id !== undefined && live.id !== id)) return;
+        live.stop();
+        live = undefined;
+    };
+    const answer = async (event: { origin: string; source: unknown; data: DockSignedRequest }, tell: (later: DockSignedAnswer) => void): Promise<DockSignedAnswer> => {
+        const m = event.data;
+        const no = (why: DockSignedWhy): DockSignedAnswer => ({ id: m.id, ok: false, why });
+        if (!isDockTop(deps, event.origin, event.source)) return no("not-the-dock");
+        if (m.action === "signed-list" || m.action === "signed-unwatch") {
+            // The apps are listed on the dock's own channel and no other.
+            if (m.channel !== DOCK_CHANNEL) return no("not-the-dock");
+            if (m.action === "signed-unwatch") {
+                unwatch(m.id);
+                return { id: m.id, ok: true };
+            }
+            const first = await list(m.id, event.origin);
+            if (m.live === true && first.ok) {
+                unwatch();
+                try {
+                    // (Each change is read after the one before it was told: the last list told is the lines as they are.)
+                    let turn: Promise<void> = Promise.resolve();
+                    const stop = (await deps.store()).watch(() => {
+                        turn = turn.then(async () => {
+                            if (live?.id === m.id) tell(await list(m.id, event.origin));
+                        });
+                    });
+                    live = { id: m.id, stop };
+                } catch {
+                    return no("unavailable");
+                }
+            }
+            return first;
+        }
+        // WHICH CHANNEL, AND SO WHICH APP: the dock's own for the app, a page of the app that the dock carries, or
+        // (a switch in the settings) the dock's own, where the app is the line's.
+        const settings = m.channel === DOCK_CHANNEL && m.action !== "signed-leave";
+        const own = channelApp(m.channel);
+        const paged = own ? undefined : deps.pageApp(event.origin, event.source, m.channel);
+        const app = settings ? (isApp(m.app) ? m.app : undefined) : (own ?? paged);
+        if (!settings && !app) return no("not-the-dock");
+        if (m.action === "signed-leave" && !own) return no("not-the-dock");
+        try {
+            const user = await deps.user(event.origin);
+            if (!user) return no("not-signed-in");
+            const [chain, store] = await Promise.all([deps.chain(), deps.store()]);
+            if (m.action === "signed-leave") {
+                const line = await store.reader(chain, user, app!);
+                return line ? { id: m.id, ok: true, allowed: line.allowed, at: line.at } : { id: m.id, ok: true, allowed: false };
+            }
+            // A LINE IS FOR THE CHANNEL'S APP: the dock does not write another app's leave on an app's channel.
+            if (!settings && typeof m.app === "string" && m.app !== app) return no("not-this-app");
+            if (!isApp(m.app) || !app) return no("not-a-line");
+            // THE SETTINGS TURN THE SWITCH OF AN APP THAT ASKED, and of no other.
+            if (settings && !(await store.reader(chain, user, app))) return no("not-asked");
+            if (m.action === "signed-deny") {
+                await store.setReader(chain, user, app, false);
+                return { id: m.id, ok: true };
+            }
+            // On the dock's own channel for an app, leave is given only for an app the person can be looking at (the
+            // dock's own app: its top page is that page). A page's channel IS such a page; the settings' switch is of
+            // an app that was asked for before.
+            if (own && app !== DOCK_APP && !deps.shows(app, event.origin)) return no("not-this-app");
+            const asked = m.asked as { app?: unknown; shown_ms?: unknown } | null | undefined;
+            if (!asked || typeof asked !== "object" || asked.app !== app) return no("not-a-line");
+            if (typeof asked.shown_ms !== "number" || Number.isNaN(asked.shown_ms)) return no("not-a-line");
+            if (asked.shown_ms < SHOWN_AT_LEAST_MS) return no("too-soon");
+            await store.setReader(chain, user, app, true);
             return { id: m.id, ok: true };
+        } catch {
+            return no("unavailable");
         }
-        // Leave is given only for an app the person can be looking at (the dock's own app: its top page is that page).
-        if (app !== DOCK_APP && !deps.shows(app)) return no("not-this-app");
-        const asked = m.asked as { app?: unknown; shown_ms?: unknown } | null | undefined;
-        if (!asked || typeof asked !== "object" || asked.app !== app) return no("not-a-line");
-        if (typeof asked.shown_ms !== "number" || Number.isNaN(asked.shown_ms)) return no("not-a-line");
-        if (asked.shown_ms < SHOWN_AT_LEAST_MS) return no("too-soon");
-        await store.setReader(chain, user, app, true);
-        return { id: m.id, ok: true };
-    } catch {
-        return no("unavailable");
-    }
+    };
+    return { answer, /** The live list, if there is one, is over (the frame is going). */ stop: () => unwatch() };
 };

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
-import { type DockSignedDeps, SHOWN_AT_LEAST_MS, dockSigned, dockSignedMessage, isDockSignedRequest } from "./signed-dock";
+import { type DockSignedAnswer, type DockSignedDeps, SHOWN_AT_LEAST_MS, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
 import { answerOf } from "./signed-log";
 import { NO_LEAVE, type SignedRequest, readSigned, signedWhose, wireOf } from "./signed-reader";
 import { type SignedRow, memorySigned } from "./signed-rows";
@@ -153,19 +153,36 @@ describe("reading", () => {
 });
 
 describe("the dock gives and takes back the leave", () => {
+    const PAGE = "activity:1:main";
     const made = (over: Partial<DockSignedDeps> = {}) => {
         const top = { name: "top" };
         const store = memorySigned();
-        const deps: DockSignedDeps = { mine: MINE, frame: { parent: top, top }, user: async () => "alice", chain: async () => CHAIN, store: async () => store, shows: (app) => app === "activity", ...over };
+        const deps: DockSignedDeps = {
+            mine: MINE,
+            frame: { parent: top, top },
+            user: async () => "alice",
+            chain: async () => CHAIN,
+            store: async () => store,
+            shows: (app) => app === "activity",
+            // (One page of Activity is carried, on the channel PAGE, opened by the dock's top window.)
+            pageApp: (origin, source, channel) => (origin === DOCK && source === top && channel === PAGE ? "activity" : undefined),
+            ...over,
+        };
+        const dock = dockSigneds(deps);
+        const told: DockSignedAnswer[] = [];
         let last = 0;
         const send = (action: string, rest: object = {}, from: { origin?: string; source?: unknown; channel?: string } = {}) =>
-            dockSigned({ origin: from.origin ?? DOCK, source: "source" in from ? from.source : top, data: { type: CLIENT_PLUGIN_REQUEST, channel: from.channel ?? "dock/activity", action, id: ++last, ...rest } as never }, deps);
+            dock.answer({ origin: from.origin ?? DOCK, source: "source" in from ? from.source : top, data: { type: CLIENT_PLUGIN_REQUEST, channel: from.channel ?? "dock/activity", action, id: ++last, ...rest } as never }, (later) => void told.push(later));
         const allow = (app = "activity", shown_ms = 1500, from?: Parameters<typeof send>[2]) => send("signed-allow", { app, asked: { app, shown_ms } }, from);
-        return { top, store, send, allow };
+        /** Lets the turns of a live list run. */
+        const settle = async () => {
+            for (let i = 0; i < 8; ++i) await Promise.resolve();
+        };
+        return { top, store, dock, send, allow, told, settle };
     };
 
-    it("the three actions are the dock's own messages, and none is a request of the page library's", () => {
-        for (const action of ["signed-leave", "signed-allow", "signed-deny"]) {
+    it("the five actions are the dock's own messages, and none is a request of the page library's", () => {
+        for (const action of ["signed-leave", "signed-allow", "signed-deny", "signed-list", "signed-unwatch"]) {
             const m = { type: CLIENT_PLUGIN_REQUEST, channel: "dock/activity", action, id: 1 };
             expect(isDockSignedRequest(m)).toBe(true);
             expect(isClientPluginRequest(m)).toBe(false);
@@ -184,21 +201,37 @@ describe("the dock gives and takes back the leave", () => {
         expect(await allow()).toMatchObject({ ok: true });
         expect(await send("signed-deny", { app: "activity" })).toMatchObject({ ok: true });
         expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
+        // The app has a line now, which says no, and when.
+        const line = await send("signed-leave");
+        expect(line).toMatchObject({ ok: true, allowed: false });
+        expect(line.ok && typeof line.at).toBe("number");
         expect(await send("signed-deny", { app: "activity" })).toMatchObject({ ok: true });
     });
-    it("ONLY THE DOCK'S TOP PAGE: another origin, a window that is not this frame's parent, a parent that is not the top, another channel's name", async () => {
-        const { store, allow, top } = made();
+    it("ONLY THE DOCK'S TOP PAGE: another origin, a window that is not this frame's parent, a parent that is not the top, a channel that is none of the three", async () => {
+        const { store, allow, send, top } = made();
         expect(await allow("activity", 1500, { origin: "https://activity.net.example" })).toMatchObject({ ok: false, why: "not-the-dock" });
         expect(await allow("activity", 1500, { origin: "https://home.evil.example" })).toMatchObject({ ok: false, why: "not-the-dock" });
         expect(await allow("activity", 1500, { source: { name: "another window" } })).toMatchObject({ ok: false, why: "not-the-dock" });
         expect(await allow("activity", 1500, { source: null })).toMatchObject({ ok: false, why: "not-the-dock" });
-        expect(await allow("activity", 1500, { channel: "activity:1:main" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        // A channel that is no page the dock carries, and not the dock's own.
+        expect(await allow("activity", 1500, { channel: "activity:2:other" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await allow("activity", 1500, { channel: "dockside" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        // The app's page itself, posting on its own channel's name from its own origin and window.
+        expect(await allow("activity", 1500, { origin: "https://activity.net.example", source: { name: "the app's frame" }, channel: PAGE })).toMatchObject({ ok: false, why: "not-the-dock" });
+        // The list is the dock's own channel's, and the line of one app is asked for on that app's.
+        expect(await send("signed-list", {}, { channel: "dock/activity" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await send("signed-list", {}, { channel: PAGE })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await send("signed-unwatch", {}, { channel: PAGE })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await send("signed-leave", {}, { channel: "dock" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await send("signed-leave", {}, { channel: PAGE })).toMatchObject({ ok: false, why: "not-the-dock" });
         const nested = made({ frame: { parent: top, top: { name: "a page above the dock's" } } });
         expect(await nested.allow("activity", 1500, { source: top })).toMatchObject({ ok: false, why: "not-the-dock" });
-        expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
+        expect(await nested.send("signed-list", {}, { source: top, channel: "dock" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await store.readers(CHAIN, "alice")).toEqual([]);
     });
     it("nobody signed in: refused; the leave is the signed-in account's and no other's", async () => {
         expect(await made({ user: async () => "" }).allow()).toMatchObject({ ok: false, why: "not-signed-in" });
+        expect(await made({ user: async () => "" }).send("signed-list", {}, { channel: "dock" })).toMatchObject({ ok: false, why: "not-signed-in" });
         const { store, allow } = made({ user: async () => "bob" });
         await allow();
         expect(await store.mayRead(CHAIN, "bob", "activity")).toBe(true);
@@ -215,19 +248,97 @@ describe("the dock gives and takes back the leave", () => {
         expect(await allow("activity", SHOWN_AT_LEAST_MS - 1)).toMatchObject({ ok: false, why: "too-soon" });
         expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
         expect(await allow("activity", SHOWN_AT_LEAST_MS)).toMatchObject({ ok: true });
-        // Taking back needs no open page of the app: the dock's settings do it.
-        const closed = made({ shows: () => false });
+        // Taking back needs no open page of the app.
+        const closed = made({ shows: () => false, pageApp: () => undefined });
         await closed.store.setReader(CHAIN, "alice", "activity", true);
         expect(await closed.allow()).toMatchObject({ ok: false, why: "not-this-app" });
         expect(await closed.send("signed-deny", { app: "activity" })).toMatchObject({ ok: true });
         expect(await closed.store.mayRead(CHAIN, "alice", "activity")).toBe(false);
     });
+    it("ON THE CHANNEL OF A PAGE THE DOCK CARRIES: the answer to the question, for that page's app and no other", async () => {
+        const { store, send, allow } = made({ shows: () => false });
+        // "Not now", or closed with nothing pressed: the app has a line that says no.
+        expect(await send("signed-deny", { app: "activity" }, { channel: PAGE })).toMatchObject({ ok: true });
+        expect(await store.reader(CHAIN, "alice", "activity")).toMatchObject({ allowed: false });
+        // Another app's line is not written on this page's channel.
+        expect(await allow("wallet", 1500, { channel: PAGE })).toMatchObject({ ok: false, why: "not-this-app" });
+        expect(await send("signed-deny", { app: "wallet" }, { channel: PAGE })).toMatchObject({ ok: false, why: "not-this-app" });
+        expect(await store.reader(CHAIN, "alice", "wallet")).toBeUndefined();
+        // "Allow", on a question that was up: the page IS the app the person is looking at.
+        expect(await allow("activity", SHOWN_AT_LEAST_MS - 1, { channel: PAGE })).toMatchObject({ ok: false, why: "too-soon" });
+        expect(await send("signed-allow", { app: "activity" }, { channel: PAGE })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await allow("activity", 1500, { channel: PAGE })).toMatchObject({ ok: true });
+        expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(true);
+    });
+    it("THE SWITCH IN THE DOCK'S SETTINGS, on `dock`: for an app that asked, with no page open; never for one that did not", async () => {
+        const { store, send, allow } = made({ shows: () => false, pageApp: () => undefined });
+        // An app that never asked has no switch: the settings cannot make one.
+        expect(await allow("activity", 1500, { channel: "dock" })).toMatchObject({ ok: false, why: "not-asked" });
+        expect(await send("signed-deny", { app: "activity" }, { channel: "dock" })).toMatchObject({ ok: false, why: "not-asked" });
+        expect(await store.readers(CHAIN, "alice")).toEqual([]);
+        // It asked and was told no: now it has one.
+        await store.setReader(CHAIN, "alice", "activity", false);
+        expect(await allow("activity", SHOWN_AT_LEAST_MS - 1, { channel: "dock" })).toMatchObject({ ok: false, why: "too-soon" });
+        expect(await send("signed-allow", { app: "activity" }, { channel: "dock" })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await send("signed-allow", { asked: { app: "activity", shown_ms: 1500 } }, { channel: "dock" })).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await allow("activity", 1500, { channel: "dock" })).toMatchObject({ ok: true });
+        expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(true);
+        expect(await send("signed-deny", { app: "activity" }, { channel: "dock" })).toMatchObject({ ok: true });
+        expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
+        // Another account's line is not this one's switch.
+        const bob = made({ user: async () => "bob", shows: () => false, pageApp: () => undefined });
+        await bob.store.setReader(CHAIN, "alice", "activity", false);
+        expect(await bob.allow("activity", 1500, { channel: "dock" })).toMatchObject({ ok: false, why: "not-asked" });
+    });
+    it("THE LIST, on `dock`: every app that asked, of who is signed in, with leave or without", async () => {
+        const { store, send } = made();
+        expect(await send("signed-list", {}, { channel: "dock" })).toEqual({ id: 1, ok: true, apps: [] });
+        await store.setReader(CHAIN, "alice", "wallet", false);
+        await store.setReader(CHAIN, "alice", "activity", true);
+        await store.setReader(CHAIN, "bob", "teams", true);
+        await store.setReader("beef", "alice", "mail", true);
+        const said = await send("signed-list", {}, { channel: "dock" });
+        expect(said.ok && said.apps?.map((a) => [a.app, a.allowed])).toEqual([["activity", true], ["wallet", false]]);
+        expect(said.ok && said.apps?.every((a) => typeof a.at === "number" && Object.keys(a).sort().join() === "allowed,app,at")).toBe(true);
+    });
+    it("A LIVE LIST comes again, with the same id, after every change, until it is unwatched or another one is asked for", async () => {
+        const { store, send, told, settle, dock, top } = made();
+        const first = await send("signed-list", { live: true }, { channel: "dock" });
+        expect(first).toEqual({ id: 1, ok: true, apps: [] });
+        await store.setReader(CHAIN, "alice", "activity", false);
+        await settle();
+        await store.setReader(CHAIN, "alice", "activity", true);
+        await settle();
+        expect(told.map((t) => [t.id, t.ok && t.apps?.map((a) => [a.app, a.allowed])])).toEqual([[1, [["activity", false]]], [1, [["activity", true]]]]);
+        // A list that is not live changes nothing of the live one; another live list takes its place.
+        await send("signed-list", {}, { channel: "dock" });
+        const second = await send("signed-list", { live: true }, { channel: "dock" });
+        await store.setReader(CHAIN, "alice", "wallet", false);
+        await settle();
+        expect(told.map((t) => t.id)).toEqual([1, 1, second.id]);
+        // Unwatched by another id: still live. By its own: over.
+        expect(await send("signed-unwatch", {}, { channel: "dock" })).toMatchObject({ ok: true });
+        await store.setReader(CHAIN, "alice", "wallet", true);
+        await settle();
+        expect(told.length).toBe(4);
+        expect(await dock.answer({ origin: DOCK, source: top, data: { type: CLIENT_PLUGIN_REQUEST, channel: "dock", action: "signed-unwatch", id: second.id } as never }, () => undefined)).toMatchObject({ ok: true });
+        await store.setReader(CHAIN, "alice", "wallet", false);
+        await settle();
+        expect(told.length).toBe(4);
+        // And the frame going ends a live list.
+        await send("signed-list", { live: true }, { channel: "dock" });
+        dock.stop();
+        await store.setReader(CHAIN, "alice", "wallet", true);
+        await settle();
+        expect(told.length).toBe(4);
+    });
     it("a store that cannot be used is `unavailable`", async () => {
-        const { allow } = made({
+        const { allow, send } = made({
             store: async () => {
                 throw new Error("blocked");
             },
         });
         expect(await allow()).toMatchObject({ ok: false, why: "unavailable" });
+        expect(await send("signed-list", {}, { channel: "dock" })).toMatchObject({ ok: false, why: "unavailable" });
     });
 });

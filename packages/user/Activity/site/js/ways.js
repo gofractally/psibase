@@ -21,10 +21,11 @@
 
     /**
      * Why the log was not read, as the page shows it. `code` is the supervisor's (common-lib `ClientPluginErrorCode`).
-     *   leave: true    the person has not given this app leave: the page says where it is given
+     *   leave: true    the person has not given this app leave: the page says where it is given, and offers to
+     *                  have Home ask again (Home asks by itself only once, the first time the app is opened)
      */
     const refusal = (code, message) => {
-        if (code === "no-leave") return { leave: true, sentence: "Activity has not been given leave to read what you sent.", more: "You give it in Home, under Settings, Apps." };
+        if (code === "no-leave") return { leave: true, sentence: "Activity has not been given leave to read what you sent.", more: "Switch it on in Home, under Settings, Apps. Or be asked again; Home asks at most once a minute." };
         if (code === "another-account") return { sentence: "Sign in to Home to see what you sent." };
         if (code === "unavailable" && /no call that reads the log/.test(String(message))) return { sentence: "Home does not pass the log to apps yet.", more: "The log is being kept on this device all the same." };
         if (code === "unavailable") return { sentence: "The log could not be read just now.", detail: String(message || "") };
@@ -137,7 +138,10 @@
         list: { text: "This device only. Another browser or phone keeps a list of its own.", to: "how-device" },
     };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, timeOf, tally, earlier, signedWith, clip, TIPS, WAITED_MS };
+    /** What the page says while Home has its question up. */
+    const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
+
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

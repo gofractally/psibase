@@ -15,11 +15,13 @@ supervisor hands it only to an app the person gave leave
 - Every row is **the network's word**. Nothing on the page is proven: a
   proof that a block holds the transaction is not built yet, and the page
   says so wherever it repeats an answer.
-- **No app has leave yet**, this one included. Leave is given in Home's
-  settings, and Home has no row for it until its own change lands. Until
-  then the page shows "Activity has not been given leave to read what you
-  sent." For the same reason the package is in **no default set**: it is
-  made, indexed and installed by name.
+- **Nobody can switch it on yet.** Home asks the person the first time
+  Activity is opened, and has the switch under Settings, Apps; both are
+  Home's own change, which has not landed
+  (`packages/user/Supervisor/SIGNED-LOG.md`, "For Home"). Until then the
+  page shows "Home does not pass the log to apps yet." For the same
+  reason the package is in **no default set**: it is made, indexed and
+  installed by name.
 - The rows are of **this browser only**. Another browser or a phone keeps
   its own, and the command-line client keeps none.
 - The four figures count **the rows that are loaded** (50 at a time), not
@@ -45,10 +47,10 @@ are not this page's words. `tests/site.test.cjs` holds that.
 ## Looking at it with no network
 
     tools/preview.sh <folder>      # writes the page with made-up rows
-    # serve <folder>; add ?state=empty | leave | away | hostile
+    # serve <folder>; add ?state=empty | leave | ask | away | hostile
 
-`hostile` shows one row whose every word is markup. It must read as the
-text it is.
+`ask` shows what the page says while Home has its question up. `hostile`
+shows one row whose every word is markup: it must read as the text it is.
 
 ## Tests
 
@@ -68,3 +70,10 @@ was asked of it.
 `state` is one of `sent`, `unknown`, `accepted`, `in-block`, `final`,
 `not-in`; `differs` is true where the network answered with another id
 than the one that was sent, and the page says that before anything else.
+
+## The one press that is said as a press
+
+A reading is put to the person by Home once, the first time. After a
+"no" the page offers "Ask me again", and only the reading that button
+starts is marked `ask: true`. The first reading, "Read again" and coming
+back to the page are not.

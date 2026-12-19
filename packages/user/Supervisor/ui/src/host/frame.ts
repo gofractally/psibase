@@ -78,8 +78,9 @@ import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
-import { type DockSignedRequest, dockSigned, dockSignedMessage, isDockSignedRequest } from "./signed-dock";
-import { readSigned, signedWhose } from "./signed-reader";
+import { type AskEnd, asksPerson, signedAsks } from "./signed-ask";
+import { type DockSignedAnswer, type DockSignedRequest, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
+import { type SignedWhose, readSigned, signedWhose } from "./signed-reader";
 import { idbOutside } from "./outside-store";
 
 /** What the legacy supervisor does for the host. */
@@ -555,6 +556,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             page.closed = true;
             pages.delete(key);
             entering.delete(key);
+            asks.closed(key);
             page.host?.detach(page.channel);
             hosts.leave(page);
             return;
@@ -645,7 +647,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // and it is read only for an app the person gave leave (./signed-dock.ts). Nothing in the message names an app.
             const whose = signedWhose(app, page.channel, page.host ? page.user : undefined, request, page.told);
             if (!whose.ok) return post({ kind: "signed", id: request.id, ok: false, code: whose.code, message: whose.message });
-            const said = await readSigned(whose, signedDeps);
+            let said = await readSigned(whose, signedDeps);
+            // NO LEAVE, ON A PAGE THE DOCK CARRIES: the person is asked by the dock where this app never asked, or the
+            // page says the request follows their press (./signed-ask.ts). The request waits on the question, and
+            // the page is told that it does, so that it does not take the wait for a supervisor that is not there.
+            if (!said.ok && said.code === "no-leave" && !page.closed && carriedPage(page)) {
+                const end = await askSigned(page, whose, request.ask === true, () => post({ kind: "signed", id: request.id, asking: true }));
+                if (end === "allowed") said = await readSigned(whose, signedDeps);
+            }
             // (The page left, or its host is another account's by now: one account's log is not handed to the other.)
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "signed", id: request.id, ...said });
@@ -803,36 +812,75 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return rows.foldNoted({ chain: () => chainIdPromise, store: rows.browserSigned() });
         },
     };
+    /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
+    const carriedPage = (page: Page): boolean => {
+        const name = page.key.slice(page.origin.length + 1);
+        return page.channel.shell === DOCK_APP && page.channel.terminal !== true && name !== "dock" && !name.startsWith("dock/");
+    };
+    /** The questions "may this app read what you sent?" that are up (./signed-ask.ts). `session`: this frame's number. */
+    const asks = signedAsks({
+        session: Date.now(),
+        now: () => Date.now(),
+        later: (run, ms) => {
+            const timer = setTimeout(run, ms);
+            return () => clearTimeout(timer);
+        },
+    });
+    /** The store's changes end the questions they answer: watched from the first question on. */
+    let asksWatched = false;
     /**
-     * `signed-leave`, `signed-allow`, `signed-deny`, on a channel named `dock/<app>`: the dock gives that app leave to
-     * read the person's log, or takes it back (./signed-dock.ts). Checked as the three above are, and answered the same way.
+     * Puts the question for a reading that found no leave, where it is one that is put (`asksPerson`), and waits for
+     * its end. Undefined: nothing was asked. `waits` is called when the request starts to wait.
      */
+    const askSigned = async (page: Page, whose: Extract<SignedWhose, { ok: true }>, pressed: boolean, waits: () => void): Promise<AskEnd | undefined> => {
+        try {
+            const [chain, store] = await Promise.all([signedDeps.chain(), signedDeps.store()]);
+            if (!asksPerson(await store.reader(chain, whose.account, whose.app), pressed, Date.now())) return undefined;
+            if (!asksWatched) {
+                asksWatched = true;
+                store.watch(() => void asks.changed((account, app) => store.reader(chain, account, app)));
+            }
+            if (page.closed) return undefined;
+            return await asks.ask({ key: page.key, send: page.channel.send }, whose.account, whose.app, waits);
+        } catch {
+            return undefined;
+        }
+    };
+    /**
+     * The dock's five actions on the leave to read the person's log (./signed-dock.ts): given or taken back on an
+     * app's own channel `dock/<app>` or on the channel of a page the dock carries, and listed and switched on the
+     * dock's own channel `dock`. Checked as the three above are, and answered the same way.
+     */
+    const dockSignedActions = dockSigneds({
+        mine: window.origin,
+        frame: { parent: window.parent, top: window.top },
+        user: async (origin) => {
+            await seeded(origin);
+            return entered(DOCK_APP, await sessionOf(DOCK_APP));
+        },
+        chain: signedDeps.chain,
+        store: signedDeps.store,
+        shows: (app, origin) =>
+            showsApp(
+                [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
+                app,
+                origin,
+            ),
+        pageApp: (origin, source, channel) => {
+            const page = pages.get(`${origin} ${channel}`);
+            return page && page.window === source && !page.closed && carriedPage(page) ? page.channel.app : undefined;
+        },
+    });
     const dockSignedLeave = async (event: MessageEvent<DockSignedRequest>) => {
         const from = event.source as Window | null;
-        const answer = await dockSigned(
-            { origin: event.origin, source: from, data: event.data },
-            {
-                mine: window.origin,
-                frame: { parent: window.parent, top: window.top },
-                user: async () => {
-                    await seeded(event.origin);
-                    return entered(DOCK_APP, await sessionOf(DOCK_APP));
-                },
-                chain: signedDeps.chain,
-                store: signedDeps.store,
-                shows: (app) =>
-                    showsApp(
-                        [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
-                        app,
-                        event.origin,
-                    ),
-            },
-        );
-        try {
-            from?.postMessage(dockSignedMessage(event.data.channel, answer), event.origin);
-        } catch {
-            /* a window with no origin to answer at: it was refused, and is not told */
-        }
+        const post = (answer: DockSignedAnswer) => {
+            try {
+                from?.postMessage(dockSignedMessage(event.data.channel, answer), event.origin);
+            } catch {
+                /* a window with no origin to answer at: it was refused, and is not told */
+            }
+        };
+        post(await dockSignedActions.answer({ origin: event.origin, source: from, data: event.data }, post));
     };
 
     const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {

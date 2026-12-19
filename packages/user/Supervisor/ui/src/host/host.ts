@@ -133,6 +133,10 @@ export type Payload =
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     /** The frame's answer to `signed` (./signed-reader.ts): the person's log of what this browser sent, for an app they gave leave. */
     | ({ kind: "signed"; id: number } & import("./signed-reader").SignedAnswer)
+    // (The request waits on a question the dock is putting to the person: ./signed-ask.ts.)
+    | { kind: "signed"; id: number; asking: true }
+    | import("./signed-ask").DockSignedAsk
+    | import("./signed-ask").DockSignedOver
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
     | { kind: "user-preferences"; id: number; ok: false }
     | { kind: "session-changed" }

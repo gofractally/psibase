@@ -15,7 +15,10 @@ if (!top) void account.ready;
 const started = top ? new Promise(() => {}) : dock.ready.then((hello) => ways.where(false, hello));
 const plugin = started.then((at) => (at.ask ? clientPlugin() : null));
 
-/** One reading. A refusal is thrown as what the page shows (`ways.refusal`). */
+/**
+ * One reading. A refusal is thrown as what the page shows (`ways.refusal`). The first reading of all is put to the
+ * person by Home, and waits for their answer: `query.onAsking` is called when it starts to wait.
+ */
 const read = async (query) => {
     const [at, p] = await Promise.all([started, plugin]);
     if (!p) throw Object.assign(new Error(at.sentence), { shown: { sentence: at.sentence } });
@@ -30,8 +33,12 @@ const read = async (query) => {
 window.ActivityData = {
     /** Who the rows are of: the account Home is signed in as. */
     who: () => started.then((at) => (at.ask ? at.account : null)),
-    /** Rows, newest first: `{ rows, more }`. `before` (ms): only those sent earlier. */
-    rows: (before) => read(before === undefined ? { limit: 50 } : { limit: 50, before }),
+    /**
+     * Rows, newest first: `{ rows, more }`. `before` (ms): only those sent earlier. `how.pressed`: this reading
+     * follows the person's press on "Ask me again" (and ONLY then is it said: Home may then ask them once more).
+     * `how.asking` is called if the reading has to wait for the person's answer to Home's question.
+     */
+    rows: (before, how) => read({ limit: 50, ...(before === undefined ? {} : { before }), ...(how && how.pressed === true ? { ask: true } : {}), ...(how && how.asking ? { onAsking: how.asking } : {}) }),
     /** One row with the bytes that were sent (hex), or null. */
     row: (at, name) => read({ at, name }).then((said) => said.rows[0] || null),
 };

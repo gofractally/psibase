@@ -157,8 +157,14 @@ export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow 
     return answer ? { ...base, answer } : base;
 };
 
-/** An app the person lets read their rows. `at`: when (ms). */
-export type Reader = { app: string; at: number };
+/**
+ * AN APP THAT ASKED TO READ THE PERSON'S ROWS, as the dock's settings show it. A line is [chain, account, app]:
+ *   no line        the app never asked: its first reading from a page in the dock is put to the person (signed-ask.ts);
+ *   allowed false  the person was asked and did not give leave, or took it back: nothing is read;
+ *   allowed true   the person gave leave, in the question or by the switch.
+ * `at`: when the line was last written (ms). ONLY A LINE THAT SAYS `allowed: true` LETS ANYTHING BE READ.
+ */
+export type Reader = { app: string; allowed: boolean; at: number };
 
 export type SignedStore = {
     /** Writes a row under [chain, its account, its time, its name], `merged` with what is there. */
@@ -169,11 +175,63 @@ export type SignedStore = {
     get(chain: string, account: string, at: number, name: string): Promise<SignedRow | undefined>;
     /** Removes the account's oldest rows beyond `most`; says how many went. */
     trim(chain: string, account: string, most: number): Promise<number>;
-    /** The apps the account lets read its rows, by name. */
+    /** The apps that asked, of this account on this network, by name: those with leave and those without. */
     readers(chain: string, account: string): Promise<Reader[]>;
-    /** Gives (`allowed`) or takes back an app's leave; said again, nothing changes. Rejects for what is not an app. */
+    /** The app's line; undefined: it never asked. */
+    reader(chain: string, account: string, app: string): Promise<Reader | undefined>;
+    /**
+     * Writes the app's line. Leave given again keeps the time it was given; leave refused or taken back is written
+     * with the time each time (it is what an app's asking again is held to: signed-ask.ts). Rejects for what is not an app.
+     */
     setReader(chain: string, account: string, app: string, allowed: boolean): Promise<void>;
+    /** Removes the app's line: as if it never asked. (A developer's and a test's; the dock has no action for it.) */
+    forgetReader(chain: string, account: string, app: string): Promise<void>;
     mayRead(chain: string, account: string, app: string): Promise<boolean>;
+    /** `changed` is called after every writing of a line, here or in another context of this origin. Returns how to stop. */
+    watch(changed: () => void): () => void;
+};
+
+/** How a writing of a line is said to the other contexts of this origin, and heard from them. */
+export type Told = { post(): void; listen(heard: () => void): void };
+/** This origin's BroadcastChannel of the database's name; none where the context has no such thing. */
+const broadcast = (): Told | undefined => {
+    if (typeof BroadcastChannel === "undefined") return undefined;
+    const channel = new BroadcastChannel(HOST_SIGNED_DB);
+    return { post: () => channel.postMessage(0), listen: (heard) => channel.addEventListener("message", () => heard()) };
+};
+/** Who watches in this context, and the other contexts (reached when first written or watched). As background-store.ts. */
+const watchers = (make: () => Told | undefined) => {
+    const mine = new Set<() => void>();
+    let others: Told | undefined;
+    let made = false;
+    const tell = () => mine.forEach((changed) => changed());
+    const reach = () => {
+        if (made) return others;
+        made = true;
+        try {
+            others = make();
+            others?.listen(tell);
+        } catch {
+            others = undefined;
+        }
+        return others;
+    };
+    return {
+        wrote: () => {
+            reach()?.post();
+            tell();
+        },
+        watch: (changed: () => void) => {
+            reach();
+            mine.add(changed);
+            return () => void mine.delete(changed);
+        },
+    };
+};
+/** A line as it is read: only `allowed: true` is leave. */
+const readerOf = (app: string, value: unknown): Reader => {
+    const kept = (value ?? {}) as { allowed?: unknown; at?: unknown };
+    return { app, allowed: kept.allowed === true, at: Number(kept.at) || 0 };
 };
 
 const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -201,7 +259,8 @@ const open = (idb: IDBFactory) =>
     });
 
 /** The store in IndexedDB. Each use opens, does one thing in one transaction, and closes. */
-export const idbSigned = (idb: IDBFactory): SignedStore => {
+export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadcast): SignedStore => {
+    const { wrote, watch } = watchers(told);
     /** One transaction on one of the two stores: `run` starts its requests and may set what is resolved with. */
     const inStore = async <T>(name: string, mode: IDBTransactionMode, run: (store: IDBObjectStore, done: (value: T) => void) => void): Promise<T> => {
         const db = await open(idb);
@@ -272,33 +331,48 @@ export const idbSigned = (idb: IDBFactory): SignedStore => {
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at) return;
-                    found.push({ app: String((at.key as unknown[])[2]), at: Number((at.value as { at?: number })?.at) || 0 });
+                    found.push(readerOf(String((at.key as unknown[])[2]), at.value));
                     at.continue();
                 };
+            }),
+        reader: (chain, account, app) =>
+            inStore<Reader | undefined>(HOST_SIGNED_READERS, "readonly", (store, done) => {
+                const there = store.get([chain, account, app]);
+                there.onsuccess = () => done(there.result === undefined ? undefined : readerOf(app, there.result));
             }),
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
             await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => {
                 const key = [chain, account, app];
-                if (!allowed) return void store.delete(key);
-                // (A leave that is there keeps the time it was given.)
-                const there = store.count(key);
-                there.onsuccess = () => void (there.result === 0 && store.put({ at: Date.now() }, key));
+                const there = store.get(key);
+                there.onsuccess = () => {
+                    // (Leave that is there keeps the time it was given.)
+                    if (allowed && there.result !== undefined && readerOf(app, there.result).allowed) return;
+                    store.put({ allowed, at: Date.now() }, key);
+                };
             });
+            wrote();
+        },
+        forgetReader: async (chain, account, app) => {
+            checkApp(app);
+            await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => void store.delete([chain, account, app]));
+            wrote();
         },
         mayRead: (chain, account, app) =>
             inStore<boolean>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 done(false);
-                const there = store.count([chain, account, app]);
-                there.onsuccess = () => done(there.result > 0);
+                const there = store.get([chain, account, app]);
+                there.onsuccess = () => done(there.result !== undefined && readerOf(app, there.result).allowed);
             }),
+        watch,
     };
 };
 
 /** The same in memory: for tests, and for a context with no IndexedDB (nothing is kept there, and nobody may read). */
 export const memorySigned = (): SignedStore => {
     const rows = new Map<string, { chain: string; row: SignedRow }>();
-    const leave = new Map<string, { chain: string; account: string; app: string; at: number }>();
+    const leave = new Map<string, { chain: string; account: string; app: string; allowed: boolean; at: number }>();
+    const { wrote, watch } = watchers(() => undefined);
     const key = (...parts: (string | number)[]) => JSON.stringify(parts);
     const newest = (a: SignedRow, b: SignedRow) => (a.at !== b.at ? b.at - a.at : a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
     const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && r.row.account === account).map((r) => r.row);
@@ -321,15 +395,25 @@ export const memorySigned = (): SignedStore => {
         readers: async (chain, account) =>
             [...leave.values()]
                 .filter((l) => l.chain === chain && l.account === account)
-                .map(({ app, at }) => ({ app, at }))
+                .map(({ app, allowed, at }) => ({ app, allowed, at }))
                 .sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0)),
+        reader: async (chain, account, app) => {
+            const there = leave.get(key(chain, account, app));
+            return there && { app, allowed: there.allowed, at: there.at };
+        },
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
             const k = key(chain, account, app);
-            if (!allowed) return void leave.delete(k);
-            if (!leave.has(k)) leave.set(k, { chain, account, app, at: Date.now() });
+            if (!(allowed && leave.get(k)?.allowed)) leave.set(k, { chain, account, app, allowed, at: Date.now() });
+            wrote();
         },
-        mayRead: async (chain, account, app) => leave.has(key(chain, account, app)),
+        forgetReader: async (chain, account, app) => {
+            checkApp(app);
+            leave.delete(key(chain, account, app));
+            wrote();
+        },
+        mayRead: async (chain, account, app) => leave.get(key(chain, account, app))?.allowed === true,
+        watch,
     };
 };
 

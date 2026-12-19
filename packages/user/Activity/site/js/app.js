@@ -8,8 +8,9 @@
     let who = null;
     let rows = [];
     let more = false;
-    let shown = null; // what is shown in place of the list: { sentence, more?, detail? }
+    let shown = null; // what is shown in place of the list: { sentence, more?, detail?, leave? }
     let loading = false;
+    let asking = false; // Home has its question up, and the reading waits on the person
 
     const el = (tag, props, kids) => {
         const node = document.createElement(tag);
@@ -72,12 +73,15 @@
         el("section", { class: "say" }, [
             el("h1", { text: said.sentence }),
             said.more ? el("p", { text: said.more }) : null,
+            // (The one press that is said to Home as a press: the reading it starts may be put to the person again.)
+            said.leave ? el("p", {}, [el("button", { class: "btn", type: "button", text: loading ? "Asking…" : "Ask me again", disabled: loading, onclick: () => load(false, true) })]) : null,
             said.leave ? el("p", {}, [el("a", { href: "#/how/how-leave", text: "Why it asks" })]) : null,
             said.detail ? el("details", {}, [el("summary", { text: "Details" }), el("p", { class: "mono", text: said.detail })]) : null,
         ]);
 
     const listView = () => {
         const now = Date.now();
+        if (asking) return sayView(ways.ASKING);
         if (shown) return sayView(shown);
         if (!rows.length && loading) return el("section", { class: "say quiet" }, [el("p", { text: "Reading…" })]);
         const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this device" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
@@ -159,7 +163,7 @@
         ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked on this device, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
         ["how-device", "This device only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
-        ["how-leave", "Who can read it", ["No app can read the log until you say so in Home, this one included, and an app does not see even the rows it sent itself.", "The leave is for one app and your account on this device, and you take it back in the same place."]],
+        ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
     ];
     const howView = (at) => {
         const view = el("section", { class: "how" }, [el("a", { class: "back", href: "#/", text: "‹ Activity" }), el("h1", { text: "How this works" })].concat(HOW.flatMap(([id, title, paras]) => [el("h2", { id, text: title })].concat(paras.map((p) => el("p", { text: p }))))));
@@ -179,15 +183,25 @@
         app.setAttribute("aria-busy", String(loading && !rows.length && !shown));
     };
 
-    /** Reads the newest rows again, or (`earlier`) those before the last one shown. */
-    const load = (earlier) => {
+    /**
+     * Reads the newest rows again, or (`earlier`) those before the last one shown. `pressed`: the person pressed
+     * "Ask me again", which is the only reading said to Home as following a press.
+     */
+    const load = (earlier, pressed) => {
         if (!data || loading) return;
         loading = true;
         draw();
         // (Two rows can be of the same millisecond: the last row's own time is asked for again, and what is shown
         // already is left out, see `ways.earlier`.)
         const before = earlier && rows.length ? rows[rows.length - 1].at + 1 : undefined;
-        data.rows(before).then(
+        const how = {
+            pressed: pressed === true,
+            asking: () => {
+                asking = true;
+                draw();
+            },
+        };
+        data.rows(before, how).then(
             (said) => {
                 rows = earlier ? ways.earlier(rows, said.rows) : said.rows;
                 more = said.more;
@@ -199,6 +213,7 @@
             },
         ).then(() => {
             loading = false;
+            asking = false;
             draw();
         });
     };

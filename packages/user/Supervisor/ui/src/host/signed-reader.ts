@@ -13,6 +13,8 @@
 //   THE LEAVE      a line [chain, account, app] in the log's own store, written ONLY on the dock's word
 //                  (./signed-dock.ts) or from the frame's own context by a developer (host-entry.ts). No app has
 //                  one until the person gives it; an app does not read even the rows it sent itself without it.
+//                  WHEN THE PERSON IS ASKED is ./signed-ask.ts: once, by the dock, the first time a page of the app
+//                  in the dock reads; this file never asks, and answers `no-leave` the same to all.
 //
 // WHAT IS HANDED OVER: rows of that one account on this network, newest first, at most 200 a request, WITHOUT their
 // bytes; or one row, by its time and name, with its bytes. Each row says what the node answered (its word) and what
@@ -26,7 +28,7 @@ import { type SignedState, idDiffers, stateOf } from "./signed-log";
 import type { SignedRow, SignedStore } from "./signed-rows";
 
 export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
-export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown };
+export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
 export type SignedChannel = { app: string; shell?: string; terminal?: boolean };
 export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
@@ -83,7 +85,7 @@ export type ReadDeps = {
 };
 
 /** What the app is not told apart from: it has no leave. One sentence, for the app to show. */
-export const NO_LEAVE = "This app has not been given leave to read the log of what you sent. Home's settings give it.";
+export const NO_LEAVE = "This app has not been given leave to read the log of what you sent. Home asks you once, and its settings have the switch.";
 
 /**
  * Whether the account has rows after the last one handed over. Two rows can be of the same millisecond, and a

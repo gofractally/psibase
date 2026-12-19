@@ -28,7 +28,11 @@ test("a refusal is a sentence; no leave says where leave is given", () => {
     const none = ways.refusal("no-leave", "This app has not been given leave");
     assert.equal(none.leave, true);
     assert.equal(none.sentence, "Activity has not been given leave to read what you sent.");
-    assert.equal(none.more, "You give it in Home, under Settings, Apps.");
+    assert.equal(none.more, "Switch it on in Home, under Settings, Apps. Or be asked again; Home asks at most once a minute.");
+    // (The minute is the supervisor's: a press said sooner after a no is answered without a question.)
+    const asks = readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-ask.ts"), "utf8");
+    assert.match(asks, /export const ASK_AGAIN_MS = 60_000;/);
+    assert.deepEqual(ways.ASKING, { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." });
     assert.equal(ways.refusal("another-account", "x").sentence, "Sign in to Home to see what you sent.");
     // A supervisor from before the log: said in the library's own words, which this page reads.
     const library = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/client-plugin.ts"), "utf8");
@@ -202,6 +206,29 @@ test("in Home and signed in: the log is asked of the supervisor for that account
     assert.deepEqual(plain(await data.row(5, "ab")), { at: 5, name: "ab", bytes: "00" });
     assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab" }]]);
     assert.equal(made.plugin, 1);
+});
+
+test("ONLY THE PERSON'S PRESS is said to Home as a press; a reading that waits on Home's question tells the page", async () => {
+    let waits = 0;
+    const { data, asked } = await run({
+        answer: (query) => {
+            if (query.onAsking) query.onAsking();
+            return Promise.resolve({ rows: [], more: false });
+        },
+    });
+    await data.rows();
+    await data.rows(77);
+    await data.rows(undefined, { pressed: false, asking: () => void ++waits });
+    await data.rows(undefined, { pressed: true, asking: () => void ++waits });
+    await data.rows(undefined, { pressed: "yes" });
+    assert.deepEqual(asked.map(([, query]) => query.ask), [undefined, undefined, undefined, true, undefined]);
+    assert.equal(waits, 2);
+    // The page: the first reading, a reading again and a return to the page say no press; one button does.
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    assert.deepEqual([...page.matchAll(/\bload\((false|true)(, true)?\)/g)].map((m) => m[0]).sort(), ["load(false)", "load(false)", "load(false)", "load(false, true)", "load(true)"]);
+    assert.match(page, /text: loading \? "Asking…" : "Ask me again", disabled: loading, onclick: \(\) => load\(false, true\)/);
+    // And one row is never asked for with a press.
+    assert.ok(!/row: \(at, name\) => read\(\{[^}]*ask/.test(layer));
 });
 
 test("one row that is not there is null, not a fault", async () => {

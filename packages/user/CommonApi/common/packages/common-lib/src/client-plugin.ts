@@ -403,15 +403,22 @@ export interface ClientPlugin<
     /**
      * THE LOG OF WHAT THIS BROWSER SENT TO BE PUT IN A BLOCK, for `account`: every transaction the supervisor pushed
      * as that account on this device, written down before it left, with what the node answered. ONLY FOR AN APP THE
-     * PERSON GAVE LEAVE: any other rejects with code "no-leave" (Home's settings give the leave; an app cannot ask
-     * the supervisor for it). WHICH APP is the supervisor's word, from this page's origin.
+     * PERSON GAVE LEAVE: any other rejects with code "no-leave". WHICH APP is the supervisor's word, from this
+     * page's origin. THE PERSON IS ASKED BY HOME, in Home's own words, the FIRST time a page of the app in Home
+     * reads; the call then waits for their answer, however long they take (`onAsking` is called when it starts to
+     * wait). After a "no" nothing asks again of its own accord: Home's settings have the switch, and a call made
+     * with `ask: true`, WHICH A PAGE MAKES ONLY FROM THE PERSON'S PRESS on a button that says so, has Home ask once
+     * more (not more often than once a minute). A page at its own address is never asked for.
      * Rows come newest first, at most `limit` (and 200), those sent before `before` (ms); `more` says there are
      * rows after the last one. TO READ ON, ask from the last row's `at` + 1 and leave out the rows you have (a row
      * is itself by `at` and `name`): two rows can be of one millisecond, and `before` bounds the time, not the row.
      * `{ at, name }`: that one row with its bytes (hex), or no row. Rejects "another-account" (this
      * page's host does not run as `account`), "refused", "unavailable" (a supervisor that has no such call).
      */
-    signedLog(account: string, query?: { before?: number; limit?: number } | { at: number; name: string }): Promise<{ rows: SignedLogRow[]; more: boolean }>;
+    signedLog(
+        account: string,
+        query?: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string },
+    ): Promise<{ rows: SignedLogRow[]; more: boolean }>;
 }
 
 export type ClientPluginSession =
@@ -643,6 +650,8 @@ const connect = (): ClientPlugin => {
         ) {
             const a = asked.get(payload.id);
             if (a?.of !== payload.kind) return;
+            // (Not an answer: the request waits on the person, and whoever asked is told so.)
+            if (payload.kind === "signed" && "asking" in payload) return void a.answer(payload as never);
             asked.delete(payload.id);
             a.answer(payload);
         } else if (payload.kind === "session-changed") {
@@ -813,7 +822,7 @@ const connect = (): ClientPlugin => {
             | { action: "sign-out"; id: number }
             | { action: "switch-intent"; id: number; account: string; n: string }
             | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
-            | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string }
+            | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
             | { action: "user-preferences"; id: number }
             | { action: "proceed"; hop: string },
     ) =>
@@ -958,9 +967,9 @@ const connect = (): ClientPlugin => {
             },
         );
 
-    /** How long the supervisor is waited for when it reads the log: it asks nobody. */
+    /** How long the supervisor is waited for when it reads the log. Once it says the person is being asked, it is waited for without end: it answers when they do. */
     const SIGNED_WAIT_MS = 20_000;
-    const signedLog = (account: string, query: { before?: number; limit?: number } | { at: number; name: string } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
+    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
         opened.then(
             () =>
                 new Promise<{ rows: SignedLogRow[]; more: boolean }>((resolve, reject) => {
@@ -972,13 +981,21 @@ const connect = (): ClientPlugin => {
                     }, SIGNED_WAIT_MS);
                     asked.set(id, {
                         of: "signed",
-                        answer: (payload: { ok?: unknown; rows?: unknown; more?: unknown; code?: ClientPluginErrorCode; message?: unknown } | undefined) => {
+                        answer: (payload: { ok?: unknown; rows?: unknown; more?: unknown; code?: ClientPluginErrorCode; message?: unknown; asking?: unknown } | undefined) => {
                             clearTimeout(timer);
+                            if (payload?.asking === true) {
+                                try {
+                                    if (!("at" in query)) query.onAsking?.();
+                                } catch {
+                                    /* the page's own function: its fault is not the call's */
+                                }
+                                return;
+                            }
                             if (payload?.ok === true && Array.isArray(payload.rows)) resolve({ rows: payload.rows as SignedLogRow[], more: payload.more === true });
                             else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not read", payload?.code ?? "unavailable"));
                         },
                     });
-                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }) });
+                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) });
                 }),
             (e) => {
                 throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");

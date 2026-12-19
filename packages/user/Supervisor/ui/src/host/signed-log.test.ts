@@ -358,10 +358,61 @@ describe("who may read", () => {
         expect(await store.mayRead(CHAIN, "bob", "activity")).toBe(false);
         expect(await store.mayRead("beef", "alice", "activity")).toBe(false);
         expect(await store.mayRead(CHAIN, "alice", "wallet")).toBe(false);
-        expect((await store.readers(CHAIN, "alice")).map((r) => r.app)).toEqual(["activity"]);
+        expect((await store.readers(CHAIN, "alice")).map((r) => [r.app, r.allowed])).toEqual([["activity", true]]);
         await store.setReader(CHAIN, "alice", "activity", false);
         expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
         await expect(store.setReader(CHAIN, "alice", "Not An App", true)).rejects.toThrow(/not an app/);
+    });
+    it("an app that asked has a line, with leave or without; one that never asked has none", async () => {
+        const store = memorySigned();
+        expect(await store.reader(CHAIN, "alice", "activity")).toBeUndefined();
+        expect(await store.readers(CHAIN, "alice")).toEqual([]);
+        // Asked, and the person said no: listed, and reads nothing.
+        await store.setReader(CHAIN, "alice", "wallet", false);
+        await store.setReader(CHAIN, "alice", "activity", true);
+        expect((await store.readers(CHAIN, "alice")).map((r) => [r.app, r.allowed])).toEqual([["activity", true], ["wallet", false]]);
+        expect(await store.reader(CHAIN, "alice", "wallet")).toMatchObject({ app: "wallet", allowed: false });
+        expect(await store.mayRead(CHAIN, "alice", "wallet")).toBe(false);
+        // Taken back: the line stays, and says no.
+        await store.setReader(CHAIN, "alice", "activity", false);
+        expect(await store.reader(CHAIN, "alice", "activity")).toMatchObject({ allowed: false });
+        // Forgotten: as if it never asked.
+        await store.forgetReader(CHAIN, "alice", "activity");
+        expect(await store.reader(CHAIN, "alice", "activity")).toBeUndefined();
+        expect((await store.readers(CHAIN, "alice")).map((r) => r.app)).toEqual(["wallet"]);
+    });
+    it("leave given again keeps its time; a no is written with the time each time", async () => {
+        vi.useFakeTimers();
+        try {
+            const store = memorySigned();
+            vi.setSystemTime(1000);
+            await store.setReader(CHAIN, "alice", "activity", true);
+            vi.setSystemTime(2000);
+            await store.setReader(CHAIN, "alice", "activity", true);
+            expect((await store.reader(CHAIN, "alice", "activity"))?.at).toBe(1000);
+            vi.setSystemTime(3000);
+            await store.setReader(CHAIN, "alice", "activity", false);
+            vi.setSystemTime(4000);
+            await store.setReader(CHAIN, "alice", "activity", false);
+            expect((await store.reader(CHAIN, "alice", "activity"))?.at).toBe(4000);
+            vi.setSystemTime(5000);
+            await store.setReader(CHAIN, "alice", "activity", true);
+            expect(await store.reader(CHAIN, "alice", "activity")).toEqual({ app: "activity", allowed: true, at: 5000 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("every writing of a line is said to who watches, until they stop", async () => {
+        const store = memorySigned();
+        let told = 0;
+        const stop = store.watch(() => void ++told);
+        await store.setReader(CHAIN, "alice", "activity", true);
+        await store.setReader(CHAIN, "alice", "activity", false);
+        await store.forgetReader(CHAIN, "alice", "activity");
+        expect(told).toBe(3);
+        stop();
+        await store.setReader(CHAIN, "alice", "activity", true);
+        expect(told).toBe(3);
     });
 });
 

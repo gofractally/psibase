@@ -294,9 +294,12 @@ export type ClientPluginRequest = {
      * if that is who its host runs as), and ONLY FOR AN APP THE PERSON GAVE LEAVE (the dock's settings; otherwise
      * "no-leave"). WHICH APP is the supervisor's word, from the origin of the page that asked. Rows newest first:
      * those sent before `before` (ms), at most `limit` (and 200). With `at` and `name`: that one row, with its bytes.
+     * `ask: true`: this request FOLLOWS THE PERSON'S PRESS (a button of the page that says so): where the person
+     * said no before, the dock may ask them again (the supervisor bounds how often). Without it an app is put to
+     * the person once, the first time a page of it in the dock asks, and never again of the supervisor's own accord.
      * Sent only to a frame that said it answers `signed`.
      */
-    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string }
+    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
     /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
     | { action: "user-preferences"; id: number }
     /**
@@ -384,6 +387,8 @@ export type ClientPluginPayload =
     /** The answer to `signed`: the rows (`SignedLogRow`) and whether there are earlier ones, or why not ("another-account", "no-leave", "refused", "unavailable"). */
     | { kind: "signed"; id: number; ok: true; rows: SignedLogRow[]; more: boolean }
     | { kind: "signed"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** Not an answer yet: the request WAITS while the dock asks the person whether this app may read. The answer follows, however long the person takes. */
+    | { kind: "signed"; id: number; asking: true }
     /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
@@ -431,7 +436,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.before === undefined || typeof data.before === "number") &&
             (data.limit === undefined || typeof data.limit === "number") &&
             (data.at === undefined || typeof data.at === "number") &&
-            (data.name === undefined || typeof data.name === "string")) ||
+            (data.name === undefined || typeof data.name === "string") &&
+            (data.ask === undefined || data.ask === true)) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
