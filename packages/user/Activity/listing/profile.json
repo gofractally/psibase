@@ -1,6 +1,6 @@
 {
     "name": "Activity",
-    "summary": "Every transaction this device sent as you, and what the network answered.",
+    "summary": "Every transaction this browser sent as you, and what the network answered.",
     "category": "tools",
     "links": {
         "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Activity"
