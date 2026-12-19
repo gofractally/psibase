@@ -78,6 +78,8 @@ import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
+import { type DockSignedRequest, dockSigned, dockSignedMessage, isDockSignedRequest } from "./signed-dock";
+import { readSigned, signedWhose } from "./signed-reader";
 import { idbOutside } from "./outside-store";
 
 /** What the legacy supervisor does for the host. */
@@ -638,6 +640,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "seal", id: request.id, ...sealAnswer(whose.op, said) });
         }
+        if (request.action === "signed") {
+            // THE PERSON'S LOG OF WHAT THIS BROWSER SENT (./signed-reader.ts): whose it is, is decided HERE, as for `seal`;
+            // and it is read only for an app the person gave leave (./signed-dock.ts). Nothing in the message names an app.
+            const whose = signedWhose(app, page.channel, page.host ? page.user : undefined, request, page.told);
+            if (!whose.ok) return post({ kind: "signed", id: request.id, ok: false, code: whose.code, message: whose.message });
+            const said = await readSigned(whose, signedDeps);
+            // (The page left, or its host is another account's by now: one account's log is not handed to the other.)
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "signed", id: request.id, ...said });
+        }
         if (request.action === "intro-ticket") {
             // THE DOCK'S CONNECTION TO THE INTRODUCER (./intro-ticket.ts): a ticket for one socket of the account this
             // channel's host runs as, asked for here with the account's token. To the dock's own channel and no other.
@@ -782,6 +794,47 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * Every refusal is answered to the window that posted, at its origin; an answer holds nothing but the lines
      * of the dock's own channel's app, and only when every check passed.
      */
+    /** The log of what this browser sent (./signed-rows.ts), loaded when it is first asked for: it reads transactions, and most pages never ask. */
+    const signedDeps = {
+        chain: () => chainIdPromise,
+        store: async () => (await import("./signed-rows")).browserSigned(),
+        fold: async () => {
+            const rows = await import("./signed-rows");
+            return rows.foldNoted({ chain: () => chainIdPromise, store: rows.browserSigned() });
+        },
+    };
+    /**
+     * `signed-leave`, `signed-allow`, `signed-deny`, on a channel named `dock/<app>`: the dock gives that app leave to
+     * read the person's log, or takes it back (./signed-dock.ts). Checked as the three above are, and answered the same way.
+     */
+    const dockSignedLeave = async (event: MessageEvent<DockSignedRequest>) => {
+        const from = event.source as Window | null;
+        const answer = await dockSigned(
+            { origin: event.origin, source: from, data: event.data },
+            {
+                mine: window.origin,
+                frame: { parent: window.parent, top: window.top },
+                user: async () => {
+                    await seeded(event.origin);
+                    return entered(DOCK_APP, await sessionOf(DOCK_APP));
+                },
+                chain: signedDeps.chain,
+                store: signedDeps.store,
+                shows: (app) =>
+                    showsApp(
+                        [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
+                        app,
+                        event.origin,
+                    ),
+            },
+        );
+        try {
+            from?.postMessage(dockSignedMessage(event.data.channel, answer), event.origin);
+        } catch {
+            /* a window with no origin to answer at: it was refused, and is not told */
+        }
+    };
+
     const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {
         const from = event.source as Window | null;
         const answer = await dockOutside(
@@ -896,7 +949,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
         // hosts, or nothing: an action that is neither is dropped, on every channel.)
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
+        handle: (event: MessageEvent) =>
+            void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) ? dockOutsideList(event) : isDockSignedRequest(event.data) && dockSignedLeave(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

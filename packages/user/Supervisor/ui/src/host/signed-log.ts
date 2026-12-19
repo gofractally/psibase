@@ -79,6 +79,35 @@ export type NotedAnswer = {
     action?: { index?: number; service?: string; method?: string };
 };
 
+/** What a row says of its transaction, in one word. THE NODE'S WORD where it names a block: nothing here is proven. */
+export type SignedState =
+    /** Sent; no answer is recorded (it is waited for, or the page ended, or the request failed). */
+    | "sent"
+    /** The node answered that it does not know (it stopped waiting, or did not keep the block): it may be applied. */
+    | "unknown"
+    /** The node accepted it and named no block (its trial passed, or nothing was tried). */
+    | "accepted"
+    /** The node says it is in a block. */
+    | "in-block"
+    /** The node says that block is irreversible. */
+    | "final"
+    /** The node says it is in no block: refused, failed or expired. */
+    | "not-in";
+
+export const stateOf = (row: { answer?: NotedAnswer }): SignedState => {
+    const a = row.answer;
+    if (!a || a.status === 0) return "sent";
+    // (packages/system/Transact/PUSH-LEVELS.md: a 503 with one of these two outcomes confirms nothing either way.)
+    if (a.outcome === "lost" || a.outcome === "wait_ended") return "unknown";
+    if (a.status !== 200 || a.outcome !== "ok") return "not-in";
+    if (a.level === "final") return a.block ? "final" : "accepted";
+    if (a.level === "block") return a.block ? "in-block" : "accepted";
+    return "accepted";
+};
+
+/** Whether the node named another transaction than the one that was sent: its id is not the id of the bytes. */
+export const idDiffers = (row: { id: string; answer?: NotedAnswer }): boolean => row.id !== "" && row.answer?.id !== undefined && row.answer.id !== row.id;
+
 /** One note as it is kept until it is folded. `bytes`: the signed transaction as base64, absent above `NOTED_BYTES`. */
 export type Note = Who & { v: 1; at: number; to: string; size: number; bytes?: string; answer?: NotedAnswer };
 

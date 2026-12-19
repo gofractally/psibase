@@ -1,0 +1,105 @@
+// AN APP READS THE PERSON'S LOG OF WHAT THIS BROWSER SENT (./signed-rows.ts), by the person's leave.
+//
+// A page asks its supervisor's frame `signed` (common-lib messaging/client-plugin.ts). The log is the PERSON's: it
+// names every app they used and every action they sent. So what this file decides, before a row is read, is
+// WHOSE LOG and WHETHER THIS APP MAY:
+//
+//   WHICH APP      never the page's say-so: a request has no field for one. It is the app of the ORIGIN that
+//                  posted, or, on a channel this frame made as the DOCK's for an app's page in it, the app the dock
+//                  named (as for `seal`: ./seal.ts). The network's terminal page is given nothing.
+//   WHICH ACCOUNT  the one this channel's host runs as, and the request says who it means (`as`): another, or
+//                  nobody signed in, is refused. IN A ROLE nothing is read: the log is the person's, and an app that
+//                  is told it acts as another account is not handed the person's record under that name.
+//   THE LEAVE      a line [chain, account, app] in the log's own store, written ONLY on the dock's word
+//                  (./signed-dock.ts) or from the frame's own context by a developer (host-entry.ts). No app has
+//                  one until the person gives it; an app does not read even the rows it sent itself without it.
+//
+// WHAT IS HANDED OVER: rows of that one account on this network, newest first, at most 200 a request, WITHOUT their
+// bytes; or one row, by its time and name, with its bytes. Each row says what the node answered (its word) and what
+// that comes to in one word (`state`). No key and no token is in a row.
+//
+// `signedWhose` is pure. `readSigned` is given the store and the fold.
+import { keysRefusal } from "./acting";
+import { DOCK_APP } from "./origin";
+import { SHELL_APP } from "./shell";
+import { type SignedState, idDiffers, stateOf } from "./signed-log";
+import type { SignedRow, SignedStore } from "./signed-rows";
+
+export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
+export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown };
+export type SignedChannel = { app: string; shell?: string; terminal?: boolean };
+export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
+export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
+
+/** A row as a page is given it: the stored row without its bytes (`bytes`: hex, for the one row asked for by name), and what its answer comes to. */
+export type SignedWire = Omit<SignedRow, "bytes" | "v"> & { state: SignedState; /** The node named another transaction than the one sent. */ differs: boolean; bytes?: string };
+export type SignedAnswer = { ok: true; rows: SignedWire[]; more: boolean } | { ok: false; code: SignedCode; message: string };
+
+const NAME = /^[0-9a-f]{8,64}$/;
+const no = (code: SignedCode, message: string): SignedWhose => ({ ok: false, code, message });
+const time = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Whose log a request is for and what it asks, or why it is not read. `sessionApp`: the app of the origin that
+ * posted; `channel`: what this frame made the channel as; `user`: whom the channel's host runs as ("" or
+ * undefined: nobody); `told`: the account this page is told, in a role.
+ */
+export const signedWhose = (sessionApp: string, channel: SignedChannel, user: string | undefined, request: SignedRequest, told?: string): SignedWhose => {
+    const inRole = keysRefusal("reads the person's record", told === undefined ? undefined : { as: told });
+    if (inRole !== undefined) return no("refused", `The log of what you sent is not read while acting as ${told ?? "another account"}`);
+    if (sessionApp === SHELL_APP || channel.shell === SHELL_APP || channel.terminal === true) return no("refused", "the terminal page is not given the log");
+    // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`.)
+    if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
+    const app = channel.shell === DOCK_APP ? channel.app : sessionApp;
+    if (!user) return no("another-account", "nobody is signed in on this page");
+    if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");
+    if (request.at !== undefined || request.name !== undefined) {
+        if (!time(request.at) || typeof request.name !== "string" || !NAME.test(request.name)) return no("refused", "a row is asked for by its time and its name");
+        return { ok: true, account: user, app, query: { rows: false, at: request.at, name: request.name } };
+    }
+    if (request.before !== undefined && !time(request.before)) return no("refused", "`before` is a time in milliseconds");
+    if (request.limit !== undefined && !(time(request.limit) && request.limit > 0)) return no("refused", "`limit` is a number of rows");
+    const query: SignedQuery = { rows: true };
+    if (request.before !== undefined) query.before = request.before as number;
+    if (request.limit !== undefined) query.limit = request.limit as number;
+    return { ok: true, account: user, app, query };
+};
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** A stored row as it is handed to a page. */
+export const wireOf = (row: SignedRow, withBytes: boolean): SignedWire => {
+    const { bytes, v: _v, ...rest } = row;
+    const wire: SignedWire = { ...rest, state: stateOf(row), differs: idDiffers(row) };
+    if (withBytes && bytes) wire.bytes = hex(bytes);
+    return wire;
+};
+
+export type ReadDeps = {
+    chain(): Promise<string>;
+    store(): Promise<SignedStore>;
+    /** Moves what was noted and is not yet a row into the rows (signed-rows.ts `foldNoted`). A failure is not the reader's: what is there is read. */
+    fold(): Promise<unknown>;
+};
+
+/** What the app is not told apart from: it has no leave. One sentence, for the app to show. */
+export const NO_LEAVE = "This app has not been given leave to read the log of what you sent. Home's settings give it.";
+
+/** Reads for a request `signedWhose` passed: the leave first, then the rows. Never rejects. */
+export const readSigned = async (whose: Extract<SignedWhose, { ok: true }>, deps: ReadDeps): Promise<SignedAnswer> => {
+    try {
+        const [chain, store] = await Promise.all([deps.chain(), deps.store()]);
+        if (!(await store.mayRead(chain, whose.account, whose.app))) return { ok: false, code: "no-leave", message: NO_LEAVE };
+        await deps.fold().catch(() => undefined);
+        if (!whose.query.rows) {
+            const row = await store.get(chain, whose.account, whose.query.at, whose.query.name);
+            return { ok: true, rows: row ? [wireOf(row, true)] : [], more: false };
+        }
+        const rows = await store.list(chain, whose.account, { before: whose.query.before, limit: whose.query.limit });
+        // (Whether there are earlier rows than the last one handed over.)
+        const more = rows.length > 0 && (await store.list(chain, whose.account, { before: rows[rows.length - 1].at, limit: 1 })).length > 0;
+        return { ok: true, rows: rows.map((row) => wireOf(row, false)), more };
+    } catch (e) {
+        return { ok: false, code: "unavailable", message: `the log could not be read: ${String((e as Error)?.message ?? e).slice(0, 160)}` };
+    }
+};

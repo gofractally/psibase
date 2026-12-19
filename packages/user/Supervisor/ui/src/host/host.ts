@@ -131,6 +131,8 @@ export type Payload =
     | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's answer to `signed` (./signed-reader.ts): the person's log of what this browser sent, for an app they gave leave. */
+    | ({ kind: "signed"; id: number } & import("./signed-reader").SignedAnswer)
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
     | { kind: "user-preferences"; id: number; ok: false }
     | { kind: "session-changed" }
