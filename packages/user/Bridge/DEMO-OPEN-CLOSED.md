@@ -102,23 +102,11 @@ belongs to that one token: it is not a network's number. Where no such
 name is free the token keeps its number, and the bridge's page about it
 says so.
 
-### A token of your own, and the exchange
+### A token of your own
 
-Both are in the home page's list. Whatever needs your tokens, or
-needs to see them, brings the wallet's own page up on top, as the bridge
-does.
-
-- **A token of your own.** In the **Wallet**, **Issue**, **Create a
-  token**: give it a name (small letters, digits and hyphens, say `gold`; it
-  cannot be changed later) and press **Create token**. It is listed as
-  `<your account>.gold`.
-- **Exchange.** A new network has no market ("Nobody has made a market
-  here yet"). On the right, the ticket has four tabs: **Spot**,
-  **Margin**, **Deposit**, **Withdraw**. Under **Deposit** press **Show
-  the tokens in my wallet** (the wallet asks once), choose psi, type an
-  amount and press **Deposit**; approve on the wallet's page. It answers
-  "Deposit: applied in block …" and the amount is your trading balance.
-  A trade needs a market: **+ Create market**, with two tokens.
+In the **Wallet**, **Issue**, **Create a token**: give it a name (small
+letters, digits and hyphens, say `gold`; it cannot be changed later) and
+press **Create token**. It is listed as `<your account>.gold`.
 
 ### What to know
 

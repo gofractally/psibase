@@ -1802,8 +1802,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   because it only reports what the source app says; an app that is not bundled needs that grant.
   No change to the supervisor. A change of the dock's account loads every app's frame anew at the
   same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
-  anywhere but on the device; Files, Contacts, Exchange and Resources dropping their own header in
-  a frame.
+  anywhere but on the device; Files, Contacts and Resources dropping their own header in a frame.
 - **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
   `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
   whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
@@ -1989,33 +1988,13 @@ tests):
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
   `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
-  says nothing of a connection until one is opened. `exchange` is among the apps the
-  landing page lists where its modules exist (a candidate without modules is not listed).
+  says nothing of a connection until one is opened. The landing page lists a candidate app
+  only where its modules exist (a candidate without modules is not listed).
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for
   themselves. With it every write action of tokens' service has a client method and a
   screen: the table is in `packages/user/Tokens/client-plugin/README.md`.
-
-- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
-  `ui/`, a view of the same plugin through the host-only frame; covered by
-  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
-  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
-  port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
-  modules (`/client/client-plugin.wasm`, `/cli/cli.wasm`) on the exchange's site; the package is
-  in the index, so it can be installed, and in none of the sets a chain boots with. What
-  the plugin does: an opened market followed by
-  the service's events (relay, book, the user's trading balances), every action a command,
-  and tickets: a command as a person fills it in, with the plugin's estimate before it is
-  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
-  also a hit region (a level of the book opens a limit ticket at its price), and says
-  "applied in block N" from the receipt; what changed arrives by events. The user's
-  positions are read once and then kept from `positionChanged`, `levelsChanged` and
-  `stopBatch` (an order is folded entirely by the crate the service shares,
-  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
-  again at the event's block, because no event carries the pool's trigger or the cohort's
-  units (the plugin's README says what would). Deposits and withdrawals are one
-  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or

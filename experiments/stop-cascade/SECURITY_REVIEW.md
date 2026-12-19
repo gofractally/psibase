@@ -5,6 +5,10 @@ from tests of the actual native service. Passing Python models is not evidence
 that a deployed WASM module implements those models. No percentage probability
 of financial correctness is assigned.
 
+The native service reviewed here (the Exchange prototype, `packages/user/Exchange`)
+has since left the tree. The links to its files below are kept as the record of
+what was reviewed; they no longer resolve.
+
 ## Chosen implementation contract
 
 The implementation under review uses one atomic transaction, not a persistent

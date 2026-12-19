@@ -470,7 +470,7 @@ pub mod tables {
     impl SharedBalance {
         // Added for fresh deployments. Existing chains must populate this
         // secondary index for every SharedBalance row before upgrading callers
-        // to rely on it; see docs/exchange/SECURITY.md.
+        // to rely on it.
         #[secondary_key(1)]
         pub fn by_creditor_debitor_token(&self) -> (AccountNumber, AccountNumber, TID) {
             (self.creditor, self.debitor, self.token_id)

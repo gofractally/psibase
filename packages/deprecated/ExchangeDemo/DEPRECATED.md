@@ -2,7 +2,7 @@
 
 What this is: the demo harness of the exchange that predates the new ledger (the former top-level `demo/` directory: the legacy package overlay, the native-wallet publisher, the bridge demo's driver and their recorded evidence).
 
-What replaced it: the `Exchange` package's own tests and demo (`packages/user/Exchange`, `rust/clpsi/tests/exchange_test.py`, `tools/tokens-demo`).
+What replaced it: nothing in the tree. The `Exchange` package whose own tests and demo took its place was a prototype and has been removed with them; the scripts here that name its files no longer find them.
 
 Moved out of the build by gofractally/psibase#2428. Nothing here is built,
 installed, tested or listed in a workspace, a package set or the package
