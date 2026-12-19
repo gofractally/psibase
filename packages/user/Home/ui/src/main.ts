@@ -59,6 +59,7 @@ import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { ownPage } from "./own-page";
+import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 
@@ -1096,7 +1097,7 @@ const draw = () => {
  * an app's page is covered.
  */
 let unpublished: string | undefined;
-const drawUnpublished = () => {
+const fillUnpublished = () => {
     const line = $("unpublished");
     const on = !!who && unpublished !== undefined;
     line.hidden = !on;
@@ -1105,12 +1106,15 @@ const drawUnpublished = () => {
     line.dataset.why = unpublished!;
     line.replaceChildren(el("p", {}, el("b", {}, words.said), " ", words.hint), el("button", { class: "press quiet", type: "button", "data-do": "unpublished-ok" }, words.ok));
 };
+/** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
+const pressUnpublished = pressHold($("unpublished"), window, fillUnpublished);
+const drawUnpublished = () => pressUnpublished.draw();
 
 /**
  * "<A> OPENED <B>" (opened.ts): the dock's own row UNDER THE BAR while B is in front, with "Back" and a close. The
  * stage starts under it, whatever its height: nothing of B's page is covered. Not in the bar, and not in B's frame.
  */
-const drawOpened = () => {
+const fillOpened = () => {
     const line = $("opened");
     // (Up only while the app it is about is in front: any way of leaving that app ends it.)
     openedBy = openedStill(openedBy, active);
@@ -1133,8 +1137,11 @@ const drawOpened = () => {
     }
     document.body.style.setProperty("--opened-h", `${line.offsetHeight}px`);
 };
+/** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
+const pressOpened = pressHold($("opened"), window, fillOpened);
+const drawOpened = () => pressOpened.draw();
 
-const drawCarried = () => {
+const fillCarried = () => {
     const line = $("carried");
     const on = !!who && !!carried && active === STORE_APP && apart === undefined;
     line.hidden = !on;
@@ -1158,6 +1165,9 @@ const drawCarried = () => {
     }
     document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`);
 };
+/** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
+const pressCarried = pressHold($("carried"), window, fillCarried);
+const drawCarried = () => pressCarried.draw();
 
 // ---------------------------------------------------------------------
 // THE LANDING PAGE: the dock's own page, not a frame. What the stage shows
@@ -1367,6 +1377,21 @@ const storeRow = (card: StoreCard) => {
     );
 };
 
+/**
+ * THE LISTS OF THE DESKTOP (the account's apps, the store's): each is put anew whenever it is drawn, but NOT UNDER A
+ * PRESS THAT IS ON ITS WAY inside it: then what it is to hold waits until the press is over (press-hold.ts).
+ */
+const listPuts = new Map<string, { hold: PressHold; next: Node[] }>();
+const putList = (id: string, nodes: Node[]) => {
+    let list = listPuts.get(id);
+    if (!list) {
+        const made = { next: nodes, hold: pressHold($(id), window, () => $(id).replaceChildren(...made.next)) };
+        listPuts.set(id, (list = made));
+    }
+    list.next = nodes;
+    list.hold.draw();
+};
+
 const drawStore = () => {
     const section = $("store");
     const on = !!who && !stray;
@@ -1374,17 +1399,17 @@ const drawStore = () => {
     const nothing = drawNone();
     if (!on) return;
     const searching = !!searchOf(sought) || !!category;
-    $("store-cats").replaceChildren(
+    putList("store-cats", [
         ...(categories.length
             ? [el("button", { class: `chip${category ? "" : " on"}`, type: "button", "data-cat": "", "aria-pressed": String(!category) }, "All"), ...categories.map((c) => el("button", { class: `chip${category === c ? " on" : ""}`, type: "button", "data-cat": c, "aria-pressed": String(category === c) }, categoryLabel(c)))]
             : []),
-    );
+    ]);
     // (Featured: the network's own choice, shown first while nothing is being looked for. Then the list, without them.)
     const first = searching ? [] : featured;
     const rest = (listed ?? []).filter((card) => !first.some((f) => f.account === card.account));
-    $("store-featured").replaceChildren(...first.map(storeRow));
+    putList("store-featured", first.map(storeRow));
     $("store-featured-head").hidden = !first.length;
-    $("store-list").replaceChildren(...rest.map(storeRow));
+    putList("store-list", rest.map(storeRow));
     const said = $("store-said");
     said.textContent = storeSaid || (listed === undefined ? "…" : !rest.length && !first.length ? (nothing ? "" : searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
     said.hidden = !said.textContent;
@@ -1393,8 +1418,9 @@ const drawStore = () => {
 const drawApps = () => {
     const text = sought.trim().toLowerCase();
     const found = apps.filter((app) => matches(app, text));
-    $("tiles").replaceChildren(
-        ...found.map((app) =>
+    putList(
+        "tiles",
+        found.map((app) =>
             el(
                 "a",
                 { class: "app-row", href: address(app.app, desk.routes[app.app] ?? "/"), "data-open": app.app },
@@ -1978,7 +2004,7 @@ const fuelLine = () => {
 };
 const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is T => !!n);
 
-const drawTop = () => {
+const fillTop = () => {
     const net = networkLabel();
     const netButton = $("net");
     // (The network's own logo where it has one; else a letter, as for an app with no picture.)
@@ -2081,6 +2107,12 @@ const drawTop = () => {
         el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
     );
 };
+/**
+ * THE BAR IS NOT DRAWN AGAIN UNDER A PRESS THAT IS ON ITS WAY in it (what its buttons show is put anew at each draw:
+ * the network's mark, the account's, its fuel): once the press is over (press-hold.ts).
+ */
+const topHold = pressHold($("top"), window, fillTop);
+const drawTop = () => topHold.draw();
 
 type Panel = "net" | "me" | "intro";
 /** What the bar has open, and which of its views. */
@@ -2976,23 +3008,30 @@ const hostRows = (): Node[] => {
     ];
 };
 
+const PANELS = ["net", "me", "intro"] as const;
+/** What an open panel says, drawn into it: only when that changed. */
+const fillPanel = (which: (typeof PANELS)[number]) => {
+    const section = $(`panel-${which}`);
+    // (Drawn while it is open; what it held stays while it goes away.)
+    if (panel !== which || !who) return;
+    const kids = which === "net" ? netPanel() : which === "me" ? mePanel() : introPanel();
+    const holder = el("div", {}, ...kids);
+    if (section.dataset.html === holder.innerHTML) return;
+    const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
+    const key = focused ? ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
+    section.dataset.html = holder.innerHTML;
+    section.replaceChildren(...holder.childNodes);
+    if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
+};
+/** NOT DRAWN AGAIN UNDER A PRESS THAT IS ON ITS WAY inside the panel: once the press is over (press-hold.ts). */
+const panelHolds = Object.fromEntries(PANELS.map((which) => [which, pressHold($(`panel-${which}`), window, () => fillPanel(which))])) as Record<(typeof PANELS)[number], PressHold>;
 const drawPanels = () => {
-    for (const which of ["net", "me", "intro"] as const) {
+    for (const which of PANELS) {
         const section = $(`panel-${which}`);
         const open = panel === which && !!who;
         section.classList.toggle("open", open);
         section.toggleAttribute("inert", !open);
-        // (Drawn while it is open; what it held stays while it goes away.)
-        if (!open) continue;
-        // (Not drawn again under a press that is on its way: only when what it says changed.)
-        const kids = which === "net" ? netPanel() : which === "me" ? mePanel() : introPanel();
-        const holder = el("div", {}, ...kids);
-        if (section.dataset.html === holder.innerHTML) continue;
-        const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
-        const key = focused ? ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
-        section.dataset.html = holder.innerHTML;
-        section.replaceChildren(...holder.childNodes);
-        if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
+        if (open) panelHolds[which].draw();
     }
     // (Settings shows the same rows: drawn again whenever the panels are.)
     if (settingsPage.up) settingsUi.draw();
@@ -4224,7 +4263,7 @@ const putSettings = (values: Partial<HomeSettings>) => {
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
 let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; watch: number }) | undefined;
 
-const drawBar = () => {
+const fillBar = () => {
     const bar = $("bar");
     if (wanted) {
         const host = new URL(wanted.href).host;
@@ -4288,6 +4327,9 @@ const drawBar = () => {
         );
     else open.replaceChildren();
 };
+/** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
+const pressBar = pressHold($("bar"), window, fillBar);
+const drawBar = () => pressBar.draw();
 
 // ---- A HOST OUTSIDE THE NETWORK (hosts-core.ts has the rule; the owner's ruling of 2026-12-12)
 //

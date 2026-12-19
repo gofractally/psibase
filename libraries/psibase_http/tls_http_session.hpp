@@ -15,10 +15,10 @@ namespace psibase::http
 
       virtual bool is_secure() const override { return true; }
 
-      void shutdown_impl();
-      void close_impl(boost::beast::error_code& ec);
+      void shutdown_impl() override;
+      void close_impl(boost::beast::error_code& ec) override;
 
-      SocketEndpoint remote_endpoint() const;
+      SocketEndpoint remote_endpoint() const override;
 
       void run();
 

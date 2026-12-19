@@ -616,6 +616,9 @@ const checkAndSend = async (p, to, receiver, { without = false } = {}) => {
     }
     const large = await flat(where.locator('[data-testid="where-provider"]'));
     if (large !== provider) throw new Error(`where it goes is shown as ${large}, not ${provider}`);
+    // WHAT IS SENT is said over it: the token by its own label, as the plugin read what was typed or chosen (never the typed text; a number is never shown for a token that has a label).
+    const sending = await flat(where.locator('[data-testid="where-what"]'));
+    if (!new RegExp(`^You are sending [\\d.,]+ (?![0-9#])\\S+ to ${receiver}\\.$`).test(sending)) throw new Error(`what is about to be sent is said as: ${sending}`);
     // IN THE OTHER CHAIN'S WINDOW: who asks, what, and from where.
     const what = tab.locator('[data-testid="check-what"]');
     await untilThere(p, "the other chain's window does not show what is asked", async () => (await what.isVisible()) && (await flat(what)).startsWith("Can "));

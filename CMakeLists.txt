@@ -1454,10 +1454,11 @@ cargo_psibase_package(
 # ("Minimal + VerifyP384", rust-node-sign-p384), and THIS one names the
 # store and the file store. No code: it gives the account `verify-384` a
 # site in Files, which is the listed folder (packages/user/AppStore/STORE.md,
-# "A package that lists itself"), with the signer module and its vectors at
-# its top, where the store's door reads them (`/listing/verify-384/signer`
-# and `/signer-vectors`), and lists it with `appstore.listIfReady` in both
-# scripts. `verify-384` serves no pages: nothing answers at its host, and
+# "A package that lists itself"), with the signer module at its top, where
+# the store's door reads it (`/listing/verify-384/signer`), and lists it
+# with `appstore.listIfReady` in both scripts. The module's vectors are not
+# in the package: the store serves the module only, and the vectors ship
+# beside the installed module (VerifyP384Signer, above). `verify-384` serves no pages: nothing answers at its host, and
 # nothing makes it public. `signer.wasm` is the module VerifyP384Signer
 # builds, the file the tools ship.
 set(VERIFY_P384_LISTING ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing)
@@ -1465,10 +1466,9 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyP384Listing.psi
     NAME VerifyP384Listing
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "The P-384 key type in the App Store: its listing, its signer module and the module's vectors"
+    DESCRIPTION "The P-384 key type in the App Store: its listing and its signer module"
     SERVICE verify-384
         SITE ${VERIFY_P384_SIGNER_WASM} /signer.wasm
-        SITE ${VERIFY_P384_SIGNER_VECTORS} /signer-vectors.json
         SITE ${VERIFY_P384_LISTING}/profile.json /profile.json
         SITE ${VERIFY_P384_LISTING}/appstore /appstore
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing-postinstall.json

@@ -471,6 +471,82 @@ namespace psibase::net
    inline constexpr std::string_view tooManyDataFailures =
        "this peer sent consensus data that does not verify too many times";
 
+   // A block dated ahead of this node's clock (gofractally/psibase#2591).
+   //
+   // A block is "ahead" when its time is more than blockAheadBound after
+   // the node's clock in whole seconds; a block dated exactly that far is
+   // not ahead. A node does not build on such a block, confirm it, vote
+   // for it or make it irreversible until its clock is within the bound of
+   // the block's time. The block is never invalid for its date: the rule
+   // says only when this node acts on it, and a chain of the past is not
+   // touched by it. The Rust node has the same rule and the same numbers.
+   //
+   // The block is held at the door: before the fork database, before its
+   // hash and its signature, with what came with it (its parts, the proof
+   // of irreversibility inside it). It is taken, as if it had just arrived
+   // from that peer, when the clock has reached its time less the bound.
+   // Until then it is not stored and not sent on.
+   //
+   // - The hold belongs to the connection the block came on and is gone
+   //   with it: a peer delays only what it sends itself. (One hold for the
+   //   node would let any peer stop it with one block dated in 2106.)
+   // - While a connection has anything held, every later block of that
+   //   connection waits behind it, ahead or not: the blocks of a
+   //   connection are taken in the order they came.
+   // - A message that is held to a block waits as well, behind the block
+   //   on the connection the two came on: a signed message that names a
+   //   block (a BFT prepare or commit), whose signature is verified in
+   //   that block's state, and a state checksum. The sender orders such
+   //   a message after its block and sends it once; without the block it
+   //   does not verify and is dropped (routing_base), or is refused. It
+   //   waits where it arrives, before anything of it is verified, also in
+   //   a relay that would carry it on, and is received again, whole, when
+   //   the block has been taken. A message that names a block only
+   //   another connection holds is not held. A view change is never held.
+   // - What has come due is taken in the order it arrived, across
+   //   connections.
+   // - A connection holds at most maxHeldEntries entries and maxHeldBytes
+   //   bytes of them. An arrival past either is refused, which closes the
+   //   connection as other refusals do; the peer sends what this node
+   //   lacks when it connects again.
+   // - A block that two peers sent, the same bytes, is kept once.
+   //
+   // The node's clock is the clock of its timers (Timer::clock_type), the
+   // one a block's time is read from when it is produced: in psinode the
+   // system clock, in a test psibase::test::mock_clock.
+   inline constexpr std::chrono::seconds blockAheadBound{30};
+   inline constexpr std::size_t          maxHeldEntries = 256;
+   inline constexpr std::size_t          maxHeldBytes   = std::size_t{32} << 20;
+   // (The sentences of the Rust node: FUTURE_BLOCK_NOT_HELD and
+   // FUTURE_BLOCK_REFUSED of rust/node/psinode/src/blocknet.rs. They are
+   // logged where the peer is dropped; nothing of them is sent.)
+   inline constexpr std::string_view tooMuchHeld =
+       "a block dated too far ahead of this node's clock is not held: too much waits on this "
+       "connection already";
+   // A snapshot, and a header on the way to one: nothing of them is held
+   inline constexpr std::string_view blockAheadRefused =
+       "the block is dated too far ahead of this node's clock: it is not taken until its time "
+       "comes";
+
+   // The instant from which a block of this time is not ahead: its time
+   // less the bound
+   template <typename TimePoint>
+   TimePoint blockNotAheadFrom(BlockTime time)
+   {
+      return TimePoint{std::chrono::seconds{secondsOf(time)} - blockAheadBound};
+   }
+
+   // Whether a block of this time is ahead for a node whose clock says
+   // `now`: its time is more than the bound after the clock's whole
+   // seconds. (A whole second is after the clock's whole seconds exactly
+   // when it is after the clock: so this is the instant above, and a
+   // timer set for that instant never finds the block still ahead.)
+   template <typename TimePoint>
+   bool blockIsAhead(BlockTime time, TimePoint now)
+   {
+      return now < blockNotAheadFrom<TimePoint>(time);
+   }
+
    struct ConnectionStateReceiveFastForward
    {
       std::unique_ptr<LightHeaderState> state;
@@ -593,11 +669,30 @@ namespace psibase::net
             _ioctx(ctx),
             _block_timer(ctx),
             _receive_idle_timer(ctx),
+            _held_timer(ctx),
             prods_socket(std::make_shared<ProducerMulticastSocket>(this))
       {
          logger.add_attribute("Channel",
                               boost::log::attributes::constant(std::string("consensus")));
       }
+
+      // What a connection sent and the node has not taken yet
+      // (blockAheadBound)
+      struct HeldEntry
+      {
+         // The order of arrival, across connections
+         std::uint64_t arrival = 0;
+         // The block, or the block that a vote names
+         Checksum256 id;
+         // That block's time: the entry is due when it is no longer ahead
+         BlockTime time;
+         // What the entry counts for against maxHeldBytes
+         std::size_t bytes = 0;
+         // A block, not a vote for one
+         bool block = false;
+         // Gives it to the node as if it had just arrived
+         std::function<void()> take;
+      };
 
       struct peer_connection
       {
@@ -622,6 +717,11 @@ namespace psibase::net
          // moved on by the time the node spent in handlers since
          // (snapshotReceiveIdle).
          std::optional<typename Timer::clock_type::time_point> receivingSince;
+
+         // What this connection sent that waits for its time
+         // (blockAheadBound), in the order it came
+         std::deque<HeldEntry> held;
+         std::size_t           heldBytes = 0;
       };
 
       struct ProducerMulticastSocket : Socket
@@ -986,6 +1086,33 @@ namespace psibase::net
       bool          _receive_idle_armed = false;
       // Peers dropped because their snapshot transfer stopped
       std::uint64_t snapshotTransfersStopped = 0;
+      // Fires when the first of what the connections hold comes due
+      // (blockAheadBound)
+      Timer         _held_timer;
+      std::uint64_t _held_arrivals = 0;
+      // A held block as it came
+      struct HeldBlock
+      {
+         psio::shared_pssz<SignedBlock>           block;
+         std::shared_ptr<const std::vector<char>> row;
+      };
+      // The blocks that are held, on any connection: the time of each, how
+      // many entries hold it, and the bytes of its first copy, which a
+      // later copy of the same bytes shares
+      struct HeldId
+      {
+         BlockTime                      time;
+         std::size_t                    entries = 0;
+         std::weak_ptr<const HeldBlock> first;
+      };
+      std::map<Checksum256, HeldId> _held_ids;
+      // Blocks and votes held since the node started, and connections
+      // refused for holding too much
+      std::uint64_t heldTotal        = 0;
+      std::uint64_t heldRefusedTotal = 0;
+      // What was held is being received: nothing of it is held again
+      bool _taking_held = false;
+
       std::chrono::milliseconds _timeout        = std::chrono::seconds(3);
       std::chrono::milliseconds _block_interval = std::chrono::seconds(1);
 
@@ -1048,6 +1175,8 @@ namespace psibase::net
          auto pos =
              std::find_if(_peers.begin(), _peers.end(), [&](const auto& p) { return p->id == id; });
          assert(pos != _peers.end());
+         // What the connection held goes with it
+         release_held(**pos);
          if ((*pos)->sending)
          {
             (*pos)->closed = true;
@@ -1211,7 +1340,7 @@ namespace psibase::net
          _peers.push_back(std::make_unique<peer_connection>(id));
          peer_connection& connection = get_connection(id);
          connection.state =
-             ConnectionStateStart{.hello = chain().get_head_state()->xid(), .hello_sent = false};
+             ConnectionStateStart{.hello = {chain().get_head_state()->xid()}, .hello_sent = false};
          async_send_next(connection);
       }
       auto send_handler(peer_connection& connection)
@@ -2095,8 +2224,37 @@ namespace psibase::net
          //
          auto head_time = typename Timer::time_point{
              std::chrono::duration_cast<std::chrono::seconds>(head->time.time_since_epoch())};
-         auto block_start = std::max(head_time + _block_interval,
-                                     floor2(Timer::clock_type::now(), _block_interval));
+         const auto now         = Timer::clock_type::now();
+         const auto clock_floor = floor2(now, _block_interval);
+         // A producer does not date a block ahead of its clock
+         // (blockAheadBound, gofractally/psibase#2591). The next block is
+         // at least one interval after the head; while that time is still
+         // to come, no block is opened: the timer is set for it, and
+         // produce_block, which finds no block open, comes back here. (The
+         // head may be dated up to the bound ahead of this clock: a
+         // received block is taken when its time is within the bound. Or
+         // this node made it before its clock was set back.) The time is
+         // held against the clock as it is, not against its last interval
+         // boundary, so that the timer set for it always finds it has come.
+         if (head_time + _block_interval > now)
+         {
+            PSIBASE_LOG(consensus().logger, debug)
+                << "The head block is dated ahead of this node's clock: the next block starts at "
+                << std::chrono::duration_cast<std::chrono::seconds>(
+                       (head_time + _block_interval).time_since_epoch())
+                       .count();
+            _block_timer.expires_at(head_time + _block_interval);
+            _block_timer.async_wait(
+                [this, saved_leader_cancel = _leader_cancel](const std::error_code& ec)
+                {
+                   if (_leader_cancel == saved_leader_cancel)
+                   {
+                      produce_block();
+                   }
+                });
+            return;
+         }
+         auto block_start = std::max(head_time + _block_interval, clock_floor);
          _block_timer.expires_at(block_start + _block_interval);
          auto commit_index = chain().commit_index();
          bool started      = false;
@@ -2415,7 +2573,16 @@ namespace psibase::net
       // there is at least one pending transaction
       void process_transactions()
       {
-         if (_state == producer_state::leader)
+         if (_state == producer_state::leader && !chain().getBlockContext())
+         {
+            // A leader with no block open (it waits for the second after
+            // its head's time, or could not open a block): what is held
+            // for the next block and what waits to be tried again stays
+            // as it is, and start_leader resumes this loop when a block
+            // opens. (fitsInBlock needs the open block.)
+            _trx_loop_running = false;
+         }
+         else if (_state == producer_state::leader)
          {
             auto trx = std::move(_held_transaction);
             _held_transaction.reset();
@@ -2514,6 +2681,9 @@ namespace psibase::net
          // context running, and so the process, until it expires. The
          // consensus on top cancels its own in its async_shutdown.
          _record_timer.cancel();
+         // (What is held stays with its connection until that closes; it
+         // is not taken any more.)
+         _held_timer.cancel();
       }
 
       // Whether every peer that blocks are sent to has been sent this
@@ -2683,7 +2853,324 @@ namespace psibase::net
          recv_block(origin, request.block, nullptr);
       }
 
+      // ---- Blocks dated ahead of this node's clock (blockAheadBound) ----
+
+      bool block_is_ahead(BlockTime time) const
+      {
+         return blockIsAhead(time, Timer::clock_type::now());
+      }
+
+      peer_connection* find_connection(peer_id id)
+      {
+         for (const auto& peer : _peers)
+            if (peer->id == id)
+               return peer.get();
+         return nullptr;
+      }
+
+      // Room for one more entry of this size, or the connection is refused
+      void check_held_room(const peer_connection& connection, std::size_t bytes)
+      {
+         if (connection.held.size() >= maxHeldEntries || bytes > maxHeldBytes ||
+             connection.heldBytes > maxHeldBytes - bytes)
+         {
+            ++heldRefusedTotal;
+            throw std::runtime_error(std::string(tooMuchHeld));
+         }
+      }
+
+      // The entry is no longer held: it was taken, or its connection is gone
+      void held_released(const HeldEntry& entry)
+      {
+         if (entry.block)
+         {
+            if (auto pos = _held_ids.find(entry.id);
+                pos != _held_ids.end() && --pos->second.entries == 0)
+               _held_ids.erase(pos);
+         }
+      }
+
+      void release_held(peer_connection& connection)
+      {
+         if (connection.held.empty())
+            return;
+         for (const auto& entry : connection.held)
+            held_released(entry);
+         connection.held.clear();
+         connection.heldBytes = 0;
+         arm_held_timer();
+      }
+
+      // The block waits if it is ahead of this node's clock, or if its
+      // connection has something waiting already. Whether it was held.
+      bool hold_block(peer_id                                         origin,
+                      const psio::shared_pssz<SignedBlock>&           block,
+                      const std::shared_ptr<const std::vector<char>>& row)
+      {
+         auto& connection = get_connection(origin);
+         // (read where it lies: nothing is unpacked, hashed or verified
+         // for a block that is taken at once)
+         const BlockTime time = block->block().header().time().unpack();
+         if (connection.held.empty() && !block_is_ahead(time))
+            return false;
+         // The id of a block is the hash of its header's bytes as they
+         // lie, and bytes that are not exactly a block have none: refused
+         // here as the fork database refuses them
+         // (L2 and L3 of doc/consensus/header-v2.md).
+         if (!isExactPssz(block))
+            throw std::runtime_error("block: " + std::string(notExactPssz));
+         const auto        packed = psio::bytes(block);
+         const Checksum256 id     = packedHeaderBlockId(packedSignedBlockHeaderBytes(packed));
+         const std::size_t bytes  = packed.size() + (row ? row->size() : 0);
+         check_held_room(connection, bytes);
+
+         // The same bytes from two peers are kept once. (The same id is
+         // not enough: a copy may carry a proof the other lacks, and a copy
+         // whose body is wrong must not stand in for a right one.)
+         {
+            const BlockHeader header = block->block().header().unpack();
+            PSIBASE_LOG_CONTEXT_BLOCK(logger, header, id);
+            if (connection.held.empty())
+               PSIBASE_LOG(logger, info)
+                   << "Block held, and what its connection sends after it: it is dated "
+                   << secondsOf(time) << ", more than " << blockAheadBound.count()
+                   << " s ahead of this node's clock";
+            else
+               PSIBASE_LOG(logger, debug) << "Block held behind what its connection holds";
+         }
+         auto&                            known = _held_ids[id];
+         std::shared_ptr<const HeldBlock> copy  = known.first.lock();
+         if (copy)
+         {
+            const auto first   = psio::bytes(copy->block);
+            const bool sameRow = copy->row && row ? *copy->row == *row : !copy->row && !row;
+            if (!sameRow || first.size() != packed.size() ||
+                !std::equal(first.begin(), first.end(), packed.begin()))
+               copy = nullptr;
+         }
+         if (!copy)
+         {
+            copy = std::make_shared<const HeldBlock>(HeldBlock{block, row});
+            if (known.first.expired())
+               known.first = copy;
+         }
+         known.time = time;
+         ++known.entries;
+         connection.held.push_back(HeldEntry{
+             .arrival = _held_arrivals++,
+             .id      = id,
+             .time    = time,
+             .bytes   = bytes,
+             .block   = true,
+             .take    = [this, origin, copy] { take_block(origin, copy->block, copy->row); }});
+         connection.heldBytes += bytes;
+         ++heldTotal;
+         arm_held_timer();
+         return true;
+      }
+
+      // The block a message is held to before anything else is done with
+      // it, and what the message counts for against maxHeldBytes: a
+      // signed message that names a block (its signature is verified in
+      // that block's state: routing_base, verify_signature), and a state
+      // checksum (ForkDb::on_state_signature needs the block's state).
+      // One more message is verified in a block's state and is NOT held:
+      // a leave (LeaveMessage), which names its block `head`. For a block
+      // this node holds it is dropped, as for any block the node does not
+      // have, and the producers' timers do what the leave would have had
+      // them do sooner (doc/consensus/leaving.md). The Rust node holds
+      // the same three.
+      template <typename T>
+         requires requires(T& t) { t.block_id; }
+      static Checksum256 block_named(const SignedMessage<T>& msg)
+      {
+         return msg.data->block_id();
+      }
+      static Checksum256 block_named(const StateChecksumMessage& msg) { return msg.blockId; }
+      template <typename T>
+      static std::size_t held_size(const SignedMessage<T>& msg)
+      {
+         return psio::bytes(msg.data).size() + msg.signature.size();
+      }
+      static std::size_t held_size(const StateChecksumMessage& msg) { return psio::pssz_size(msg); }
+
+      // Whether the node holds a block at all: while it holds none, a
+      // routing layer need not look into what it carries
+      bool holds_blocks() const { return !_held_ids.empty(); }
+
+      // Whether a message that has just arrived on the connection
+      // `origin` waits for a block that this connection holds and this
+      // node does not have. What a peer says of a block comes after the
+      // block on the same connection. A message that names a block only
+      // another connection holds goes its ordinary way, as before the
+      // rule: no connection waits for what another holds. (A block the
+      // node has may be held as well: a copy that waits behind what its
+      // connection holds. And not while what was held is being received:
+      // then the message is one that waited, and it goes its ordinary
+      // way.)
+      template <typename Msg>
+      bool waits_for_held_block(peer_id origin, const Msg& msg)
+      {
+         if constexpr (requires { block_named(msg); })
+         {
+            if (_taking_held || _held_ids.empty())
+               return false;
+            const Checksum256 id = block_named(msg);
+            if (!_held_ids.contains(id) || chain().get_state(id))
+               return false;
+            const auto* connection = find_connection(origin);
+            return connection && std::ranges::any_of(connection->held, [&](const HeldEntry& entry)
+                                                     { return entry.block && entry.id == id; });
+         }
+         else
+            return false;
+      }
+
+      // The message waits on the connection it came on, and `receive`
+      // receives it again, as the routing layer that calls this received
+      // it now, when the block has been taken. The routing layers call
+      // this where a message arrives (routing_base: try_recv_impl;
+      // shortest_path_routing: an envelope, for this node or for another
+      // producer; mock_routing). Whether it was held; if not, it goes its
+      // ordinary way.
+      template <typename Msg, typename F>
+      bool hold_message(peer_id origin, const Msg& msg, F&& receive)
+      {
+         if constexpr (requires { block_named(msg); })
+            return hold_behind_block(origin, block_named(msg), held_size(msg),
+                                     std::forward<F>(receive));
+         else
+            return false;
+      }
+
+      // The entry of a message that waits for the held block `id`: `take`
+      // receives it. Whether it was held.
+      template <typename F>
+      bool hold_behind_block(peer_id origin, const Checksum256& id, std::size_t bytes, F&& take)
+      {
+         if (_taking_held)
+            return false;
+         auto known = _held_ids.find(id);
+         if (known == _held_ids.end())
+            return false;
+         auto* connection = find_connection(origin);
+         if (!connection)
+            return false;
+         check_held_room(*connection, bytes);
+         connection->held.push_back(HeldEntry{.arrival = _held_arrivals++,
+                                              .id      = id,
+                                              .time    = known->second.time,
+                                              .bytes   = bytes,
+                                              .block   = false,
+                                              .take    = std::forward<F>(take)});
+         connection->heldBytes += bytes;
+         ++heldTotal;
+         arm_held_timer();
+         return true;
+      }
+
+      // Whether the first entry of a connection is taken now: a block
+      // when its time is no longer ahead; a message at once (the block it
+      // waited for was before it on this connection, and has been taken).
+      bool held_is_due(const HeldEntry& entry)
+      {
+         return !entry.block || !block_is_ahead(entry.time);
+      }
+
+      // Everything that has come due is taken, in the order it arrived.
+      // Of a connection only its first entry can be due.
+      void take_held()
+      {
+         // (the node's time here is not idle time of a peer it receives a
+         // snapshot from, as in a handler of a message)
+         HandlerTime busy{this};
+         for (;;)
+         {
+            peer_connection* next = nullptr;
+            for (const auto& peer : _peers)
+            {
+               if (!peer->held.empty() && held_is_due(peer->held.front()) &&
+                   (!next || peer->held.front().arrival < next->held.front().arrival))
+                  next = peer.get();
+            }
+            if (!next)
+               break;
+            HeldEntry entry = std::move(next->held.front());
+            next->held.pop_front();
+            next->heldBytes -= entry.bytes;
+            const peer_id origin = next->id;
+            held_released(entry);
+            try
+            {
+               // (a message that waited is received by the routing layer
+               // it came through, which would hold it again)
+               _taking_held = true;
+               psibase::finally reset{[this] { _taking_held = false; }};
+               entry.take();
+            }
+            catch (std::exception& e)
+            {
+               // As where the handler of a message throws: the peer is
+               // given up, and what else it holds goes with it.
+               network().drop_peer(origin, e.what());
+            }
+         }
+         arm_held_timer();
+      }
+
+      void arm_held_timer()
+      {
+         // When the first entry of each connection is due: the earliest
+         std::optional<typename Timer::time_point> first;
+         for (const auto& peer : _peers)
+         {
+            if (peer->held.empty())
+               continue;
+            const auto& entry = peer->held.front();
+            const auto due = entry.block ? blockNotAheadFrom<typename Timer::time_point>(entry.time)
+                                         : Timer::clock_type::now();
+            if (!first || due < *first)
+               first = due;
+         }
+         if (!first || _state == producer_state::shutdown)
+         {
+            _held_timer.cancel();
+            return;
+         }
+         _held_timer.expires_at(*first);
+         _held_timer.async_wait(
+             [this](const std::error_code& ec)
+             {
+                // (after a shutdown nothing is taken any more, also by a
+                // wait that had ended before the timer was cancelled)
+                if (!ec && _state != producer_state::shutdown)
+                   take_held();
+             });
+      }
+
+      // How much the connections hold: entries and bytes
+      std::pair<std::size_t, std::size_t> held() const
+      {
+         std::pair<std::size_t, std::size_t> result{};
+         for (const auto& peer : _peers)
+         {
+            result.first += peer->held.size();
+            result.second += peer->heldBytes;
+         }
+         return result;
+      }
+
       void recv_block(peer_id                                  origin,
+                      const psio::shared_pssz<SignedBlock>&    block,
+                      std::shared_ptr<const std::vector<char>> row)
+      {
+         if (hold_block(origin, block, row))
+            return;
+         take_block(origin, block, std::move(row));
+      }
+
+      // The block passes the door: now, or when its time has come
+      void take_block(peer_id                                  origin,
                       const psio::shared_pssz<SignedBlock>&    block,
                       std::shared_ptr<const std::vector<char>> row)
       {
@@ -3239,6 +3726,12 @@ namespace psibase::net
          NoteReceiving note{this, origin};
          if (!isExactPssz(msg.block))
             throw std::runtime_error("block header: " + std::string(notExactPssz));
+         // The headers on the way to a snapshot do not pass the door of
+         // the blocks either: one that is dated ahead of this node's clock
+         // is refused, as the snapshot it leads to would be
+         // (blockAheadBound). Nothing is held.
+         if (block_is_ahead(msg.block->block().header().time().unpack()))
+            throw std::runtime_error(std::string(blockAheadRefused));
          auto& connection = get_connection(origin);
          start_receive_fast_forward(connection, msg.block->block().header().blockNum());
          if (auto* state = std::get_if<ConnectionStateReceiveFastForward>(&connection.state))
@@ -3364,6 +3857,14 @@ namespace psibase::net
                   async_send_next(connection);
                return;
             }
+
+            // A snapshot does not pass the door of the blocks, and it
+            // moves the head and the irreversible block: one whose block
+            // is ahead of this node's clock is refused (blockAheadBound).
+            // The peer offers it again when it connects again.
+            if (auto time = chain().snapshot_block_time(*state->loader);
+                time && block_is_ahead(*time))
+               throw std::runtime_error(std::string(blockAheadRefused));
 
             auto oldCommit = chain().get_state(chain().get_block_id(chain().commit_index()))->xid();
 

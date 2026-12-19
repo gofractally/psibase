@@ -213,22 +213,45 @@ pub fn psio_interface_fn(f: &mut ItemFn) -> proc_macro2::TokenStream {
 }
 
 /// Two actions of one service may not share a method number: the
-/// dispatcher could reach only one of them.
+/// dispatcher could reach only one of them. Nor may two history events,
+/// or two merkle events: an event is stored under its number, and a
+/// reader finds one name for it. The coder ignores the case of letters,
+/// so `Moved` and `moved` are one number.
+///
+/// And none may have the number 0, which is what the coder gives a name
+/// that is none (a character it has no code for, or a name too long for
+/// it): 0 is no method.
+///
+/// `what` is what the function is, for the words of the refusal
+/// ("action", "history event", "merkle event"); `seen` holds the numbers
+/// of the others of that kind.
 ///
 /// `method_number` is PSIO's method-name coder
 /// (`psio::compress_name::method_to_number`), handed in by the proc-macro
 /// crate; it is the one `MethodNumber` and `method_raw!` use.
 pub fn check_method_number(
     method_number: &dyn Fn(&str) -> u64,
+    what: &str,
     f: &ItemFn,
     seen: &mut IndexMap<u64, Ident>,
 ) {
     let name = &f.sig.ident;
-    let number = method_number(&name.to_string());
+    // A raw identifier (`r#type`) is the name without its escape, as in
+    // the schema.
+    let number = method_number(name.to_string().trim_start_matches("r#"));
+    if number == 0 {
+        abort!(
+            name,
+            "`{}` cannot be the name of this {}: the name has no method number (a character that no method name has, or too long a name)",
+            name,
+            what
+        );
+    }
     if let Some(first) = seen.get(&number) {
         abort!(
             name,
-            "actions `{}` and `{}` have the same method number; rename one of them",
+            "{}s `{}` and `{}` have the same method number; rename one of them",
+            what,
             first,
             name
         );
