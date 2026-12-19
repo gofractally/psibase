@@ -561,6 +561,9 @@ pub struct Host {
     pub reads: Vec<String>,
     /// The plain queries the plugin had the host make (`query`).
     pub queries: Vec<String>,
+    /// What the node answers a plain query with (JSON); none: that the
+    /// asker is no member, as before.
+    pub query_answer: Option<String>,
     /// Every transaction the plugin had the host submit (answered or held).
     pub submitted: Vec<Vec<Action>>,
     /// Transactions are not answered until `applied` or `refused`.
@@ -665,10 +668,11 @@ impl Host {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         self.queries
                             .push(String::from_utf8(a.request.body).unwrap());
-                        psio::to_pssz(
-                            &br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
+                        psio::to_pssz(&match &self.query_answer {
+                            Some(answer) => answer.clone().into_bytes(),
+                            None => br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
                                 .to_vec(),
-                        )
+                        })
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
@@ -856,6 +860,25 @@ impl Host {
     /// The app's own view has the person approve `id`. The request's number.
     pub fn approve(&mut self, id: u64) -> u64 {
         self.send(APP, VIEW, "approve", psio::to_pssz(&(id,)))
+    }
+
+    /// The app's own view has the person approve `id` and send it (their
+    /// approval is the last it needs). The request's number.
+    pub fn approve_and_send(&mut self, id: u64) -> u64 {
+        self.send(APP, VIEW, "approve_and_send", psio::to_pssz(&(id,)))
+    }
+
+    /// The app's own view has the person send `id`. The request's number.
+    pub fn send_now(&mut self, id: u64) -> u64 {
+        self.send(APP, VIEW, "send", psio::to_pssz(&(id,)))
+    }
+
+    /// The methods of every transaction the plugin had the host submit.
+    pub fn sent_methods(&self) -> Vec<Vec<&str>> {
+        self.submitted
+            .iter()
+            .map(|actions| actions.iter().map(|a| a.method.as_str()).collect())
+            .collect()
     }
 
     /// The items the live query `request` was answered with since last asked.
