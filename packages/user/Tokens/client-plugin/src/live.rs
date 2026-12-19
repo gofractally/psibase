@@ -39,8 +39,25 @@
 //! next update at the latest). The block asked for does not rise with the
 //! blocks that go by meanwhile: a node that stays one block behind the
 //! head is at the event's block with the next update, and its answer is
-//! taken then. Nothing here waits on a clock or asks twice in a row. (The
-//! read of what an app holds, `heldBy`, is made so.)
+//! taken then. Nothing here waits on a clock or asks twice in a row.
+//!
+//! EVERY SUCH READ IS MADE WITH ONE FUNCTION, `plugin::read_as_of`, which
+//! is where the block is named and the stamp is looked at. The fields
+//! made so: `heldBy`, `userBalances` and `token`/`tokens` (a token the
+//! wallet's tables do not hold), `tokenStats`, `addressAt`, `custody`,
+//! `acceptance`, `findToken`, `history` and `addressHistory`,
+//! and `issuedTokens` (the plugin's own list: its first read, and the
+//! details of a token an event says the user created:
+//! `state::refresh_issued`, `state::issued_set`). `acceptances` asks the
+//! node nothing: it is of the wallet's own tables.
+//!
+//! THE BLOCK OF A QUERY'S FIRST READ, which no event caused: the block
+//! the tables are at when it is made (the wallet's subscription was
+//! answered at it, or an event or the user's own command brought them to
+//! it): what the query says beside it is of that block, and an answer of
+//! before it would be older than its neighbours. Where the tables are at
+//! none yet (nobody signed in; no first answer), it names none (0), and
+//! whatever the node answers is taken: there is nothing to hold it to.
 //!
 //! WHO MAY OPEN ONE, AND WHAT EACH IS ANSWERED. The wallet's own view, or
 //! another app's plugin (`callers::Caller::Live`, held before the query is
@@ -67,7 +84,7 @@
 use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
-use crate::plugin::Tokens;
+use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::{self as pcp, host, Page, Result, Signal};
@@ -364,6 +381,14 @@ fn kept<T: 'static>(value: T) -> Result<Outcome> {
     Ok(Outcome::Taken(Rc::new(value)))
 }
 
+/// What a read of the node made for a block came to, as this read's outcome.
+fn asked<T: 'static>(read: AsOf<T>) -> Result<Outcome> {
+    match read {
+        AsOf::Taken(value) => kept(value),
+        AsOf::Behind => Ok(Outcome::Behind),
+    }
+}
+
 /// Makes one read. `floor`: the block a read of the node made here is for
 /// (its answer is of that block or later, or [`Outcome::Behind`]).
 async fn read(need: &Need, floor: u32) -> Result<Outcome> {
@@ -394,19 +419,28 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
         }
         Need::Figures(first) => kept(connection(wallet.figures(None, Page::first(*first)).await?)),
         Need::Groups { token, rows } => kept(wallet.groups(*token, None, *rows).await?),
-        Need::Token(id) => kept(wallet.token(*id).await?),
-        Need::FindToken(name) => kept(wallet.find_token(name.clone()).await?),
-        Need::TokenStats(id) => kept(wallet.token_stats(*id).await?),
-        Need::IssuedTokens(first) => {
-            kept(connection(wallet.issued_tokens(Page::first(*first)).await?))
+        Need::Token(id) => asked(plugin::token_as_of(*id, floor).await?),
+        // (What these ask of the node is asked for the block of the
+        // change: see the module.)
+        Need::FindToken(name) => asked(plugin::find_token_as_of(name, floor).await?),
+        Need::TokenStats(id) => asked(plugin::token_stats_as_of(*id, floor).await?),
+        // (The list is the plugin's own table, which the events keep; its
+        // first read of the node is for the block the tables were at
+        // then: `state::refresh_issued`.)
+        Need::IssuedTokens(first) => asked(
+            plugin::issued_tokens_as_of(Page::first(*first))
+                .await?
+                .map(connection),
+        ),
+        Need::Acceptance(token) => asked(plugin::acceptance_state_as_of(*token, floor).await?),
+        Need::AddressAt { token, address: a } => {
+            asked(plugin::address_at_as_of(*token, address(a), floor).await?)
         }
-        Need::Acceptance(token) => kept(wallet.acceptance_state(*token).await?),
-        Need::AddressAt { token, address: a } => kept(wallet.address_at(*token, address(a)).await?),
         Need::Custody {
             token,
             custodian,
             kind,
-        } => kept(wallet.custody(*token, custodian.clone(), *kind).await?),
+        } => asked(plugin::custody_as_of(*token, custodian.clone(), *kind, floor).await?),
         Need::Permissions(first) => {
             kept(connection(wallet.permissions(Page::first(*first)).await?))
         }
@@ -415,16 +449,15 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             token,
             first,
             after,
-        } => kept(numbered(
-            wallet.history(*token, page(*first, *after)).await?,
-        )?),
-        Need::OwnBalance(token) => kept(crate::plugin::own_balance(*token).await?),
-        // (Of the node, for the block of the change: see the module.)
-        Need::HeldBy(token) => match crate::plugin::held_by(*token, floor).await? {
-            Some(rows) => kept(rows),
-            None => Ok(Outcome::Behind),
+        } => match plugin::history_as_of(*token, page(*first, *after), None, floor).await? {
+            AsOf::Taken(rows) => kept(numbered(rows)?),
+            AsOf::Behind => Ok(Outcome::Behind),
         },
-        Need::UserBalance(token) => kept(wallet.balance_of_user(*token).await?),
+        Need::OwnBalance(token) => kept(plugin::own_balance(*token).await?),
+        Need::HeldBy(token) => asked(plugin::held_by(*token, floor).await?),
+        Need::UserBalance(token) => asked(plugin::balance_of_user_as_of(*token, floor).await?),
+        // (Of the wallet's own tables, which are of the block they are
+        // at: nothing is asked of the node.)
         Need::Acceptances(first) => {
             kept(connection(wallet.acceptances(Page::first(*first)).await?))
         }
@@ -433,11 +466,12 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             token,
             address: a,
             first,
-        } => kept(numbered(
-            wallet
-                .address_history(*token, address(a), Page::first(*first))
-                .await?,
-        )?),
+        } => match plugin::history_as_of(*token, Page::first(*first), Some(&address(a)), floor)
+            .await?
+        {
+            AsOf::Taken(rows) => kept(numbered(rows)?),
+            AsOf::Behind => Ok(Outcome::Behind),
+        },
     }
 }
 
