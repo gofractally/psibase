@@ -314,6 +314,15 @@ EQUIVALENT = [
 # several faults shared went with it (a text is whole lines now). New with the merge: PA6 to PA10 (rule 21's
 # tie and the least position), PR1 to PR2u (rule 4b's read under stage 2), RG1 to RG3 (the rig's people). What ran red on the formatted sources is in the report of that day; the whole
 # list is to run again on the second machine.
+# 2026-12-19, THE FAULTS OF 2c AND 2d (FAULTS_2CD, 68) and the eleven whose text or meaning moved with them
+# (Q14 W3 W4 CR1 T1 T2 MV9 EV2 B6 MV7 CK1). On the first machine, the tree at e24ba381e3, 53 were planted,
+# one build and one filtered test each: 50 red (the eleven; BW1 to BW4, BW6 to BW9, BW11 to BW15, MV11, MV13,
+# MV14, W3b, IN1, IN2, IN4 to IN7, PB1 to PB5, PB7, CV2 to CV11). IN8, IN9 and CV1 were NOT CAUGHT, each by
+# a weak test and none by a fault of the service (their lines say what was weak); with the tests mended
+# (c6024b30c9, on the merge of the model at 4fc45d2d87) the three are red there.
+# NOT PLANTED ANYWHERE YET, 26: K1 K2 K3 K4 K6 K6b K6c K6e K7 K9 K10 E7a E18 Q14b, and the twelve whose
+# filter is the whole stage 2 set (BW5 BW10 MV12 MV15 IN3 PB6 K5 K6d K8 K11 B7 E7b). The whole list is to run
+# on the second machine at the tip.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
