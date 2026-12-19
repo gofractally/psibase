@@ -34,6 +34,18 @@ pub struct NewMember {
 
 pub const SERVICE_NAME: &str = "auth-multi";
 
+/// The send of proposal `id`: the action a person sends as themselves, with its packed arguments.
+pub fn send_of(id: u64) -> (&'static str, Vec<u8>) {
+    ("sendPreApproved", psio::to_pssz(&(id,)))
+}
+
+/// What the approval that completes proposal `id` sends, IN THIS ORDER, as one transaction of the
+/// person's: the approval, then the send. (The other way round the send would be refused: the approval
+/// it needs is not there yet.)
+pub fn approval_with_send(id: u64) -> [(&'static str, Vec<u8>); 2] {
+    [("approve", psio::to_pssz(&(id,))), send_of(id)]
+}
+
 pub fn account_number(name: &str) -> Option<AccountNumber> {
     AccountNumber::from_exact(name)
         .ok()

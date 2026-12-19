@@ -1522,3 +1522,35 @@ fn a_level_and_a_time_are_said_in_the_pages_words_and_no_two_times_read_the_same
         assert!(seen.insert(duration_words(seconds)), "{seconds}");
     }
 }
+
+// FAULT: the approval that completes a proposal goes without the send (the person presses twice, or
+// the account, which has no fuel, is left to send); or the send goes first (the chain refuses it: the
+// approval it needs is not there yet); or one of the two names another proposal; or "Send now" sends
+// an approval again (refused: already approved).
+#[test]
+fn the_completing_approval_is_the_approval_then_the_send_and_send_now_is_the_send_alone() {
+    let both = approval_with_send(34);
+    assert_eq!(
+        both.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
+        vec!["approve", "sendPreApproved"]
+    );
+    for (method, data) in &both {
+        assert_eq!(
+            psio::from_pssz::<(u64,)>(data).ok(),
+            Some((34,)),
+            "{method}"
+        );
+    }
+    // What each says where the person is shown what they sign: theirs, by its own name.
+    assert_eq!(
+        both.iter()
+            .map(|(method, data)| headline(&act("alice", "auth-multi", method, data)))
+            .collect::<Vec<_>>(),
+        vec!["Approve proposal 34", "Send approved proposal 34"]
+    );
+    let (method, data) = send_of(35);
+    assert_eq!(
+        (method, psio::from_pssz::<(u64,)>(&data).ok()),
+        ("sendPreApproved", Some((35,)))
+    );
+}
