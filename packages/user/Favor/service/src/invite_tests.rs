@@ -2102,6 +2102,62 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
     assert_eq!(w.balance(newcomer), GIFT);
 }
 
+/// THE PRICE RISES BETWEEN THE QUOTE AND THE BLOCK (gofractally/psibase#2673).
+/// An inviter is quoted what an invite takes, pays exactly that into its
+/// deposit, and its `giftInvite` is applied a block or more later, at that
+/// block's prices: here the network billing unit was halved in between,
+/// which puts the cost up by a quarter. The invite is made, and it takes
+/// what the inviter was quoted, to the unit.
+/// (The fault: the invite service took the price again when the action was
+/// applied, the deposit was short by the rise, and no invite was made.)
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
+fn a_gift_invite_is_made_although_the_price_rose_since_its_quote(
+    chain: Chain,
+) -> Result<(), Error> {
+    let w = World::new(chain);
+    let before = w.balance(INVITER);
+    // Quoted (`w.cost`) and paid in.
+    w.pay_in(FUEL + GIFT + w.cost);
+
+    // The price rises. (Sent with an action of the producer's first: a
+    // transaction is billed to the sender of its first action.)
+    let raised = w.push(
+        vec![
+            VirtualServer::pack_from(PRODUCER_ACCOUNT).is_billing_enabled(),
+            VirtualServer::pack_from(account!("vserver")).net_min_unit(4),
+        ],
+        &[],
+    );
+    assert!(raised.error.is_none(), "{:?}", raised.error_text());
+    let now = Invite::push_from(&w.chain, INVITER)
+        .getGiftCost()
+        .get()
+        .unwrap()
+        .value;
+    println!(
+        "the invite's cost when quoted: {}, when applied: {now}",
+        w.cost
+    );
+    // Higher than the quote, and not by more than the half a quote has
+    // over the expected cost.
+    assert!(
+        now > w.cost && now - now / 3 <= w.cost,
+        "{} -> {now}",
+        w.cost
+    );
+
+    let made = w.push(vec![w.gift_invite_action(1, &Key::new())], &[]);
+    assert!(
+        made.error.is_none(),
+        "cost {} when quoted, {now} when applied: {:?}",
+        w.cost,
+        made.error_text()
+    );
+    assert_eq!(before - w.balance(INVITER), FUEL + GIFT + w.cost);
+    assert_eq!(w.deposit(), 0);
+    Ok(())
+}
+
 /// AN INVITE A HOST'S SIGN-UP MAKES (`hostInvite`) gives the new account
 /// what a gift invite gives, says of itself that it is a host's, and
 /// records NO favor: a favor is good will between people, and the account a
