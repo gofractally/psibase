@@ -2870,3 +2870,111 @@ For another machine, on this commit (not run here):
 
 - `EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture` (about 35 minutes)
 - `EX_CROWD=300,400 cargo test --test adv adv_crowd_long -- --ignored --nocapture` (about 10 and 20 minutes; it now fails if anybody is short)
+
+### 19 Dec: the long run's seed 155: a repayment that weakens its own position (rule 15), a hole, not mended
+
+The other machine ran `the_streams_hold_no_default_long` at ba0d0c697b and it failed:
+`K6 booked a loss: (1, 1, 196198, 0) (seed 155, flavour 5, step 1333 at 174021151: erin Two(Poke { market: 1 }))`.
+
+**It reproduces here with the same text at a42575367b**, the rules as they stand: neither
+K1b (b) (a cover made ahead pays the pool) nor C4b (a) (the rounding's ppm) moves it. It is
+committed as the always-run test `seed_155_books_nothing` (`tests/fuzz2.rs`), which is **RED ON
+PURPOSE**: the suite is red by this one test until rule 15 is mended.
+
+**The trace.** The loss is booked in step 1333, it was made in step 1332, and the rule is
+**rule 15, "No margin test: it only lowers debt (D18)"**.
+
+| | before step 1332 | after step 1332 | after step 1333 |
+|---|---|---|---|
+| bob owes (quote) | 85,703,630 | 19,760,525 | 0 (K6 booked 196,198) |
+| bob's collateral (base) | 849,488 | 184,976 | 0 |
+| his break-even, debt over collateral | 100.889 | 106.827 | |
+| the pool's price | 105.897 | 105.893 | 105.852 |
+| the average | 108.613 | 108.608 | 105.859 |
+| collateral over debt at the average | 1.0766 (inside his line) | 1.0167 (outside) | |
+| I16 at the average | holds | holds: 20,073,000 against 19,800,000 | |
+| the same at the pool as it stands | holds | SHORT: 19,571,000 against 19,800,000 | |
+
+- Step 1332, bob: `payBack(65,943,103, worstPrice = any price)`. The pool stands at the band's
+  lower edge (2.5% under the average), so 9b stops the pool leg after 21,237 base (665 of it
+  the fee) for 2,178,472 quote. The sale goes on, as his `worstPrice` allows, into a resting
+  bid at 99.125: 643,275 base for 63,764,634. That bid is under his own break-even of 100.889:
+  each base sold there repays less than its share of the debt. He repays 77% of the debt with
+  78% of the collateral, at 6.4% under the pool, and what is left is weaker than what he had.
+- Rule 15 asks no test after the sale; (h), the least position, passes (184,976 atoms).
+  `payBack`'s K1 ran before the sale, when he was inside his line.
+- I16 after step 1332 holds, because it values the pool at the average; at the pool as it
+  stands he is already short. So no check fires in step 1332.
+- Step 1333, erin: `poke`, 3,600 s later. The clock brings the average onto the pool, C4b cuts
+  the interest (25 atoms not charged: the weakest cannot be covered in full), K1c covers bob
+  whole: 184,791 base sold and 185 of fee raise 19,564,326; K6 books 196,198.
+
+So I16 was asserted at every step and held at every step before the booking: the state passed
+I16 and still booked, because I16 reads the average and a cover sells into the pool as it
+stands. The tie (rule 21) keeps the band's width between the two harmless for a position
+inside its line; nothing keeps it harmless for a position that its owner's own repayment
+left outside its line.
+
+**A hole in the rule set, not a slip of the model**: the model does what rule 15 says.
+Nothing is mended and no parameter is touched.
+
+**What closes it by construction** (written at rule 15 with shapes; NOT built, it changes when a
+borrower can sell out): a repayment never weakens the position.
+- (a) rule 15's sale is bounded by the better of `worstPrice` and the position's own break-even
+  with the fee counted; it fills what helps and stops; then `C' * D >= C * D'` exactly, and both
+  sides of M3 and I16 grow with `C / D`. `payBack` is still never stopped by covers. My reading.
+- (b) the same as a test after the sale; the action is refused whole (a text is needed).
+- (c) D18's test for a trade without new debt (M3 after it): refuses a person outside his line
+  who repays a part, which the 21:00 decision's point 7 forbids.
+- Cost of (a) or (b): a borrower cannot sell collateral through `payBack` below his own
+  break-even; he can still bring the owed token (`toMargin`), add collateral, or name a price
+  that helps.
+
+**Measured** (seeds 0 to 300 of the borrowing stream, 1,500 steps each, one run of 531 s):
+
+| | |
+|---|---|
+| seeds that fail | 1: seed 155 |
+| `payBack`s that repaid, in the 300 other seeds | 2,518 |
+| of them left their sender weaker | 16 (none short) |
+| steps of any action that first left a position short at the pool as it stands while I16 held | 0 in the 300; 1 in seed 155 (step 1332) |
+| seed 155 with no weakening `payBack` sent (emulated in the test, no rule built) | 1,500 steps, 1 repayment held, nothing short, nothing booked |
+
+The last row is the always-run test `seed_155_holds_when_no_repayment_weakens`: a measure of
+the candidate, not a test of a rule. It goes when rule 15 is mended.
+
+**Aids added to `tests/fuzz2.rs`** (none changes a stream that does not ask for it):
+- `EX_TRACE=a..b`: prints the steps a to b of every stream run: the action, the state before and
+  after (pool, average, debts, positions, lend levels, I16), what the step did.
+- `EX_NOW=1`: prints each step that first leaves a position short at the pool as it stands.
+- `EX_FROM=n` and `EX_ALL=1` for `the_streams_hold_no_default_long`: the first seed; and every
+  failing seed is printed with its text and the run goes on (it fails at the end if any did).
+- `EX_GUARD=1`: the emulated mend (a `payBack` that would weaken its sender is not sent).
+- `check2::no_default_at(m, true)`: I16's test with the pool as it stands. A measure, asserted
+  nowhere. Offered at I16: assert it beside I16, so a failure names the step that causes it.
+
+**For another machine**, on the commit of this section, in `packages/user/Ex/model` of a full
+checkout (not run here beyond seeds 0 to 300):
+
+- `EX_SEEDS=1000 EX_ALL=1 cargo test --offline --locked -p ex-model --target <host> --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+  (about 35 minutes; seeds 11 to 1010; expected to fail at its end naming seed 155 and any
+  other seed, each with its text)
+- the same with `EX_GUARD=1` in front (about 35 minutes): what is left with the candidate
+  emulated; expected: no failing seed, and the count of repayments held
+- `EX_CROWD=300,400 cargo test --offline --locked -p ex-model --target <host> --test adv adv_crowd_long -- --ignored --nocapture`
+  (about 10 and 20 minutes; it asserts nobody short)
+
+**Not done**: no hand-made smallest case (one position, one bid, a pool at the band's edge);
+the seed's own step is the case. The walks and worlds of `tests/adv.rs` are not measured with
+the test at the pool as it stands.
+
+**Checks on this commit**:
+- Suite through the logger, every test binary run (`--no-fail-fast`), note "run 5: seed 155 (red on
+  purpose by seed_155_books_nothing)": `ex model stage2 on jubilee: 387.7 s, fail, 135 tests`:
+  134 pass, 1 fails on purpose (`seed_155_books_nothing`), 2 ignored (the two long runs). It is
+  also the first whole logged run since a42575367b: every other binary is green.
+- `ex-vec check`: 191 vectors, 0 failed.
+- `ex-vec coverage`: 191 vectors, 33 rules and 25 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults`: 193 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).

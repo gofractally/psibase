@@ -111,11 +111,25 @@ pub fn walk_short(m: &Model) -> Option<crate::debt::Short> {
 /// average, the worst price any cover is made at. It is M3 with the margin
 /// read as 1. M1 is taken first: the margin rows as they stand.
 pub fn no_default(m: &Model) -> Result<(), String> {
+    no_default_at(m, false)
+}
+
+/// I16's test, and with `as_it_stands` the SAME test with the pool's reserves AS THEY STAND in
+/// place of the average. The second is a MEASURE, promised by no rule (run 5, 19 Dec, the long
+/// run's seed 155): a cover sells into the pool as it stands, and the tie keeps the band's
+/// width between the two harmless only for a position INSIDE ITS LINE; one that an action
+/// left outside its line can pass I16 at the average and be short at the pool already. The
+/// streams count the steps that first leave a position so, by the action's name.
+pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
     for (id, m2) in &m.s2.markets {
         let Some(mk) = m.markets.get(id) else {
             continue;
         };
-        let rr = m.s2.reference_reserves(*id, mk.x, mk.y);
+        let rr = if as_it_stands {
+            [mk.x, mk.y]
+        } else {
+            m.s2.reference_reserves(*id, mk.x, mk.y)
+        };
         let kr = w(rr[0]).mul(w(rr[1]));
         let ff0 = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
         let tokens = [mk.base, mk.quote];
@@ -196,7 +210,12 @@ pub fn no_default(m: &Model) -> Result<(), String> {
                 let z = have.saturating_sub(sd as u128);
                 if z == 0 || w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) < w(d).mul(kr).mul(w(ff0)) {
                     return fail(format!(
-                        "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at the average the pool is left {z} of {} and that does not repay it",
+                        "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at {} the pool is left {z} of {} and that does not repay it",
+                        if as_it_stands {
+                            "the pool as it stands"
+                        } else {
+                            "the average"
+                        },
                         rr[t]
                     ));
                 }
