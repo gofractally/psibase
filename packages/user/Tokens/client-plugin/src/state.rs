@@ -884,7 +884,11 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     };
                     s.view = Some(view);
                     s.memos = memos;
+                    // (The list of the tokens the user issues is stale as
+                    // of THIS answer: a read of it still owed for an
+                    // answer before is now for this one's block.)
                     s.issued_stale = true;
+                    s.issued_for = None;
                 });
             }
             None => {

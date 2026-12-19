@@ -470,6 +470,31 @@ fn the_issued_tokens_answered_from_before_their_block_are_not_taken_and_are_read
     assert_eq!(reads(), vec![], "a read that was taken is not made again");
 }
 
+/// The wallet's query is answered ANEW (the subscription was lost and
+/// asked again) while the list of the tokens the user issues is still
+/// owed for the block of the answer before. What makes the list stale is
+/// now the new answer: the read is for ITS block.
+///
+/// The fault this catches: the read still made for the block of the
+/// answer before, so that a list of before the new answer (which may lack
+/// a token created while the plugin was not listening) is taken.
+#[test]
+fn the_issued_tokens_owed_for_one_answer_are_read_for_the_block_of_the_next_answer() {
+    host_stamps();
+    host_leaves_issued();
+    let subscription = start();
+    answer(subscription, 40);
+    let none = r#""issuedTokens":{"edges":[],"pageInfo":{"hasNextPage":false}}"#;
+    answered_as_of(&[("issuedTokens(", none, 39)], 40);
+    answer(subscription, 50);
+    // (Block 45 has block 40, and not block 50.)
+    answered_as_of(&[("issuedTokens(", none, 45)], 50);
+    block(subscription, 51, vec![]);
+    answered_as_of(&[("issuedTokens(", none, 50)], 50);
+    block(subscription, 52, vec![]);
+    assert_eq!(reads(), vec![], "a read that was taken is not made again");
+}
+
 const HISTORY: &str = "query($after: UInt64) { history(token: 0, first: 2, after: $after) { edges { cursor node { memo amount } } pageInfo { hasNextPage endCursor } } }";
 
 /// The fault this catches: the newest page of history read again for a
