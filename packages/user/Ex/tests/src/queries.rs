@@ -10,14 +10,23 @@ use serde_json::Value;
 pub fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> Result<Value, String> {
     let answer: Value = match user {
         Some(user) => {
-            let token = chain.login(user, EX).map_err(|e| format!("login of {user}: {e}"))?;
+            let token = chain
+                .login(user, EX)
+                .map_err(|e| format!("login of {user}: {e}"))?;
             chain.graphql_auth(EX, query, &token)
         }
         None => chain.graphql(EX, query),
     }
     .map_err(|e| e.to_string())?;
-    if let Some(errors) = answer.get("errors").and_then(|e| e.as_array()).filter(|e| !e.is_empty()) {
-        return Err(errors[0]["message"].as_str().unwrap_or("an error without a message").to_string());
+    if let Some(errors) = answer
+        .get("errors")
+        .and_then(|e| e.as_array())
+        .filter(|e| !e.is_empty())
+    {
+        return Err(errors[0]["message"]
+            .as_str()
+            .unwrap_or("an error without a message")
+            .to_string());
     }
     Ok(answer["data"].clone())
 }

@@ -53,7 +53,8 @@ impl Field {
         self.args.get(name).and_then(Arg::number)
     }
     pub fn need(&self, name: &str) -> Result<u64, String> {
-        self.number(name).ok_or_else(|| format!("{}: argument {name} is missing", self.name))
+        self.number(name)
+            .ok_or_else(|| format!("{}: argument {name} is missing", self.name))
     }
 }
 
@@ -107,7 +108,11 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
                     i += 1;
                 }
                 let digits: String = chars[start..i].iter().collect();
-                out.push(Token::Int(digits.parse().map_err(|_| format!("{digits} is no number"))?));
+                out.push(Token::Int(
+                    digits
+                        .parse()
+                        .map_err(|_| format!("{digits} is no number"))?,
+                ));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = i;
@@ -195,7 +200,12 @@ impl Parser {
                 Some(Token::Punct('{')) => self.selection()?,
                 _ => Vec::new(),
             };
-            fields.push(Field { key, name, args, fields: fields_of });
+            fields.push(Field {
+                key,
+                name,
+                args,
+                fields: fields_of,
+            });
         }
         Ok(fields)
     }
@@ -203,7 +213,10 @@ impl Parser {
 
 /// The operation's selection.
 pub fn parse(text: &str) -> Result<Vec<Field>, String> {
-    let mut p = Parser { tokens: tokens(text)?, at: 0 };
+    let mut p = Parser {
+        tokens: tokens(text)?,
+        at: 0,
+    };
     if p.peek() == Some(&Token::Name("query".into())) {
         p.at += 1;
         if matches!(p.peek(), Some(Token::Name(_))) {
@@ -222,18 +235,29 @@ pub fn parse(text: &str) -> Result<Vec<Field>, String> {
 /// has not is refused: the schema has no such field.
 pub fn select(whole: &Value, fields: &[Field]) -> Result<Value, String> {
     match whole {
-        Value::Array(items) => Ok(Value::Array(items.iter().map(|item| select(item, fields)).collect::<Result<_, _>>()?)),
+        Value::Array(items) => Ok(Value::Array(
+            items
+                .iter()
+                .map(|item| select(item, fields))
+                .collect::<Result<_, _>>()?,
+        )),
         Value::Object(members) => {
             if fields.is_empty() {
                 return Err("an object needs a selection".into());
             }
             let mut out = Map::new();
             for field in fields {
-                let value = members.get(&field.name).ok_or_else(|| format!("no field {}", field.name))?;
+                let value = members
+                    .get(&field.name)
+                    .ok_or_else(|| format!("no field {}", field.name))?;
                 let value = match value {
-                    Value::Object(_) | Value::Array(_) if !field.fields.is_empty() => select(value, &field.fields)?,
+                    Value::Object(_) | Value::Array(_) if !field.fields.is_empty() => {
+                        select(value, &field.fields)?
+                    }
                     Value::Object(_) => return Err(format!("{} needs a selection", field.name)),
-                    Value::Array(items) if items.iter().any(Value::is_object) => return Err(format!("{} needs a selection", field.name)),
+                    Value::Array(items) if items.iter().any(Value::is_object) => {
+                        return Err(format!("{} needs a selection", field.name))
+                    }
                     other => other.clone(),
                 };
                 out.insert(field.key.clone(), value);
@@ -253,11 +277,23 @@ mod tests {
     fn an_alias_an_enum_word_a_list_and_a_nested_selection_are_read() {
         let fields = parse("query { public { bids: book(market: 3, side: BUY, after: \"17\") { edges { node { remaining } } } spot(tokens: [1, 2]) } }").unwrap();
         let public = &fields[0];
-        assert_eq!((public.fields[0].key.as_str(), public.fields[0].name.as_str()), ("bids", "book"));
+        assert_eq!(
+            (
+                public.fields[0].key.as_str(),
+                public.fields[0].name.as_str()
+            ),
+            ("bids", "book")
+        );
         assert_eq!(public.fields[0].args["side"], Arg::Word("BUY".into()));
         assert_eq!(public.fields[0].number("after"), Some(17));
-        assert_eq!(public.fields[1].args["tokens"], Arg::List(vec![Arg::Int(1), Arg::Int(2)]));
-        assert_eq!(public.fields[0].fields[0].fields[0].fields[0].name, "remaining");
+        assert_eq!(
+            public.fields[1].args["tokens"],
+            Arg::List(vec![Arg::Int(1), Arg::Int(2)])
+        );
+        assert_eq!(
+            public.fields[0].fields[0].fields[0].fields[0].name,
+            "remaining"
+        );
     }
 
     #[test]

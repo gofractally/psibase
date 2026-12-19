@@ -82,18 +82,42 @@ fn step(w: &str, t: &JTransfer) -> u8 {
 /// `ex`: the exchange's account. `is_final` is the reader's to say.
 pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Leg {
     let (entry, w, trade) = decoded(t, user, ex);
-    Leg { step: step(&w, t), entry, t: trade }
+    Leg {
+        step: step(&w, t),
+        entry,
+        t: trade,
+    }
 }
 
 fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) {
-    let incoming = t.to.trustee == ex && t.to.beneficiary == user && t.to.kind == SPOT_KIND && !(t.from.trustee == user && t.from.beneficiary == user);
-    let mut entry = Entry { seq: t.seq, time: t.time, token: t.token_id, amount: t.amount, memo: t.memo.clone(), what: what::OTHER.into(), legs: 1, ..Entry::default() };
+    let incoming = t.to.trustee == ex
+        && t.to.beneficiary == user
+        && t.to.kind == SPOT_KIND
+        && !(t.from.trustee == user && t.from.beneficiary == user);
+    let mut entry = Entry {
+        seq: t.seq,
+        time: t.time,
+        token: t.token_id,
+        amount: t.amount,
+        memo: t.memo.clone(),
+        what: what::OTHER.into(),
+        legs: 1,
+        ..Entry::default()
+    };
     entry.incoming = incoming || (t.to.beneficiary == user && t.to.kind == SPOT_KIND);
-    let data: Option<Value> = (!t.data.is_empty()).then(|| serde_json::from_str(&t.data).ok()).flatten();
-    let Some(data) = data.as_ref().and_then(Value::as_object).filter(|d| int(d.get("v")) == Some(1)) else {
+    let data: Option<Value> = (!t.data.is_empty())
+        .then(|| serde_json::from_str(&t.data).ok())
+        .flatten();
+    let Some(data) = data
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|d| int(d.get("v")) == Some(1))
+    else {
         // A person's own deposit and withdrawal carry no data.
         let own = |a: &crate::wire::JAddress| a.trustee == user && a.beneficiary == user;
-        let spot = |a: &crate::wire::JAddress| a.trustee == ex && a.beneficiary == user && a.kind == SPOT_KIND;
+        let spot = |a: &crate::wire::JAddress| {
+            a.trustee == ex && a.beneficiary == user && a.kind == SPOT_KIND
+        };
         if t.data.is_empty() && spot(&t.to) && !spot(&t.from) {
             entry.what = what::DEPOSIT.into();
         } else if t.data.is_empty() && spot(&t.from) && own(&t.to) {
@@ -101,7 +125,11 @@ fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) 
         }
         return (entry, String::new(), None);
     };
-    let w = data.get("w").and_then(Value::as_str).unwrap_or_default().to_string();
+    let w = data
+        .get("w")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     entry.what = match Some(w.as_str()) {
         Some("place") => what::PLACE,
         Some("fill") => what::FILL,
@@ -116,7 +144,10 @@ fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) 
     entry.market = int(data.get("mk")).map(|m| m as u32);
     entry.side = int(data.get("s")).map(|s| if s == 0 { BUY } else { SELL }.to_string());
     if let (Some(m), Some(x)) = (int(data.get("m")), signed(data.get("x"))) {
-        entry.price = Some(Price { m: m as u32, x: x as i32 });
+        entry.price = Some(Price {
+            m: m as u32,
+            x: x as i32,
+        });
     }
     entry.order = int(data.get("o")).filter(|o| *o != 0);
     entry.base = int(data.get("b"));

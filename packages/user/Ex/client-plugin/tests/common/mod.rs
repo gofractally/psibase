@@ -55,7 +55,13 @@ pub struct AOrder {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Ex(String, Vec<u8>),
-    Pay { token: u32, from: Address, to: Address, amount: u64, memo: String },
+    Pay {
+        token: u32,
+        from: Address,
+        to: Address,
+        amount: u64,
+        memo: String,
+    },
 }
 
 /// A payment an app asked the person for, as the wallet keeps it on record
@@ -147,25 +153,47 @@ pub struct Wallet {
 impl Wallet {
     /// A wallet whose view the host shows and where the person allows (`approve`), with the read grant given.
     pub fn shown() -> Wallet {
-        Wallet { approve: true, read: Some(true), ..Wallet::default() }
+        Wallet {
+            approve: true,
+            read: Some(true),
+            ..Wallet::default()
+        }
     }
 
     /// The requests that wait for the person, by id.
     pub fn waiting(&self) -> Vec<String> {
-        self.asked.iter().filter(|a| a.status == wallet::decision::WAITING).map(|a| a.id.clone()).collect()
+        self.asked
+            .iter()
+            .filter(|a| a.status == wallet::decision::WAITING)
+            .map(|a| a.id.clone())
+            .collect()
     }
 
     /// The person decides a request on the wallet's own page.
     pub fn decide(&mut self, id: &str, allow: bool) {
-        let asked = self.asked.iter_mut().find(|a| a.id == id && a.status == wallet::decision::WAITING).expect("a request that waits");
-        asked.status = if allow { wallet::decision::ALLOWED } else { wallet::decision::DECLINED }.to_string();
+        let asked = self
+            .asked
+            .iter_mut()
+            .find(|a| a.id == id && a.status == wallet::decision::WAITING)
+            .expect("a request that waits");
+        asked.status = if allow {
+            wallet::decision::ALLOWED
+        } else {
+            wallet::decision::DECLINED
+        }
+        .to_string();
     }
 
     /// The person gives a standing permission (on a request that asked for one): payments of `token`
     /// from their own balance to `to`, each at most `each`, `total` in all.
     pub fn give(&mut self, token: u32, to: Address, each: u64, total: u64) {
         self.standing.retain(|p| !(p.token == token && p.to == to));
-        self.standing.push(Standing { token, to, each, left: total });
+        self.standing.push(Standing {
+            token,
+            to,
+            each,
+            left: total,
+        });
     }
 }
 
@@ -274,28 +302,45 @@ mod wallet_schema {
                 return Err("not-signed-in".to_string());
             }
             if tokens.len() > api::live_schema::MAX_TOKENS {
-                return Err(format!("at most {} tokens are read in one query", api::live_schema::MAX_TOKENS));
+                return Err(format!(
+                    "at most {} tokens are read in one query",
+                    api::live_schema::MAX_TOKENS
+                ));
             }
             match &self.rows {
                 None => Ok(None),
                 Some(Err(why)) => Err(why.clone()),
-                Some(Ok(rows)) => Ok(Some(api::HeldBy { rows: tokens.iter().flat_map(|token| rows.get(token).cloned().unwrap_or_default()).collect(), more: false })),
+                Some(Ok(rows)) => Ok(Some(api::HeldBy {
+                    rows: tokens
+                        .iter()
+                        .flat_map(|token| rows.get(token).cloned().unwrap_or_default())
+                        .collect(),
+                    more: false,
+                })),
             }
         }
         // (As the wallet's plugin writes it. The person's own balance of each token, in the order given; a
         // number that is no token's is null at its place; without the read grant the field fails.)
-        fn user_balances(&self, tokens: Vec<u32>) -> std::result::Result<Option<Vec<Option<api::OneBalance>>>, String> {
+        fn user_balances(
+            &self,
+            tokens: Vec<u32>,
+        ) -> std::result::Result<Option<Vec<Option<api::OneBalance>>>, String> {
             *self.asked_own.borrow_mut() = Some(tokens.clone());
             if !self.signed_in {
                 return Err("not-signed-in".to_string());
             }
             if tokens.len() > api::live_schema::MAX_TOKENS {
-                return Err(format!("at most {} tokens are read in one query", api::live_schema::MAX_TOKENS));
+                return Err(format!(
+                    "at most {} tokens are read in one query",
+                    api::live_schema::MAX_TOKENS
+                ));
             }
             match &self.own {
                 None => Ok(None),
                 Some(Err(why)) => Err(why.clone()),
-                Some(Ok(own)) => Ok(Some(tokens.iter().map(|token| own.get(token).cloned()).collect())),
+                Some(Ok(own)) => Ok(Some(
+                    tokens.iter().map(|token| own.get(token).cloned()).collect(),
+                )),
             }
         }
     }
@@ -308,39 +353,97 @@ pub const NOT_GRANTED: &str = "not-granted: you have not let ex read your balanc
 
 /// The tokens a live query's `heldBy` names (what the wallet then reads).
 pub fn wallet_live_tokens(query: &[u8]) -> Vec<u32> {
-    let root = WalletRoot { signed_in: true, ..WalletRoot::default() };
+    let root = WalletRoot {
+        signed_in: true,
+        ..WalletRoot::default()
+    };
     psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
     root.asked.take()
 }
 
 /// The tokens a live query's `userBalances` names; none: the query selects no `userBalances`.
 pub fn wallet_own_tokens(query: &[u8]) -> Option<Vec<u32>> {
-    let root = WalletRoot { signed_in: true, ..WalletRoot::default() };
+    let root = WalletRoot {
+        signed_in: true,
+        ..WalletRoot::default()
+    };
     psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
     root.asked_own.take()
 }
 
 /// One answer of the wallet's plugin to a live query of `heldBy`.
-pub fn wallet_live_answer(query: &[u8], signed_in: bool, rows: Option<Result<BTreeMap<u32, Vec<wallet::HeldByRow>>, String>>) -> Vec<u8> {
-    psio::graphql::service::answer(&WalletRoot { signed_in, rows, ..WalletRoot::default() }, query, &psio::graphql::Limits::default())
+pub fn wallet_live_answer(
+    query: &[u8],
+    signed_in: bool,
+    rows: Option<Result<BTreeMap<u32, Vec<wallet::HeldByRow>>, String>>,
+) -> Vec<u8> {
+    psio::graphql::service::answer(
+        &WalletRoot {
+            signed_in,
+            rows,
+            ..WalletRoot::default()
+        },
+        query,
+        &psio::graphql::Limits::default(),
+    )
 }
 
 /// One answer of the wallet's plugin to a live query of `userBalances`.
-pub fn wallet_own_answer(query: &[u8], signed_in: bool, own: Option<Result<BTreeMap<u32, wallet::OneBalance>, String>>) -> Vec<u8> {
-    psio::graphql::service::answer(&WalletRoot { signed_in, own, ..WalletRoot::default() }, query, &psio::graphql::Limits::default())
+pub fn wallet_own_answer(
+    query: &[u8],
+    signed_in: bool,
+    own: Option<Result<BTreeMap<u32, wallet::OneBalance>, String>>,
+) -> Vec<u8> {
+    psio::graphql::service::answer(
+        &WalletRoot {
+            signed_in,
+            own,
+            ..WalletRoot::default()
+        },
+        query,
+        &psio::graphql::Limits::default(),
+    )
 }
 
 /// The person's own balances of `tokens` as `ledger` has them, as the wallet says them to an app (`userBalances`).
-pub fn own_balances(chain: &MockEx, ledger: &Ledger, user: &str, tokens: &[u32]) -> BTreeMap<u32, wallet::OneBalance> {
-    let said = chain.tokens.user_balances(ledger, Some(user), true, tokens).expect("the mock's balances");
+pub fn own_balances(
+    chain: &MockEx,
+    ledger: &Ledger,
+    user: &str,
+    tokens: &[u32],
+) -> BTreeMap<u32, wallet::OneBalance> {
+    let said = chain
+        .tokens
+        .user_balances(ledger, Some(user), true, tokens)
+        .expect("the mock's balances");
     let said = said.as_array().expect("one a token");
-    tokens.iter().zip(said).filter(|(_, one)| !one.is_null()).map(|(token, one)| (*token, wallet::OneBalance { units: one["units"].as_u64().unwrap(), text: one["text"].as_str().unwrap().to_string() })).collect()
+    tokens
+        .iter()
+        .zip(said)
+        .filter(|(_, one)| !one.is_null())
+        .map(|(token, one)| {
+            (
+                *token,
+                wallet::OneBalance {
+                    units: one["units"].as_u64().unwrap(),
+                    text: one["text"].as_str().unwrap().to_string(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// The rows the exchange holds for `user` in `tokens`, from the mock's ledger, as the wallet says them.
-pub fn held_rows(chain: &MockEx, user: &str, tokens: &[u32]) -> BTreeMap<u32, Vec<wallet::HeldByRow>> {
+pub fn held_rows(
+    chain: &MockEx,
+    user: &str,
+    tokens: &[u32],
+) -> BTreeMap<u32, Vec<wallet::HeldByRow>> {
     let mut out: BTreeMap<u32, Vec<wallet::HeldByRow>> = BTreeMap::new();
-    let said = chain.tokens.held_by(&chain.model.ledger, "ex", Some(user), tokens, 0).expect("the mock's rows");
+    let said = chain
+        .tokens
+        .held_by(&chain.model.ledger, "ex", Some(user), tokens, 0)
+        .expect("the mock's rows");
     for row in said["rows"].as_array().expect("rows") {
         let token = row["tokenId"].as_u64().unwrap() as u32;
         out.entry(token).or_default().push(wallet::HeldByRow {
@@ -437,11 +540,27 @@ pub struct Host {
 pub fn ledger() -> Ledger {
     let mut ledger = Ledger::default();
     for (id, precision) in [(BASE, 4u8), (QUOTE, 2), (OTHER, 0)] {
-        ledger.create(id, Token { precision, flags: flags::LISTABLE, may_proxy: 0, issuer: "issuer".into(), supply: 0, denies_ex: false }).unwrap();
+        ledger
+            .create(
+                id,
+                Token {
+                    precision,
+                    flags: flags::LISTABLE,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            )
+            .unwrap();
         ledger.accepted.insert(id);
         for person in ["alice", "bob", "carol"] {
-            ledger.issue(&Address::spot(person), id, 1_000_000_000, terms::SPOT).unwrap();
-            ledger.issue(&Address::wallet(person), id, 500_000_000, terms::OWN).unwrap();
+            ledger
+                .issue(&Address::spot(person), id, 1_000_000_000, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(person), id, 500_000_000, terms::OWN)
+                .unwrap();
         }
     }
     ledger
@@ -464,14 +583,32 @@ pub const REPLACED: &str = "replaced by a newer subscription";
 /// `text`; of anything else the body as it is; 200 characters at the most.
 /// No body of such an answer reaches a plugin.
 pub fn refused_query(status: u16, body: &[u8]) -> Vec<u8> {
-    let refusal = serde_json::from_slice::<serde_json::Value>(body).ok().filter(|_| status == 500).and_then(|said| said.get("text").and_then(|t| t.as_str()).map(str::to_string));
-    let words: String = refusal.unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string()).chars().take(200).collect();
-    failure("refused", &format!("the node refused the query ({status}): {words}"))
+    let refusal = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .filter(|_| status == 500)
+        .and_then(|said| {
+            said.get("text")
+                .and_then(|t| t.as_str())
+                .map(str::to_string)
+        });
+    let words: String = refusal
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string())
+        .chars()
+        .take(200)
+        .collect();
+    failure(
+        "refused",
+        &format!("the node refused the query ({status}): {words}"),
+    )
 }
 
 fn units(decimal: &str, precision: u8) -> u64 {
     let (whole, part) = decimal.split_once('.').unwrap_or((decimal, ""));
-    assert_eq!(part.len(), precision as usize, "{decimal} has not the token's places");
+    assert_eq!(
+        part.len(),
+        precision as usize,
+        "{decimal} has not the token's places"
+    );
     format!("{whole}{part}").parse().unwrap()
 }
 
@@ -479,7 +616,12 @@ fn model_address(a: &wallet::Address, user: &str) -> Address {
     if a.trustee.is_empty() && a.beneficiary.is_empty() {
         return Address::wallet(user);
     }
-    Address { trustee: a.trustee.clone(), beneficiary: a.beneficiary.clone(), kind: a.kind, tag: a.tag }
+    Address {
+        trustee: a.trustee.clone(),
+        beneficiary: a.beneficiary.clone(),
+        kind: a.kind,
+        tag: a.tag,
+    }
 }
 
 fn refused(words: impl Into<String>) -> (&'static str, Vec<u8>) {
@@ -496,7 +638,13 @@ fn refused(words: impl Into<String>) -> (&'static str, Vec<u8>) {
 /// [`wallet_own_answer`]. A figure of the person's own balance is asked by
 /// no call: `sources_of_user` is not played, and a plugin that calls it
 /// fails the test.)
-pub fn wallet_answer(wallet_state: &mut Wallet, chain: &MockEx, user: &str, txs: &mut BTreeMap<u64, Vec<Step>>, envelope: &Envelope) -> (&'static str, Vec<u8>) {
+pub fn wallet_answer(
+    wallet_state: &mut Wallet,
+    chain: &MockEx,
+    user: &str,
+    txs: &mut BTreeMap<u64, Vec<Step>>,
+    envelope: &Envelope,
+) -> (&'static str, Vec<u8>) {
     use wallet::api::args as w;
     use wallet::decision::{ALLOWED, DECLINED, WAITING};
     wallet_state.calls.push(envelope.method.clone());
@@ -658,7 +806,11 @@ impl Host {
             store: Store::default(),
             chain,
             user: String::new(),
-            wallet: Wallet { approve: true, read: Some(true), ..Wallet::default() },
+            wallet: Wallet {
+                approve: true,
+                read: Some(true),
+                ..Wallet::default()
+            },
             follows: true,
             refuse_subscriptions: None,
             subs: BTreeMap::new(),
@@ -695,7 +847,18 @@ impl Host {
     /// With one market (1: BASE/QUOTE, fee 0.3%) made by carol at 1 base atom = 2 quote atoms.
     pub fn with_market() -> Host {
         let mut host = Host::start();
-        host.chain.act("carol", &Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }).unwrap();
+        host.chain
+            .act(
+                "carol",
+                &Action::CreateMarket {
+                    base: BASE,
+                    quote: QUOTE,
+                    base_amount: 10_000_000,
+                    quote_amount: 20_000_000,
+                    fee_ppm: 3000,
+                },
+            )
+            .unwrap();
         host.block();
         host
     }
@@ -721,11 +884,27 @@ impl Host {
     /// arrives AFTER that word, as an answer on its way does.
     pub fn becomes(&mut self, user: &str) {
         let block = self.chain.head();
-        let late: Vec<(u64, Vec<u8>)> = self.wallet.own_lives.iter().map(|(id, (query, _))| (*id, self.own_answer(query))).filter(|(id, answer)| *answer != self.wallet.own_lives[id].1).collect();
+        let late: Vec<(u64, Vec<u8>)> = self
+            .wallet
+            .own_lives
+            .iter()
+            .map(|(id, (query, _))| (*id, self.own_answer(query)))
+            .filter(|(id, answer)| *answer != self.wallet.own_lives[id].1)
+            .collect();
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         for (id, answer) in late {
-            broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: self.follows, answer }));
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Live {
+                    block,
+                    pending: false,
+                    followed: self.follows,
+                    answer,
+                }),
+            );
         }
         self.serve(None);
     }
@@ -735,7 +914,10 @@ impl Host {
     }
 
     fn stamp(&self) -> Stamp {
-        Stamp { number: self.chain.head(), id: format!("{:08x}", self.chain.head()) }
+        Stamp {
+            number: self.chain.head(),
+            id: format!("{:08x}", self.chain.head()),
+        }
     }
 
     fn answer_subscription(&mut self, id: u64, text: String) {
@@ -747,11 +929,32 @@ impl Host {
         }
         let answer = answer.into_bytes();
         let block = self.chain.head();
-        broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block, answer: Some(answer), events: Vec::new() }));
+        broker::reply(
+            plugin,
+            id,
+            NEXT,
+            psio::to_pssz(&Update {
+                block,
+                answer: Some(answer),
+                events: Vec::new(),
+            }),
+        );
         if self.follows {
-            self.subs.insert(id, Sub { text, answered_in: self.chain.block, held: self.chain.events_so_far() });
+            self.subs.insert(
+                id,
+                Sub {
+                    text,
+                    answered_in: self.chain.block,
+                    held: self.chain.events_so_far(),
+                },
+            );
         } else {
-            broker::reply(plugin, id, ERROR, failure("no-place", "the node sends no events now"));
+            broker::reply(
+                plugin,
+                id,
+                ERROR,
+                failure("no-place", "the node sends no events now"),
+            );
         }
     }
 
@@ -761,8 +964,15 @@ impl Host {
         let user = self.user.clone();
         for step in steps {
             let done = match step {
-                Step::Pay { token, from, to, amount, memo } => self.chain.transfer(&user, *token, from, to, *amount, memo),
-                Step::Ex(method, data) => model_action(method, data).and_then(|action| self.chain.act(&user, &action).map(|_| ())),
+                Step::Pay {
+                    token,
+                    from,
+                    to,
+                    amount,
+                    memo,
+                } => self.chain.transfer(&user, *token, from, to, *amount, memo),
+                Step::Ex(method, data) => model_action(method, data)
+                    .and_then(|action| self.chain.act(&user, &action).map(|_| ())),
             };
             if let Err(why) = done {
                 self.chain = before;
@@ -776,7 +986,10 @@ impl Host {
         let (method, body) = match self.run(&steps) {
             Ok(()) => {
                 self.applied.push(steps);
-                let done = Applied { id: format!("{:04x}", self.applied.len()), block: Some(self.stamp()) };
+                let done = Applied {
+                    id: format!("{:04x}", self.applied.len()),
+                    block: Some(self.stamp()),
+                };
                 (OK, psio::to_pssz(&done))
             }
             Err(why) => {
@@ -793,7 +1006,13 @@ impl Host {
     }
 
     fn wallet_call(&mut self, envelope: &Envelope) -> (&'static str, Vec<u8>) {
-        wallet_answer(&mut self.wallet, &self.chain, &self.user, &mut self.txs, envelope)
+        wallet_answer(
+            &mut self.wallet,
+            &self.chain,
+            &self.user,
+            &mut self.txs,
+            envelope,
+        )
     }
 
     /// What the wallet's plugin answers a live query now: the rows of the mock's ledger.
@@ -815,7 +1034,12 @@ impl Host {
             _ if self.wallet.fail_own.is_some() => Err(self.wallet.fail_own.clone().unwrap()),
             Some(true) => {
                 let seen = self.wallet.seen.as_ref().filter(|_| self.wallet.behind);
-                Ok(own_balances(&self.chain, seen.unwrap_or(&self.chain.model.ledger), &self.user, &tokens))
+                Ok(own_balances(
+                    &self.chain,
+                    seen.unwrap_or(&self.chain.model.ledger),
+                    &self.user,
+                    &tokens,
+                ))
             }
             _ => Err(NOT_GRANTED.to_string()),
         };
@@ -830,7 +1054,14 @@ impl Host {
         let (query,): (Vec<u8>,) = psio::from_pssz(body).unwrap();
         self.wallet.calls.push("live".into());
         let block = self.chain.head();
-        let said = |answer: Vec<u8>| psio::to_pssz(&Live { block, pending: false, followed: self.follows, answer });
+        let said = |answer: Vec<u8>| {
+            psio::to_pssz(&Live {
+                block,
+                pending: false,
+                followed: self.follows,
+                answer,
+            })
+        };
         match wallet_own_tokens(&query) {
             Some(tokens) => {
                 self.wallet.own_opened.push(tokens);
@@ -846,7 +1077,12 @@ impl Host {
             }
             None => {
                 self.wallet.opened.push(wallet_live_tokens(&query));
-                broker::reply(plugin, id, NEXT, said(wallet_live_answer(&query, !self.user.is_empty(), None)));
+                broker::reply(
+                    plugin,
+                    id,
+                    NEXT,
+                    said(wallet_live_answer(&query, !self.user.is_empty(), None)),
+                );
                 let answer = self.held_answer(&query);
                 broker::reply(plugin, id, NEXT, said(answer.clone()));
                 self.wallet.lives.insert(id, (query, answer));
@@ -862,7 +1098,17 @@ impl Host {
         for id in ids {
             let answer = self.held_answer(&self.wallet.lives[&id].0);
             if answer != self.wallet.lives[&id].1 {
-                broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: self.follows, answer: answer.clone() }));
+                broker::reply(
+                    plugin,
+                    id,
+                    NEXT,
+                    psio::to_pssz(&Live {
+                        block,
+                        pending: false,
+                        followed: self.follows,
+                        answer: answer.clone(),
+                    }),
+                );
                 self.wallet.lives.get_mut(&id).unwrap().1 = answer;
             }
         }
@@ -875,7 +1121,17 @@ impl Host {
         for id in ids {
             let answer = self.own_answer(&self.wallet.own_lives[&id].0);
             if answer != self.wallet.own_lives[&id].1 {
-                broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: self.follows, answer: answer.clone() }));
+                broker::reply(
+                    plugin,
+                    id,
+                    NEXT,
+                    psio::to_pssz(&Live {
+                        block,
+                        pending: false,
+                        followed: self.follows,
+                        answer: answer.clone(),
+                    }),
+                );
                 self.wallet.own_lives.get_mut(&id).unwrap().1 = answer;
             }
         }
@@ -900,7 +1156,10 @@ impl Host {
 
     /// The wallet's plugin ends every live query open on it, with these words.
     pub fn end_wallet_lives(&mut self, words: &str) {
-        for (id, _) in std::mem::take(&mut self.wallet.lives).into_iter().chain(std::mem::take(&mut self.wallet.own_lives)) {
+        for (id, _) in std::mem::take(&mut self.wallet.lives)
+            .into_iter()
+            .chain(std::mem::take(&mut self.wallet.own_lives))
+        {
             broker::reply(plugin, id, ERROR, psio::to_pssz(&words.to_string()));
         }
         self.serve(None);
@@ -916,7 +1175,10 @@ impl Host {
             for envelope in out {
                 if let Some(answered) = envelope.in_reply_to {
                     if envelope.method == NEXT {
-                        self.items.entry(answered).or_default().push(psio::from_pssz(&envelope.body).unwrap());
+                        self.items
+                            .entry(answered)
+                            .or_default()
+                            .push(psio::from_pssz(&envelope.body).unwrap());
                     } else if request == Some(answered) {
                         reply = Some(envelope);
                     } else {
@@ -948,7 +1210,8 @@ impl Host {
                     continue;
                 }
                 if envelope.to != HOST || id == 0 {
-                    self.notified.push((envelope.to.clone(), envelope.method.clone()));
+                    self.notified
+                        .push((envelope.to.clone(), envelope.method.clone()));
                     continue;
                 }
                 let (method, body) = match envelope.method.as_str() {
@@ -958,9 +1221,14 @@ impl Host {
                     }
                     "table_range" => {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        (OK, psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()))
+                        (
+                            OK,
+                            psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()),
+                        )
                     }
-                    "table_apply" if self.fail_writes => (ERROR, failure("host", "the device could not be written")),
+                    "table_apply" if self.fail_writes => {
+                        (ERROR, failure("host", "the device could not be written"))
+                    }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.apply(&a.writes)))
@@ -970,7 +1238,12 @@ impl Host {
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
                         // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
-                        let older: Vec<u64> = self.subs.keys().copied().chain(self.held_subs.iter().map(|(id, _)| *id)).collect();
+                        let older: Vec<u64> = self
+                            .subs
+                            .keys()
+                            .copied()
+                            .chain(self.held_subs.iter().map(|(id, _)| *id))
+                            .collect();
                         self.subs.clear();
                         self.held_subs.clear();
                         for old in older {
@@ -987,17 +1260,31 @@ impl Host {
                             self.answer_subscription(id, text);
                         } else {
                             // (Held by the host: the plugin's wait for it is not timed.)
-                            broker::reply(plugin, id, psibase_client_plugin::envelope::HELD, Vec::new());
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::HELD,
+                                Vec::new(),
+                            );
                             self.held_subs.push((id, text));
                         }
                         continue;
                     }
                     "read" | "read_at" => {
                         let text = match envelope.method.as_str() {
-                            "read" => String::from_utf8(psio::from_pssz::<args::read>(&envelope.body).unwrap().request.body).unwrap(),
+                            "read" => String::from_utf8(
+                                psio::from_pssz::<args::read>(&envelope.body)
+                                    .unwrap()
+                                    .request
+                                    .body,
+                            )
+                            .unwrap(),
                             _ => {
                                 let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
-                                assert!(a.at_least <= self.chain.block, "a read at a block the node has not");
+                                assert!(
+                                    a.at_least <= self.chain.block,
+                                    "a read at a block the node has not"
+                                );
                                 String::from_utf8(a.request.body).unwrap()
                             }
                         };
@@ -1011,18 +1298,31 @@ impl Host {
                             None => {}
                         }
                         if self.fail_reads {
-                            (ERROR, failure("lost", "the connection to the node was lost"))
+                            (
+                                ERROR,
+                                failure("lost", "the connection to the node was lost"),
+                            )
                         } else {
-                            let (status, body) = self.chain.answered(self.reader().map(str::to_string).as_deref(), &text);
+                            let (status, body) = self
+                                .chain
+                                .answered(self.reader().map(str::to_string).as_deref(), &text);
                             match status {
-                                200 => (OK, psio::to_pssz(&Stamped { body: body.into_bytes(), block: Some(self.stamp()) })),
+                                200 => (
+                                    OK,
+                                    psio::to_pssz(&Stamped {
+                                        body: body.into_bytes(),
+                                        block: Some(self.stamp()),
+                                    }),
+                                ),
                                 _ => (ERROR, refused_query(status, body.as_bytes())),
                             }
                         }
                     }
                     "submit" | "submit_under" => {
                         let actions = if envelope.method == "submit" {
-                            psio::from_pssz::<args::submit>(&envelope.body).unwrap().actions
+                            psio::from_pssz::<args::submit>(&envelope.body)
+                                .unwrap()
+                                .actions
                         } else {
                             let a: args::submit_under = psio::from_pssz(&envelope.body).unwrap();
                             self.under.push(a.permission);
@@ -1044,7 +1344,10 @@ impl Host {
                             }
                             continue;
                         }
-                        let steps: Vec<Step> = actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect();
+                        let steps: Vec<Step> = actions
+                            .into_iter()
+                            .map(|action| Step::Ex(action.method, action.data))
+                            .collect();
                         if self.hold_submit {
                             self.held_submits.push((id, steps));
                         } else {
@@ -1059,7 +1362,14 @@ impl Host {
                     }
                     "tx_add" => {
                         let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
-                        self.txs.get_mut(&a.handle).expect("an open transaction").extend(a.actions.into_iter().map(|action| Step::Ex(action.method, action.data)));
+                        self.txs
+                            .get_mut(&a.handle)
+                            .expect("an open transaction")
+                            .extend(
+                                a.actions
+                                    .into_iter()
+                                    .map(|action| Step::Ex(action.method, action.data)),
+                            );
                         (OK, Vec::new())
                     }
                     "tx_submit" => {
@@ -1080,7 +1390,10 @@ impl Host {
                     "sleep" => {
                         let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
                         self.slept.push(a.ms);
-                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms.min(LONGEST_SLEEP_MS) as u64, id));
+                        self.sleepers.push((
+                            psibase_client_plugin::now_ms() + a.ms.min(LONGEST_SLEEP_MS) as u64,
+                            id,
+                        ));
                         continue;
                     }
                     other => {
@@ -1104,10 +1417,23 @@ impl Host {
     /// the next block opens `seconds` later.
     pub fn block_after(&mut self, seconds: u32) {
         let block = self.chain.block;
-        let ids: Vec<(u64, usize)> = self.subs.iter().map(|(id, s)| (*id, if s.answered_in == block { s.held } else { 0 })).collect();
+        let ids: Vec<(u64, usize)> = self
+            .subs
+            .iter()
+            .map(|(id, s)| (*id, if s.answered_in == block { s.held } else { 0 }))
+            .collect();
         for (id, held) in ids {
             let events = self.chain.events_after(block, held, self.reader());
-            broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block, answer: None, events }));
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Update {
+                    block,
+                    answer: None,
+                    events,
+                }),
+            );
         }
         // (A wallet that is `late`: the exchange's plugin has done with the block before the wallet hears of it.)
         if self.wallet.late {
@@ -1190,7 +1516,10 @@ impl Host {
 
     /// The transactions that left the plugin and were not answered (`hold_submit`).
     pub fn held_submitted(&self) -> Vec<Vec<Step>> {
-        self.held_submits.iter().map(|(_, steps)| steps.clone()).collect()
+        self.held_submits
+            .iter()
+            .map(|(_, steps)| steps.clone())
+            .collect()
     }
 
     /// The app is CLOSED on this device for `seconds` (the module does not
@@ -1215,7 +1544,12 @@ impl Host {
     /// what the plugin asks for then is served before the clock goes on.
     fn pass(&mut self, until: u64) {
         loop {
-            let next = self.sleepers.iter().map(|(at, _)| *at).min().filter(|at| *at < until && *at > psibase_client_plugin::now_ms());
+            let next = self
+                .sleepers
+                .iter()
+                .map(|(at, _)| *at)
+                .min()
+                .filter(|at| *at < until && *at > psibase_client_plugin::now_ms());
             let Some(at) = next else { break };
             broker::set_now(at);
             self.timers();
@@ -1226,7 +1560,12 @@ impl Host {
 
     fn timers(&mut self) {
         let now = psibase_client_plugin::now_ms();
-        let due: Vec<u64> = self.sleepers.iter().filter(|(at, _)| *at <= now).map(|(_, id)| *id).collect();
+        let due: Vec<u64> = self
+            .sleepers
+            .iter()
+            .filter(|(at, _)| *at <= now)
+            .map(|(_, id)| *id)
+            .collect();
         self.sleepers.retain(|(at, _)| *at > now);
         for id in due {
             broker::reply(plugin, id, OK, Vec::new());
@@ -1237,7 +1576,13 @@ impl Host {
 
     // ------------------------------------------------------- the view
 
-    pub fn call_on(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    pub fn call_on(
+        &mut self,
+        origin: &str,
+        from: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         let request = self.send(origin, from, method, body);
         let reply = match self.replies.remove(&request) {
             Some(reply) => reply,
@@ -1256,12 +1601,28 @@ impl Host {
 
     /// An intent of the exchange's own view: its receipt.
     pub fn intent(&mut self, method: &str, body: Vec<u8>) -> Receipt {
-        psio::from_pssz(&self.view(method, body).unwrap_or_else(|e| panic!("{method}: {e}"))).unwrap()
+        psio::from_pssz(
+            &self
+                .view(method, body)
+                .unwrap_or_else(|e| panic!("{method}: {e}")),
+        )
+        .unwrap()
     }
 
     pub fn send(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
         let request = next_request();
-        rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         self.serve(None);
         request
     }
@@ -1269,7 +1630,12 @@ impl Host {
     /// The view opens a live query (prepared against the published schema). Its number.
     pub fn open(&mut self, text: &str) -> Query {
         let prepared = Prepared::new(text);
-        let request = self.send("ex", VIEW, "live", psio::to_pssz(&(prepared.request("{}"),)));
+        let request = self.send(
+            "ex",
+            VIEW,
+            "live",
+            psio::to_pssz(&(prepared.request("{}"),)),
+        );
         Query { request, prepared }
     }
 
@@ -1286,7 +1652,16 @@ impl Host {
     }
 
     pub fn unwatch(&mut self, watch: u64) {
-        rt::deliver(Envelope { instance: rt::instance(), from: HOST.to_string(), method: CANCEL.to_string(), body: psio::to_pssz(&watch), ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&watch),
+                ..Envelope::default()
+            },
+            plugin,
+        );
         self.serve(None);
     }
 
@@ -1296,7 +1671,10 @@ impl Host {
         if let Some(newest) = items.last() {
             self.said_followed.insert(query.request, newest.followed);
         }
-        items.iter().map(|item| (item.block, item.pending, query.prepared.read(&item.answer))).collect()
+        items
+            .iter()
+            .map(|item| (item.block, item.pending, query.prepared.read(&item.answer)))
+            .collect()
     }
 
     /// `followed` of the newest answer of the query (the library's word that the plugin is sent the
@@ -1308,7 +1686,11 @@ impl Host {
 
     fn answers_kept(&mut self, query: &Query) {
         self.serve(None);
-        if let Some(newest) = self.items.get(&query.request).and_then(|items| items.last()) {
+        if let Some(newest) = self
+            .items
+            .get(&query.request)
+            .and_then(|items| items.last())
+        {
             self.said_followed.insert(query.request, newest.followed);
         }
     }
@@ -1329,7 +1711,16 @@ impl Host {
     }
 
     pub fn close(&mut self, query: Query) {
-        rt::deliver(Envelope { instance: rt::instance(), from: HOST.to_string(), method: CANCEL.to_string(), body: psio::to_pssz(&query.request), ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&query.request),
+                ..Envelope::default()
+            },
+            plugin,
+        );
         self.serve(None);
     }
 
@@ -1362,33 +1753,85 @@ impl Host {
 
 /// The model's action for one of the service's, by its method and packed arguments.
 pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
-    fn args<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(data: &[u8]) -> Result<T, String> {
+    fn args<
+        T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+    >(
+        data: &[u8],
+    ) -> Result<T, String> {
         psio::from_pssz(data).map_err(|_| "the arguments do not unpack".to_string())
     }
     Ok(match method {
-        "open" => Action::Open { token: args::<(u32,)>(data)?.0 },
+        "open" => Action::Open {
+            token: args::<(u32,)>(data)?.0,
+        },
         "createMarket" => {
-            let (base, quote, base_amount, quote_amount, fee_ppm) = args::<(u32, u32, u64, u64, u32)>(data)?;
-            Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm }
+            let (base, quote, base_amount, quote_amount, fee_ppm) =
+                args::<(u32, u32, u64, u64, u32)>(data)?;
+            Action::CreateMarket {
+                base,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm,
+            }
         }
         "enterPool" => {
             let (market, base, quote, at_least) = args::<(u32, u64, u64, u64)>(data)?;
-            Action::EnterPool { market, base, quote, at_least }
+            Action::EnterPool {
+                market,
+                base,
+                quote,
+                at_least,
+            }
         }
         "exitPool" => {
             let (market, shares, at_least) = args::<(u32, u64, APair)>(data)?;
-            Action::ExitPool { market, shares, at_least: Pair { base: at_least.base, quote: at_least.quote } }
+            Action::ExitPool {
+                market,
+                shares,
+                at_least: Pair {
+                    base: at_least.base,
+                    quote: at_least.quote,
+                },
+            }
         }
         "placeLimit" => {
             let (o,) = args::<(AOrder,)>(data)?;
-            Action::PlaceLimit(OrderInput { market: o.market, mode: o.mode, side: o.side, amount: o.amount, limit: Ratio { quote: o.limit.quote, base: o.limit.base }, kind: o.kind })
+            Action::PlaceLimit(OrderInput {
+                market: o.market,
+                mode: o.mode,
+                side: o.side,
+                amount: o.amount,
+                limit: Ratio {
+                    quote: o.limit.quote,
+                    base: o.limit.base,
+                },
+                kind: o.kind,
+            })
         }
-        "cancel" => Action::Cancel { order: args::<(u64,)>(data)?.0 },
-        "cancelAll" => Action::CancelAll { market: args::<(u32,)>(data)?.0 },
-        "claim" => Action::Claim { order: args::<(u64,)>(data)?.0 },
+        "cancel" => Action::Cancel {
+            order: args::<(u64,)>(data)?.0,
+        },
+        "cancelAll" => Action::CancelAll {
+            market: args::<(u32,)>(data)?.0,
+        },
+        "claim" => Action::Claim {
+            order: args::<(u64,)>(data)?.0,
+        },
         "take" => {
-            let (market, mode, side, amount, worst, at_least) = args::<(u32, u8, u8, u64, ARatio, u64)>(data)?;
-            Action::Take { market, mode, side, amount, worst_price: Ratio { quote: worst.quote, base: worst.base }, at_least }
+            let (market, mode, side, amount, worst, at_least) =
+                args::<(u32, u8, u8, u64, ARatio, u64)>(data)?;
+            Action::Take {
+                market,
+                mode,
+                side,
+                amount,
+                worst_price: Ratio {
+                    quote: worst.quote,
+                    base: worst.base,
+                },
+                at_least,
+            }
         }
         other => return Err(format!("ex has no action {other}")),
     })
@@ -1396,11 +1839,25 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
 
 /// A limit order of the model.
 pub fn limit(market: u32, side: u8, amount: u64, quote: u64, base: u64) -> Action {
-    Action::PlaceLimit(OrderInput { market, mode: 0, side, amount, limit: Ratio { quote, base }, kind: 0 })
+    Action::PlaceLimit(OrderInput {
+        market,
+        mode: 0,
+        side,
+        amount,
+        limit: Ratio { quote, base },
+        kind: 0,
+    })
 }
 
 pub fn take(market: u32, side: u8, amount: u64, quote: u64, base: u64) -> Action {
-    Action::Take { market, mode: 0, side, amount, worst_price: Ratio { quote, base }, at_least: 0 }
+    Action::Take {
+        market,
+        mode: 0,
+        side,
+        amount,
+        worst_price: Ratio { quote, base },
+        at_least: 0,
+    }
 }
 
 fn next_request() -> u64 {
@@ -1423,8 +1880,16 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn new(text: &str) -> Prepared {
-        let schema = psio::graphql::GqlSchema::from_bytes(api::live::SCHEMA).expect("the published schema");
-        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let schema =
+            psio::graphql::GqlSchema::from_bytes(api::live::SCHEMA).expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
         Prepared { schema, query }
     }
 
@@ -1434,7 +1899,13 @@ impl Prepared {
     }
 
     pub fn read(&self, answer: &[u8]) -> serde_json::Value {
-        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }
 
@@ -1442,7 +1913,10 @@ impl Prepared {
 /// the same (the list, market 1 open, the person's part) part. One
 /// comparison for the plugin's own stream test and for the join on a chain.
 pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
-    let (hb, fb) = (held.base.as_ref().ok_or("no list")?, fresh.base.as_ref().unwrap());
+    let (hb, fb) = (
+        held.base.as_ref().ok_or("no list")?,
+        fresh.base.as_ref().unwrap(),
+    );
     if hb.max_levels != fb.max_levels {
         return Err("maxLevels".into());
     }
@@ -1452,24 +1926,42 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     for (id, f) in &fb.markets {
         let h = &hb.markets[id];
         if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
-            return Err(format!("the list: the pool of market {id}: {:?} != {:?}", (h.x, h.y, h.t, h.fx, h.fy), (f.x, f.y, f.t, f.fx, f.fy)));
+            return Err(format!(
+                "the list: the pool of market {id}: {:?} != {:?}",
+                (h.x, h.y, h.t, h.fx, h.fy),
+                (f.x, f.y, f.t, f.fx, f.fy)
+            ));
         }
         // (Until a block after the load is heard, what comes of trades waits for the handover: live.md 2.4.)
         if !hb.behind && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
-            return Err(format!("the list: last, prevClose, day of market {id}: {:?} != {:?}", (h.last, h.prev_close, h.day), (f.last, f.prev_close, f.day)));
+            return Err(format!(
+                "the list: last, prevClose, day of market {id}: {:?} != {:?}",
+                (h.last, h.prev_close, h.day),
+                (f.last, f.prev_close, f.day)
+            ));
         }
     }
-    let (ho, fo) = (held.open.get(&1).ok_or("market 1 is not open")?, &fresh.open[&1]);
+    let (ho, fo) = (
+        held.open.get(&1).ok_or("market 1 is not open")?,
+        &fresh.open[&1],
+    );
     let (h, f) = (&ho.market, &fo.market);
     if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
         return Err("the open market's pool".into());
     }
     if ho.caught_up && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
-        return Err(format!("the open market's last, prevClose, day: {:?} != {:?}", (h.last, h.prev_close, h.day), (f.last, f.prev_close, f.day)));
+        return Err(format!(
+            "the open market's last, prevClose, day: {:?} != {:?}",
+            (h.last, h.prev_close, h.day),
+            (f.last, f.prev_close, f.day)
+        ));
     }
     for side in 0..2 {
         if ho.sides[side] != fo.sides[side] {
-            return Err(format!("the book, side {side}: {:?} != {:?}", ho.sides[side], fo.sides[side]));
+            return Err(format!(
+                "the book, side {side}: {:?} != {:?}",
+                ho.sides[side], fo.sides[side]
+            ));
         }
         if ho.best(side as u8) != [f.best_bid, f.best_ask][side] {
             return Err(format!("the best price of side {side}"));
@@ -1478,16 +1970,29 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
     if ho.caught_up && newest != fo.tape.values().collect::<Vec<_>>() {
-        return Err(format!("the tape: {} held, {} fresh", ho.tape.len(), fo.tape.len()));
+        return Err(format!(
+            "the tape: {} held, {} fresh",
+            ho.tape.len(),
+            fo.tape.len()
+        ));
     }
-    let (hm, fm) = (held.mine.as_ref().ok_or("no person's part")?, fresh.mine.as_ref().unwrap());
+    let (hm, fm) = (
+        held.mine.as_ref().ok_or("no person's part")?,
+        fresh.mine.as_ref().unwrap(),
+    );
     if hm.unknown != 0 {
         return Err("an order arrived before its level's figures".into());
     }
     if hm.orders != fm.orders {
-        let odd = fm.orders.iter().find(|(id, o)| hm.orders.get(id) != Some(o)).map(|(id, o)| format!("{:?} != {o:?}", hm.orders.get(id)));
+        let odd = fm
+            .orders
+            .iter()
+            .find(|(id, o)| hm.orders.get(id) != Some(o))
+            .map(|(id, o)| format!("{:?} != {o:?}", hm.orders.get(id)));
         let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
-        return Err(format!("the person's orders: {odd:?}; held and not there: {gone:?}"));
+        return Err(format!(
+            "the person's orders: {odd:?}; held and not there: {gone:?}"
+        ));
     }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)
     Ok(())

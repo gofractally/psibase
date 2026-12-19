@@ -26,7 +26,11 @@ pub const MAX_TOKENS: usize = tokens_client_api::live_schema::MAX_TOKENS;
 
 /// The request for the person's own balances of `tokens` (at most [`MAX_TOKENS`]).
 pub fn request(tokens: &[u32]) -> Result<Vec<u8>, String> {
-    user_balances::Variables { tokens: tokens.to_vec() }.request().map_err(str::to_string)
+    user_balances::Variables {
+        tokens: tokens.to_vec(),
+    }
+    .request()
+    .map_err(str::to_string)
 }
 
 /// One answer of the query.
@@ -48,19 +52,35 @@ pub enum Said {
 /// the field failed otherwise, in the wallet's words; or the answer is not
 /// one of the tokens asked.
 pub fn read(asked: &[u32], answer: &[u8]) -> Result<Said, String> {
-    let data = match user_balances::read(answer).map_err(|_| "the wallet's answer could not be read".to_string())? {
+    let data = match user_balances::read(answer)
+        .map_err(|_| "the wallet's answer could not be read".to_string())?
+    {
         user_balances::Answer::Data { errors, .. } if !errors.is_empty() => {
             let why = &errors[0].message;
-            return if why.starts_with(tokens_client_api::read::NOT_GRANTED) { Ok(Said::NotGranted) } else { Err(why.clone()) };
+            return if why.starts_with(tokens_client_api::read::NOT_GRANTED) {
+                Ok(Said::NotGranted)
+            } else {
+                Err(why.clone())
+            };
         }
         user_balances::Answer::Data { data, .. } => data,
         user_balances::Answer::Refused(why) => return Err(why),
-        user_balances::Answer::OtherDefinitions => return Err(crate::seam_held::OTHER_WALLET.to_string()),
+        user_balances::Answer::OtherDefinitions => {
+            return Err(crate::seam_held::OTHER_WALLET.to_string())
+        }
     };
     // (Null twice over: a field that may fail, of a value that may not be there yet.)
-    let Some(said) = data.and_then(|d| d.user_balances).flatten() else { return Ok(Said::NotYet) };
+    let Some(said) = data.and_then(|d| d.user_balances).flatten() else {
+        return Ok(Said::NotYet);
+    };
     if said.len() != asked.len() {
         return Err("the wallet said the balances of other tokens than were asked".to_string());
     }
-    Ok(Said::Figures(asked.iter().zip(said).filter_map(|(token, one)| one.map(|one| (*token, one.units))).collect()))
+    Ok(Said::Figures(
+        asked
+            .iter()
+            .zip(said)
+            .filter_map(|(token, one)| one.map(|one| (*token, one.units)))
+            .collect(),
+    ))
 }

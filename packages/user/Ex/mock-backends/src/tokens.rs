@@ -27,7 +27,14 @@ impl TransferRecord {
         (self.seq >> 32) as u32
     }
     fn party(&self, account: &str) -> bool {
-        [&self.from.trustee, &self.from.beneficiary, &self.to.trustee, &self.to.beneficiary].iter().any(|a| *a == account)
+        [
+            &self.from.trustee,
+            &self.from.beneficiary,
+            &self.to.trustee,
+            &self.to.beneficiary,
+        ]
+        .iter()
+        .any(|a| *a == account)
     }
 }
 
@@ -76,32 +83,70 @@ pub const PAGE_MAX: u32 = 100;
 
 impl MockTokens {
     pub fn new() -> MockTokens {
-        MockTokens { walk_cap: 512, ..MockTokens::default() }
+        MockTokens {
+            walk_cap: 512,
+            ..MockTokens::default()
+        }
     }
 
     /// A transfer is logged at `time`: its seq (greater than every seq
     /// before it; the time in the high half).
-    pub fn record(&mut self, time: u32, token: u32, from: &Address, to: &Address, amount: u64, by: &str, memo: &str, data: &str) -> u64 {
+    pub fn record(
+        &mut self,
+        time: u32,
+        token: u32,
+        from: &Address,
+        to: &Address,
+        amount: u64,
+        by: &str,
+        memo: &str,
+        data: &str,
+    ) -> u64 {
         if self.in_second.0 != time {
             self.in_second = (time, 0);
         }
         self.in_second.1 += 1;
         let seq = ((time as u64) << 32) | self.in_second.1 as u64;
-        assert!(self.log.last().is_none_or(|last| last.seq < seq), "time went back");
-        self.log.push(TransferRecord { seq, token, from: from.clone(), to: to.clone(), amount, flags: 0, by: by.into(), memo: memo.into(), data: data.into() });
+        assert!(
+            self.log.last().is_none_or(|last| last.seq < seq),
+            "time went back"
+        );
+        self.log.push(TransferRecord {
+            seq,
+            token,
+            from: from.clone(),
+            to: to.clone(),
+            amount,
+            flags: 0,
+            by: by.into(),
+            memo: memo.into(),
+            data: data.into(),
+        });
         seq
     }
 
     /// `transfersIn(party, token_id?, counterparty?, before, limit)`:
     /// DESCENDING from `before` (0: from the newest); a `limit` above
     /// [`PAGE_MAX`] is [`PAGE_MAX`], as the service has it.
-    pub fn transfers_in(&mut self, party: &str, token: Option<u32>, counterparty: Option<&str>, before: u64, limit: u32) -> Result<TransferPage, String> {
+    pub fn transfers_in(
+        &mut self,
+        party: &str,
+        token: Option<u32>,
+        counterparty: Option<&str>,
+        before: u64,
+        limit: u32,
+    ) -> Result<TransferPage, String> {
         self.calls += 1;
         let limit = limit.min(PAGE_MAX);
         if counterparty.is_some() && !self.counterparty_index.contains(party) {
             return Err(format!("{party} has not turned on its counterparty index"));
         }
-        let chain = self.log.iter().rev().filter(|r| r.party(party) && counterparty.is_none_or(|c| r.party(c))).filter(|r| before == 0 || r.seq < before);
+        let chain = self
+            .log
+            .iter()
+            .rev()
+            .filter(|r| r.party(party) && counterparty.is_none_or(|c| r.party(c)))
+            .filter(|r| before == 0 || r.seq < before);
         let mut page = TransferPage::default();
         let mut walked = 0;
         for record in chain {
@@ -125,8 +170,13 @@ impl MockTokens {
         assert!(t.precision <= MAX_PRECISION);
         Some(TokenFacts {
             precision: t.precision,
-            label: self.labels.get(&id).cloned().unwrap_or_else(|| format!("{}.#{id}", t.issuer)),
-            listable: t.flags & flags::LISTABLE == flags::LISTABLE && t.may_proxy & (flags::PROXY_TRANSFER | flags::PROXY_ACCEPT) == 0,
+            label: self
+                .labels
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("{}.#{id}", t.issuer)),
+            listable: t.flags & flags::LISTABLE == flags::LISTABLE
+                && t.may_proxy & (flags::PROXY_TRANSFER | flags::PROXY_ACCEPT) == 0,
         })
     }
 }
@@ -143,7 +193,12 @@ pub fn decimal(atoms: u64, precision: u8) -> String {
     let unit = 10u64.pow(precision as u32);
     match precision {
         0 => atoms.to_string(),
-        _ => format!("{}.{:0width$}", atoms / unit, atoms % unit, width = precision as usize),
+        _ => format!(
+            "{}.{:0width$}",
+            atoms / unit,
+            atoms % unit,
+            width = precision as usize
+        ),
     }
 }
 
@@ -154,19 +209,38 @@ impl MockTokens {
     /// kept at zero is listed at "0", a removed row is not. `changed`: the
     /// seq of the last transfer on the row among those made after
     /// `known_since` (when the wallet's plugin started), else null.
-    pub fn held_by(&self, ledger: &Ledger, app: &str, user: Option<&str>, tokens: &[u32], known_since: u64) -> Result<serde_json::Value, String> {
+    pub fn held_by(
+        &self,
+        ledger: &Ledger,
+        app: &str,
+        user: Option<&str>,
+        tokens: &[u32],
+        known_since: u64,
+    ) -> Result<serde_json::Value, String> {
         let user = user.ok_or("not-signed-in")?;
         if tokens.len() > 100 {
             return Err("at most 100 tokens".into());
         }
         let mut rows = Vec::new();
         for token in tokens {
-            let Some(facts) = ledger.tokens.get(token) else { continue };
-            let mut of_token: Vec<(&Address, &ex_model::ledger::Row)> =
-                ledger.rows.iter().filter(|((a, t), _)| t == token && a.trustee == app && a.beneficiary == user).map(|((a, _), row)| (a, row)).collect();
+            let Some(facts) = ledger.tokens.get(token) else {
+                continue;
+            };
+            let mut of_token: Vec<(&Address, &ex_model::ledger::Row)> = ledger
+                .rows
+                .iter()
+                .filter(|((a, t), _)| t == token && a.trustee == app && a.beneficiary == user)
+                .map(|((a, _), row)| (a, row))
+                .collect();
             of_token.sort_by_key(|(a, _)| (a.kind, a.tag));
             for (a, row) in of_token {
-                let changed = self.log.iter().rev().find(|r| r.token == *token && (r.from == *a || r.to == *a)).map(|r| r.seq).filter(|seq| *seq > known_since);
+                let changed = self
+                    .log
+                    .iter()
+                    .rev()
+                    .find(|r| r.token == *token && (r.from == *a || r.to == *a))
+                    .map(|r| r.seq)
+                    .filter(|seq| *seq > known_since);
                 rows.push(serde_json::json!({
                     "tokenId": token, "kind": a.kind, "tag": a.tag, "amount": decimal(row.amount, facts.precision),
                     "terms": row.terms, "frozen": row.frozen, "changed": changed,
@@ -179,7 +253,13 @@ impl MockTokens {
     /// `userBalances(tokens)`: the person's OWN balance of each token, in
     /// the order given, null for a number that is no token's; only with the
     /// read grant (`not-granted` otherwise: a query asks the person nothing).
-    pub fn user_balances(&self, ledger: &Ledger, user: Option<&str>, granted: bool, tokens: &[u32]) -> Result<serde_json::Value, String> {
+    pub fn user_balances(
+        &self,
+        ledger: &Ledger,
+        user: Option<&str>,
+        granted: bool,
+        tokens: &[u32],
+    ) -> Result<serde_json::Value, String> {
         let user = user.ok_or("not-signed-in")?;
         if !granted {
             return Err("not-granted".into());
@@ -214,7 +294,16 @@ mod tests {
     fn filled(n: u32) -> MockTokens {
         let mut t = MockTokens::new();
         for i in 0..n {
-            t.record(100 + i / 3, if i % 2 == 0 { 1 } else { 2 }, &Address::wallet("alice"), &Address::spot("alice"), 1 + i as u64, "alice", "deposit", "");
+            t.record(
+                100 + i / 3,
+                if i % 2 == 0 { 1 } else { 2 },
+                &Address::wallet("alice"),
+                &Address::spot("alice"),
+                1 + i as u64,
+                "alice",
+                "deposit",
+                "",
+            );
         }
         t
     }
@@ -229,10 +318,24 @@ mod tests {
     #[test]
     fn a_counterparty_is_refused_for_a_party_that_did_not_turn_its_index_on() {
         let mut t = filled(3);
-        assert_eq!(t.transfers_in("ex", None, Some("alice"), 0, 10).unwrap_err(), "ex has not turned on its counterparty index");
+        assert_eq!(
+            t.transfers_in("ex", None, Some("alice"), 0, 10)
+                .unwrap_err(),
+            "ex has not turned on its counterparty index"
+        );
         t.counterparty_index.insert("ex".into());
-        assert_eq!(t.transfers_in("ex", None, Some("alice"), 0, 10).unwrap().transfers.len(), 3);
-        assert!(t.transfers_in("ex", None, Some("bob"), 0, 10).unwrap().transfers.is_empty());
+        assert_eq!(
+            t.transfers_in("ex", None, Some("alice"), 0, 10)
+                .unwrap()
+                .transfers
+                .len(),
+            3
+        );
+        assert!(t
+            .transfers_in("ex", None, Some("bob"), 0, 10)
+            .unwrap()
+            .transfers
+            .is_empty());
     }
 
     #[test]

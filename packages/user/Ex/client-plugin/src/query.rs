@@ -6,7 +6,7 @@
 
 use crate::auto::{self, Expiry, StopRec};
 use crate::history::Reader;
-use crate::picture::{Candle as PCandle, Px as PPx, MarketP, Open, Picture, Point, INTERVALS};
+use crate::picture::{Candle as PCandle, MarketP, Open, Picture, Point, Px as PPx, INTERVALS};
 use crate::preview;
 use ex_client_api::live::{self, *};
 use ex_model::math::{ASK, BID};
@@ -203,8 +203,14 @@ fn point(p: &Point) -> PoolPoint {
         fee_base: p.fee_base,
         fee_quote: p.fee_quote,
         size_quote: (2 * p.quote as u128).to_string(),
-        share_quote: Ratio { quote: p.quote, base: p.shares },
-        share_base: Ratio { quote: p.base, base: p.shares },
+        share_quote: Ratio {
+            quote: p.quote,
+            base: p.shares,
+        },
+        share_base: Ratio {
+            quote: p.base,
+            base: p.shares,
+        },
     }
 }
 
@@ -218,7 +224,13 @@ pub fn kind_word(kind: u8) -> &'static str {
 
 impl Root {
     pub fn new(user: String, now: u32, world: Rc<RefCell<World>>) -> Root {
-        Root { user, now, world, wants: RefCell::new(BTreeSet::new()), touched: RefCell::new(Touched::default()) }
+        Root {
+            user,
+            now,
+            world,
+            wants: RefCell::new(BTreeSet::new()),
+            touched: RefCell::new(Touched::default()),
+        }
     }
 
     fn want(&self, want: Want) -> Result<(), String> {
@@ -238,10 +250,18 @@ impl Root {
 
     fn token(&self, w: &World, id: u32) -> TokenInfo {
         match w.tokens.get(&id) {
-            Some(meta) => TokenInfo { id, name: meta.name.clone(), precision: meta.precision as u32, listable: meta.listable },
+            Some(meta) => TokenInfo {
+                id,
+                name: meta.name.clone(),
+                precision: meta.precision as u32,
+                listable: meta.listable,
+            },
             None => {
                 let _ = self.want(Want::Token(id));
-                TokenInfo { id, ..TokenInfo::default() }
+                TokenInfo {
+                    id,
+                    ..TokenInfo::default()
+                }
             }
         }
     }
@@ -253,15 +273,32 @@ impl Root {
         if places.is_none() {
             let _ = self.want(Want::Token(m.quote));
         }
-        Px { m: p.0, x: p.1 as i32, text: places.map(|qp| preview::px_text(p, m.bp, qp as u8)).unwrap_or_default() }
+        Px {
+            m: p.0,
+            x: p.1 as i32,
+            text: places
+                .map(|qp| preview::px_text(p, m.bp, qp as u8))
+                .unwrap_or_default(),
+        }
     }
 
     fn candle(&self, w: &World, m: &MarketP, c: &PCandle) -> Candle {
-        Candle { start: c.start, open: self.px(w, m, c.open), high: self.px(w, m, c.high), low: self.px(w, m, c.low), close: self.px(w, m, c.close), base: c.base, quote: c.quote }
+        Candle {
+            start: c.start,
+            open: self.px(w, m, c.open),
+            high: self.px(w, m, c.high),
+            low: self.px(w, m, c.low),
+            close: self.px(w, m, c.close),
+            base: c.base,
+            quote: c.quote,
+        }
     }
 
     fn market_of(&self, w: &World, m: &MarketP, open: Option<&Open>) -> Market {
-        let best = |side: u8, loaded: Option<ModelPrice>| open.map_or(loaded, |o| o.best(side)).map(preview::live_price);
+        let best = |side: u8, loaded: Option<ModelPrice>| {
+            open.map_or(loaded, |o| o.best(side))
+                .map(preview::live_price)
+        };
         Market {
             id: m.id,
             base: self.token(w, m.base),
@@ -269,7 +306,13 @@ impl Root {
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
             side_pool_of: (m.side_pool_of != 0).then_some(m.side_pool_of),
-            pool: Pool { base: m.x, quote: m.y, fee_base: m.fx, fee_quote: m.fy, shares: m.t },
+            pool: Pool {
+                base: m.x,
+                quote: m.y,
+                fee_base: m.fx,
+                fee_quote: m.fy,
+                shares: m.t,
+            },
             best_bid: best(BID, m.best_bid),
             best_ask: best(ASK, m.best_ask),
             last: m.last.map(|p| self.px(w, m, p)),
@@ -285,7 +328,13 @@ impl Root {
         match w.picture.open.get(&id) {
             Some(open) => Ok(Some(then(&w, open))),
             // (There is no such market: nothing is answered, and nothing is asked for again.)
-            None if w.failed.get(&Want::Open(id)).is_some_and(|why| why == "no market") => Ok(None),
+            None if w
+                .failed
+                .get(&Want::Open(id))
+                .is_some_and(|why| why == "no market") =>
+            {
+                Ok(None)
+            }
             None => {
                 drop(w);
                 self.want(Want::Open(id))?;
@@ -294,7 +343,10 @@ impl Root {
         }
     }
 
-    fn mine<T>(&self, then: impl FnOnce(&World, &crate::picture::Mine) -> T) -> Result<Option<T>, String> {
+    fn mine<T>(
+        &self,
+        then: impl FnOnce(&World, &crate::picture::Mine) -> T,
+    ) -> Result<Option<T>, String> {
         self.signed_in()?;
         let w = self.world.borrow();
         match w.picture.mine.as_ref().filter(|m| m.user == self.user) {
@@ -321,7 +373,10 @@ impl Root {
     /// The person's exchange balance of (base, quote) of an open market, if
     /// their part is pictured and the wallet said both.
     fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
-        w.picture.mine.as_ref().filter(|m| m.user == self.user && !self.user.is_empty())?;
+        w.picture
+            .mine
+            .as_ref()
+            .filter(|m| m.user == self.user && !self.user.is_empty())?;
         let of = |token: u32| self.spot(w, token).ok().flatten();
         let (base, quote) = (of(open.market.base), of(open.market.quote));
         Some((base?, quote?))
@@ -341,7 +396,10 @@ impl Root {
     /// before ended with. The view may sort what it holds.
     fn markets(&self, first: Option<u32>, after: Option<String>) -> Result<Vec<Market>, String> {
         let after = match after {
-            Some(text) => Some(text.parse::<u32>().map_err(|_| "not a cursor of this list".to_string())?),
+            Some(text) => Some(
+                text.parse::<u32>()
+                    .map_err(|_| "not a cursor of this list".to_string())?,
+            ),
             None => None,
         };
         let first = first.unwrap_or(100).min(100) as usize;
@@ -352,7 +410,18 @@ impl Root {
             return Ok(Vec::new());
         };
         let from = after.map_or(0, |id| id.saturating_add(1));
-        let rows: Vec<Market> = base.markets.range(from..).take(first).map(|(id, m)| self.market_of(&w, w.picture.market(*id).unwrap_or(m), w.picture.open.get(id))).collect();
+        let rows: Vec<Market> = base
+            .markets
+            .range(from..)
+            .take(first)
+            .map(|(id, m)| {
+                self.market_of(
+                    &w,
+                    w.picture.market(*id).unwrap_or(m),
+                    w.picture.open.get(id),
+                )
+            })
+            .collect();
         if rows.len() < first && base.more {
             if let Some(last) = base.markets.keys().next_back().copied() {
                 drop(w);
@@ -370,15 +439,28 @@ impl Root {
 
     /// The markets one of whose tokens is `market`'s share token, among
     /// the markets held.
-    fn side_pools_of(&self, market: u32, first: Option<u32>, after: Option<String>) -> Result<Vec<Market>, String> {
-        let after = after.and_then(|t| t.parse::<u32>().ok()).map_or(0, |id| id.saturating_add(1));
+    fn side_pools_of(
+        &self,
+        market: u32,
+        first: Option<u32>,
+        after: Option<String>,
+    ) -> Result<Vec<Market>, String> {
+        let after = after
+            .and_then(|t| t.parse::<u32>().ok())
+            .map_or(0, |id| id.saturating_add(1));
         let w = self.world.borrow();
         let Some(base) = &w.picture.base else {
             drop(w);
             self.want(Want::Base)?;
             return Ok(Vec::new());
         };
-        Ok(base.markets.range(after..).filter(|(_, m)| m.side_pool_of == market).take(first.unwrap_or(100).min(100) as usize).map(|(_, m)| self.market_of(&w, m, None)).collect())
+        Ok(base
+            .markets
+            .range(after..)
+            .filter(|(_, m)| m.side_pool_of == market)
+            .take(first.unwrap_or(100).min(100) as usize)
+            .map(|(_, m)| self.market_of(&w, m, None))
+            .collect())
     }
 
     /// The open market's price levels, at most 100 a side, best first.
@@ -386,7 +468,13 @@ impl Root {
         let levels = self.open(market, |_, open| {
             let mut out = Vec::new();
             for side in [BID, ASK] {
-                out.extend(open.sides[side as usize].best_first(side).take(100).map(|(rank, gen)| Level { side: side_word(side), price: preview::live_price(ModelPrice::from_rank(*rank)), remaining: gen.r }));
+                out.extend(open.sides[side as usize].best_first(side).take(100).map(
+                    |(rank, gen)| Level {
+                        side: side_word(side),
+                        price: preview::live_price(ModelPrice::from_rank(*rank)),
+                        remaining: gen.r,
+                    },
+                ));
             }
             out
         })?;
@@ -395,14 +483,34 @@ impl Root {
 
     /// The open market's trades, newest first, at most 100; `before`: a
     /// trade's seq, for the page of older ones.
-    fn trades(&self, market: u32, last: Option<u32>, before: Option<u64>) -> Result<Vec<Trade>, String> {
+    fn trades(
+        &self,
+        market: u32,
+        last: Option<u32>,
+        before: Option<u64>,
+    ) -> Result<Vec<Trade>, String> {
         let last = last.unwrap_or(100).min(100) as usize;
         let found = self.open(market, |w, open| {
-            let rows: Vec<Trade> = open.tape.range(..before.unwrap_or(u64::MAX)).rev().take(last).map(|(_, t)| Trade { seq: t.seq, side: side_word(t.side), base: t.base, quote: t.quote, px: self.px(w, &open.market, t.px), time: t.time }).collect();
+            let rows: Vec<Trade> = open
+                .tape
+                .range(..before.unwrap_or(u64::MAX))
+                .rev()
+                .take(last)
+                .map(|(_, t)| Trade {
+                    seq: t.seq,
+                    side: side_word(t.side),
+                    base: t.base,
+                    quote: t.quote,
+                    px: self.px(w, &open.market, t.px),
+                    time: t.time,
+                })
+                .collect();
             let oldest = open.tape.keys().next().copied();
             (rows, oldest, w.reached.trades.contains(&market))
         })?;
-        let Some((rows, oldest, reached)) = found else { return Ok(Vec::new()) };
+        let Some((rows, oldest, reached)) = found else {
+            return Ok(Vec::new());
+        };
         if rows.len() < last && !reached {
             if let Some(oldest) = oldest {
                 self.want(Want::Trades(market, oldest))?;
@@ -414,15 +522,30 @@ impl Root {
     /// The open market's candles of one interval (60, 300, 900, 3600,
     /// 14400 or 86400 seconds), newest first, at most 500. Closed
     /// candles never change; the open one follows the trades.
-    fn candles(&self, market: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Result<Vec<Candle>, String> {
+    fn candles(
+        &self,
+        market: u32,
+        interval: u32,
+        last: Option<u32>,
+        before: Option<u32>,
+    ) -> Result<Vec<Candle>, String> {
         if !INTERVALS.contains(&interval) {
             return Err("not an interval".into());
         }
         let last = last.unwrap_or(500).min(500) as usize;
         let found = self.open(market, |w, open| {
             open.candles.get(&interval).map(|series| {
-                let rows: Vec<Candle> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, c)| self.candle(w, &open.market, c)).collect();
-                (rows, series.keys().next().copied(), w.reached.candles.contains(&(market, interval)))
+                let rows: Vec<Candle> = series
+                    .range(..before.unwrap_or(u32::MAX))
+                    .rev()
+                    .take(last)
+                    .map(|(_, c)| self.candle(w, &open.market, c))
+                    .collect();
+                (
+                    rows,
+                    series.keys().next().copied(),
+                    w.reached.candles.contains(&(market, interval)),
+                )
             })
         })?;
         match found {
@@ -445,15 +568,30 @@ impl Root {
     /// The open market's pool over one interval, newest first, at most
     /// 500: its size, the fees taken, a share's value. A point exists only
     /// for an interval in which the pool changed.
-    fn pool_history(&self, market: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Result<Vec<PoolPoint>, String> {
+    fn pool_history(
+        &self,
+        market: u32,
+        interval: u32,
+        last: Option<u32>,
+        before: Option<u32>,
+    ) -> Result<Vec<PoolPoint>, String> {
         if !INTERVALS.contains(&interval) {
             return Err("not an interval".into());
         }
         let last = last.unwrap_or(500).min(500) as usize;
         let found = self.open(market, |w, open| {
             open.points.get(&interval).map(|series| {
-                let rows: Vec<PoolPoint> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, p)| point(p)).collect();
-                (rows, series.keys().next().copied(), w.reached.points.contains(&(market, interval)))
+                let rows: Vec<PoolPoint> = series
+                    .range(..before.unwrap_or(u32::MAX))
+                    .rev()
+                    .take(last)
+                    .map(|(_, p)| point(p))
+                    .collect();
+                (
+                    rows,
+                    series.keys().next().copied(),
+                    w.reached.points.contains(&(market, interval)),
+                )
             })
         })?;
         match found {
@@ -474,14 +612,23 @@ impl Root {
     }
 
     /// STAGE 2: always empty.
-    fn rate_history(&self, market: u32, token: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Vec<RatePoint> {
+    fn rate_history(
+        &self,
+        market: u32,
+        token: u32,
+        interval: u32,
+        last: Option<u32>,
+        before: Option<u32>,
+    ) -> Vec<RatePoint> {
         let _ = (market, token, interval, last, before);
         Vec::new()
     }
 
     /// The block the picture is as of. (Whether it is live: `followed` of the answer.)
     fn stamp(&self) -> Stamp {
-        Stamp { block: self.world.borrow().picture.block() }
+        Stamp {
+            block: self.world.borrow().picture.block(),
+        }
     }
 
     /// The person's open orders, of one market or of all, at most 256.
@@ -498,7 +645,10 @@ impl Root {
                         market: o.market,
                         side: side_word(o.side),
                         kind: kind_word(o.kind).to_string(),
-                        price: Price { m: o.m as u32, x: o.x as i32 },
+                        price: Price {
+                            m: o.m as u32,
+                            x: o.x as i32,
+                        },
                         remaining: o.remaining,
                         claimable: o.claimable(),
                         open: o.open,
@@ -515,7 +665,11 @@ impl Root {
     fn stops(&self, market: Option<u32>) -> Result<Vec<Stop>, String> {
         self.signed_in()?;
         let w = self.world.borrow();
-        let mut rows: Vec<&StopRec> = w.stops.iter().filter(|s| market.is_none_or(|m| s.market == m) && !auto::past(s, self.now)).collect();
+        let mut rows: Vec<&StopRec> = w
+            .stops
+            .iter()
+            .filter(|s| market.is_none_or(|m| s.market == m) && !auto::past(s, self.now))
+            .collect();
         rows.sort_by(|a, b| (b.made, &b.id).cmp(&(a.made, &a.id)));
         Ok(rows
             .into_iter()
@@ -524,9 +678,15 @@ impl Root {
                 id: s.id.clone(),
                 market: s.market,
                 side: side_word(s.side),
-                trigger: Ratio { quote: s.trigger_quote, base: s.trigger_base },
+                trigger: Ratio {
+                    quote: s.trigger_quote,
+                    base: s.trigger_base,
+                },
                 amount: s.amount,
-                worst_price: Ratio { quote: s.worst_quote, base: s.worst_base },
+                worst_price: Ratio {
+                    quote: s.worst_quote,
+                    base: s.worst_base,
+                },
                 at_least: s.at_least,
                 state: s.state.clone(),
                 made: s.made,
@@ -565,7 +725,11 @@ impl Root {
             };
             let mut missing = Vec::new();
             // Which tokens are held at all is the wallet's to say: until it has, it is asked.
-            let mut unsaid = if tokens.is_none() && !w.held.heard { self.want(Want::Held(None)).err() } else { None };
+            let mut unsaid = if tokens.is_none() && !w.held.heard {
+                self.want(Want::Held(None)).err()
+            } else {
+                None
+            };
             let rows: Vec<Balance> = wanted
                 .iter()
                 .map(|token| {
@@ -577,12 +741,20 @@ impl Root {
                         unsaid = Some(why);
                         None
                     });
-                    Balance { token: self.token(w, *token), wallet: w.purse.figure(*token), spot: spot.unwrap_or(0), in_orders, claimable }
+                    Balance {
+                        token: self.token(w, *token),
+                        wallet: w.purse.figure(*token),
+                        spot: spot.unwrap_or(0),
+                        in_orders,
+                        claimable,
+                    }
                 })
                 .collect();
             (rows, missing, unsaid)
         })?;
-        let Some((rows, missing, unsaid)) = found else { return Ok(Vec::new()) };
+        let Some((rows, missing, unsaid)) = found else {
+            return Ok(Vec::new());
+        };
         for want in missing {
             let _ = self.want(want);
         }
@@ -620,7 +792,14 @@ impl Root {
     /// price), newest first, at most 100 a page; `before`: an entry's seq,
     /// for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
     /// CLAIM, CANCEL, ENTER, EXIT, OTHER.
-    fn history(&self, market: Option<u32>, what: Option<Vec<String>>, order: Option<u64>, last: Option<u32>, before: Option<u64>) -> Result<Vec<Entry>, String> {
+    fn history(
+        &self,
+        market: Option<u32>,
+        what: Option<Vec<String>>,
+        order: Option<u64>,
+        last: Option<u32>,
+        before: Option<u64>,
+    ) -> Result<Vec<Entry>, String> {
         self.signed_in()?;
         let last = last.unwrap_or(100).min(100) as usize;
         self.touched.borrow_mut().history = true;
@@ -629,7 +808,11 @@ impl Root {
         // A WALK THAT IS UNDER WAY IS WAITED FOR like one that is due: the rows held are not said meanwhile as if
         // they were the answer. Of a history that was never read they are none, and "none" would be said of what
         // is not known (met on a node, 2026-12-18: "No history" for a moment after every movement of a balance).
-        if !w.history_ready || w.history.due || w.history.saved.resume != 0 || w.history.asked.is_some() {
+        if !w.history_ready
+            || w.history.due
+            || w.history.saved.resume != 0
+            || w.history.asked.is_some()
+        {
             let ready = w.history_ready && !w.history.rows.is_empty();
             drop(w);
             // (Records the device holds are shown though the node could not be asked for newer ones.)
@@ -637,9 +820,17 @@ impl Root {
                 Err(why) if !ready => return Err(why),
                 _ => {}
             }
-            return Ok(self.world.borrow().history.select(market, what.as_deref(), order, last, before));
+            return Ok(self.world.borrow().history.select(
+                market,
+                what.as_deref(),
+                order,
+                last,
+                before,
+            ));
         }
-        let rows = w.history.select(market, what.as_deref(), order, last, before);
+        let rows = w
+            .history
+            .select(market, what.as_deref(), order, last, before);
         if w.history.wants_older(rows.len(), last) {
             let bottom = w.history.saved.bottom;
             drop(w);
@@ -658,7 +849,10 @@ impl Root {
         self.signed_in()?;
         let w = self.world.borrow();
         let unsaid = token.filter(|t| !w.purse.said(*t));
-        let answer = Permission { read: w.purse.granted == Some(true), deposit: false };
+        let answer = Permission {
+            read: w.purse.granted == Some(true),
+            deposit: false,
+        };
         drop(w);
         if let Some(token) = unsaid {
             let _ = self.want(Want::Wallet(token));
@@ -672,27 +866,69 @@ impl Root {
     /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
     /// `amount`: base atoms. The limit is `limitQuote / limitBase`.
     #[allow(clippy::too_many_arguments)]
-    fn quote(&self, market: u32, mode: Option<String>, side: String, amount: u64, limit_quote: u64, limit_base: u64, kind: Option<String>, at_least: Option<u64>) -> Result<Quote, String> {
-        let (mode, kind) = (mode.unwrap_or_else(|| "SPOT".into()), kind.unwrap_or_else(|| "STANDARD".into()));
-        let found = self.open(market, |w, open| preview::quote(open, &side, amount, (limit_quote, limit_base), &kind, &mode, at_least, self.funds(w, open)))?;
-        Ok(found.unwrap_or_else(|| Quote { refused: Some("no market".into()), ..Quote::default() }))
+    fn quote(
+        &self,
+        market: u32,
+        mode: Option<String>,
+        side: String,
+        amount: u64,
+        limit_quote: u64,
+        limit_base: u64,
+        kind: Option<String>,
+        at_least: Option<u64>,
+    ) -> Result<Quote, String> {
+        let (mode, kind) = (
+            mode.unwrap_or_else(|| "SPOT".into()),
+            kind.unwrap_or_else(|| "STANDARD".into()),
+        );
+        let found = self.open(market, |w, open| {
+            preview::quote(
+                open,
+                &side,
+                amount,
+                (limit_quote, limit_base),
+                &kind,
+                &mode,
+                at_least,
+                self.funds(w, open),
+            )
+        })?;
+        Ok(found.unwrap_or_else(|| Quote {
+            refused: Some("no market".into()),
+            ..Quote::default()
+        }))
     }
 
     /// What entering the pool with these amounts (one token or both)
     /// would do now.
     fn pool_entry(&self, market: u32, base: u64, quote: u64) -> Result<PoolEntry, String> {
-        let found = self.open(market, |w, open| preview::pool_entry(open, base, quote, self.funds(w, open)))?;
-        Ok(found.unwrap_or_else(|| PoolEntry { refused: Some("no market".into()), ..PoolEntry::default() }))
+        let found = self.open(market, |w, open| {
+            preview::pool_entry(open, base, quote, self.funds(w, open))
+        })?;
+        Ok(found.unwrap_or_else(|| PoolEntry {
+            refused: Some("no market".into()),
+            ..PoolEntry::default()
+        }))
     }
 
     /// A typed decimal price as the exact fraction and where it would
     /// rest. Null: not a price.
-    fn parse_price(&self, market: u32, side: String, text: String) -> Result<Option<ParsedPrice>, String> {
+    fn parse_price(
+        &self,
+        market: u32,
+        side: String,
+        text: String,
+    ) -> Result<Option<ParsedPrice>, String> {
         let found = self.open(market, |w, open| {
             let places = w.tokens.get(&open.market.quote).map(|t| t.precision);
-            (places.and_then(|p| preview::parse_price(&open.market, p, &side, &text)), places.is_none().then_some(open.market.quote))
+            (
+                places.and_then(|p| preview::parse_price(&open.market, p, &side, &text)),
+                places.is_none().then_some(open.market.quote),
+            )
         })?;
-        let Some((parsed, unknown)) = found else { return Ok(None) };
+        let Some((parsed, unknown)) = found else {
+            return Ok(None);
+        };
         if let Some(token) = unknown {
             self.want(Want::Token(token))?;
         }
@@ -702,11 +938,17 @@ impl Root {
     /// The open market's depth: the levels best first with the running
     /// total, in base atoms.
     fn depth(&self, market: u32) -> Result<Vec<Depth>, String> {
-        Ok(self.open(market, |_, open| preview::depth(open))?.unwrap_or_default())
+        Ok(self
+            .open(market, |_, open| preview::depth(open))?
+            .unwrap_or_default())
     }
 
     /// Points of the open market's pool curve around where it stands.
     fn pool_curve(&self, market: u32, points: Option<u32>) -> Result<Vec<CurvePoint>, String> {
-        Ok(self.open(market, |_, open| preview::curve(&open.market, points.unwrap_or(48)))?.unwrap_or_default())
+        Ok(self
+            .open(market, |_, open| {
+                preview::curve(&open.market, points.unwrap_or(48))
+            })?
+            .unwrap_or_default())
     }
 }

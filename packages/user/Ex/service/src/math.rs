@@ -237,7 +237,10 @@ pub fn px_of_pool(x: u64, y: u64) -> crate::Px {
 /// List 14: a grid price as a `Px`, exactly.
 pub fn px_of_grid(p: Price) -> crate::Px {
     let shift = 32 - GRID_BITS;
-    crate::Px { m: (p.m as u32) << shift, x: p.x - shift as i8 }
+    crate::Px {
+        m: (p.m as u32) << shift,
+        x: p.x - shift as i8,
+    }
 }
 
 /// N6: the base floor of a pool: `max(2^(GRID_BITS+1), 10^bp)`.
@@ -395,7 +398,9 @@ pub fn buy_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     match bound {
         Bound::None => true,
         Bound::Grid(p) => quote_floor_wide(x - dx, p) >= after,
-        Bound::Exact(l) => cmp_mul(after, l.base as u128, (x - dx) as u128, l.quote as u128) != Ordering::Greater,
+        Bound::Exact(l) => {
+            cmp_mul(after, l.base as u128, (x - dx) as u128, l.quote as u128) != Ordering::Greater
+        }
     }
 }
 
@@ -425,7 +430,9 @@ pub fn sell_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     match bound {
         Bound::None => true,
         Bound::Grid(p) => quote_ceil_wide(xn as u64, p) <= rest as u128,
-        Bound::Exact(l) => cmp_mul(rest as u128, l.base as u128, xn, l.quote as u128) != Ordering::Less,
+        Bound::Exact(l) => {
+            cmp_mul(rest as u128, l.base as u128, xn, l.quote as u128) != Ordering::Less
+        }
     }
 }
 
@@ -517,7 +524,10 @@ mod tests {
         // (2^127 * 6) / 4 = 3 * 2^126, exact, though the product is 2^129.6.
         assert_eq!(mul_div_ceil(1 << 127, 6, 4), Some(3 << 126));
         // 2^127 * 6 / 5 = 204169420152563078078024764459060926873.6.
-        assert_eq!(mul_div_ceil(1 << 127, 6, 5), Some(204_169_420_152_563_078_078_024_764_459_060_926_874));
+        assert_eq!(
+            mul_div_ceil(1 << 127, 6, 5),
+            Some(204_169_420_152_563_078_078_024_764_459_060_926_874)
+        );
         // (2^64 - 1)^2 by itself, exact; by 2^64 it is 2^64 - 2 and 1 over.
         let m = u64::MAX as u128;
         assert_eq!(mul_div_ceil(m, m, m), Some(m));
@@ -537,33 +547,82 @@ mod tests {
     #[test]
     fn the_pinned_pool_leg() {
         let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
-        let l = Ratio { quote: 801, base: 8 };
+        let l = Ratio {
+            quote: 801,
+            base: 8,
+        };
         let dx = buy_pool_leg(x, y, 1_000_000, Bound::Exact(l), minx(4));
         assert_eq!(dx, 624_414);
         let dy = buy_cost(x, y, dx) as u64;
         assert_eq!(dy, 62_480_414);
         assert_eq!(fee(dy, 1000), 62_481);
-        assert_eq!(buy_pool_leg(x, y, 1_000_000, Bound::Grid(Price { m: 801, x: -3 }), minx(4)), 624_414);
+        assert_eq!(
+            buy_pool_leg(
+                x,
+                y,
+                1_000_000,
+                Bound::Grid(Price { m: 801, x: -3 }),
+                minx(4)
+            ),
+            624_414
+        );
     }
 
     #[test]
     fn rounding_back() {
         // 100.2 lies between (801, -3) = 100.125 and (802, -3) = 100.25.
-        let l = Ratio { quote: 1002, base: 10 };
+        let l = Ratio {
+            quote: 1002,
+            base: 10,
+        };
         assert_eq!(back(true, l), Some(Price { m: 801, x: -3 }));
         assert_eq!(back(false, l), Some(Price { m: 802, x: -3 }));
         // On a grid price exactly.
-        let on = Ratio { quote: 801, base: 8 };
+        let on = Ratio {
+            quote: 801,
+            base: 8,
+        };
         assert_eq!(back(true, on), Some(Price { m: 801, x: -3 }));
         assert_eq!(back(false, on), Some(Price { m: 801, x: -3 }));
         // Just under a power of two a sell rounds up into the next exponent.
-        let under = Ratio { quote: 2047, base: 2 };
+        let under = Ratio {
+            quote: 2047,
+            base: 2,
+        };
         assert_eq!(back(false, under), Some(Price { m: 512, x: 1 }));
         assert_eq!(back(true, under), Some(Price { m: 1023, x: 0 }));
         // Out of range.
-        assert_eq!(back(true, Ratio { quote: 1, base: u64::MAX }), None);
-        assert_eq!(back(false, Ratio { quote: 1, base: u64::MAX }), Some(Price { m: 512, x: -64 }));
-        assert_eq!(back(false, Ratio { quote: u64::MAX, base: 1 }).map(|p| p.x), Some(55));
+        assert_eq!(
+            back(
+                true,
+                Ratio {
+                    quote: 1,
+                    base: u64::MAX
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            back(
+                false,
+                Ratio {
+                    quote: 1,
+                    base: u64::MAX
+                }
+            ),
+            Some(Price { m: 512, x: -64 })
+        );
+        assert_eq!(
+            back(
+                false,
+                Ratio {
+                    quote: u64::MAX,
+                    base: 1
+                }
+            )
+            .map(|p| p.x),
+            Some(55)
+        );
         for (buy, l) in [(true, l), (false, l), (true, under), (false, under)] {
             let p = back(buy, l).unwrap();
             assert!(p.valid() && within(buy, p, l));

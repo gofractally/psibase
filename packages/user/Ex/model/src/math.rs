@@ -56,14 +56,20 @@ impl Price {
         (((self.x as i32 + 64) as u32) << 16) | self.m as u32
     }
     pub fn from_rank(rank: u32) -> Price {
-        Price { m: rank as u16, x: ((rank >> 16) as i32 - 64) as i8 }
+        Price {
+            m: rank as u16,
+            x: ((rank >> 16) as i32 - 64) as i8,
+        }
     }
     /// The price's place on the grid, 0 the smallest.
     pub fn index(self) -> u32 {
         (self.x as i32 - X_MIN as i32) as u32 * PER_X + (self.m - M_MIN) as u32
     }
     pub fn at(index: u32) -> Price {
-        Price { m: M_MIN + (index % PER_X) as u16, x: ((index / PER_X) as i32 + X_MIN as i32) as i8 }
+        Price {
+            m: M_MIN + (index % PER_X) as u16,
+            x: ((index / PER_X) as i32 + X_MIN as i32) as i8,
+        }
     }
     /// The value times `2^64`: an integer for every price.
     pub fn scaled(self) -> W {
@@ -256,9 +262,16 @@ impl Px {
                 ((quote >> -k) / base) as u128
             }
         };
-        let (m, e) = if at(e) >= 1 << 31 { (at(e), e) } else { (at(e - 1), e - 1) };
+        let (m, e) = if at(e) >= 1 << 31 {
+            (at(e), e)
+        } else {
+            (at(e - 1), e - 1)
+        };
         debug_assert!(m >= 1 << 31 && m < 1 << 32);
-        Some(Px { m: m as u32, x: (e - 31) as i8 })
+        Some(Px {
+            m: m as u32,
+            x: (e - 31) as i8,
+        })
     }
     /// A pool's price, reserves `x` of the base and `y` of the quote, taken
     /// down. Both are at least 1 in every pool there is (N6).
@@ -268,7 +281,10 @@ impl Px {
     /// A grid price, exact: its 10-bit mantissa shifted up.
     pub fn of_grid(p: Price) -> Px {
         let up = 32 - GRID_BITS;
-        Px { m: (p.m as u32) << up, x: (p.x as i32 - up as i32) as i8 }
+        Px {
+            m: (p.m as u32) << up,
+            x: (p.x as i32 - up as i32) as i8,
+        }
     }
 }
 
@@ -280,7 +296,10 @@ pub const MIN_Y: u64 = MIN_ATOMS;
 
 /// `floor(r / price)`: the most base `r` quote atoms buy at `p`, held to `u64`.
 pub fn max_base(r: u64, p: Price) -> u64 {
-    w(r).shl(64).div_floor(p.scaled()).to_u64().unwrap_or(u64::MAX)
+    w(r).shl(64)
+        .div_floor(p.scaled())
+        .to_u64()
+        .unwrap_or(u64::MAX)
 }
 
 /// TS G1: a bid level can buy when what it buys is paid at least one atom.
@@ -306,7 +325,10 @@ pub fn remaining(s: u128, r: u64, total: u128) -> u64 {
     if total == 0 {
         return 0;
     }
-    w(s).mul(w(r)).div_floor(w(total)).to_u64().expect("remaining is at most r")
+    w(s).mul(w(r))
+        .div_floor(w(total))
+        .to_u64()
+        .expect("remaining is at most r")
 }
 
 /// `floor(s * (acc - acc0) / 2^64)`; nothing when it does not fit `u64`.
@@ -390,18 +412,38 @@ pub fn sell_within(x: u64, y: u64, dx: u64, b: Bound, f: Faults) -> bool {
 
 /// The pool leg of a buy: the largest `dx <= cap`, `dx <= x - MINX`, after
 /// which the pool is within every bound and `more(dx, dy)` holds.
-pub fn buy_pool_leg(x: u64, y: u64, cap: u64, bp: u8, bounds: &[Bound], f: Faults, more: impl Fn(u64, u128) -> bool) -> u64 {
+pub fn buy_pool_leg(
+    x: u64,
+    y: u64,
+    cap: u64,
+    bp: u8,
+    bounds: &[Bound],
+    f: Faults,
+    more: impl Fn(u64, u128) -> bool,
+) -> u64 {
     let room = (x as u128).saturating_sub(min_x(bp)).min(cap as u128) as u64;
-    largest(room, |dx| bounds.iter().all(|b| buy_within(x, y, dx, *b, f)) && more(dx, buy_cost(x, y, dx, f)))
+    largest(room, |dx| {
+        bounds.iter().all(|b| buy_within(x, y, dx, *b, f)) && more(dx, buy_cost(x, y, dx, f))
+    })
 }
 
 /// The pool leg of a sell: the largest `dx <= cap` that leaves `y >= MINY`,
 /// the pool within every bound, and `more(dx, dy)`.
-pub fn sell_pool_leg(x: u64, y: u64, cap: u64, bounds: &[Bound], f: Faults, more: impl Fn(u64, u64) -> bool) -> u64 {
+pub fn sell_pool_leg(
+    x: u64,
+    y: u64,
+    cap: u64,
+    bounds: &[Bound],
+    f: Faults,
+    more: impl Fn(u64, u64) -> bool,
+) -> u64 {
     let room = cap.min(u64::MAX - x);
     largest(room, |dx| {
         let dy = sell_proceeds(x, y, dx, f);
-        dy <= y && y - dy >= MIN_Y && bounds.iter().all(|b| sell_within(x, y, dx, *b, f)) && more(dx, dy)
+        dy <= y
+            && y - dy >= MIN_Y
+            && bounds.iter().all(|b| sell_within(x, y, dx, *b, f))
+            && more(dx, dy)
     })
 }
 

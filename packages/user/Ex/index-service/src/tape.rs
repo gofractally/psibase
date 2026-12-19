@@ -43,7 +43,19 @@ pub const ROW_BOUND: usize = 8192;
 /// A price reached, as `ex::Px` (`m * 2^x`, `2^31 <= m < 2^32`), in a fixed
 /// layout: 5 bytes. (`ex::Px` is an extensible record: 6 bytes and an
 /// offset as a member, and then a record would have no fixed size.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
 #[psio(definition_will_not_change)]
 pub struct TapePx {
     pub m: u32,
@@ -63,7 +75,19 @@ impl From<TapePx> for ex::Px {
 /// One trade of the tape: event 3's `seq`, `time`, `side`, `base`,
 /// `quote`, `fee` and `px` (`poolBase` and `levels` are in the event
 /// only). No account: the tape names nobody.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
 #[psio(definition_will_not_change)]
 pub struct TapeTrade {
     pub seq: u64,
@@ -86,14 +110,23 @@ fn slot(k: u64) -> usize {
 pub fn write(row: &mut [u8], record: &TapeTrade) {
     let mut row = psio::PsszMutView::<TapeRow>::trusted(row);
     let written = row.as_view().written().get();
-    row.ring_mut().get_mut(slot(written)).set(record).expect("a record has its fixed size");
-    row.written_mut().set(&(written + 1)).expect("a count has its fixed size");
+    row.ring_mut()
+        .get_mut(slot(written))
+        .set(record)
+        .expect("a record has its fixed size");
+    row.written_mut()
+        .set(&(written + 1))
+        .expect("a count has its fixed size");
 }
 
 impl TapeRow {
     /// A market's row before its first trade: every slot, none written.
     pub fn empty(market: u32) -> TapeRow {
-        TapeRow { market, written: 0, ring: [TapeTrade::default(); TAPE] }
+        TapeRow {
+            market,
+            written: 0,
+            ring: [TapeTrade::default(); TAPE],
+        }
     }
 
     /// How many trades the ring holds.
@@ -115,7 +148,11 @@ impl TapeRow {
     /// without one), at most `last`. A page older than the ring's oldest
     /// is empty.
     pub fn page(&self, before: Option<u64>, last: usize) -> Vec<TapeTrade> {
-        self.newest_first().skip_while(|r| before.is_some_and(|b| r.seq >= b)).take(last).copied().collect()
+        self.newest_first()
+            .skip_while(|r| before.is_some_and(|b| r.seq >= b))
+            .take(last)
+            .copied()
+            .collect()
     }
 
     /// `tradesAfter`: the trades after the seq `after`, oldest first, and
@@ -124,7 +161,11 @@ impl TapeRow {
     /// oldest record: a trade between the two may be gone. While nothing
     /// has left the ring every trade after any seq is here.
     pub fn after(&self, after: u64) -> (bool, Vec<TapeTrade>) {
-        let mut rows: Vec<TapeTrade> = self.newest_first().take_while(|r| r.seq > after).copied().collect();
+        let mut rows: Vec<TapeTrade> = self
+            .newest_first()
+            .take_while(|r| r.seq > after)
+            .copied()
+            .collect();
         rows.reverse();
         let dropped = self.written > TAPE as u64;
         let known = !dropped || self.oldest().is_some_and(|oldest| after >= oldest.seq);
