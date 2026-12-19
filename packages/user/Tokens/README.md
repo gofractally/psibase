@@ -42,6 +42,7 @@ An address has one row: `amount`, `terms` (what the address is, fixed when it op
 | 1 | The trustee may withdraw |
 | 2 | The beneficiary may withdraw |
 | 4 | Somebody other than the two may deposit. On an own balance: accept |
+| 8 | The trustee links the row's transfers by counterparty: each is on the chain of the trustee and each other account of the transfer (`transfersIn`). A trustee service's choice when the row opens |
 | 16 | Own balance only: a deposit by anybody else is refused. Reject |
 | 32 | The row stays when it is empty |
 | 64 | All or nothing: funds leave only as the whole amount |
@@ -89,7 +90,7 @@ Under its number each transfer has one entry in the history log (`core/src/log.r
 
 The rows are in the service's main state, written by the transfer (phase 1 of gofractally/psibase#2582; phase 2 moves them to an index service). A transfer between two own balances with no memo and no data writes 5 rows of 211 bytes, billed to the transaction's payer as 316. An entry is kept 18 months (548 days): each new entry removes up to two expired ones, and `cleanLog(n)`, which anyone may call, up to 64 more; the bytes freed are credited to the transaction that removes them. A waiting transfer older than that keeps its row and its funds and loses its memo.
 
-The query service reads the log: `transfer(user, seq)`, `transfers(user, seqs)`, `history`, `tokenHistory`, and for a party's own services the actions `transfersOf(party, seqs)` and `transfersIn(party, ...)`. A transfer is read by its parties, and by the issuer of a token that lets its issuer see all; nobody else.
+The query service reads the log: `transfer(user, seq)`, `transfers(user, seqs)`, `history`, `tokenHistory`, and for a party's own services the actions `transfersOf(party, seqs)` and `transfersIn(party, token_id, counterparty, before, limit)` (newest first; with a counterparty it walks the pair's chain, which holds the transfers of rows whose terms have bit 8, from the pair's head row and then record by record, with no scan; a pair with no chain is answered an empty page). `history` takes no filter: a row's Details and the Activity view keep what they show from the pages they read, and can show fewer rows per page. A transfer is read by its parties, and by the issuer of a token that lets its issuer see all; nobody else.
 
 ## Layout
 
@@ -123,6 +124,7 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | ByTrustee | (trustee, token, beneficiary, kind, tag) | Nothing. A display index in the write-only database, written when an address row with trustee and beneficiary different is made or removed; read by queries, never by an action |
 | Day | (token, day) | The token's totals at the close of a day on which it moved; kept 18 months |
 | Log (100) | seq | One entry of the history log: a transfer with its memo and data, a change to a token, or a swept row. Written raw (`service/src/history.rs`); 19 bytes of key and 76 of value for a transfer with no memo and no data |
+| PairHead (104) | (a, b), a < b | The number of the newest transfer that links the two accounts: the head of the pair's chain. Written only by a transfer that touches a row whose terms have bit 8 (billed 51 once for a pair; a linked transfer is 339 billed bytes for 316); removed with the record it names |
 | ByAccount (101), ByAccountToken (102), ByToken (103) | (account, seq); (account, token, seq); (token, seq) | Nothing: the log's indexes. One of each of the first two for every account of the entry's addresses; the third only where the token's issuer keeps a history |
 
 No per-account totals are stored: a reader sums the rows it has read. The token's totals (authorized, issued, retired) are the only totals in objective state, and the transfer rule reads them.

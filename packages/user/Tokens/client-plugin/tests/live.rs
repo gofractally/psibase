@@ -480,12 +480,15 @@ fn no_view_of_another_app_opens_a_live_query() {
 fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
     let subscription = start();
     answer(subscription, 40);
-    let history = Prepared::new("{ history(token: 0, first: 10) { edges { cursor node { kind amount } } } }");
+    let history =
+        Prepared::new("{ history(token: 0, first: 10) { edges { cursor node { kind amount } } } }");
     let page = open(7, history.request("{}"));
     let asked = queries();
     assert_eq!(asked.len(), 1, "{asked:?}");
     let place = |trustee: &str, beneficiary: &str, kind: u8| {
-        format!(r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"0"}}"#)
+        format!(
+            r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"0"}}"#
+        )
     };
     let fuel = tokens_client_plugin::logic::RESOURCE_APP;
     let entry = |seq: u64, from: String, to: String, by: &str| {
@@ -496,11 +499,26 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
     let kind = tokens_client_plugin::logic::FUEL_KIND;
     let edges = [
         // The billing service took the fuel into the credit it charges.
-        entry(9_000_000_000_000_000_003, place(fuel, "alice", kind), place(fuel, fuel, 0), fuel),
+        entry(
+            9_000_000_000_000_000_003,
+            place(fuel, "alice", kind),
+            place(fuel, fuel, 0),
+            fuel,
+        ),
         // alice refilled her fuel from her balance.
-        entry(9_000_000_000_000_000_002, place("alice", "alice", 0), place(fuel, "alice", kind), "alice"),
+        entry(
+            9_000_000_000_000_000_002,
+            place("alice", "alice", 0),
+            place(fuel, "alice", kind),
+            "alice",
+        ),
         // bob paid alice.
-        entry(9_000_000_000_000_000_001, place("bob", "bob", 0), place("alice", "alice", 0), "bob"),
+        entry(
+            9_000_000_000_000_000_001,
+            place("bob", "bob", 0),
+            place("alice", "alice", 0),
+            "bob",
+        ),
     ];
     reply(
         asked[0].0,
@@ -523,7 +541,9 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
         })
         .collect();
     assert_eq!(
-        rows.iter().map(|(c, k)| (c.as_str(), k.as_str())).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|(c, k)| (c.as_str(), k.as_str()))
+            .collect::<Vec<_>>(),
         [
             ("9000000000000000003", "fuel-used"),
             ("9000000000000000002", "fueled"),
@@ -567,7 +587,11 @@ fn the_own_views_balances_of_given_tokens_are_a_list_in_the_order_asked() {
             said = keyed.read(&live.answer);
             // Before the wallet's first answer: null, not a list of zeroes.
             if round == 0 || said["data"]["balancesOf"].is_null() {
-                assert_eq!(said["data"]["balancesOf"], serde_json::Value::Null, "{said}");
+                assert_eq!(
+                    said["data"]["balancesOf"],
+                    serde_json::Value::Null,
+                    "{said}"
+                );
             }
         }
         if round == 1 {
@@ -602,7 +626,8 @@ fn the_own_views_balances_of_given_tokens_are_a_list_in_the_order_asked() {
     );
 }
 
-const REQUEST: &str = "query($id: String!) { user request(id: $id) { id asker sender user what state expires } }";
+const REQUEST: &str =
+    "query($id: String!) { user request(id: $id) { id asker sender user what state expires } }";
 
 /// shop asks to read alice's balances: the id of the request the wallet
 /// kept for her to decide.
@@ -633,7 +658,10 @@ fn the_request_being_decided_is_answered_and_again_by_itself_when_it_is_decided(
     let request = Prepared::new(REQUEST);
 
     // An id nothing is kept under: the field's failure, in the call's words.
-    let none = open(6, request.request(r#"{"id":"0123456789abcdef0123456789abcdef"}"#));
+    let none = open(
+        6,
+        request.request(r#"{"id":"0123456789abcdef0123456789abcdef"}"#),
+    );
     let said = request.read(&item(none).answer);
     assert_eq!(said["data"]["request"], serde_json::Value::Null);
     assert!(
@@ -651,7 +679,12 @@ fn the_request_being_decided_is_answered_and_again_by_itself_when_it_is_decided(
     assert_eq!(said["data"]["user"], "alice");
     let shown = &said["data"]["request"];
     assert_eq!(
-        (&shown["id"], &shown["asker"], &shown["sender"], &shown["user"]),
+        (
+            &shown["id"],
+            &shown["asker"],
+            &shown["sender"],
+            &shown["user"]
+        ),
         (
             &serde_json::json!(id),
             &serde_json::json!("shop"),
@@ -662,13 +695,19 @@ fn the_request_being_decided_is_answered_and_again_by_itself_when_it_is_decided(
     );
     assert_eq!(
         (&shown["what"], &shown["state"]),
-        (&serde_json::json!("balances"), &serde_json::json!("pending")),
+        (
+            &serde_json::json!("balances"),
+            &serde_json::json!("pending")
+        ),
         "{said}"
     );
 
     // Blocks go by: nothing is read again, nothing is said.
     block(subscription, 41, vec![]);
-    assert!(items(page).is_empty(), "a request does not change with time");
+    assert!(
+        items(page).is_empty(),
+        "a request does not change with time"
+    );
 
     // alice decides, in the wallet's own view: the open query is answered
     // again by itself (a read grant's request is done with: `no-request`).
@@ -695,12 +734,20 @@ fn the_request_being_decided_is_the_wallets_own_views_to_read_and_no_other_apps(
     let request = Prepared::new(REQUEST);
     let id = asked_to_read(801);
     // (`user` is the own view's as well: only the request's failure is looked at.)
-    let page = open_as(7, "shop", "shop", request.request(&format!(r#"{{"id":"{id}"}}"#)));
+    let page = open_as(
+        7,
+        "shop",
+        "shop",
+        request.request(&format!(r#"{{"id":"{id}"}}"#)),
+    );
     let said = request.read(&item(page).answer);
     assert_eq!(said["data"]["request"], serde_json::Value::Null, "{said}");
     let errors = said["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 2, "{said}");
     for error in errors {
-        assert_eq!(error["message"], "this is for the wallet's own view", "{said}");
+        assert_eq!(
+            error["message"], "this is for the wallet's own view",
+            "{said}"
+        );
     }
 }

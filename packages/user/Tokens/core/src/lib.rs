@@ -108,6 +108,17 @@ pub mod terms {
     /// beneficiary may deposit. A stranger never withdraws. On an
     /// account's own balance this is "accept".
     pub const ANYONE_DEPOSITS: u8 = 0x04;
+    /// THE TRUSTEE LINKS THIS ROW'S TRANSFERS BY COUNTERPARTY: every
+    /// transfer in or out of the row is put on the chain of the pair
+    /// (the row's trustee, each OTHER account of the transfer), so that
+    /// the trustee's transfers with one account are read newest first
+    /// without going through its others (`crate::log::Link`; the query
+    /// service's `transfersIn` with a counterparty). Fixed when the row
+    /// opens, as its other terms are. Never on an own balance. The
+    /// transfer's payer pays for the link: 8 bytes more in the log
+    /// record for each pair, one get and one put of the pair's head row,
+    /// and that row itself the first time.
+    pub const LINKS: u8 = 0x08;
     /// An account's own balance only: a deposit by anybody else is
     /// refused, even one that would only have waited. "Reject".
     pub const REFUSES: u8 = 0x10;
@@ -119,8 +130,12 @@ pub mod terms {
     pub const ALL_OR_NOTHING: u8 = 0x40;
 
     /// What a trustee may offer.
-    pub const OFFERABLE: u8 =
-        TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | ALL_OR_NOTHING;
+    pub const OFFERABLE: u8 = TRUSTEE_WITHDRAWS
+        | BENEFICIARY_WITHDRAWS
+        | ANYONE_DEPOSITS
+        | LINKS
+        | KEEP_ZERO
+        | ALL_OR_NOTHING;
     /// An escrow opened by its trustee with no offer: either party
     /// takes from it.
     pub const DEFAULT: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;

@@ -52,6 +52,62 @@ thread_local! {
     /// what it asked the host to show the user.
     static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
     static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The host has the reads that say their block (`read`, `read_at`): a
+    /// test answers each ([`reads`], [`stamped`]).
+    static STAMPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on this host has the reads that say the block of their answer
+/// (`read`, `read_at`), as a client of today does: they are a test's to
+/// answer ([`reads`], with [`stamped`]). (Without it the host refuses them
+/// as one that has no such method, and the plugin asks a plain query.)
+pub fn host_stamps() {
+    STAMPS.with(|s| s.set(true));
+}
+
+/// The reads the plugin asked with their block wanted and nobody answered
+/// yet: each request's number, its text, and the block it names as the
+/// least its answer may be of (`None`: a `read`, which names none).
+pub fn reads() -> Vec<(u64, String, Option<u32>)> {
+    settle();
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let (taken, rest): (Vec<Envelope>, Vec<Envelope>) = out
+            .drain(..)
+            .partition(|e| e.method == "read_at" || e.method == "read");
+        *out = rest;
+        taken
+    })
+    .into_iter()
+    .map(|e| match e.method.as_str() {
+        "read_at" => {
+            let asked = psio::from_pssz::<args::read_at>(&e.body).unwrap();
+            (
+                e.request,
+                String::from_utf8(asked.request.body).unwrap(),
+                Some(asked.at_least),
+            )
+        }
+        _ => (
+            e.request,
+            String::from_utf8(psio::from_pssz::<args::read>(&e.body).unwrap().request.body)
+                .unwrap(),
+            None,
+        ),
+    })
+    .collect()
+}
+
+/// The node's answer `{"data":{<members>}}` as the host gives a read it:
+/// with the block the node stamped it with.
+pub fn stamped(members: &str, block: u32) -> Vec<u8> {
+    psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+        body: format!(r#"{{"data":{{{members}}}}}"#).into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: block,
+            id: String::new(),
+        }),
+    })
 }
 
 /// How many times the plugin asked the host to bring something before the user.
@@ -87,7 +143,7 @@ fn file(sent: Vec<Envelope>) {
     for e in sent {
         // (This host has no read for a block: the plugin then asks with a
         // plain query, which a test answers.)
-        if e.method == "read_at" || e.method == "read" {
+        if (e.method == "read_at" || e.method == "read") && !STAMPS.with(std::cell::Cell::get) {
             broker::reply(
                 plugin,
                 e.request,
