@@ -3,7 +3,7 @@
   "name": "line-levels",
   "rules": ["M3", "W", "6L", "12", "I8"],
   "note": "M3 with lend levels: depth counts from a level the position REACHES and from no other. Carol owes 9% of the pool's quote (bought from alice's ask), so the pool alone holds a new position only with much collateral. Dave lends two bids: 50,000,000 base at 99 and 50,000,000 at 80. Bob owes quote; the collateral he must keep is found by asking the model, one atom either side. At that collateral he reaches the bid at 99 (`C * p * PPM >= D * FF`), and its depth is what holds him (the same position without the bid is `m-move-line`'s, which must keep more per unit of debt); he does not reach the bid at 80, and it adds nothing.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -447,7 +447,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -547,10 +546,10 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4950000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4950000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
                 }
               ]
             }

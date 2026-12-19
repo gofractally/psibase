@@ -486,6 +486,55 @@ What the service adds to that:
   answer is 2d's, and the model's text on it was still moving on 19 Dec. The stage 2 driver
   knows the action; no vector this build plays has it (`hold-read-answers` needs covers).
 
+## Rule 4c: the entry `enterInProportion` (2026-12-19)
+
+The rule in its numbered steps, what the answer holds, why `paidIn` is in general a little
+under the two amounts, and why its two texts (`too much`, `fault: leg`) are this tree's:
+`model/CONTRACT-NOTES.md`, "Rule 4c". What the service adds to that:
+
+- `enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult`, by
+  anybody who holds the funds. `rules::enter_in_proportion` has no arithmetic of its own:
+  `Act::new` (`no market`); `rules::proportion` on the market's and the pool's rows (rule 4b's
+  own function: `not this market's token`, `zero amount`, `overflow`); the bound (`too much`);
+  `Act::enter_with_no_leg`, which is rule 4's `Act::enter` of the two amounts with `atLeast` 0
+  (`insufficient funds`, `too few shares`), then the test that it made no leg (`fault: leg`),
+  then `returned` set to nothing; and `Act::done`, as every action ends.
+- THE FIGURE IS TAKEN ON THE ROWS THE ACTION HAS IN HAND, the ones its entry then changes: the
+  pool is not read a second time between the figure and the entry. **Stage 2 (NOT BUILT):**
+  the action's own clock step and its covers go before that line, on the same rows.
+- `fault: leg` is tested after rule 4's entry has sent its transfers. A refusal aborts the
+  action and nothing of them stays, so rule 4's code is left as it is. The test names five
+  things: something sold, something bought, a fee, a level traded with, a trade for the tape.
+  A leg that rule 4 can make today sets the first two and the last together: a test sees the
+  whole test removed (`an_entry_in_proportion_that_would_trade_is_refused`), not one of the
+  five alone.
+- `returned` is `{0, 0}`. Rule 4's `returned` is what the entrant offered less `paidIn`; here
+  the second amount is the action's own figure, nothing but `paidIn` leaves SPOT(sender), and
+  the rest of the two amounts never moved. By `enterPool(amount, figure)` the same atoms would
+  be named `returned`: `amount - paidIn` of the given token, `figure - paidIn` of the other.
+- What the sender must HOLD in his spot rows is the two amounts, `amount` and the figure
+  (rule 4's read of each row), never `atMost`.
+- No new event, table, row or field: the action sends rule 4's transfers and says rule 4's
+  events, and `EnterResult` is `enterPool`'s. No dry run of it in the query service; the
+  client plugin, the page and the terminal view do not name it.
+- Tests (`tests/src/proportion.rs`): the service's rule against the model's over 500 pools of
+  any size in a world kept in memory, from either token, under a bound one atom short, exact,
+  generous and absent (the refusal's words, the result, the pool's row, every transfer with
+  its `data`, the events); rule 4c's entry of two amounts that are not in proportion, refused
+  where rule 4's own entry of them converts; the real action on a chain over the three markets
+  of very different atoms, from either token (one atom under the figure is `too much`; the
+  sender's rows fall by `paidIn` and by nothing else; no leg; the pool's figures scaled to the
+  atom; the shares the most the two amounts pay for); and an account WITH A SERVICE'S CODE that
+  pays in its amount and its bound, enters and finds the rest in its rows, in one transaction,
+  the typed `EnterResult` read back from it, first from the base and then from the quote. The
+  five `proportion-enter-` vectors are played by the driver. Each assertion was seen red from
+  a fault planted in the service and put back; the two counts that end the property tests
+  (that a run was not a run of refusals) from the test itself narrowed, no fault of the
+  service reaching them before another assertion.
+- WHAT THE LAST TEST IS NOT: as rule 4b's, the account is the sender of a pushed transaction,
+  not code that calls `ex` from an action of its own. Here nothing depends on it: the
+  transaction's arguments are the amount and the bound, and the figure is the action's.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
@@ -868,7 +917,9 @@ order a market has no lendable level: `B` is 0, K2 never ends a leg, the pool ke
 
 ## Stage 2, sub-stage 2e: lend orders (C4's lenders' part, C6, W and M3's depth, L1, L2, 6L, 7L, rules 16 and 16b, K2 and K2a, rule C, I11, I15; events 9 and 11)
 
-Built, with the model at 4fc45d2d87, exactly what that model plays: an order of kind LEND (6L), the
+Built, with the model at 4fc45d2d87 (the model at 4e1d285ec9, merged since, changed no rule of 2e
+and no step, event or figure of a lend vector), exactly what that model plays: an order of kind
+LEND (6L), the
 lenders' part of the interest (C4), who earns (C6), the walk W and the depth `B` behind a position
 (M3), L1, when a lend order may leave (L2) and what `cancel`, `claim` and `cancelAll` do with one
 (7L), `giveNotice` and `endNotice` (rules 16 and 16b: an order under notice counts whole until it
@@ -931,39 +982,55 @@ two questions that are open: whether a due leaving is moved along by every actio
 
 - K2a. The text ends the legs before a level "whose open generation has `SL > 0`"; the model ends
   them before a generation that HAS LEND FIGURES, which includes one whose lend orders are no longer
-  lendable. The service does as the model. FINDING, not decided here.
-- `cancelAll` reads the sender's first 32 orders of the market, and ALL of them when those 32 are
-  there: a lend order that is not free is passed over without being counted, and whether any of
-  them is of kind LEND decides the clock step. The read is bounded by the sender's own orders in the
-  market, by nothing else. QUESTION: a bound on the orders `cancelAll` looks at. The same read is
-  made on ONE refusal's path: 9m's `lender cannot borrow` or `claim filled lend orders first` is
-  chosen by looking at the sender's orders of the market (the action is refused either way).
+  lendable. The service does as the model. FINDING, not decided here (passed to the model's builder
+  on 19 Dec as a difference between the contract's words and the model).
+- `cancelAll` IS AN UNBOUNDED READ, BOUND COMING FROM THE MODEL. It reads the sender's first 32
+  orders of the market, and ALL of them when those 32 are there: a lend order that is not free is
+  passed over without being counted, and whether any of them is of kind LEND decides the clock
+  step. The read is bounded by the sender's own orders in the market, by nothing else. The
+  coordinator's answer (19 Dec): a bound is wanted (no action reads a number of rows that only the
+  sender's own history limits), it is a rule, and the model states it first, with a vector where one
+  order more than the bound exists; until that vector arrives `cancelAll` stays as the model plays
+  it today. The same read is made on ONE refusal's path: 9m's `lender cannot borrow` or `claim
+  filled lend orders first` is chosen by looking at the sender's orders of the market (the action
+  is refused either way).
 - `A` and `OWED` saturate at the type's end where the model would stop; no figure of a market
   reaches it.
 - `pool is lent out` (7L) is kept. NO VECTOR REACHES IT (the note of `lend-earn-pool-short` says the
-  same of the model), and no test here shows it.
+  same of the model), and no test here shows it. Asked of the model's builder (19 Dec): if no state
+  reaches it, it leaves the model and then the service; if one does, its vector comes. Nothing is
+  changed until then.
 
-### NOT PLAYED AS WRITTEN (2e), each to go when the model's vectors say what this build does
+### What 2e did not play as written, and plays as written since the merge of the model at 4e1d285ec9
 
-1. THE KIND OF A LEND ORDER IN THE FINAL QUERY. The model's vectors write `"kind": "POST_ONLY"` for
-   an order of kind 2 (its writer knows two words); the query service answers `LEND`, as stage 1's
-   schema declares. The driver expects EXACTLY `LEND` for an order whose row is of kind 2 (a
-   service that answered `POST_ONLY` is red: planted fault LE54) and FAILS, with the words "remove
-   the stop-gap", the day a vector itself says `LEND` there. Nothing of the service or of the query
-   service was changed for it.
-2. `open-bits-each`, STEPS 1 AND 7 (`setOpen(16)`, `setOpen(17)`), expect `not built`: the vector
-   was written for a build without LEND. This build has it and answers `missing part` (LEND without
-   BORROW). The two steps are not played, the line of the run says so ("2 steps NOT PLAYED, of a
-   build without a part this build has"), and `direct2::lend_opens_only_with_borrow` holds what
-   this build answers.
-3. Stage 1's `place-refusals`, STEP 5, places an order of kind 2 and expects `bad kind`. Kind 2 is
-   a lend order now: the step is played with kind 3, the first kind nobody knows.
+The model's commit 4e1d285ec9 mends the three faults in the vectors that 2e met; with its merge the
+three stop-gaps of 2e are gone and every vector is played as it is written.
+
+1. THE KIND OF A LEND ORDER IN THE FINAL QUERY. The vectors wrote `"kind": "POST_ONLY"` for an
+   order of kind 2 and the driver read that as `LEND` for an order whose row is of kind 2. The
+   vectors say `LEND` now. With the merge made and the stop-gap still in the driver, the first lend
+   vector played (`lend-leave-after-covers`) failed with the stop-gap's own words ("the vector says
+   LEND for the lend order "2": the model writes it now; REMOVE THE STOP-GAP ..."): it was removed
+   after that was seen. A query service that answers `POST_ONLY` for a lend order is red by the
+   vectors themselves (planted fault LE54).
+2. `open-bits-each`, STEPS 1 AND 7 (`setOpen(16)`, `setOpen(17)`): the vector expects `missing part`
+   now (it expected `not built`) and has two more steps (`setOpen(63)`, `setOpen(47)`). All of it
+   is played; the driver no longer passes over any step.
+3. Stage 1's `place-refusals`, STEPS 4 AND 5, send kind 3 in the vector itself (they sent 2). The
+   driver no longer changes a step's kind.
+
+ONE FIGURE is still each build's own, as before 2e: `built`, in event 17 and in the final `config
+{ open built }`, is held to what this build has (63) and not to the vector's. The vectors say 63
+too since this merge.
 
 ### The driver and the package's own vectors, for 2e
 
-- All 17 vectors that place a lend order play whole (they are `modelOnly` with `config.built` 63,
-  which is this build): 123 of the 128 at the model's 4fc45d2d87; four are by hand, one needs every
-  part, and `open-bits-each` plays without its two steps above.
+- All 17 vectors that place a lend order play whole, as any other vector (they carry no
+  `modelOnly` and no `config.built` since the model's 4e1d285ec9). AT THE MERGE of that model: 133
+  shared stage 2 vectors, 123 played; four are by hand and one needs every part (`modelOnly`); the
+  five of rule 4c under stage 2 (`proportion-enter-crowd`, `-clock-long`, `-clock-short`, `-netted`,
+  `-band-edge`) are NOT PLAYED at the merge's own commit, because that rule is the next piece of
+  work (the line of the run says so). `open-bits-each` plays its 28 steps.
 - THE AUDIT after every accepted step gains, from the rows and apart from the service's own
   figures: an order is of kind 2 exactly when it has lend figures; a lend row counts the orders of
   kind LEND that rest in its generation and goes with the last; an open generation's `SL` and `SN`
@@ -995,8 +1062,10 @@ two questions that are open: whether a due leaving is moved along by every actio
     held while somebody is outside.
   - `notice-earns-nothing-beside-earning`: an order under notice beside one that earns on (in
     the shared vectors a level's orders are all under notice at once, and its `gacc` stands still).
-  They carry the shared lend vectors' `modelOnly` and `config.built` 63, and are to be written
-  again by the model whose vectors say `LEND` (`ex-vec write packages/user/Ex/tests/vectors-b/stage2`
-  keeps the steps and writes what that model answers; a step that is then refused where the note
-  says it is taken means the scenario has to be made again).
+  WRITTEN AGAIN at the merge of the model at 4e1d285ec9 (`ex-vec write` of each file, with the tool
+  built from the merged model, after `modelOnly` and `config.built` were taken out of them as the
+  model took them out of its own): nothing moved but a lend order's kind in the final query,
+  `POST_ONLY` to `LEND`; `ex-vec check` holds the six. When the model changes they are written
+  again the same way (`ex-vec write` keeps the steps and writes what the model answers; a step that
+  is then refused where the note says it is taken means the scenario has to be made again).
 - NOT MEASURED: any action in a market with lend levels (W, C6, L1, a leaving with its covers).

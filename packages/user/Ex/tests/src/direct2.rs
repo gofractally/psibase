@@ -100,10 +100,10 @@ fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(
 }
 
 /// Rule 20 for the part 2e brought: LEND opens only with BORROW. The
-/// vector that reaches rule 20's refusals (`open-bits-each`) was written
-/// for a build without LEND: its steps 1 and 7 (`setOpen(16)`,
-/// `setOpen(17)`) expect `not built` and are not played by this build
-/// (`driver2::other_build`). What this build answers there is held here.
+/// vector `open-bits-each` holds two of these (`setOpen(16)` and
+/// `setOpen(17)` answer `missing part`; `setOpen(63)` opens it); here
+/// also LEND beside everything BORROW needs but BORROW itself, that a
+/// refusal opened nothing, and what event 17 says when it opens.
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn lend_opens_only_with_borrow(chain: Chain) -> Result<(), Error> {
     let (b, _alice, _bob, _base, _quote) = world(chain);

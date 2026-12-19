@@ -3,7 +3,7 @@
   "name": "lend-place-refusals",
   "rules": ["6L", "6m", "20", "I11", "I15"],
   "note": "6L: a lend order (`kind` 2) and every refusal of its own, in order. While LEND is closed: `lending not open`. Carol borrows; LEND opens. In margin mode a lend order is `margin cannot rest` like any order (planted: it rests). Carol, who owes: `borrower cannot lend`. `lend too small` is judged in the token offered against the pool's reserve of it as it stands (0.1%): the least bid at 99 and the least ask at 101 are found by asking the model; one atom less is refused, and a bid that is too small AND would cross is `lend too small` (the order of the checks); the least bid at 101 `would cross`. An accepted lend order sends stage 1's events and transfer and, with them, 9 (the level's `SL`), 11 (its `sl`, `gacc0`) and 10 (`lendOrders`); a second order on the level adds to `SL`; the lend book in the final answers has one entry a level.",
-  "config": { "max_levels": 32, "open": 47, "built": 63 },
+  "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -405,7 +405,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
@@ -484,7 +483,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
                 }
               ]
             }
@@ -498,10 +497,10 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 840, "x": -3 }, "generation": 1, "shares": "990000", "acc0": "0", "taken": "0", "remaining": "990000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "LEND", "price": { "m": 840, "x": -3 }, "generation": 1, "shares": "990000", "acc0": "0", "taken": "0", "remaining": "990000", "claimable": "0", "open": true }
                 }
               ]
             }

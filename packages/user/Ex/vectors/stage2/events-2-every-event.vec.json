@@ -107,7 +107,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 47, 0]
+            "fields": [1, 63, 0]
           }
         ]
       }
@@ -124,7 +124,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [35, 47, 0]
+            "fields": [35, 63, 0]
           }
         ]
       }
@@ -671,7 +671,7 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 35, "built": 47 } }
+          "public": { "config": { "open": 35, "built": 63 } }
         }
       },
       {

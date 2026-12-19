@@ -1,0 +1,130 @@
+{
+  "v": 1,
+  "name": "proportion-enter-refusals",
+  "rules": ["4c", "4b", "4", "E2"],
+  "note": "Rule 4c's refusals, in their order. Rule 4b's first, as the read gives them: `no market` (whatever the rest); `not this market's token` (a token that does not exist; the market's own share token) before the amount is looked at; `zero amount` before `atMost` is; `overflow` when the other token's amount does not fit a u64, before `atMost` is looked at. Then `too much`, by an account that holds nothing (erin): the bound is tested before the funds. Then rule 4's own, with the two amounts: `insufficient funds` where the sender lacks either (erin, nothing; frank, who holds 5,000,000 base and 99,999,999 quote: 1,000,000 base asks for 100,000,000 quote, one atom more than he holds, and 5,000,001 base is more than he holds). What the sender must hold is the two amounts, never `atMost`: with a bound of 2^64 - 1 frank enters 999,999 base and 99,999,900 quote. `too few shares`: one quote atom asks for one base atom, and one share costs 100 quote atoms.",
+  "config": { "max_levels": 32 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["alice", "bob", "carol", "dave", "frank", "erin"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "10000000000000" },
+    { "account": "carol", "token": 1, "spot": "10000000000000" },
+    { "account": "carol", "token": 2, "spot": "10000000000000" },
+    { "account": "dave", "token": 1, "spot": "10000000000000" },
+    { "account": "dave", "token": 2, "spot": "10000000000000" },
+    { "account": "frank", "token": 1, "spot": "5000000" },
+    { "account": "frank", "token": 2, "spot": "99999999" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "100000000000", "feePpm": 1000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "100000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 1000, 3, 4, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    { "time": 1001, "sender": "erin", "action": "enterInProportion", "args": { "market": 9, "token": 9, "amount": "0", "atMost": "0" }, "expect": { "refused": "no market" } },
+    { "time": 1002, "sender": "erin", "action": "enterInProportion", "args": { "market": 9, "token": 1, "amount": "5", "atMost": "18446744073709551615" }, "expect": { "refused": "no market" } },
+    { "time": 1003, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 9, "amount": "0", "atMost": "0" }, "expect": { "refused": "not this market's token" } },
+    { "time": 1004, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 3, "amount": "0", "atMost": "0" }, "expect": { "refused": "not this market's token" } },
+    { "time": 1005, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 3, "amount": "1000", "atMost": "18446744073709551615" }, "expect": { "refused": "not this market's token" } },
+    { "time": 1006, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "0", "atMost": "0" }, "expect": { "refused": "zero amount" } },
+    { "time": 1007, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 2, "amount": "0", "atMost": "18446744073709551615" }, "expect": { "refused": "zero amount" } },
+    { "time": 1008, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "18446744073709551615", "atMost": "0" }, "expect": { "refused": "overflow" } },
+    { "time": 1009, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "184467440737095517", "atMost": "18446744073709551615" }, "expect": { "refused": "overflow" } },
+    { "time": 1010, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "184467440737095516", "atMost": "18446744073709551599" }, "expect": { "refused": "too much" } },
+    { "time": 1011, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "184467440737095516", "atMost": "18446744073709551600" }, "expect": { "refused": "insufficient funds" } },
+    { "time": 1012, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "1000000", "atMost": "99999999" }, "expect": { "refused": "too much" } },
+    { "time": 1013, "sender": "erin", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "1000000", "atMost": "100000000" }, "expect": { "refused": "insufficient funds" } },
+    { "time": 1014, "sender": "frank", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "1000000", "atMost": "18446744073709551615" }, "expect": { "refused": "insufficient funds" } },
+    { "time": 1015, "sender": "frank", "action": "enterInProportion", "args": { "market": 1, "token": 1, "amount": "5000001", "atMost": "18446744073709551615" }, "expect": { "refused": "insufficient funds" } },
+    {
+      "time": 1016,
+      "sender": "frank",
+      "action": "enterInProportion",
+      "args": { "market": 1, "token": 1, "amount": "999999", "atMost": "18446744073709551615" },
+      "expect": {
+        "refused": null,
+        "result": { "shares": "999999", "sold": { "base": "0", "quote": "0" }, "bought": { "base": "0", "quote": "0" }, "fee": "0", "paidIn": { "base": "999999", "quote": "99999900" }, "returned": { "base": "0", "quote": "0" }, "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.frank.16.0", "to": "ex.ex.18.1", "amount": "999999", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "999999", "q": "99999900", "f": "0" } },
+          { "token": 2, "from": "ex.frank.16.0", "to": "ex.ex.18.1", "amount": "99999900", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "999999", "q": "99999900", "f": "0" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.frank.16.0", "amount": "999999", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "999999", "q": "99999900", "f": "0" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000999999", "100099999900", "1000999999", "0", "0", 1016]
+          }
+        ]
+      }
+    },
+    { "time": 1017, "sender": "bob", "action": "enterInProportion", "args": { "market": 1, "token": 2, "amount": "1", "atMost": "18446744073709551615" }, "expect": { "refused": "too few shares" } }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1000999999", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100099999900", "terms": 33 },
+      { "address": "ex.frank.16.0", "token": 1, "amount": "4000001", "terms": 35 },
+      { "address": "ex.frank.16.0", "token": 2, "amount": "99", "terms": 35 },
+      { "address": "ex.frank.16.0", "token": 3, "amount": "999999", "terms": 35 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "1000999999", "quote": "100099999900", "feeBase": "0", "feeQuote": "0", "shares": "1000999999" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": { "market": { "last": null } }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
+          }
+        }
+      }
+    ]
+  }
+}

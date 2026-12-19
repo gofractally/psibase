@@ -3,7 +3,7 @@
   "name": "lend-level-ordinary-orders",
   "rules": ["L1", "7", "8", "7L", "I11", "C1"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). AN ORDINARY ORDER IN A GENERATION THAT HAS LEND ORDERS, and a lend order that leaves an OPEN generation another lend order stays in: no shared vector has either. `lend-earn-settle` to carol's join (dave and carol lend a bid at 99, bob owes, the level earns). Alice rests a post-only bid at the same price: it joins the generation. An hour. HER `cancel` is one of the actions C1 leaves out: NO clock step, and the generation is settled all the same (L1 at the size the action found; event 9's `gacc` and `snapA`), with `A` and the edge as they are stored. She rests again; bob sells into the level; an hour; her `claim` and her `cancel`, quiet again. Carol's `cancel` of her lend order (free: bob is far inside his line without it): her shares leave `SL`, the row and dave's order stay. An hour. Dave's `claim` and `cancel`: the last lend order goes and the lend figures with it.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -777,7 +777,6 @@
     },
     { "time": 15417, "sender": "dave", "action": "cancel", "args": { "order": "1" }, "expect": { "refused": "no order" } }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000603749", "terms": 35 },

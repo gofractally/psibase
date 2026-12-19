@@ -3,7 +3,7 @@
   "name": "cancel-all-lend-stays",
   "rules": ["7b", "7L", "K1", "L2", "M3"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). 7b WITH 7L WHERE A LEND ORDER STAYS, which no shared vector reaches: `hold-take-out` with `cancelAll` in place of `endNotice` and of every `cancel`. Alice has an ordinary ask (order 1) and a lend bid under a notice that has ended (order 2); bob, carol and dave are outside and an action carries ONE cover step. FIRST `cancelAll`: K1's cover is carol's, dave is still outside: the ordinary order leaves, the lend order is HELD (K1a) and stays: it answers 1 and event 18 says (action 4, order 2). SECOND: the cover is dave's, nobody is outside, the action has no cover step left for the covers the leaving causes: the order stays, the action is ACCEPTED and answers 0 (not `nothing done`), event 18 again. Then, each press making one cover the leaving causes, twice more the same; then the order leaves as by `cancel` and it answers 1; then `nothing done`.",
-  "config": { "max_levels": 32, "open": 63, "built": 63, "params": { "coversPerAction": 1 } },
+  "config": { "max_levels": 32, "open": 63, "params": { "coversPerAction": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1068,7 +1068,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "alice.alice.0.0", "token": 1, "amount": "1000000", "terms": 35 },

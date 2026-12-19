@@ -105,6 +105,7 @@ pub(super) const TEXTS: &[&str] = &[
     "fault: paid",
     "fault: due",
     "not this market's token",
+    "too much",
 ];
 
 pub(super) struct Run {
@@ -167,6 +168,13 @@ impl Run {
                 arg(args, "market") as u32,
                 tk("token"),
                 arg(args, "amount"),
+            ),
+            "enterInProportion" => b.enter_in_proportion(
+                sender,
+                arg(args, "market") as u32,
+                tk("token"),
+                arg(args, "amount"),
+                arg(args, "atMost"),
             ),
             "exitPool" => b.exit_pool(
                 sender,
@@ -421,24 +429,7 @@ fn played(chain: Chain, vector: &Value) -> Result<(), String> {
             .map(|m| (m.id, run.b.pool(m.id)))
             .map(|(id, p)| (id, p.x as u128 * p.y as u128))
             .collect();
-        // A STEP OF ANOTHER BUILD: a `placeLimit` expected to answer `bad
-        // kind` names a kind its vector's build does not know (stage 1's
-        // `place-refusals` names 2). This build knows the kinds up to
-        // LEND (2e), so the step is played with the least kind it does
-        // not know: the refusal and its place among the others stand.
-        let mut args = step["args"].clone();
-        if action == "placeLimit" && expect["refused"] == "bad kind" {
-            let unknown = crate::rules::lend::KIND_LEND as u64 + 1;
-            let o = if args.get("order").is_some() {
-                &mut args["order"]
-            } else {
-                &mut args
-            };
-            if arg(o, "kind") < unknown {
-                o["kind"] = json!(unknown);
-            }
-        }
-        let done = run.play(sender, action, &args);
+        let done = run.play(sender, action, &step["args"]);
         match (
             expect.get("refused").and_then(|r| r.as_str()),
             &done.refused,

@@ -47,7 +47,9 @@ use ex_model::clock::slow_at;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::math::{back, can_buy, cmp_price_ratio, min_x, ASK, BID, BUY, MIN_Y, PRICES};
-use ex_model::model::{Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput};
+use ex_model::model::{
+    Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput, Outcome,
+};
 use ex_model::stage2::{Debt, Market2, Queue};
 use ex_model::wide::w;
 use ex_model::{Address, Ledger, Model, Pair, Price, Ratio, Token};
@@ -884,4 +886,477 @@ fn each_planted_fault_of_the_read_is_found() {
             "{fault:?}: expected one of {expected:?}, got {text}"
         );
     }
+}
+
+// ------------------------------------------------------------------ rule 4c
+//
+// `enterInProportion(market, token, amount, atMost)`: rule 4's entry of
+// `amount` of one token and of rule 4b's figure for it of the other, where
+// that figure is at most `atMost`. Held here over the same states and
+// amounts as the read above, against the model's own `enterPool` and
+// against the test's own arithmetic on the token service's rows:
+//
+// - one atom under the figure is `too much`, for anybody, before the funds
+//   are looked at; the figure itself is enough;
+// - with the figure or ANY bound over it the action is `enterPool(amount,
+//   figure)` in the market's order: the same state, transfers and events,
+//   or the same refusal;
+// - it makes no leg and names no trade, whatever the book holds and however
+//   far over the figure the bound is;
+// - what leaves the sender's row is `paid_in`, each part at most its
+//   amount, and nothing is `returned`.
+
+/// What the run of rule 4c looked at.
+#[derive(Default, Debug)]
+struct SeenEntry {
+    /// Entries made: with the base given, with the quote given.
+    by_base: u32,
+    by_quote: u32,
+    /// Entries that took the whole given amount; that left some of it in
+    /// the sender's row (shares are whole).
+    whole: u32,
+    part: u32,
+    /// Entries in which rule 4 closed bids that cannot buy (no leg).
+    closed_bids: u32,
+    /// Questions refused as rule 4 refuses the two amounts.
+    unfunded: u32,
+    too_few: u32,
+    /// Questions refused `overflow`, whatever the bound.
+    overflow: u32,
+    /// Bounds one atom under the figure, refused.
+    too_much: u32,
+    /// Entries made beside a bid above the pool's price, an ask below it.
+    bid_above: u32,
+    ask_below: u32,
+}
+
+fn enter_in(
+    m: &Model,
+    who: &str,
+    (market, token, amount, at_most): (u32, u32, u64, u64),
+) -> Result<(Model, Outcome), String> {
+    m.step(
+        TIME,
+        who,
+        &Action::EnterInProportion {
+            market,
+            token,
+            amount,
+            at_most,
+        },
+    )
+}
+
+/// Rule 4c's refusals that are rule 4b's, in their order, by an account
+/// that holds nothing and whatever the bound is.
+fn entry_refusals(m: &Model, market: u32) -> Result<(), String> {
+    let mk = &m.markets[&market];
+    let elsewhere = m.markets[&(3 - market)].base;
+    let mut cases = vec![
+        (99, mk.base, 5, u64::MAX, "no market"),
+        (99, 77, 0, 0, "no market"),
+        (0, mk.quote, 0, 0, "no market"),
+        (market, mk.base, 0, 0, "zero amount"),
+        (market, mk.quote, 0, u64::MAX, "zero amount"),
+    ];
+    for stranger in [mk.share_token, elsewhere, 77, 0] {
+        cases.extend([
+            (market, stranger, 0, 0, "not this market's token"),
+            (market, stranger, 5, u64::MAX, "not this market's token"),
+        ]);
+    }
+    for (market, token, amount, at_most, text) in cases {
+        match enter_in(m, "nobody", (market, token, amount, at_most)) {
+            Err(t) if t == text => {}
+            other => return Err(format!(
+                "4c refusal: enterInProportion({market}, {token}, {amount}, {at_most}) is {:?}, not `{text}`",
+                other.map(|(_, out)| out.result)
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// The whole of rule 4c for one question.
+fn enters(
+    m: &Model,
+    market: u32,
+    token: u32,
+    amount: u64,
+    seen: &mut SeenEntry,
+) -> Result<(), String> {
+    let mk = m.markets[&market].clone();
+    let from_base = token == mk.base;
+    let other_token = if from_base { mk.quote } else { mk.base };
+    // What the pool's ROWS hold: the token service's figures.
+    let (g, o) = (
+        m.ledger.balance(&Address::pool(market), token) as u128,
+        m.ledger.balance(&Address::pool(market), other_token) as u128,
+    );
+    let said = |r: &Result<(Model, Outcome), String>| match r {
+        Ok((_, out)) => format!("accepted, {:?}", out.result),
+        Err(text) => format!("refused `{text}`"),
+    };
+    // The other token's amount, by arithmetic of the test's own.
+    let product = amount as u128 * o;
+    if product > u64::MAX as u128 * g {
+        // It does not fit a u64: `overflow`, before the bound is looked at.
+        for at_most in [0, u64::MAX] {
+            let got = enter_in(m, WHO, (market, token, amount, at_most));
+            if got.as_ref().err().map(String::as_str) != Some("overflow") {
+                return Err(format!(
+                    "4c overflow: with the bound {at_most} it is {}",
+                    said(&got)
+                ));
+            }
+        }
+        seen.overflow += 1;
+        return Ok(());
+    }
+    let other = product.div_ceil(g) as u64;
+    // ONE ATOM UNDER the figure is `too much`, for the entrant and for an
+    // account that holds nothing: the bound comes before the funds.
+    for who in [WHO, "nobody"] {
+        let got = enter_in(m, who, (market, token, amount, other - 1));
+        if got.as_ref().err().map(String::as_str) != Some("too much") {
+            return Err(format!(
+                "4c at most: by {who} with the bound {}, one under the figure, it is {}",
+                other - 1,
+                said(&got)
+            ));
+        }
+    }
+    seen.too_much += 1;
+    // The figure is enough of a bound: what refuses then is the funds.
+    let got = enter_in(m, "nobody", (market, token, amount, other));
+    if got.as_ref().err().map(String::as_str) != Some("insufficient funds") {
+        return Err(format!(
+            "4c funds: by an account that holds nothing, with the figure {other} as the bound, it is {}",
+            said(&got)
+        ));
+    }
+    // RULE 4'S ENTRY of exactly the two amounts, each on its own side.
+    let (base, quote) = if from_base {
+        (amount, other)
+    } else {
+        (other, amount)
+    };
+    let by_rule_4 = m.step(
+        TIME,
+        WHO,
+        &Action::EnterPool {
+            market,
+            base,
+            quote,
+            at_least: 0,
+        },
+    );
+    let me = Address::spot(WHO);
+    let held_other = m.ledger.balance(&me, other_token);
+    // The figure itself; one atom over it; all the entrant holds of the
+    // other token; no bound at all.
+    let mut bounds = vec![other, u64::MAX];
+    bounds.extend(other.checked_add(1));
+    if held_other > other {
+        bounds.push(held_other);
+    }
+    for at_most in bounds {
+        let question = (market, token, amount, at_most);
+        let got = enter_in(m, WHO, question);
+        let (want, entry, next, out) = match (&by_rule_4, &got) {
+            (Err(a), Err(b)) if a == b => continue,
+            (Ok((want, entry)), Ok((next, out))) => (want, entry, next, out),
+            _ => {
+                return Err(format!(
+                    "4c entry: with the bound {at_most} it is {}; enterPool({base}, {quote}) is {}",
+                    said(&got),
+                    said(&by_rule_4)
+                ))
+            }
+        };
+        if next != want {
+            return Err(format!(
+                "4c entry: with the bound {at_most} the state is not the one enterPool({base}, {quote}) leaves"
+            ));
+        }
+        if out.transfers != entry.transfers || out.events != entry.events {
+            return Err(format!(
+                "4c entry: with the bound {at_most} it sent {:?} and said {:?}; enterPool({base}, {quote}) sends {:?} and says {:?}",
+                out.transfers, out.events, entry.transfers, entry.events
+            ));
+        }
+        let (Answer::Enter(r), Answer::Enter(e)) = (&out.result, &entry.result) else {
+            return Err(format!("4c result: answered {:?}", out.result));
+        };
+        // NO LEG, by the test's own look at what was answered, said and sent.
+        if r.sold != Pair::default()
+            || r.bought != Pair::default()
+            || r.fee != 0
+            || r.levels != 0
+            || out.events.iter().any(|e| matches!(e, Event::Traded { .. }))
+            || out.transfers.iter().any(|t| t.data.t.is_some())
+        {
+            return Err(format!(
+                "4c no leg: with the bound {at_most}: {r:?}; said {:?}",
+                out.events
+            ));
+        }
+        let pool = Address::pool(market);
+        let sent: Vec<_> = out
+            .transfers
+            .iter()
+            .map(|t| (t.token, t.from.clone(), t.to.clone(), t.amount))
+            .collect();
+        let payments = vec![
+            (mk.base, me.clone(), pool.clone(), r.paid_in.base),
+            (mk.quote, me.clone(), pool, r.paid_in.quote),
+            (mk.share_token, Address::issuer(), me.clone(), r.shares),
+        ];
+        if sent != payments {
+            return Err(format!(
+                "4c no leg: with the bound {at_most} it sent {sent:?}"
+            ));
+        }
+        if (r.shares, r.paid_in) != (e.shares, e.paid_in) {
+            return Err(format!(
+                "4c result: {} shares for {:?}; enterPool({base}, {quote}) mints {} for {:?}",
+                r.shares, r.paid_in, e.shares, e.paid_in
+            ));
+        }
+        if r.returned != Pair::default() {
+            return Err(format!("4c result: returned {:?}", r.returned));
+        }
+        // WHAT LEFT THE SENDER'S ROWS is `paid_in`, each part at most its
+        // amount; whatever else he held is where it was.
+        let fell = |t: u32| m.ledger.balance(&me, t) - next.ledger.balance(&me, t);
+        if (fell(mk.base), fell(mk.quote)) != (r.paid_in.base, r.paid_in.quote)
+            || r.paid_in.base > base
+            || r.paid_in.quote > quote
+        {
+            return Err(format!(
+                "4c rows: the entrant's rows fell by ({}, {}); paid in {:?} of ({base}, {quote})",
+                fell(mk.base),
+                fell(mk.quote),
+                r.paid_in
+            ));
+        }
+        // The model's own check of the step finds nothing either.
+        let act = Action::EnterInProportion {
+            market,
+            token,
+            amount,
+            at_most,
+        };
+        check_invariants(m, WHO, &act, next, out).map_err(|t| format!("4c check: {t}"))?;
+        if at_most == other {
+            let paid_given = if from_base {
+                r.paid_in.base
+            } else {
+                r.paid_in.quote
+            };
+            *(if paid_given == amount {
+                &mut seen.whole
+            } else {
+                &mut seen.part
+            }) += 1;
+            *(if from_base {
+                &mut seen.by_base
+            } else {
+                &mut seen.by_quote
+            }) += 1;
+            seen.closed_bids += out.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::LevelChanged {
+                        side: BID,
+                        open: false,
+                        ..
+                    }
+                )
+            }) as u32;
+            let price = Ratio {
+                quote: (mk.y + mk.fy).max(1),
+                base: mk.x + mk.fx,
+            };
+            seen.bid_above += m.best(market, BID).is_some_and(|(k, _)| {
+                cmp_price_ratio(Price::from_rank(k.2), price, Faults::NONE).is_gt()
+            }) as u32;
+            seen.ask_below += m.best(market, ASK).is_some_and(|(k, _)| {
+                cmp_price_ratio(Price::from_rank(k.2), price, Faults::NONE).is_lt()
+            }) as u32;
+        }
+    }
+    match by_rule_4 {
+        Err(text) if text == "insufficient funds" => seen.unfunded += 1,
+        Err(text) if text == "too few shares" => seen.too_few += 1,
+        Err(text) => {
+            return Err(format!(
+                "4c entry: enterPool({base}, {quote}) is refused `{text}`"
+            ))
+        }
+        Ok(_) => {}
+    }
+    Ok(())
+}
+
+/// Rule 4c over the states of the read's run (half as many): both markets
+/// of each, both tokens, the same dozen amounts: the first thing that does
+/// not hold, with where.
+fn run_entries(faults: Faults) -> Result<SeenEntry, String> {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut seen = SeenEntry::default();
+    for n in 0..STATES / 2 {
+        let mut m = if n % 4 == 3 {
+            built(&mut rng)
+        } else {
+            planted(&mut rng)
+        };
+        m.faults = faults;
+        for market in [1, 2] {
+            let mk = m.markets[&market].clone();
+            let place = |t: String| format!("{t} (state {n}, market {market}: {mk:?})");
+            entry_refusals(&m, market).map_err(place)?;
+            for token in [mk.base, mk.quote] {
+                for amount in amounts(&mut rng, &m, market, token) {
+                    enters(&m, market, token, amount, &mut seen).map_err(|t| {
+                        place(format!(
+                            "{t}; enterInProportion({market}, {token}, {amount}, ..)"
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(seen)
+}
+
+#[test]
+fn the_entry_in_proportion_is_rule_4s_entry_of_the_two_amounts_and_no_trade() {
+    let seen = run_entries(Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+    println!("{seen:#?}");
+    // The generator reached what the header claims.
+    let least = [
+        ("entries with the base given", seen.by_base, 600),
+        ("entries with the quote given", seen.by_quote, 600),
+        ("entries that took the whole given amount", seen.whole, 300),
+        (
+            "entries that left some of the given amount in the row",
+            seen.part,
+            300,
+        ),
+        (
+            "entries in which bids that cannot buy were closed",
+            seen.closed_bids,
+            50,
+        ),
+        (
+            "entries beside a bid above the pool's price",
+            seen.bid_above,
+            150,
+        ),
+        (
+            "entries beside an ask below the pool's price",
+            seen.ask_below,
+            150,
+        ),
+        ("questions the entrant cannot fund", seen.unfunded, 100),
+        ("questions refused `too few shares`", seen.too_few, 10),
+        ("questions refused `overflow`", seen.overflow, 250),
+        ("bounds one atom under the figure", seen.too_much, 3000),
+    ];
+    for (what, n, at_least) in least {
+        assert!(n >= at_least, "{what}: {n}");
+    }
+}
+
+/// No vanity: with each fault planted in the entry, the same run reports it.
+/// (`EnterProportionLegNotRefused` alone changes nothing that can be reached:
+/// `a_leg_is_refused_never_sold`.)
+#[test]
+fn each_planted_fault_of_the_entry_is_found() {
+    let cases: [(Fault, &[&str]); 7] = [
+        (Fault::EnterProportionTakesAtMost, &["4c entry"]),
+        (Fault::EnterProportionSells, &["4c entry"]),
+        (Fault::EnterProportionRoundsDown, &["4c at most"]),
+        (Fault::EnterProportionSidesSwapped, &["4c funds"]),
+        (Fault::EnterProportionOrderSwapped, &["4c entry"]),
+        (Fault::EnterProportionAtMostIgnored, &["4c at most"]),
+        (Fault::EnterProportionReturnedKept, &["4c result: returned"]),
+    ];
+    for (fault, expected) in cases {
+        let text = run_entries(Faults::one(fault))
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?}: rule 4c holds with the fault planted"));
+        println!("{fault:?}: {}", &text[..text.len().min(160)]);
+        assert!(
+            expected.iter().any(|e| text.starts_with(e)),
+            "{fault:?}: expected one of {expected:?}, got {text}"
+        );
+    }
+    // The fault that needs another to be reached leaves the run as it is.
+    run_entries(Faults::one(Fault::EnterProportionLegNotRefused)).unwrap_or_else(|t| panic!("{t}"));
+}
+
+/// THE RULE'S OWN PROMISE: if rule 4's machinery would make a leg, the
+/// action fails; it never sells silently. Rule 4b's figure leaves no leg
+/// that fits, so the refusal cannot be reached by an action: a planted
+/// fault makes the entry with the bound instead of the figure (200,000,000
+/// quote beside 1,000,000 base, twice what goes with it), where rule 4
+/// sells the excess.
+#[test]
+fn a_leg_is_refused_never_sold() {
+    let mut rng = Rng(7);
+    let mut m = built(&mut rng);
+    let mk = m.markets[&1].clone();
+    let (g, o) = (
+        m.ledger.balance(&Address::pool(1), mk.base) as u128,
+        m.ledger.balance(&Address::pool(1), mk.quote) as u128,
+    );
+    // A hundredth of the pool's base, and a bound of twice what goes with it.
+    let amount = (g / 100) as u64;
+    let other = (amount as u128 * o).div_ceil(g) as u64;
+    let question = (1, mk.base, amount, 2 * other);
+    let act = Action::EnterInProportion {
+        market: 1,
+        token: mk.base,
+        amount,
+        at_most: 2 * other,
+    };
+    // As the rule is: it enters, and nothing is sold.
+    let (next, out) = enter_in(&m, WHO, question).expect("the entry");
+    check_invariants(&m, WHO, &act, &next, &out).unwrap();
+    // What rule 4 does with the bound: it sells quote for base.
+    let (_, sale) = m
+        .step(
+            TIME,
+            WHO,
+            &Action::EnterPool {
+                market: 1,
+                base: amount,
+                quote: 2 * other,
+                at_least: 0,
+            },
+        )
+        .expect("enterPool");
+    let Answer::Enter(sold) = &sale.result else {
+        panic!("{:?}", sale.result)
+    };
+    assert!(
+        sold.sold.quote > 0 && sold.bought.base > 0,
+        "rule 4 made no leg of ({amount}, {}): {sold:?}",
+        2 * other
+    );
+    // PLANTED: the entry is made with the bound. The leg is refused.
+    m.faults = Faults::one(Fault::EnterProportionTakesAtMost);
+    assert_eq!(enter_in(&m, WHO, question).unwrap_err(), "fault: leg");
+    // PLANTED besides: the leg is not refused. A silent sale, and the
+    // step's check says so.
+    m.faults = m.faults.with(Fault::EnterProportionLegNotRefused);
+    let (next, out) = enter_in(&m, WHO, question).expect("no refusal");
+    let Answer::Enter(r) = &out.result else {
+        panic!("{:?}", out.result)
+    };
+    assert_eq!((r.sold, r.bought), (sold.sold, sold.bought));
+    let trouble = check_invariants(&m, WHO, &act, &next, &out).unwrap_err();
+    assert!(trouble.starts_with("4c: a trade"), "{trouble}");
 }

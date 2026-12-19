@@ -4,9 +4,9 @@
 //! THIS FILE holds the sub-stages 2a (the margin account and the moves), 2b
 //! (the clock and the band) and 2f (the gradual pool exit), and the places
 //! where 2c and 2d (src/debt.rs: borrowing, the line, covers) come into an
-//! action. 2e (lending by people) is in `lend.rs`, behind the bit LEND of
-//! `built` (a vector asks for it; rule 17 is not built). `params::bit::BUILT` tells
-//! rule 20 what the build has.
+//! action. 2e (lending by people) is in `lend.rs`, behind the bit LEND, which
+//! `built` holds (rule 17 is not built). `params::bit::BUILT` tells rule 20
+//! what the build has.
 //!
 //! Stage 1's code calls in here at a handful of marked places (`*2` in
 //! model.rs); nothing of stage 1 is copied.
@@ -785,6 +785,9 @@ pub struct Scratch {
     pub(crate) leaver: Leaving,
     /// K1b: the action as it was sent.
     pub(crate) action: Option<crate::model::Action>,
+    /// Rule 4c: rule 4's entry is being made by `enterInProportion`, which made the
+    /// action's covers before its figure: the entry makes no K1 of its own.
+    pub(crate) in_proportion: bool,
     /// K1b (run 5, the coordinator's 19 Dec 00:10 decision): the cover step being made is
     /// made AHEAD of an action's legs: its penalty goes whole to the fee pot, no reward.
     pub(crate) to_pot: bool,
@@ -899,6 +902,8 @@ impl Run {
                 }
                 self.clock_step(o.market).err().map(Err)
             }
+            // (Rule 4c's entry makes its own clock step and covers, after its first three
+            // refusals: `enter_first2`.)
             Action::EnterPool { market, .. } => {
                 if !known(self, market) {
                     return None;
@@ -930,6 +935,26 @@ impl Run {
         }
     }
 
+    /// Rule 4c under stage 2 (run 5, the coordinator's points 1 and 4): what an entry in
+    /// proportion does BEFORE its figure is read: the market's clock step (C1, with the
+    /// covers that follow its interest, K1c) and then K1, the sender's own position
+    /// covered like any other, up to `covers_per_action` steps with the clock's. The
+    /// entry has no legs: K1a ends nothing of it and K1b has nothing to cover ahead of;
+    /// it is never stopped. Its K1's transfers and steps are counted apart from its own
+    /// row of section 6, as before a taking out (`More::out`).
+    /// PLANTED (EnterNoCovers): the clock step alone.
+    pub(crate) fn enter_first2(&mut self, mk: u32) -> R<()> {
+        if !self.m.markets.contains_key(&mk) || !self.m.s2.markets.contains_key(&mk) {
+            return Ok(());
+        }
+        self.clock_step(mk)?;
+        if self.x2.trial || self.f().has(Fault::EnterNoCovers) {
+            return Ok(());
+        }
+        self.k1_out(mk)?;
+        Ok(())
+    }
+
     /// After stage 1's effects of an action.
     pub(crate) fn after2(&mut self, action: &Action, answer: &Answer) -> R<()> {
         match (action, answer) {
@@ -958,8 +983,17 @@ impl Run {
                 self.x2.params.push(*id);
                 self.x2.clock.push(*id);
             }
-            (Action::EnterPool { market, .. }, Answer::Enter(r)) => {
+            (
+                Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. },
+                Answer::Enter(r),
+            ) => {
                 // 4n: new money nets first.
+                // PLANTED (EnterNotNetted): not for an entry in proportion.
+                if matches!(action, Action::EnterInProportion { .. })
+                    && self.f().has(Fault::EnterNotNetted)
+                {
+                    return Ok(());
+                }
                 let n = self.slice(*market, Some(r.shares))?;
                 if n > 0 && self.f().has(Fault::EntrantMintedTwice) {
                     // PLANTED: the shares that netted are minted to the entrant again.

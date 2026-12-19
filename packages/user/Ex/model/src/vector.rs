@@ -3,7 +3,7 @@
 //! model, and comparing a vector with what the model gives.
 
 use crate::check::{check_invariants, check_state};
-use crate::fault::Faults;
+use crate::fault::{Fault, Faults};
 use crate::ledger::{flags, terms, Address, Ledger, Token};
 use crate::math::{Pair, Price, Ratio, ASK, BID, BUY};
 use crate::model::*;
@@ -139,6 +139,12 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             token: small(a, "token")?,
             amount: big(a, "amount")?,
         },
+        "enterInProportion" => Action::EnterInProportion {
+            market: small(a, "market")?,
+            token: small(a, "token")?,
+            amount: big(a, "amount")?,
+            at_most: big(a, "atMost")?,
+        },
         "exitPool" => {
             let least = field(a, "atLeast")?;
             Action::ExitPool {
@@ -242,6 +248,15 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
         } => (
             "inProportion",
             json!({ "market": market, "token": token, "amount": s(amount) }),
+        ),
+        Action::EnterInProportion {
+            market,
+            token,
+            amount,
+            at_most,
+        } => (
+            "enterInProportion",
+            json!({ "market": market, "token": token, "amount": s(amount), "atMost": s(at_most) }),
         ),
         Action::ExitPool {
             market,
@@ -498,6 +513,21 @@ fn side_name(side: u8) -> &'static str {
     }
 }
 
+/// An order's kind as the query answers it: stage 1's schema, `enum OrderKind {
+/// STANDARD POST_ONLY LEND }` (wire 0, 1, 2). A kind that is none of the three is
+/// no order the model made: it is not given a name.
+fn kind_name(kind: u8, f: Faults) -> &'static str {
+    match kind {
+        0 => "STANDARD",
+        1 => "POST_ONLY",
+        // PLANTED (LendKindPostOnly): a lend order is answered `POST_ONLY`, as every
+        // kind but 0 was until 19 Dec.
+        2 if f.has(Fault::LendKindPostOnly) => "POST_ONLY",
+        2 => "LEND",
+        _ => panic!("an order of kind {kind}: there is no such kind"),
+    }
+}
+
 /// The rows of Tokens and the answers of the queries a driver compares at the end.
 pub fn finals(m: &Model) -> Value {
     let rows: Vec<Value> = m
@@ -562,7 +592,7 @@ pub fn finals(m: &Model) -> Value {
             .map(|(id, o)| {
                 let (remaining, claimable) = m.order_figures(*id).unwrap();
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
-                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
+                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": kind_name(o.kind, m.faults), "price": price(o.price), "generation": o.g,
                     "shares": s(o.s), "acc0": s(o.acc0), "taken": s(o.taken), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
             })
             .collect();
@@ -809,8 +839,9 @@ fn pretty(v: &Value, depth: usize, out: &mut String) {
     }
 }
 
-/// Every refusal text of actions.md section 3, and rule 4b's own (`not this
-/// market's token`: the text stage 2's margin actions refuse with).
+/// Every refusal text of actions.md section 3, rule 4b's own (`not this
+/// market's token`: the text stage 2's margin actions refuse with) and rule
+/// 4c's own (`too much`: the other token's amount is over `atMost`).
 pub const TEXTS: &[&str] = &[
     "no market",
     "no token",
@@ -838,16 +869,18 @@ pub const TEXTS: &[&str] = &[
     "nothing done",
     "overflow",
     "not this market's token",
+    "too much",
 ];
 
-/// Every rule of actions.md a vector must name in its `rules`, and 4b (the
-/// read `inProportion`, which this tree numbers). (`fault: paid`
-/// and `fault: due` cannot be reached by actions: E4 and rule 8's test are
+/// Every rule of actions.md a vector must name in its `rules`, and 4b and
+/// 4c (the read `inProportion` and the entry `enterInProportion`, which
+/// this tree numbers). (`fault: paid`, `fault: due` and 4c's `fault: leg`
+/// cannot be reached by actions: E4, rule 8's test and 4c's promise are
 /// held by tests of the crate that plant a fault.)
 pub const RULES: &[&str] = &[
     "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
-    "I4", "I5", "I6", "0", "1", "2", "3", "4", "4b", "5", "6", "7", "7b", "8", "9", "11", "12",
-    "M",
+    "I4", "I5", "I6", "0", "1", "2", "3", "4", "4b", "4c", "5", "6", "7", "7b", "8", "9", "11",
+    "12", "M",
 ];
 
 /// The rules and refusal texts no vector of the set covers.

@@ -31,16 +31,13 @@
 //!
 //! A vector that needs a part this build does not have is NOT PLAYED, and
 //! says so ([`needs`]). A `modelOnly` vector is not played either, but
-//! two kinds: one whose `config.built` is exactly this build's (it was
-//! written for a build with these parts: the lend vectors, `built` 63);
-//! and `config.byHand` with `config.noBooking`, whose defaults the tester
-//! writes by hand ([`defaults_by_hand`]); the model runs the service's own
-//! rule there (a position K1 cannot cover in full is left outside).
-//!
-//! A STEP OF ANOTHER BUILD IS NOT PLAYED, and the vector says how many:
-//! a `setOpen` expected to answer `not built` whose bits this build all
-//! has (`open-bits-each` was written for a build without LEND). The other
-//! steps of the vector are played and compared.
+//! one kind: `config.byHand` with `config.noBooking`, whose defaults the
+//! tester writes by hand ([`defaults_by_hand`]); the model runs the
+//! service's own rule there (a position K1 cannot cover in full is left
+//! outside). Every other vector is played AS IT IS WRITTEN: no step is
+//! passed over and no expectation is read as another, but ONE FIGURE:
+//! `built` (in event 17 and in the final `config { open built }`) is each
+//! build's own, held to what this build has and not to the model's.
 //!
 //! NOT COMPARED, said once per vector: the final queries only the query
 //! service of stage 2 answers. Those that are a stored figure (`config {
@@ -1284,8 +1281,6 @@ pub struct Tally {
     pub blocks: usize,
     /// The final queries only stage 2's query service answers.
     pub not_asked: Vec<String>,
-    /// The steps of another build ([`other_build`]): not played.
-    pub other_build: usize,
 }
 
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
@@ -1332,15 +1327,6 @@ fn defaults_by_hand(b: &mut Bench, params: MarginParams) {
         params,
         "the defaults set by hand are not what the chain reads"
     );
-}
-
-/// Whether a step is of ANOTHER BUILD: a `setOpen` expected to answer
-/// `not built` whose bits this build all has (the vector was written for
-/// a build without one of them). This build's answer there is its own.
-fn other_build(step: &Value) -> bool {
-    step["action"] == "setOpen"
-        && step["expect"]["refused"] == "not built"
-        && arg(&step["args"], "bits") as u32 & !part::BUILT == 0
 }
 
 fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
@@ -1434,11 +1420,6 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
                 if let Some(e) = refusal(&trace) {
                     return Err(words(&format!("the marker before it was refused: {e}")));
                 }
-            }
-            if other_build(step) {
-                tally.other_build += 1;
-                accepted.push(false);
-                continue;
             }
             let was = before(&run.b);
             let (mut actions, out) = actions_of(&run, sender, action, args);
@@ -1679,36 +1660,6 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
             .map_err(|e| format!("final: the query {query}: {e}"))?,
         };
         let mut want = q["answer"].clone();
-        // STOP-GAP, NOT PLAYED AS WRITTEN (the coordinator's word, 19 Dec): the model at 4fc45d2d87 writes
-        // an order of kind LEND as `POST_ONLY` in `me { orders { kind } }` (model/src/vector.rs:565); the
-        // schema's `OrderKind` has `LEND` for the wire's 2. For an order whose ROW is of kind 2 the query
-        // must answer exactly `LEND`: the vector's `POST_ONLY` is read as `LEND` (so a query service that
-        // answered `POST_ONLY` for it fails here). The day a vector itself says `LEND` for such an order
-        // this fails and says so: the mapping has outlived its reason.
-        if let Some(edges) = want
-            .pointer_mut("/me/orders/edges")
-            .and_then(|e| e.as_array_mut())
-        {
-            for edge in edges {
-                let node = &mut edge["node"];
-                let lend = node
-                    .get("id")
-                    .is_some_and(|id| run.b.order(num(id)).is_some_and(|o| o.kind == 2));
-                if !lend {
-                    continue;
-                }
-                match node.get("kind").and_then(|k| k.as_str()) {
-                    Some("POST_ONLY") => node["kind"] = json!("LEND"),
-                    Some("LEND") => {
-                        return Err(format!(
-                            "final: the query {query}: the vector says LEND for the lend order {}: the model writes it now; REMOVE THE STOP-GAP that reads POST_ONLY as LEND (tests/src/driver2.rs)",
-                            node["id"]
-                        ))
-                    }
-                    _ => {}
-                }
-            }
-        }
         if query == "public { config { open built } }" {
             // `built` is each build's own.
             want["public"]["config"]["built"] = json!(part::BUILT);
@@ -1941,14 +1892,22 @@ pub fn play(name: &str, vector: &Value) {
     // outside what it cannot cover in full, event 19), and the tester writes the defaults as the model's
     // script did.
     let by_hand = flag(&vector["config"], "byHand") && flag(&vector["config"], "noBooking");
-    // A vector written for a build with exactly this build's parts is played as it stands.
-    let this_build = vector["config"].get("built").map(num) == Some(part::BUILT as u64);
     if let Some(why) = vector
         .get("modelOnly")
         .and_then(|w| w.as_str())
-        .filter(|_| !by_hand && !this_build)
+        .filter(|_| !by_hand)
     {
         println!("vector {name}: NOT PLAYED, model only: {why}");
+        return;
+    }
+    // NOT BUILT YET (the next piece of work): rule 4c under stage 2. The merge of the model at
+    // 4e1d285ec9 brought `enterInProportion` as stage 1 has it; its clock step and covers before the
+    // figure are not built, so the five vectors that hold it are not played.
+    let enters = vector["steps"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|s| s["action"] == "enterInProportion"));
+    if enters {
+        println!("vector {name}: NOT PLAYED, rule 4c under stage 2 is not built yet");
         return;
     }
     let lacks = needs(vector, part::BUILT);
@@ -1961,15 +1920,10 @@ pub fn play(name: &str, vector: &Value) {
     }
     match run(fresh_chain(), vector) {
         Ok(tally) => println!(
-            "vector {name}: played, {} steps in {} blocks; {} final queries not asked (stage 2's query service){}",
+            "vector {name}: played, {} steps in {} blocks; {} final queries not asked (stage 2's query service)",
             tally.steps,
             tally.blocks,
-            tally.not_asked.len(),
-            if tally.other_build == 0 {
-                String::new()
-            } else {
-                format!("; {} steps NOT PLAYED, of a build without a part this build has", tally.other_build)
-            }
+            tally.not_asked.len()
         ),
         Err(why) => panic!("vector {name}: {why}"),
     }

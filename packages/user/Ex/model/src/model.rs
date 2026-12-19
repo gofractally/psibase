@@ -139,6 +139,14 @@ pub enum Action {
         token: u32,
         amount: u64,
     },
+    /// Rule 4c: rule 4's entry of `amount` of `token` and of rule 4b's
+    /// figure for it of the market's other token, if that is at most `at_most`.
+    EnterInProportion {
+        market: u32,
+        token: u32,
+        amount: u64,
+        at_most: u64,
+    },
     ExitPool {
         market: u32,
         shares: u64,
@@ -522,8 +530,19 @@ impl Model {
         sender: &str,
         action: &Action,
     ) -> Result<(Model, Outcome), String> {
+        self.step_by(time, sender, |run| run.act(action))
+    }
+
+    /// One action's run and its outcome. `step` is this with `Run::act`; the
+    /// step check of rule 4c replays an entry's two halves with it.
+    pub(crate) fn step_by(
+        &self,
+        time: u32,
+        sender: &str,
+        act: impl FnOnce(&mut Run) -> R<Answer>,
+    ) -> Result<(Model, Outcome), String> {
         let mut run = self.run(time, sender);
-        let result = run.act(action)?;
+        let result = act(&mut run)?;
         // E4: the PAID check.
         for mk in &run.paid {
             let m = &run.m.markets[mk];
@@ -606,7 +625,13 @@ impl Model {
     /// no conversion leg: they are in proportion, or the answer is over by
     /// less than one atom, which pays for no leg.
     pub fn in_proportion(&self, market: u32, token: u32, amount: u64) -> Result<u64, String> {
-        let f = self.faults;
+        self.proportion(self.faults, market, token, amount)
+    }
+
+    /// Rule 4b's checks and its figure, for the read and for rule 4c's
+    /// entry: ONE function. `f`: the planted faults it is asked with (rule
+    /// 4c plants its own two of the figure in its own call only).
+    fn proportion(&self, f: Faults, market: u32, token: u32, amount: u64) -> Result<u64, String> {
         let Some(asked) = self.markets.get(&market) else {
             return no("no market");
         };
@@ -823,6 +848,14 @@ impl Run {
                 }
                 Ok(Answer::Amount(said))
             }
+            Action::EnterInProportion {
+                market,
+                token,
+                amount,
+                at_most,
+            } => self
+                .enter_in_proportion(*market, *token, *amount, *at_most)
+                .map(Answer::Enter),
             Action::ExitPool {
                 market,
                 shares,
@@ -2305,6 +2338,145 @@ impl Run {
         self.m.ledger.mint(m.share_token, sh);
         self.send(m.share_token, Address::issuer(), me, sh, data)?;
         Ok(out)
+    }
+
+    // Rule 4c (this tree's number, as 4b is): rule 4's entry of `amount` of
+    // one token and of rule 4b's figure for it of the other. It takes the
+    // proportion itself, sells nothing and makes no leg.
+    fn enter_in_proportion(
+        &mut self,
+        mk: u32,
+        token: u32,
+        amount: u64,
+        at_most: u64,
+    ) -> R<EnterResult> {
+        let f = self.f();
+        // PLANTED: the figure's two faults, in this action's call only.
+        let mut read = f;
+        if f.has(Fault::EnterProportionRoundsDown) {
+            read = read.with(Fault::ProportionRoundsDown);
+        }
+        if f.has(Fault::EnterProportionSidesSwapped) {
+            read = read.with(Fault::ProportionSidesSwapped);
+        }
+        // 1 to 3. Rule 4b's refusals that read no figure, in their order (`no
+        // market`, `not this market's token`, `zero amount`): before anything
+        // of stage 2 (the coordinator's point 4).
+        // PLANTED (EnterClockBeforeChecks): after the clock step and covers.
+        if !f.has(Fault::EnterClockBeforeChecks) {
+            match self.m.proportion(read, mk, token, amount) {
+                Err(text) if text != "overflow" => return Err(text),
+                _ => {}
+            }
+        }
+        // STAGE 2 (the coordinator's points 1 and 4): the action's clock step
+        // and covers FIRST, then the figure, `overflow` and `too much`, read
+        // from the rows the clock step and the covers left: the state the
+        // entry is made in.
+        // PLANTED (EnterFigureStale): the figure is read before them.
+        let stale = f
+            .has(Fault::EnterFigureStale)
+            .then(|| self.m.proportion(read, mk, token, amount));
+        self.enter_first2(mk)?;
+        // 4, 5. Rule 4b's figure, by its own function.
+        let other = match stale {
+            Some(figure) => figure?,
+            None => self.m.proportion(read, mk, token, amount)?,
+        };
+        // 5. Not more of the other token than the sender allows.
+        if other > at_most && !f.has(Fault::EnterProportionAtMostIgnored) {
+            return no("too much");
+        }
+        // PLANTED: the bound itself is entered with.
+        let sells = f.has(Fault::EnterProportionSells);
+        let other = if sells || f.has(Fault::EnterProportionTakesAtMost) {
+            at_most
+        } else {
+            other
+        };
+        // 6, 7. Rule 4's entry of exactly the two, each on its own side.
+        let from_base =
+            (token == self.m.markets[&mk].base) != f.has(Fault::EnterProportionOrderSwapped);
+        let (base, quote) = if from_base {
+            (amount, other)
+        } else {
+            (other, amount)
+        };
+        let out = self.enter_alone(mk, base, quote)?;
+        // THE RULE'S OWN PROMISE: no leg. Rule 4b's figure leaves rule 4 no
+        // leg that fits; if rule 4 made one all the same, the action fails.
+        // It never sells silently. THE GUARD IS THE ENTRY'S ALONE (the
+        // coordinator's point 2): a cover step of the same action trades, and
+        // its trade is the cover's (events 13 and 3 of the cover, 18, 19),
+        // never the entry's: `out` and the action's own tape hold the entry's
+        // legs only.
+        // PLANTED (EnterGuardWholeAction): a cover's trade trips it.
+        let covered =
+            f.has(Fault::EnterGuardWholeAction) && self.x2.covers.iter().any(|c| c.sold > 0);
+        let leg = out.1 || covered;
+        let mut out = out.0;
+        if leg && !sells && !f.has(Fault::EnterProportionLegNotRefused) {
+            return no("fault: leg");
+        }
+        // Nothing was taken beyond `paid_in`, so nothing is returned.
+        if !f.has(Fault::EnterProportionReturnedKept) {
+            out.returned = Pair::default();
+        }
+        if f.has(Fault::EnterResultWithCovers) {
+            // PLANTED: the covers' sales said as the entry's own.
+            let covers = self.x2.covers.clone();
+            for c in covers.iter().filter(|c| c.market == mk) {
+                if c.t == 1 {
+                    out.sold.base += c.sold;
+                    out.bought.quote += c.raised;
+                } else {
+                    out.sold.quote += c.sold;
+                    out.bought.base += c.raised;
+                }
+                out.fee += c.fee;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Rule 4's entry of exactly `base` and `quote` as rule 4c makes it: no
+    /// K1 of its own (stage 2: the covers were made before the figure was
+    /// read; an entry in proportion has no legs for K1a to end or K1b to cover
+    /// ahead of). Answers the result and whether the entry ITSELF made a leg.
+    pub(crate) fn enter_alone(&mut self, mk: u32, base: u64, quote: u64) -> R<(EnterResult, bool)> {
+        let tape = self.traded.clone();
+        self.x2.in_proportion = true;
+        let out = self.enter(mk, base, quote, 0);
+        self.x2.in_proportion = false;
+        let out = out?;
+        let leg = out.sold != Pair::default()
+            || out.bought != Pair::default()
+            || out.fee != 0
+            || out.levels != 0
+            || self.traded != tape;
+        Ok((out, leg))
+    }
+
+    /// THE STEP CHECK'S REPLAY of rule 4c (`check::entered_in_proportion`),
+    /// by the rules with no fault planted: the action's clock step and covers
+    /// (stage 2), and then, where `amounts` are given, rule 4's entry of
+    /// exactly the two with 4n after it. The check decides the amounts
+    /// itself, from the state the first half leaves.
+    pub(crate) fn replay_entry(
+        &mut self,
+        action: &Action,
+        mk: u32,
+        amounts: Option<(u64, u64)>,
+    ) -> R<Answer> {
+        self.x2.action = Some(action.clone());
+        self.lend_start();
+        self.enter_first2(mk)?;
+        let Some((base, quote)) = amounts else {
+            return Ok(Answer::None);
+        };
+        let answer = Answer::Enter(self.enter_alone(mk, base, quote)?.0);
+        self.after2(action, &answer)?;
+        Ok(answer)
     }
 
     // Rule 5.

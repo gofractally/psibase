@@ -1,4 +1,6 @@
-//! Rule 4b, the read `inProportion(market, token, amount)`, in the service.
+//! Rule 4b, the read `inProportion(market, token, amount)`, in the service;
+//! and below it rule 4c, the entry `enterInProportion(market, token, amount,
+//! atMost)`, which takes that figure itself and enters with it.
 //!
 //! The rule and why it is this one are in `model/tests/proportion.rs` and
 //! `model/CONTRACT-NOTES.md` ("Rule 4b"): the answer is the least amount
@@ -13,7 +15,7 @@
 //! The four `proportion-` vectors are played by the driver beside these.
 
 use super::bench::*;
-use crate::rules::{self, pool_row, Event, Leg, Look, TokenInfo, World};
+use crate::rules::{self, pool_row, Act, EnterOut, Event, Leg, Look, TokenInfo, World};
 use crate::tables::ConfigRow;
 use crate::tables::*;
 use crate::{EnterResult, Pair};
@@ -578,15 +580,12 @@ fn holds(b: &mut Bench, who: AccountNumber, market: u32, token: u32, amount: u64
     }
 }
 
-/// The property on a chain with the real token service, over three
-/// markets of very different atoms: 4 places against 4 at a price of 100,
-/// with an ask at the pool's own price that a buy has partly filled; 8
-/// places against 0, where one quote atom is worth some 44,000 base atoms;
-/// 0 places against 8 with no fee (its pots stay empty). Between the
-/// rounds trades move every pool and fill the pots of the two that charge.
-/// Amounts from one atom to several times the pool.
-#[psibase::test_case(packages("Tokens", "Ex"))]
-fn on_the_chain_the_answer_enters_with_no_leg(chain: Chain) -> Result<(), Error> {
+/// A chain with the real token service and three markets of very
+/// different atoms: 4 places against 4 at a price of 100, with an ask at
+/// the pool's own price that a buy has partly filled; 8 places against 0,
+/// where one quote atom is worth some 44,000 base atoms; 0 places against
+/// 8 with no fee (its pots stay empty). `bob` trades, `carol` enters.
+fn three_markets(chain: Chain) -> (Bench, AccountNumber, AccountNumber, [u32; 3]) {
     let mut b = Bench::new(chain);
     let (alice, bob, carol) = (b.account("alice"), b.account("bob"), b.account("carol"));
     let (a4, b4, c8, d0) = (
@@ -616,6 +615,16 @@ fn on_the_chain_the_answer_enters_with_no_leg(chain: Chain) -> Result<(), Error>
         1
     );
     b.sound();
+    (b, bob, carol, markets)
+}
+
+/// The property on a chain with the real token service, over the three
+/// markets of very different atoms. Between the rounds trades move every
+/// pool and fill the pots of the two that charge. Amounts from one atom to
+/// several times the pool.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn on_the_chain_the_answer_enters_with_no_leg(chain: Chain) -> Result<(), Error> {
+    let (mut b, bob, carol, markets) = three_markets(chain);
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     let mut seen = Seen::default();
     for round in 0..4 {
@@ -680,27 +689,14 @@ fn code_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     code.code
 }
 
-/// ANOTHER SERVICE adds to a pool at the market's own ratio, in ONE
-/// transaction of which it is the sender of every action: it opens its two
-/// spot rows, pays both amounts into them from its own balance, asks
-/// `inProportion` and enters. The entry converts nothing (`sold` and
-/// `bought` are 0, no fee, no trade on the tape), the shares are in its
-/// spot row, and the pool's four figures have each grown by the same
-/// factor, rounded up to the atom: the price has not moved.
-///
-/// `psi` is an account with a service's code on it. It is the SENDER of a
-/// pushed transaction, not code calling `ex` from an action of its own: so
-/// the second amount is in the transaction's bytes before it runs, taken
-/// from the read made just before, and the read INSIDE the transaction
-/// must answer that same amount (nothing moved in between). To `ex` the
-/// two are the same: it sees the sender.
-#[psibase::test_case(packages("Tokens", "Ex"))]
-fn another_service_enters_at_the_pools_own_ratio_in_one_transaction(
-    chain: Chain,
-) -> Result<(), Error> {
+/// A market of the day's token with 4 places against one with 8, both
+/// pots holding something and its ratio no round number; and `psi`, AN
+/// ACCOUNT WITH A SERVICE'S CODE on it, with both tokens in its OWN
+/// balance and no row at the exchange. The bench, `bob` (who trades),
+/// `psi` and the market.
+fn a_service_account(chain: Chain) -> Result<(Bench, AccountNumber, AccountNumber, u32), Error> {
     let mut b = Bench::new(chain);
     let (alice, bob, psi) = (b.account("alice"), b.account("bob"), b.account("psi"));
-    // The day's token with 4 places against one with 8.
     let (base, quote) = (b.token(4, true), b.token(8, true));
     b.fund(alice, base, 30_000_000_000);
     b.fund(alice, quote, 2_000_000_000);
@@ -737,6 +733,31 @@ fn another_service_enters_at_the_pools_own_ratio_in_one_transaction(
         ),
         (0, 0, 0)
     );
+    Ok((b, bob, psi, market))
+}
+
+/// ANOTHER SERVICE adds to a pool at the market's own ratio, in ONE
+/// transaction of which it is the sender of every action: it opens its two
+/// spot rows, pays both amounts into them from its own balance, asks
+/// `inProportion` and enters. The entry converts nothing (`sold` and
+/// `bought` are 0, no fee, no trade on the tape), the shares are in its
+/// spot row, and the pool's four figures have each grown by the same
+/// factor, rounded up to the atom: the price has not moved.
+///
+/// `psi` is an account with a service's code on it. It is the SENDER of a
+/// pushed transaction, not code calling `ex` from an action of its own: so
+/// the second amount is in the transaction's bytes before it runs, taken
+/// from the read made just before, and the read INSIDE the transaction
+/// must answer that same amount (nothing moved in between). To `ex` the
+/// two are the same: it sees the sender.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn another_service_enters_at_the_pools_own_ratio_in_one_transaction(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, _, psi, market) = a_service_account(chain)?;
+    let m = b.market(market);
+    let (base, quote) = (m.base, m.quote);
+    let pool = b.pool(market);
 
     // What it adds of the base, and what goes with it: by the token
     // service's rows and the test's own arithmetic, and by the read.
@@ -857,5 +878,872 @@ fn another_service_enters_at_the_pools_own_ratio_in_one_transaction(
         "the service's entry",
     );
     b.sound();
+    Ok(())
+}
+
+// =====================================================================
+// Rule 4c, the entry `enterInProportion(market, token, amount, atMost)`
+// =====================================================================
+//
+// `model/CONTRACT-NOTES.md`, "Rule 4c". The action takes rule 4b's figure
+// itself, on the rows as they stand; refuses `too much` where the figure
+// is over `atMost`; and makes rule 4's entry of exactly the two amounts.
+// It never trades: an entry that would is refused `fault: leg`.
+//
+// Here: the service's rule against the model's over pools of any size, in
+// a world kept in memory; the promise that a leg is refused, never made;
+// the real action on a chain over the three markets, from either token;
+// and another SERVICE ACCOUNT that pays in at most, enters and finds the
+// rest in its row, in one transaction. The five `proportion-enter-`
+// vectors are played by the driver beside these.
+
+const TOO_MUCH: &str = "too much";
+const LEG: &str = "fault: leg";
+/// The entrant, in the model and in the world kept in memory.
+const WHO: &str = "psi";
+
+/// A world of ONE market with nothing in its book, kept in memory: the
+/// market's and the pool's rows, the token service's rows that an entry
+/// touches, and what the action sent and said. A transfer out of a row
+/// that does not hold it stops the test.
+#[derive(Clone)]
+struct Mem {
+    who: AccountNumber,
+    market: MarketRow,
+    pool: PoolRow,
+    /// The token service's rows: a token, a row, what it holds.
+    rows: Vec<(u32, Address, u64)>,
+    sent: Vec<(u32, Address, Address, u64, Leg)>,
+    said: Vec<Event>,
+}
+
+impl Mem {
+    /// The world of a market and its pool, with what the entrant holds of
+    /// the base and of the quote in his spot rows.
+    fn of(market: &MarketRow, pool: &PoolRow, holding: (u64, u64)) -> Mem {
+        let (at_pool, mine) = (pool_row(EX, market.id), rules::spot(EX, acct(WHO)));
+        Mem {
+            who: acct(WHO),
+            market: market.clone(),
+            pool: pool.clone(),
+            rows: vec![
+                (market.base, at_pool, pool.x + pool.fx),
+                (market.quote, at_pool, pool.y + pool.fy),
+                (market.base, mine, holding.0),
+                (market.quote, mine, holding.1),
+            ],
+            sent: Vec::new(),
+            said: Vec::new(),
+        }
+    }
+    fn row(&mut self, token: u32, at: &Address) -> &mut u64 {
+        let found = self.rows.iter().position(|r| r.0 == token && r.1 == *at);
+        let i = found.unwrap_or_else(|| {
+            self.rows.push((token, *at, 0));
+            self.rows.len() - 1
+        });
+        &mut self.rows[i].2
+    }
+    /// What an entry into a market with an empty book has no use for.
+    fn not(&self, what: &str) -> ! {
+        panic!("the entry asked its world for {what}")
+    }
+}
+
+#[rustfmt::skip]
+impl World for Mem {
+    fn ex(&self) -> AccountNumber { EX }
+    fn sender(&self) -> AccountNumber { self.who }
+    fn now(&self) -> u32 { 1000 }
+    fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 8, next_order: 1, max_levels: 32 } }
+    fn put_config(&mut self, _: &ConfigRow) { self.not("put_config") }
+    fn market(&mut self, id: u32) -> Option<MarketRow> { (id == self.market.id).then(|| self.market.clone()) }
+    fn put_market(&mut self, _: &MarketRow) { self.not("put_market") }
+    fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { self.not("market_of_pair") }
+    fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == self.pool.id).then(|| self.pool.clone()) }
+    fn put_pool(&mut self, p: &PoolRow) { self.pool = p.clone() }
+    fn accepted(&mut self, _: u32) -> bool { self.not("accepted") }
+    fn set_accepted(&mut self, _: u32, _: u32) { self.not("set_accepted") }
+    fn share_of(&mut self, _: u32) -> u32 { self.not("share_of") }
+    fn next_seq(&mut self) -> u64 { 1 << 32 }
+    fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
+    fn put_head(&mut self, _: &LevelRow) { self.not("put_head") }
+    fn del_head(&mut self, _: u32, _: u8, _: u32) { self.not("del_head") }
+    fn gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<GenRow> { self.not("gen") }
+    fn put_gen(&mut self, _: &GenRow) { self.not("put_gen") }
+    fn del_gen(&mut self, _: &GenRow) { self.not("del_gen") }
+    fn book_add(&mut self, _: u32, _: u8, _: u32) { self.not("book_add") }
+    fn book_del(&mut self, _: u32, _: u8, _: u32) { self.not("book_del") }
+    fn best(&mut self, _: u32, _: u8) -> Option<u32> { None }
+    fn best_beyond(&mut self, _: u32, _: u8, _: u32) -> Option<u32> { None }
+    fn order(&mut self, _: u64) -> Option<OrderRow> { self.not("order") }
+    fn put_order(&mut self, _: &OrderRow) { self.not("put_order") }
+    fn del_order(&mut self, _: &OrderRow) { self.not("del_order") }
+    fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { self.not("orders_of") }
+    // Stage 2's rows, AS THE MODEL'S TWIN HAS THEM (a market with nothing of stage 2): no part is open, the
+    // market has its parameters and its two debt rows, nobody owes, lends or waits, and its clock stepped in
+    // this block already, so the entry's clock step finds nothing to do. Nothing of stage 2 is written.
+    fn config2(&mut self) -> Config2Row { Config2Row { open: 0, borrow_since: 0, defaults: crate::MarginParams::DEFAULTS } }
+    fn put_config2(&mut self, _: &Config2Row) { self.not("put_config2") }
+    fn params(&mut self, _: u32) -> Option<crate::MarginParams> { Some(crate::MarginParams::DEFAULTS) }
+    fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.not("put_params") }
+    fn clock(&mut self, market: u32) -> Option<ClockRow> { Some(ClockRow { market, time: 1000, slow: 0, cover_turn: rules::debt::FIRST_TURN }) }
+    fn put_clock(&mut self, _: &ClockRow) { self.not("put_clock") }
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { None }
+    fn put_position(&mut self, _: &PositionRow) { self.not("put_position") }
+    fn del_position(&mut self, _: AccountNumber, _: u32) { self.not("del_position") }
+    fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { None }
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> { Some(DebtRow { rate: crate::MarginParams::DEFAULTS.rateInitialPpm, stepped: 1000, ..rules::debt::no_debt(market, t) }) }
+    fn put_debt(&mut self, _: &DebtRow) { self.not("put_debt") }
+    fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> { None }
+    fn put_lend_gen(&mut self, _: &LendGenRow) { self.not("put_lend_gen") }
+    fn del_lend_gen(&mut self, _: &LendGenRow) { self.not("del_lend_gen") }
+    fn lend_levels(&mut self, _: u32, _: u8, _: u32, _: u32, _: bool, _: u32) -> Vec<LendGenRow> { Vec::new() }
+    fn lend_order(&mut self, _: u64) -> Option<LendOrderRow> { None }
+    fn put_lend_order(&mut self, _: &LendOrderRow) { self.not("put_lend_order") }
+    fn del_lend_order(&mut self, _: &LendOrderRow) { self.not("del_lend_order") }
+    fn queue(&mut self, _: u32) -> Option<QueueRow> { None }
+    fn put_queue(&mut self, _: &QueueRow) { self.not("put_queue") }
+    fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { None }
+    fn put_qgen(&mut self, _: &QGenRow) { self.not("put_qgen") }
+    fn del_qgen(&mut self, _: &QGenRow) { self.not("del_qgen") }
+    fn newest_qgen(&mut self, _: u32) -> Option<u32> { None }
+    fn exit(&mut self, _: AccountNumber, _: u32) -> Option<ExitRow> { None }
+    fn put_exit(&mut self, _: &ExitRow) { self.not("put_exit") }
+    fn del_exit(&mut self, _: &ExitRow) { self.not("del_exit") }
+    fn token(&mut self, _: u32) -> Option<TokenInfo> { self.not("token") }
+    fn accept(&mut self, _: u32) { self.not("accept") }
+    fn look(&mut self, token: u32, at: &Address) -> Look { Look { amount: *self.row(token, at), exists: true, frozen: false } }
+    fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, _: u8, leg: &Leg) {
+        let has = self.row(token, from);
+        assert!(*has >= amount, "a row of token {token} holds {has} and {amount} is taken from it");
+        *has -= amount;
+        *self.row(token, to) += amount;
+        self.sent.push((token, *from, *to, amount, *leg));
+    }
+    fn open_row(&mut self, _: u32, _: &Address, _: u8) { self.not("open_row") }
+    fn new_share_token(&mut self, _: u8) -> u32 { self.not("new_share_token") }
+    fn mint(&mut self, token: u32, amount: u64) { *self.row(token, &Address::own(EX)) += amount }
+    fn burn(&mut self, _: u32, _: u64) { self.not("burn") }
+    fn emit(&mut self, e: Event) { self.said.push(e) }
+    fn index(&mut self, _: crate::index::Record) {}
+}
+
+/// The model in the state of a [`Mem`]: the same market and pool, the same
+/// holding, the pool's shares with somebody else.
+fn twin(
+    market: &MarketRow,
+    quote_precision: u8,
+    pool: &PoolRow,
+    holding: (u64, u64),
+) -> ex_model::Model {
+    use ex_model::ledger::terms;
+    let token = |precision: u8, issuer: &str| ex_model::Token {
+        precision,
+        flags: ex_model::ledger::flags::LISTABLE,
+        may_proxy: 0,
+        issuer: issuer.into(),
+        supply: 0,
+        denies_ex: false,
+    };
+    let mut ledger = ex_model::Ledger::default();
+    ledger
+        .tokens
+        .insert(market.base, token(market.bp, "issuer"));
+    ledger
+        .tokens
+        .insert(market.quote, token(quote_precision, "issuer"));
+    ledger
+        .tokens
+        .insert(market.share_token, token(market.bp, "ex"));
+    ledger
+        .accepted
+        .extend([market.base, market.quote, market.share_token]);
+    let (at_pool, mine) = (
+        ex_model::Address::pool(market.id),
+        ex_model::Address::spot(WHO),
+    );
+    ledger.fund(&at_pool, market.base, pool.x + pool.fx, terms::POOL);
+    ledger.fund(&at_pool, market.quote, pool.y + pool.fy, terms::POOL);
+    ledger.fund(
+        &ex_model::Address::spot("alice"),
+        market.share_token,
+        pool.t,
+        terms::SPOT,
+    );
+    ledger.fund(&mine, market.base, holding.0, terms::SPOT);
+    ledger.fund(&mine, market.quote, holding.1, terms::SPOT);
+    let mut model = ex_model::Model::new(ledger);
+    model.markets.insert(
+        market.id,
+        ex_model::model::Market {
+            base: market.base,
+            quote: market.quote,
+            bp: market.bp,
+            fee_ppm: market.fee_ppm,
+            share_token: market.share_token,
+            x: pool.x,
+            y: pool.y,
+            fx: pool.fx,
+            fy: pool.fy,
+            t: pool.t,
+            unclaimed: [0, 0],
+            last: None,
+            next_g: 0,
+        },
+    );
+    // Stage 2's figures of the market, as [`Mem`] answers them: no part is open, the market has the
+    // defaults, nothing is owed, nobody waits, and its clock is at the time the entry is asked at
+    // (1000): the entry's clock step finds nothing to do.
+    let params = model.s2.defaults;
+    let debt = || ex_model::stage2::Debt {
+        rate: params.rate_initial_ppm,
+        stepped: 1000,
+        ..Default::default()
+    };
+    model.s2.markets.insert(
+        market.id,
+        ex_model::stage2::Market2 {
+            params,
+            time: 1000,
+            slow: ex_model::clock::slow_at(pool.x, pool.y),
+            cover_turn: 1,
+            debt: [debt(), debt()],
+            queue: Default::default(),
+        },
+    );
+    model.next_market = market.id + 1;
+    model.max_levels = 32;
+    model.at_block(1);
+    ex_model::check::check_state(&model).unwrap_or_else(|t| panic!("the twin is no state: {t}"));
+    model
+}
+
+/// ONE QUESTION, put to the service's rule in a world and to the model in
+/// the same state. Both refuse it, in the same words; or both do it, and
+/// then the result, the pool's row, every transfer (its token, its two
+/// rows, its amount and what its `data` says) and the events are the same.
+/// The refusal's text, or what the service's rule answered.
+fn same_entry(
+    world: &Mem,
+    model: &ex_model::Model,
+    token: u32,
+    amount: u64,
+    at_most: u64,
+) -> Result<EnterOut, String> {
+    let id = world.market.id;
+    let at = format!(
+        "enterInProportion({id}, {token}, {amount}, {at_most}) in {:?}",
+        world.pool
+    );
+    let mut w = world.clone();
+    let service = rules::enter_in_proportion(&mut w, id, token, amount, at_most);
+    let said = model.step(
+        1000,
+        WHO,
+        &ex_model::Action::EnterInProportion {
+            market: id,
+            token,
+            amount,
+            at_most,
+        },
+    );
+    let (out, (after, outcome)) = match (service, said) {
+        (Err(service), Err(model)) => {
+            assert_eq!(service, model.as_str(), "{at}: the refusal");
+            return Err(model);
+        }
+        (Ok(out), Ok(done)) => (out, done),
+        (service, model) => panic!(
+            "{at}: the service {service:?}, the model {:?}",
+            model.map(|(_, outcome)| outcome.result)
+        ),
+    };
+    let ex_model::Answer::Enter(e) = &outcome.result else {
+        panic!("{at}: the model answers {:?}", outcome.result)
+    };
+    let pair = |p: &ex_model::Pair| (p.base, p.quote);
+    assert_eq!(
+        out,
+        EnterOut {
+            shares: e.shares,
+            sold: pair(&e.sold),
+            bought: pair(&e.bought),
+            fee: e.fee,
+            paid_in: pair(&e.paid_in),
+            returned: pair(&e.returned),
+            levels: e.levels,
+            whole: true,
+        },
+        "{at}: the result"
+    );
+    let mk = &after.markets[&id];
+    assert_eq!(
+        (w.pool.x, w.pool.y, w.pool.fx, w.pool.fy, w.pool.t),
+        (mk.x, mk.y, mk.fx, mk.fy, mk.t),
+        "{at}: the pool's row"
+    );
+    // The model's three rows of an entry, as the service names them.
+    let row = |a: &ex_model::Address| {
+        if *a == ex_model::Address::spot(WHO) {
+            rules::spot(EX, world.who)
+        } else if *a == ex_model::Address::pool(id) {
+            pool_row(EX, id)
+        } else if *a == ex_model::Address::issuer() {
+            Address::own(EX)
+        } else {
+            panic!("{at}: the model's entry sends to or from {a:?}")
+        }
+    };
+    let sent: Vec<_> = w
+        .sent
+        .iter()
+        .map(|(token, from, to, amount, leg)| {
+            (*token, *from, *to, *amount, leg.w, leg.bq, leg.f, leg.t)
+        })
+        .collect();
+    let modelled: Vec<_> = outcome
+        .transfers
+        .iter()
+        .map(|t| {
+            let d = &t.data;
+            (
+                t.token,
+                row(&t.from),
+                row(&t.to),
+                t.amount,
+                d.w,
+                d.b.zip(d.q),
+                d.f,
+                d.t,
+            )
+        })
+        .collect();
+    assert_eq!(sent, modelled, "{at}: the transfers");
+    // What the service said, as the model writes an event (None: an event
+    // the model's entry into an empty book never sends).
+    let said: Vec<Option<ex_model::Event>> = w
+        .said
+        .iter()
+        .map(|e| match e {
+            Event::PoolChanged(p, time) => Some(ex_model::Event::PoolChanged {
+                market: p.id,
+                x: p.x,
+                y: p.y,
+                t: p.t,
+                fx: p.fx,
+                fy: p.fy,
+                time: *time,
+            }),
+            _ => None,
+        })
+        .collect();
+    let modelled: Vec<Option<ex_model::Event>> = outcome.events.iter().cloned().map(Some).collect();
+    assert_eq!(said, modelled, "{at}: the events");
+    Ok(out)
+}
+
+/// What the comparison with the model looked at.
+#[derive(Default, Debug)]
+struct Compared {
+    /// Entries made: with the base given, with the quote given; those that
+    /// left some of the given amount in the sender's row.
+    by_base: u32,
+    by_quote: u32,
+    part: u32,
+    too_much: u32,
+    unfunded: u32,
+    too_few: u32,
+    overflow: u32,
+    /// Refused by rule 4b's other three texts.
+    otherwise: u32,
+}
+
+/// THE SAME RULE: over pools of any size, with any pots, shares, fee and
+/// precision, by an entrant who holds everything or only a part, the
+/// service's `enterInProportion` does and refuses exactly what the
+/// model's does. For both tokens and tokens that are not the market's; no
+/// amount, one atom, any amount, an exact ratio, the two amounts at the
+/// edge of the u64; under a bound one atom short of the figure, the figure
+/// itself, a little over it, and no bound at all. (What the entry IS, the
+/// model's own property holds for the model, and the chain's rows below
+/// for the service.)
+#[test]
+fn the_service_enters_in_proportion_what_the_model_enters() {
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    let mut seen = Compared::default();
+    for _ in 0..500 {
+        let bp = rng.below(9) as u8;
+        let x = rng.sized(62).max(ex_model::math::min_x(bp) as u64);
+        let y = rng.sized(62).max(ex_model::math::MIN_Y);
+        let mut pot = |of: u64| match rng.below(4) {
+            0 => 0,
+            1 => 1,
+            2 => rng.sized(10).min(of),
+            _ => rng.sized(62).min(of),
+        };
+        let (fx, fy) = (pot(x), pot(y));
+        let market = MarketRow {
+            id: 3,
+            base: 5,
+            quote: 6,
+            bp,
+            fee_ppm: [0, 1, 1000, 3000, 100_000][rng.below(5) as usize],
+            share_token: 7,
+            lo: 5,
+            hi: 6,
+        };
+        let pool = pool_of(3, x, y, fx, fy, rng.sized(62));
+        // The entrant holds all the rest of a token's u64, or any part of it.
+        let mut held = |row: u64| match rng.below(4) {
+            0 => rng.sized(62).min(u64::MAX - row),
+            _ => u64::MAX - row,
+        };
+        let holding = (held(x + fx), held(y + fy));
+        let world = Mem::of(&market, &pool, holding);
+        let model = twin(&market, rng.below(9) as u8, &pool, holding);
+        for token in [5, 6, 7, 0] {
+            let (g, o) = if token == 6 {
+                (y as u128 + fy as u128, x as u128 + fx as u128)
+            } else {
+                (x as u128 + fx as u128, y as u128 + fy as u128)
+            };
+            let edge = u64::MAX as u128 * g / o;
+            let mut amounts = vec![0, 1, 2, rng.sized(20), rng.sized(62)];
+            amounts.extend(
+                [edge, edge + 1, g / gcd(g, o)]
+                    .into_iter()
+                    .filter_map(|a| u64::try_from(a).ok()),
+            );
+            for amount in amounts {
+                // The other token's amount where there is one, by the
+                // test's own arithmetic: the bounds are set around it.
+                let product = amount as u128 * o;
+                let figure =
+                    (token == 5 || token == 6) && amount > 0 && product <= u64::MAX as u128 * g;
+                let bounds = if figure {
+                    let other = product.div_ceil(g) as u64;
+                    vec![
+                        other - 1,
+                        other,
+                        other.saturating_add(1 + rng.below(1000)),
+                        u64::MAX,
+                    ]
+                } else {
+                    vec![0, u64::MAX]
+                };
+                for at_most in bounds {
+                    match same_entry(&world, &model, token, amount, at_most) {
+                        Ok(out) => {
+                            let paid = if token == 5 {
+                                seen.by_base += 1;
+                                out.paid_in.0
+                            } else {
+                                seen.by_quote += 1;
+                                out.paid_in.1
+                            };
+                            seen.part += (paid < amount) as u32;
+                        }
+                        Err(text) => {
+                            *(match text.as_str() {
+                                TOO_MUCH => &mut seen.too_much,
+                                "insufficient funds" => &mut seen.unfunded,
+                                "too few shares" => &mut seen.too_few,
+                                "overflow" => &mut seen.overflow,
+                                _ => &mut seen.otherwise,
+                            }) += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{seen:?}");
+    // Not a run of refusals, nor of one refusal.
+    assert!(
+        seen.by_base >= 300
+            && seen.by_quote >= 300
+            && seen.part >= 300
+            && seen.too_much >= 1000
+            && seen.unfunded >= 300
+            && seen.too_few >= 300
+            && seen.overflow >= 300
+            && seen.otherwise >= 1000,
+        "{seen:?}"
+    );
+}
+
+/// RULE 4c NEVER SELLS, and the promise is its own. Rule 4b's figure makes
+/// rule 4 convert nothing, so no action reaches this: here rule 4c's entry
+/// (`Act::enter_with_no_leg`) is given two amounts that are NOT in
+/// proportion. Rule 4 itself converts the excess of either token, as it
+/// should; rule 4c's entry of the same two amounts is refused `fault:
+/// leg`. (Market 7's rows of the read's test above: 1,000,000 base go with
+/// 100,125,063 quote.)
+#[test]
+fn an_entry_in_proportion_that_would_trade_is_refused() {
+    let market = MarketRow {
+        id: 3,
+        base: 5,
+        quote: 6,
+        bp: 4,
+        fee_ppm: 1000,
+        share_token: 7,
+        lo: 5,
+        hi: 6,
+    };
+    let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000);
+    let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));
+    // Twice the quote: quote is sold for base. Twice the base: base is sold.
+    for (base, quote, sells_base) in [
+        (1_000_000, 200_250_126, false),
+        (2_000_000, 100_125_063, true),
+    ] {
+        let mut w = world.clone();
+        let out = Act::new(&mut w, 3).unwrap().enter(base, quote, 0).unwrap();
+        let (sold, bought) = if sells_base {
+            (out.sold.0, out.bought.1)
+        } else {
+            (out.sold.1, out.bought.0)
+        };
+        assert!(
+            sold > 0 && bought > 0,
+            "rule 4's entry of ({base}, {quote}) converts nothing: {out:?}"
+        );
+        let mut w = world.clone();
+        assert_eq!(
+            Act::new(&mut w, 3).unwrap().enter_with_no_leg(base, quote),
+            Err(LEG),
+            "rule 4c's entry of ({base}, {quote})"
+        );
+    }
+}
+
+/// What the run on the chain looked at.
+#[derive(Default, Debug)]
+struct Entries {
+    /// Entries made: with the base given, with the quote given; those that
+    /// left some of the given amount in the sender's row.
+    by_base: u32,
+    by_quote: u32,
+    part: u32,
+    too_few: u32,
+    /// Entries made under each bound: the figure itself, a little over
+    /// it, all the sender holds, none.
+    bounds: [u32; 4],
+}
+
+/// The whole of rule 4c for one question, on the chain. `other` is the
+/// other token's amount by the TOKEN SERVICE's rows and the test's own
+/// arithmetic. One atom under it as the bound is `too much`. With the
+/// bound it is given (`bound`: 0 the figure itself, 1 a little over it, 2
+/// all the sender holds, 3 none) the entry is made, and then: the sender's
+/// rows fell by `paidIn` and by nothing else and hold the shares; there is
+/// no leg and nothing is returned; `paidIn` is within the two amounts and
+/// is what the shares cost, each of the pool's four figures having grown
+/// by the same factor rounded up to the atom; and the shares are the most
+/// the two amounts pay for. Or it is rule 4's own `too few shares`.
+fn enters(
+    b: &mut Bench,
+    who: AccountNumber,
+    (market, token, amount): (u32, u32, u64),
+    bound: usize,
+    seen: &mut Entries,
+) {
+    let m = b.market(market);
+    let from_base = token == m.base;
+    let other_token = if from_base { m.quote } else { m.base };
+    let (g, o) = (
+        b.at(token, pool_row(EX, market)),
+        b.at(other_token, pool_row(EX, market)),
+    );
+    // (The amounts of this test are at most four times a row: the figure
+    // fits a u64. The end of the u64 is the vectors' and the model's.)
+    let other = (amount as u128 * o as u128).div_ceil(g as u128) as u64;
+    let at = format!(
+        "enterInProportion({market}, {token}, {amount}) on rows {g} / {o}, the figure {other}"
+    );
+    let short = b.enter_in_proportion(who, market, token, amount, other - 1);
+    assert_eq!(
+        short.refused.as_deref(),
+        Some(TOO_MUCH),
+        "{at}: with the bound one atom under the figure"
+    );
+    let held = (
+        b.spot(who, m.base),
+        b.spot(who, m.quote),
+        b.spot(who, m.share_token),
+    );
+    let at_most = [
+        other,
+        other + 1 + other / 7,
+        if from_base { held.1 } else { held.0 },
+        u64::MAX,
+    ][bound];
+    let (base, quote) = if from_base {
+        (amount, other)
+    } else {
+        (other, amount)
+    };
+    let pool = b.pool(market);
+    // What `sh` shares cost of the base and of the quote: each of the
+    // pool's two figures of a token, rounded up.
+    let cost = |sh: u64| {
+        let up = |v: u64| (v as u128 * sh as u128).div_ceil(pool.t as u128);
+        (up(pool.x) + up(pool.fx), up(pool.y) + up(pool.fy))
+    };
+    let done = b.enter_in_proportion(who, market, token, amount, at_most);
+    match done.refused.as_deref() {
+        None => {
+            let e = entered(&done);
+            assert_eq!(
+                (
+                    b.spot(who, m.base),
+                    b.spot(who, m.quote),
+                    b.spot(who, m.share_token)
+                ),
+                (
+                    held.0 - e.paidIn.base,
+                    held.1 - e.paidIn.quote,
+                    held.2 + e.shares
+                ),
+                "{at}, at most {at_most}: the sender's rows after {e:?}"
+            );
+            no_leg(who, &m, &done, &at);
+            assert!(
+                e.paidIn.base <= base && e.paidIn.quote <= quote,
+                "{at}: paid in {:?}, more than ({base}, {quote})",
+                e.paidIn
+            );
+            // Nothing is returned: what was taken is what was paid in.
+            scaled(
+                &pool,
+                &b.pool(market),
+                (e.paidIn.base, e.paidIn.quote),
+                &e,
+                &at,
+            );
+            let more = cost(e.shares + 1);
+            assert!(
+                more.0 > base as u128 || more.1 > quote as u128,
+                "{at}: ({base}, {quote}) pays for more than the {} shares minted",
+                e.shares
+            );
+            let paid = if from_base {
+                seen.by_base += 1;
+                e.paidIn.base
+            } else {
+                seen.by_quote += 1;
+                e.paidIn.quote
+            };
+            seen.part += (paid < amount) as u32;
+            seen.bounds[bound] += 1;
+        }
+        Some("too few shares") => {
+            // Rule 4's own refusal: the two amounts do not pay for one share.
+            let one = cost(1);
+            assert!(
+                one.0 > base as u128 || one.1 > quote as u128,
+                "{at}: `too few shares` and ({base}, {quote}) pays for a share of {pool:?}"
+            );
+            seen.too_few += 1;
+        }
+        Some(text) => panic!("{at}, at most {at_most}: refused `{text}`"),
+    }
+}
+
+/// Rule 4c on a chain with the real token service, over the three markets
+/// of very different atoms, FROM EITHER TOKEN, under every kind of bound.
+/// In the first round the ask of the first market still rests at its
+/// pool's own price. Between the rounds trades move every pool and fill
+/// the pots of the two that charge. Amounts from one atom to several
+/// times the pool.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn on_the_chain_the_entry_takes_the_proportion_itself(chain: Chain) -> Result<(), Error> {
+    let (mut b, bob, carol, markets) = three_markets(chain);
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut seen = Entries::default();
+    let mut bound = 0;
+    for round in 0..4 {
+        for market in markets {
+            let m = b.market(market);
+            for token in [m.base, m.quote] {
+                let row = b.at(token, pool_row(EX, market));
+                let amount = match (round, rng.below(4)) {
+                    (0, _) => 1,
+                    (_, 0) => 1 + rng.below(50),
+                    (_, 1) => 1 + rng.below(row / 1000 + 1),
+                    (_, 2) => 1 + rng.below(row),
+                    _ => row + rng.below(row * 3),
+                };
+                enters(&mut b, carol, (market, token, amount), bound % 4, &mut seen);
+                bound += 1;
+            }
+            // A buy and a sale: the pool moves, and a fee goes to each pot.
+            let x = b.pool(market).x;
+            let _ = b.take(bob, market, 0, 0, 1 + rng.below(x / 20), ANY_BUY, 0);
+            let _ = b.take(bob, market, 0, 1, 1 + rng.below(x / 20), ANY_SELL, 0);
+        }
+        // Six questions a round: one step more, and a token of a market
+        // meets another bound in every round.
+        bound += 1;
+        b.sound();
+    }
+    println!("{seen:?}");
+    assert!(
+        seen.by_base >= 6
+            && seen.by_quote >= 6
+            && seen.part >= 4
+            && seen.too_few >= 1
+            && seen.bounds.iter().all(|n| *n >= 3),
+        "{seen:?}"
+    );
+    Ok(())
+}
+
+/// ANOTHER SERVICE puts a whole amount of one token into a pool with
+/// exactly enough of the other, in ONE transaction of which it is the
+/// sender of every action, and without asking first: it pays the amount
+/// and AT MOST what it is ready to give of the other token into its two
+/// spot rows and calls `enterInProportion` with that bound. First with the
+/// base given, then, after a trade has moved the pool, with the quote
+/// given.
+///
+/// The typed result, read back from the transaction, says what happened:
+/// nothing sold, nothing bought, no fee, no level, nothing returned;
+/// `paidIn` is what the shares cost. THE REST IS STILL IN ITS ROW: the
+/// room between the figure and the bound, and the atoms of the two amounts
+/// that whole shares did not cost. The shares are the most the amount and
+/// the figure pay for, and the figure is the test's own, from the token
+/// service's rows before the transaction.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn another_service_pays_in_at_most_and_enters_in_one_transaction(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, bob, psi, market) = a_service_account(chain)?;
+    let m = b.market(market);
+    let (mine, to_pool) = (rules::spot(EX, psi), pool_row(EX, market));
+    // What its three spot rows hold: the base, the quote, the shares.
+    let mut rows = (0u64, 0u64, 0u64);
+    for (token, amount) in [(m.base, 1_234_567_891u64), (m.quote, 30_000_001u64)] {
+        let from_base = token == m.base;
+        let other_token = if from_base { m.quote } else { m.base };
+        let pool = b.pool(market);
+        let (g, o) = (b.at(token, to_pool), b.at(other_token, to_pool));
+        let other = (amount as u128 * o as u128).div_ceil(g as u128) as u64;
+        // Its bound: a twentieth over what it reckons with.
+        let at_most = other + other / 20;
+        let at = format!(
+            "enterInProportion({market}, {token}, {amount}, {at_most}) on rows {g} / {o}, the figure {other}"
+        );
+
+        // ONE transaction, every action sent by the service account.
+        let (ex, own) = (
+            crate::Wrapper::pack_from(psi),
+            tokens::Wrapper::pack_from(psi),
+        );
+        let pay = |token: u32, amount: u64| {
+            own.transfer(
+                token,
+                Address::own(psi),
+                mine,
+                amount.into(),
+                memo("to the exchange"),
+                vec![],
+                TransferFlags(0),
+                Terms(0),
+            )
+        };
+        let mut actions = if from_base {
+            vec![ex.open(m.base), ex.open(m.quote)]
+        } else {
+            Vec::new()
+        };
+        actions.extend([
+            pay(token, amount),
+            pay(other_token, at_most),
+            ex.enterInProportion(market, token, amount, at_most),
+        ]);
+        let entry = actions.len() - 1;
+        let (done, returned) = b.push_all(actions);
+        assert_eq!(done.refused, None, "{at}");
+        // THE TYPED RESULT, as the transaction returned it.
+        let e: EnterResult = psio::from_pssz(&returned[entry]).unwrap();
+        let nothing = Pair { base: 0, quote: 0 };
+        assert_eq!(
+            (e.sold, e.bought, e.fee, e.levels, e.returned),
+            (nothing, nothing, 0, 0, nothing),
+            "{at}: {e:?}"
+        );
+        // `paidIn` is what the shares cost, and the price has not moved:
+        // each of the pool's four figures grew by the same factor.
+        scaled(
+            &pool,
+            &b.pool(market),
+            (e.paidIn.base, e.paidIn.quote),
+            &e,
+            &at,
+        );
+        // THE REST IS STILL IN ITS ROW.
+        let (paid_given, paid_other) = if from_base {
+            (e.paidIn.base, e.paidIn.quote)
+        } else {
+            (e.paidIn.quote, e.paidIn.base)
+        };
+        let (rest_given, rest_other) = (amount - paid_given, at_most - paid_other);
+        rows = if from_base {
+            (rows.0 + rest_given, rows.1 + rest_other, rows.2 + e.shares)
+        } else {
+            (rows.0 + rest_other, rows.1 + rest_given, rows.2 + e.shares)
+        };
+        assert_eq!(
+            (
+                b.spot(psi, m.base),
+                b.spot(psi, m.quote),
+                b.spot(psi, m.share_token)
+            ),
+            rows,
+            "{at}: the service's rows after {e:?}"
+        );
+        // The shares are the most that `amount` and the figure pay for:
+        // one more costs more than one of the two.
+        let up = |v: u64| (v as u128 * (e.shares as u128 + 1)).div_ceil(pool.t as u128);
+        let (more_base, more_quote) = (up(pool.x) + up(pool.fx), up(pool.y) + up(pool.fy));
+        let (base, quote) = if from_base {
+            (amount, other)
+        } else {
+            (other, amount)
+        };
+        assert!(
+            more_base > base as u128 || more_quote > quote as u128,
+            "{at}: ({base}, {quote}) pays for more than the {} shares minted",
+            e.shares
+        );
+        // Over the whole transaction `ex` said one thing, the pool's
+        // figures, and sent three transfers, none of them part of a trade.
+        let said: Vec<&str> = done
+            .events
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(said, ["poolChanged"], "{at}");
+        let sent: Vec<(u32, Address, Address, u64, bool)> = done
+            .sent
+            .iter()
+            .map(|s| (s.token, s.from, s.to, s.amount, s.data.get("t").is_some()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (m.base, mine, to_pool, e.paidIn.base, false),
+                (m.quote, mine, to_pool, e.paidIn.quote, false),
+                (m.share_token, Address::own(EX), mine, e.shares, false)
+            ],
+            "{at}"
+        );
+        b.sound();
+        // A buy: the pool is elsewhere for the second entry.
+        b.take(bob, market, 0, 0, 200_000_000, ANY_BUY, 0).ok();
+    }
     Ok(())
 }

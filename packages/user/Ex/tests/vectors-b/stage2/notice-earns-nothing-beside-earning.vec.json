@@ -3,7 +3,7 @@
   "name": "notice-earns-nothing-beside-earning",
   "rules": ["16", "L1", "7L", "8", "C4", "I11"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). AN ORDER UNDER NOTICE EARNS NOTHING WHILE ITS NEIGHBOUR EARNS ON: in the shared vectors every order of a level is under notice at once, and then the level's `gacc` stands still for all. `notice-end-fixed` to dave's notice for order 2 (two orders of his, 2 and 3, on the bid at 99; bob stands on both). An hour: the level earns on the shares that gave no notice (`LIN` is order 3's size alone), and `gacc` moves. Dave claims both: order 2 is paid what was FIXED when he gave notice and no more; order 3 what it earned to now. An hour more, and both again: order 2 has nothing (`nothing done`), order 3 the hour.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -674,7 +674,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -770,10 +769,10 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
                 }
               ]
             }

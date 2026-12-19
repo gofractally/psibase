@@ -137,6 +137,19 @@ pub fn pair_json(p: &Pair) -> Value {
     json!({ "base": p.base, "quote": p.quote })
 }
 
+/// An entry's result (rules 4 and 4c), as a vector writes it.
+fn enter_json(e: &EnterResult) -> Value {
+    json!({
+        "shares": e.shares,
+        "sold": pair_json(&e.sold),
+        "bought": pair_json(&e.bought),
+        "fee": e.fee,
+        "paidIn": pair_json(&e.paidIn),
+        "returned": pair_json(&e.returned),
+        "levels": e.levels,
+    })
+}
+
 pub struct Bench {
     pub chain: Chain,
     pub issuer: AccountNumber,
@@ -442,7 +455,23 @@ impl Bench {
     ) -> Done {
         let r =
             crate::Wrapper::push_from(&self.chain, sender).enterPool(market, base, quote, at_least);
-        let result = r.get().map(|e: EnterResult| json!({ "shares": e.shares, "sold": pair_json(&e.sold), "bought": pair_json(&e.bought), "fee": e.fee, "paidIn": pair_json(&e.paidIn), "returned": pair_json(&e.returned), "levels": e.levels })).unwrap_or(Value::Null);
+        let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
+        self.done(r.trace, result)
+    }
+
+    /// Rule 4c: the entry that takes the proportion itself. Its result is
+    /// rule 4's.
+    pub fn enter_in_proportion(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        token: u32,
+        amount: u64,
+        at_most: u64,
+    ) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender)
+            .enterInProportion(market, token, amount, at_most);
+        let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
 

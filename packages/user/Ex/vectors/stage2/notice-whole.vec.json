@@ -3,7 +3,7 @@
   "name": "notice-whole",
   "rules": ["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "K3", "14", "I11"],
   "note": "Rules 16 and 16b with NO THINNING (run 5, the coordinator's 21:50 decision, C). Bob's position stands on dave's lend bid at 99 (order 2, 50,000,000 quote). Rule 16's refusals first: another account's `giveNotice` is `not owner`; of an order that is not there `no order`; of an ordinary order `not lendable`; of dave's bid at 80, which nobody needs, `not needed`. Bob adds 20,000 base. Dave gives notice for order 2 at 1,018: its end is 87,418, fixed; the level's row is SL 4,950,000,000 and SN 4,950,000,000; again it is `notice given`. From there THE ORDER COUNTS WHOLE UNTIL IT HAS LEFT and earns nothing (44 of interest at the notice, 44 when it leaves). `endNotice` before the end is `no notice`; dave's `cancel` is `notice needed`. THE DAY PASSES WITH NO COVER: `cover` is `nothing to cover` twelve hours on and 100 s before the end, where `cancel` and `endNotice` are still refused. AT THE END (87,422) alice's `endNotice`, anybody's, is the order's LEAVING: the cover its leaving causes is made FIRST, at the state before it leaves: bob, the least after which he is inside his line WITHOUT the order: 2,183,982 base sold for 218,194,367 quote, penalty 2,183 to the pool's fee pot, nobody rewarded. Then the order leaves the count (SL 0, SN 0) and rests on as an ordinary order; nobody is outside: `endNotice` again is `no notice`, `cover` is `nothing to cover`, and dave's `cancel` takes the order with its 44 of interest. Planted: `NoticeCountedLess` (the level counts the noticed shares as nothing: bob is outside from the notice on), `LeavesBeforeCovers` (the order leaves and bob is outside: I18), `NoticedEarns` and `EndNoticeKeepsWeight` (I11).",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -622,7 +622,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -718,7 +717,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
                 }
               ]
             }

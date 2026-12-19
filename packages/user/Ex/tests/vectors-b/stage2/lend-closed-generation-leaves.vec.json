@@ -3,7 +3,7 @@
   "name": "lend-closed-generation-leaves",
   "rules": ["L2", "7L", "7", "K1", "21"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). L2 AND K1a FOR A LEND ORDER OF A CLOSED GENERATION WHILE SOMEBODY IS OUTSIDE: it is free and it is not held (in the shared vectors nobody is outside when such an order is taken). `lend-leave-free` to bob's `toSpot`; bob adds 5,000,000 base and alice sells 60,000,000 base: dave's lend bid at 99 (order 2) is filled whole and its generation closes; he has not claimed, and his order still has its lendable shares. Carol and bob each move to spot the most they can (473,531,638 and 4,345,739 base: each is at its line). `ex` sets the market's maintenance margin to 1,060,000 ppm and ONE cover step an action (rule 21): both are outside. Dave's `cancel` of order 2: the clock step, K1's one cover, and somebody is STILL outside (the `cover` after it finds one): the order LEAVES all the same, with its proceeds and its interest: a closed generation lends nothing, so nobody stands on it.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -927,7 +927,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998839939999", "terms": 35 },
@@ -1025,7 +1024,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
                 }
               ]
             }

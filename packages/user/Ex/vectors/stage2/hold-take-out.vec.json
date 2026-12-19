@@ -3,7 +3,7 @@
   "name": "hold-take-out",
   "rules": ["K1", "12", "13", "7", "7L", "M3", "21"],
   "note": "K1a FOR WHAT IS TAKEN OUT of a margin row or a lend order (run 5, the coordinator's 22:30 decision, E): K1 FIRST, and if somebody is still outside the action is ACCEPTED WITH NOTHING MOVED; its covers stand, event 18 (`coversFirst`) says so, and pressing again goes on. A market with ONE cover step an action (`coversPerAction` 1, the least rule 21 takes). Bob, carol and dave are long at their lines; alice has 3,000,000 base in a margin row of her own (she owes nothing) and a lend order at 99 the three stand on. She gives notice for it and sells 5,000,000 base into the pool. A day and a second later the notice has ended (the order still counts whole: run 5, the coordinator's 21:50 decision, C), the average has followed the pool, and all three are outside: three covers are needed and an action carries one. HER `toSpot` of 1,000,000: the clock step's cover is bob's (586,400 base for 58,096,260 quote; its reward, 293, is hers); carol and dave are still outside: accepted, NOTHING MOVED, event 18 (alice, market 1, action 1, token 1, 1,000,000, order 0). HER `endNotice`, a leaving since C of 21:50: this action's cover step is carol's (592,084 base for 58,616,882); dave is still outside: accepted, the order STAYS lendable, event 18 (action 5, order 2). HER `cancel` of the lend order: the cover is dave's (592,158 for 58,623,642); nobody is outside, but the three still need the order and the action has no cover step left for the covers its leaving causes: the order STAYS, event 18 (action 3, order 2). `toSpot` again: nobody is outside, and the 1,000,000 move. `cancel` three times more: each press makes ONE cover that the leaving causes (carol, dave, bob: 100,504 base for 9,949,896 quote each, the least after which the position is inside its line without the order; penalty to the pool's fee pot, nobody rewarded); after the third nobody needs the order and it LEAVES, paid as rule 7. A further `cancel` is `no order`. `withdrawMargin`: 1,000,000 to her own account. Every press moved it forward. (Planted, the rule before E: no cover step in these actions and `covers come first`, which undoes the clock's cover too: no press gets through. Planted: the first `toSpot` moves although carol and dave are outside. Planted, `LeavePastBound`: her first `cancel` takes the order although the covers its leaving causes had no step: all three are outside, I18.)",
-  "config": { "max_levels": 32, "open": 63, "built": 63, "params": { "coversPerAction": 1 } },
+  "config": { "max_levels": 32, "open": 63, "params": { "coversPerAction": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1057,7 +1057,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "alice.alice.0.0", "token": 1, "amount": "1000000", "terms": 35 },

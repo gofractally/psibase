@@ -3,7 +3,7 @@
   "name": "cancel-all-lend-one-by-one",
   "rules": ["7b", "7L", "L2", "W", "M3"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). 7b WITH 7L, THE ORDERS ONE BY ONE, EACH JUDGED AS THE STATE STANDS WHEN ITS TURN COMES (the shared vectors' `cancelAll` meets one free and one locked order that do not depend on each other). `notice-end-fixed` to bob's take: dave has two lend orders of 25,000,000 quote on the bid at 99, orders 2 and 3. Bob moves to spot the most that leaves order 2 free (8,869,683 base): his position is inside its line without EITHER order, and not without both. Dave's `cancelAll`: order 2 is free and leaves; order 3 is judged with order 2 out of the count: bob needs it, it is not free and is passed over: the answer is 1 (a walk read before order 2 left would take both). His `cancel` of order 3 is `notice needed`, and `cancelAll` again `nothing done`.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -496,7 +496,6 @@
     { "time": 1014, "sender": "dave", "action": "cancel", "args": { "order": "3" }, "expect": { "refused": "notice needed" } },
     { "time": 1015, "sender": "dave", "action": "cancelAll", "args": { "market": 1 }, "expect": { "refused": "nothing done" } }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -592,7 +591,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "2475000000", "acc0": "0", "taken": "0", "remaining": "2475000000", "claimable": "0", "open": true }
                 }
               ]
             }

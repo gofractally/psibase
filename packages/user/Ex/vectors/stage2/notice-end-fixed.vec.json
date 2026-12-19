@@ -3,7 +3,7 @@
   "name": "notice-end-fixed",
   "rules": ["16", "16b", "21", "L2", "7L", "W", "K3", "I11"],
   "note": "A NOTICE'S END IS FIXED WHEN IT IS GIVEN (run 5, the coordinator's 21:50 decision, D). Dave has two orders of 25,000,000 quote on the bid at 99 and bob stands on both. Dave gives notice for order 2 at 1,014: its end is 87,414. In the same block the market's `noticeSecs` becomes 3,600 (rule 21), and dave gives notice for order 3: its end is 4,614. At 4,714 order 2 is still under notice (`cancel` is `notice needed`, `endNotice` is `no notice`): the changed period is for the notices given after it. Order 3 has ended: its `cancel` covers bob first (1,301,119 base for 130,105,151 quote) and takes it; the level's row is SL 2,475,000,000, SN 2,475,000,000: order 2 still counts whole. At 87,414 dave's `cancel` of order 2: K1 covers bob, whom a day's interest put outside (100,078 base for 9,993,269 quote), then the cover its leaving causes (782,909 for 78,108,307), and it leaves. Planted: `NoticeEndFollows` (order 2's end becomes 4,614 with the change: its `cancel` at 4,714 is taken).",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -809,7 +809,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },

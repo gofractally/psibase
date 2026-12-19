@@ -1398,6 +1398,19 @@ pub mod service {
         }
     }
 
+    /// What an entry did, as rules 4 and 4c answer it.
+    fn entered(o: rules::EnterOut) -> EnterResult {
+        EnterResult {
+            shares: o.shares,
+            sold: pair(o.sold),
+            bought: pair(o.bought),
+            fee: o.fee,
+            paidIn: pair(o.paid_in),
+            returned: pair(o.returned),
+            levels: o.levels,
+        }
+    }
+
     fn ratio(r: Ratio) -> math::Ratio {
         math::Ratio {
             quote: r.quote,
@@ -1443,22 +1456,13 @@ pub mod service {
     /// Rule 4. Enters the pool with one token or both, in any proportion.
     #[action]
     fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
-        let o = done(rules::enter_pool(
+        entered(done(rules::enter_pool(
             &mut OnChain::new(),
             market,
             base,
             quote,
             atLeast,
-        ));
-        EnterResult {
-            shares: o.shares,
-            sold: pair(o.sold),
-            bought: pair(o.bought),
-            fee: o.fee,
-            paidIn: pair(o.paid_in),
-            returned: pair(o.returned),
-            levels: o.levels,
-        }
+        )))
     }
 
     /// Rule 4b, A READ. What of the market's other token goes with
@@ -1475,6 +1479,27 @@ pub mod service {
             token,
             amount,
         ))
+    }
+
+    /// Rule 4c. Enters the pool with `amount` of `token` (the market's
+    /// base or its quote) and exactly what goes with it of the other token
+    /// in the pool's own proportion, rule 4b's figure taken by this action
+    /// itself: `ceil(amount * other row / token row)` on the pool's rows,
+    /// fee pot included. Refused `too much` where that is over `atMost`
+    /// (equal is accepted). The two amounts are entered as rule 4 enters
+    /// them, from the sender's spot rows; nothing is ever sold: `sold` and
+    /// `bought` are `{0, 0}`, `fee` and `levels` 0. `paidIn` is what left
+    /// the sender's rows, at most the two amounts (shares are whole);
+    /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
+    #[action]
+    fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
+        entered(done(rules::enter_in_proportion(
+            &mut OnChain::new(),
+            market,
+            token,
+            amount,
+            atMost,
+        )))
     }
 
     /// Rule 5. Sells `shares` of the pool, paid at once. While the part

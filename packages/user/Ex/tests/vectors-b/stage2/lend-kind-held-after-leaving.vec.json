@@ -3,7 +3,7 @@
   "name": "lend-kind-held-after-leaving",
   "rules": ["K1", "7L", "16b", "7", "M3"],
   "note": "THIS PACKAGE'S OWN (tests/vectors-b/stage2; its expectations are the model's: `ex-vec write`). K1a FOR AN ORDER OF KIND LEND THAT IS NO LONGER LENDABLE: the one case in which K1a's hold of a lend order is not already rule C's (a lendable order that somebody outside needs cannot leave before the covers its leaving causes, and those need the same cover steps). `hold-take-out` with every press an `endNotice`: after six presses the order has left the count (`sl` 0) and rests on as an ordinary order of kind LEND; bob, carol and dave are inside their lines. `ex` raises the market's maintenance margin (rule 21; 1,055,000 to 1,060,000 ppm): all three are outside, with ONE cover step an action. Alice's `cancel` of the order makes a clock step (it is of kind LEND) and K1's one cover; two are still outside: ACCEPTED WITH NOTHING MOVED, event 18 (action 3, order 2), though the order is free and no cover is owed to its leaving. Again: one more cover, one still outside, the same. The third press covers the last and the order leaves; the fourth is `no order`.",
-  "config": { "max_levels": 32, "open": 63, "built": 63, "params": { "coversPerAction": 1 } },
+  "config": { "max_levels": 32, "open": 63, "params": { "coversPerAction": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1320,7 +1320,6 @@
     },
     { "time": 87421, "sender": "alice", "action": "cancel", "args": { "order": "2" }, "expect": { "refused": "no order" } }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998894961060", "terms": 35 },
