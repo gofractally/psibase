@@ -207,15 +207,103 @@ fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
     }
 }
 
+/// What a read of the node made for a block came to.
+pub(crate) enum AsOf<T> {
+    /// Its answer: of that block or later (or of a node that says no
+    /// block: there is nothing to hold it to).
+    Taken(T),
+    /// THE NODE ANSWERED FROM BEFORE THAT BLOCK. What it says is not what
+    /// is so as of the change the read was made because of: it is
+    /// nobody's answer, and is not looked at.
+    Behind,
+}
+
+impl<T> AsOf<T> {
+    /// The answer, for a caller that has nothing to answer from
+    /// meanwhile (a call, not an open query): a read the node answered
+    /// from before its block is that call's failure, in words. (A read
+    /// that names no block, 0, is never that.)
+    pub(crate) fn whole(self) -> Result<T> {
+        match self {
+            AsOf::Taken(value) => Ok(value),
+            AsOf::Behind => Err(Error::new(
+                "the node answered from before the block the wallet is at: ask again",
+            )),
+        }
+    }
+
+    pub(crate) fn map<U>(self, with: impl FnOnce(T) -> U) -> AsOf<U> {
+        match self {
+            AsOf::Taken(value) => AsOf::Taken(with(value)),
+            AsOf::Behind => AsOf::Behind,
+        }
+    }
+}
+
+/// THE ONE READ OF THE NODE MADE FOR A BLOCK: every read here that is
+/// made because of something of a block (an event; the user's own applied
+/// command) is made with this, and with nothing else.
+///
+/// `at_least`: the block the answer must be of, or later
+/// (`state::read_floor` when the read was first made after the change).
+/// The node is asked for that block (`host::read_at`), and the answer
+/// says the block it was read at: its text, and that block's number
+/// (`None`: the node said none). An answer stamped BELOW `at_least` is
+/// [`AsOf::Behind`].
+///
+/// 0 NAMES NO BLOCK (a call, which is made because of nothing; a query
+/// opened before the tables are at any block): there is no block to ask
+/// the node for and none to hold its answer to, so it is the plain query
+/// a call always was, and whatever the node answers is taken.
+///
+/// A host without `read_at` (it refuses the call) is asked the plain
+/// query too, whose answer says no block and is taken: there is nothing
+/// to hold it to.
+pub(crate) async fn read_as_of(
+    query: String,
+    at_least: u32,
+) -> Result<AsOf<(String, Option<u32>)>> {
+    if at_least == 0 {
+        return Ok(AsOf::Taken((host::query(query).await?, None)));
+    }
+    match host::read_at(query.clone(), at_least).await {
+        Ok(read) => {
+            if read
+                .block
+                .as_ref()
+                .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
+            {
+                return Ok(AsOf::Behind);
+            }
+            Ok(AsOf::Taken((
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block.map(|stamp| stamp.number),
+            )))
+        }
+        // (A client without that service: the plain read, which says no block.)
+        Err(_) => Ok(AsOf::Taken((host::query(query).await?, None))),
+    }
+}
+
 /// A token's details: from the tables if the wallet mentions it, otherwise
 /// asked of the node (and not kept).
 async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
+    token_as_of(id, 0).await?.whole()
+}
+
+/// The same, where the node is asked, for the block `floor`
+/// ([`read_as_of`]). (What the tables hold is of the block they are at.)
+async fn token_as_of(id: u32, floor: u32) -> Result<AsOf<Option<api::TokenInfo>>> {
     if let Some(row) = Table::<Token>::new().get(&id).await? {
-        return Ok(Some(row.info));
+        return Ok(AsOf::Taken(Some(row.info)));
     }
-    let answer = host::query(logic::token_query(id)).await?;
-    Ok(logic::token_from_json(&answer)?
-        .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
+    let AsOf::Taken((answer, _)) = read_as_of(logic::token_query(id), floor).await? else {
+        return Ok(AsOf::Behind);
+    };
+    Ok(AsOf::Taken(logic::token_from_json(&answer)?.map(
+        |(id, info)| state::token_info(&logic::token_details(id, &info)),
+    )))
 }
 
 /// THE TOKEN A TYPED TEXT NAMES (`logic::token_name`), for `find_token`
@@ -223,28 +311,49 @@ async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
 /// token. The inner `Err`: a number written with an account that is not
 /// the issuer of the token of that number (`logic::number_is_of`), which
 /// names no token.
+///
+/// `floor`: the block what is asked of the node is read for ([`read_as_of`]).
 async fn typed_token(
     name: &str,
-) -> Result<std::result::Result<Option<api::TokenInfo>, crate::errors::ErrorType>> {
+    floor: u32,
+) -> Result<AsOf<std::result::Result<Option<api::TokenInfo>, crate::errors::ErrorType>>> {
     match logic::token_name(name)? {
         logic::TokenName::Number { id, issuer } => {
-            let found = token(id).await?;
+            let AsOf::Taken(found) = token_as_of(id, floor).await? else {
+                return Ok(AsOf::Behind);
+            };
             if let Some(token) = &found {
                 if let Err(not_issuers) =
                     logic::number_is_of(issuer.as_deref(), id, &token.issuer, &token.label)
                 {
-                    return Ok(Err(not_issuers));
+                    return Ok(AsOf::Taken(Err(not_issuers)));
                 }
             }
-            Ok(Ok(found))
+            Ok(AsOf::Taken(Ok(found)))
         }
         logic::TokenName::Named { issuer, name } => {
-            let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
-            Ok(Ok(logic::token_by_name_from_json(&answer)?.map(
-                |(id, info)| state::token_info(&logic::token_details(id, &info)),
-            )))
+            let AsOf::Taken((answer, _)) =
+                read_as_of(logic::token_by_name_query(&issuer, &name), floor).await?
+            else {
+                return Ok(AsOf::Behind);
+            };
+            Ok(AsOf::Taken(Ok(logic::token_by_name_from_json(&answer)?
+                .map(|(id, info)| {
+                    state::token_info(&logic::token_details(id, &info))
+                }))))
         }
     }
+}
+
+/// `find_token`, for the block `floor`.
+pub(crate) async fn find_token_as_of(
+    name: &str,
+    floor: u32,
+) -> Result<AsOf<Option<api::TokenInfo>>> {
+    Ok(match typed_token(name, floor).await? {
+        AsOf::Taken(found) => AsOf::Taken(found?),
+        AsOf::Behind => AsOf::Behind,
+    })
 }
 
 /// The signed-in user's OWN balance of one token, for the wallet's own
@@ -1195,8 +1304,33 @@ async fn give_payment_permission(
 
 /// Where the signed-in user stands with a token, as the node says now.
 async fn acceptance_of(token: u32) -> Result<logic::Acceptance> {
-    let answer = host::query(logic::acceptance_query(&host::user(), token)?).await?;
-    Ok(logic::acceptance_from_json(&answer)?)
+    acceptance_as_of(token, 0).await?.whole()
+}
+
+/// The same, read for the block `floor` ([`read_as_of`]).
+async fn acceptance_as_of(token: u32, floor: u32) -> Result<AsOf<logic::Acceptance>> {
+    let query = logic::acceptance_query(&host::user(), token)?;
+    let AsOf::Taken((answer, _)) = read_as_of(query, floor).await? else {
+        return Ok(AsOf::Behind);
+    };
+    Ok(AsOf::Taken(logic::acceptance_from_json(&answer)?))
+}
+
+/// `acceptance_state`, for the block `floor`.
+pub(crate) async fn acceptance_state_as_of(
+    token: u32,
+    floor: u32,
+) -> Result<AsOf<api::Acceptance>> {
+    own_view_only()?;
+    signed_in()?;
+    Ok(acceptance_as_of(token, floor)
+        .await?
+        .map(|found| api::Acceptance {
+            token: state::token_info(&logic::token_details(found.token_id, &found.info)),
+            accepted: found.accepted,
+            standing: standing_name(found.standing).to_string(),
+            refused: found.refused(),
+        }))
 }
 
 fn standing_name(standing: logic::Standing) -> &'static str {
@@ -1459,16 +1593,12 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 /// for it.
 ///
 /// `at_least`: the block the answer must be of, or later: the block of
-/// the event (or of the user's own command) the read is made because of.
-/// The node is asked for that block (`host::read_at`), and the answer
-/// says the block it was read at. `None`: THE NODE ANSWERED FROM BEFORE
-/// THAT BLOCK: what it says is not what the app holds as of the event,
-/// and is nobody's answer. (An answer that says no block is taken: there
-/// is nothing to hold it to.)
+/// the event (or of the user's own command) the read is made because of
+/// ([`read_as_of`]).
 pub(crate) async fn held_by(
     token: u32,
     at_least: u32,
-) -> Result<Option<(Vec<api::HeldByRow>, bool)>> {
+) -> Result<AsOf<(Vec<api::HeldByRow>, bool)>> {
     let app = own_data_app()?;
     signed_in()?;
     let (user, me) = (host::user(), state::me()?);
@@ -1482,20 +1612,8 @@ pub(crate) async fn held_by(
         psibase_client_plugin::page::MAX_PAGE,
         "",
     )?;
-    let answer = match host::read_at(query.clone(), at_least).await {
-        Ok(read) => {
-            if read
-                .block
-                .as_ref()
-                .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
-            {
-                return Ok(None);
-            }
-            String::from_utf8(read.body)
-                .map_err(|_| Error::new("the wallet's answer is not text"))?
-        }
-        // (A client without that service: the plain read, which says no block.)
-        Err(_) => host::query(query).await?,
+    let AsOf::Taken((answer, _)) = read_as_of(query, at_least).await? else {
+        return Ok(AsOf::Behind);
     };
     let (view, _) = logic::list_page_from_json(&answer, me)?;
     let trustee = logic::account_value(&app)?;
@@ -1523,7 +1641,7 @@ pub(crate) async fn held_by(
             changed: crate::live::last_change(token, addr),
         })
         .collect();
-    Ok(Some((
+    Ok(AsOf::Taken((
         rows,
         logic::held_through(&view, List::Mine).is_some(),
     )))
@@ -1725,7 +1843,7 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         ticket::token_chosen(draft, &ctx.spendable)
     };
     if show::is_token_name(&asked) {
-        match typed_token(&asked).await? {
+        match typed_token(&asked, 0).await?.whole()? {
             Ok(token) => ctx.token = token,
             // (A number written with an account that is not its issuer:
             // the field's problem, in the refusal's words.)
@@ -2047,12 +2165,126 @@ impl Tokens {
     }
 }
 
+/// `token_stats`, read for the block `floor` ([`read_as_of`]).
+pub(crate) async fn token_stats_as_of(
+    id: u32,
+    floor: u32,
+) -> Result<AsOf<Option<api::TokenStats>>> {
+    let AsOf::Taken((answer, _)) = read_as_of(logic::token_stats_query(id), floor).await? else {
+        return Ok(AsOf::Behind);
+    };
+    Ok(AsOf::Taken(logic::token_stats_from_json(&answer)?.map(
+        |s| api::TokenStats {
+            transfers: s.transfers,
+            volume: s.volume,
+            custody_moves: s.custody_moves,
+            custody_volume: s.custody_volume,
+            holders: s.holders,
+            issued: s.issued,
+            retired: s.retired,
+            day: s.day,
+        },
+    )))
+}
+
+/// `address_at`, read for the block `floor` ([`read_as_of`]).
+pub(crate) async fn address_at_as_of(
+    token: u32,
+    address: api::Address,
+    floor: u32,
+) -> Result<AsOf<api::AddressState>> {
+    own_view_only()?;
+    let addr = logic::address(
+        &address.trustee,
+        &address.beneficiary,
+        address.kind,
+        address.tag,
+    )?;
+    let AsOf::Taken((answer, _)) = read_as_of(logic::address_query(token, &addr), floor).await?
+    else {
+        return Ok(AsOf::Behind);
+    };
+    let found = logic::address_from_json(&answer)?;
+    Ok(AsOf::Taken(api::AddressState {
+        amount: found.amount,
+        exists: found.exists,
+        frozen: found.frozen,
+    }))
+}
+
+/// What a custodian holds for the user and on what terms, from the
+/// node's answer. `block`: the block the answer is of (0: it said none).
+fn custody_terms(answer: &str, block: u32) -> Result<api::CustodyTerms> {
+    let found = logic::custody_from_json(answer)?;
+    Ok(api::CustodyTerms {
+        takes_deposits: found.takes_deposits,
+        withdrawable: found.withdrawable,
+        whole_only: found.whole_only,
+        opened: found.opened,
+        held: found.held,
+        block,
+        frozen: found.frozen,
+    })
+}
+
+/// `custody` for an open query: read for the block `floor`
+/// ([`read_as_of`]). The same rule as the call's: the wallet's own view
+/// only, for a signed-in user.
+pub(crate) async fn custody_as_of(
+    token: u32,
+    custodian: String,
+    kind: u8,
+    floor: u32,
+) -> Result<AsOf<api::CustodyTerms>> {
+    own_view_only()?;
+    signed_in()?;
+    let query = logic::custody_query(&host::user(), token, &custodian, kind)?;
+    let AsOf::Taken((answer, stamp)) = read_as_of(query, floor).await? else {
+        return Ok(AsOf::Behind);
+    };
+    Ok(AsOf::Taken(custody_terms(&answer, stamp.unwrap_or(0))?))
+}
+
+/// `balance_of_user`, where the node is asked, for the block `floor`
+/// ([`read_as_of`]).
+pub(crate) async fn balance_of_user_as_of(token: u32, floor: u32) -> Result<AsOf<api::OneBalance>> {
+    readers_app().await?;
+    let AsOf::Taken(info) = token_as_of(token, floor).await? else {
+        return Ok(AsOf::Behind);
+    };
+    let info = info.ok_or_else(|| Error::from(crate::errors::ErrorType::TokenNotFound(token)))?;
+    state::ready().await?;
+    // From the tables if the token is there, otherwise the user's one
+    // record for it, by its key.
+    let text = match Table::<Balance>::new().get(&token).await? {
+        Some(balance) => balance.amount,
+        None => {
+            let query = logic::balance_query(&host::user(), token)?;
+            let AsOf::Taken((answer, _)) = read_as_of(query, floor).await? else {
+                return Ok(AsOf::Behind);
+            };
+            match logic::user_balance_from_json(&answer)? {
+                Some(line) => line.balance,
+                None => "0".to_string(),
+            }
+        }
+    };
+    Ok(AsOf::Taken(api::OneBalance {
+        units: logic::parse_amount(&text, info.precision)?,
+        text,
+    }))
+}
+
 /// A page of the tokens the user issues (those it created), as the
-/// wallet's tables and then the node have them.
-async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
+/// wallet's tables and then the node have them. [`AsOf::Behind`]: the list
+/// was not read yet, and the node answered its first read from before the
+/// block the tables are at (`state::refresh_issued`).
+async fn issued_list(page: Page) -> Result<AsOf<Connection<api::TokenInfo>>> {
     {
         state::ready().await?;
-        state::issued_ready().await?;
+        let AsOf::Taken(()) = state::issued_ready().await? else {
+            return Ok(AsOf::Behind);
+        };
         let token = |issued: Issued| issued.info;
         // Past the table (the first page): from the node, after a token's
         // number, which is this connection's cursor.
@@ -2066,17 +2298,17 @@ async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
                     .unwrap_or(at.cursor),
             }
             .text();
-            return Ok(node_page(
+            return Ok(AsOf::Taken(node_page(
                 rows.into_iter().map(token),
                 more,
                 end,
                 state::block(),
-            ));
+            )));
         }
         let rows = Table::<Issued>::new().range(page.clone()).await?;
         let last = rows.nodes().last().map(|o| o.token_id.to_string());
         let rows = rows.map(token).at_block(state::block());
-        Ok(match last {
+        Ok(AsOf::Taken(match last {
             Some(last) => goes_on(
                 rows,
                 &page,
@@ -2088,8 +2320,16 @@ async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
                 .text(),
             ),
             None => rows,
-        })
+        }))
     }
+}
+
+/// `issued_tokens`: what an account issues is that account's to list, for
+/// the wallet's own views; another app's plugin asks under the read grant
+/// (`issued_by_user`).
+pub(crate) async fn issued_tokens_as_of(page: Page) -> Result<AsOf<Connection<api::TokenInfo>>> {
+    own_view_only()?;
+    issued_list(page).await
 }
 
 impl ApiHandler for Tokens {
@@ -2286,48 +2526,24 @@ impl ApiHandler for Tokens {
     }
 
     async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
-        let answer = host::query(logic::token_stats_query(id)).await?;
-        Ok(
-            logic::token_stats_from_json(&answer)?.map(|s| api::TokenStats {
-                transfers: s.transfers,
-                volume: s.volume,
-                custody_moves: s.custody_moves,
-                custody_volume: s.custody_volume,
-                holders: s.holders,
-                issued: s.issued,
-                retired: s.retired,
-                day: s.day,
-            }),
-        )
+        token_stats_as_of(id, 0).await?.whole()
     }
 
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
-        Ok(typed_token(&name).await??)
+        find_token_as_of(&name, 0).await?.whole()
     }
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
-        // What an account issues is that account's to list: for the
-        // wallet's own views; another app's plugin asks under the read
-        // grant (`issued_by_user`).
-        own_view_only()?;
-        issued_list(page).await
+        issued_tokens_as_of(page).await?.whole()
     }
 
     async fn issued_by_user(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
         page.size()?;
         readers_app().await?;
-        issued_list(page).await
+        issued_list(page).await?.whole()
     }
     async fn acceptance_state(&self, token: u32) -> Result<api::Acceptance> {
-        own_view_only()?;
-        signed_in()?;
-        let found = acceptance_of(token).await?;
-        Ok(api::Acceptance {
-            token: state::token_info(&logic::token_details(found.token_id, &found.info)),
-            accepted: found.accepted,
-            standing: standing_name(found.standing).to_string(),
-            refused: found.refused(),
-        })
+        acceptance_state_as_of(token, 0).await?.whole()
     }
 
     // ---- display-ready: the same words in every view (`show`, `ticket`) ----
@@ -2365,20 +2581,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
-        own_view_only()?;
-        let addr = logic::address(
-            &address.trustee,
-            &address.beneficiary,
-            address.kind,
-            address.tag,
-        )?;
-        let found =
-            logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
-        Ok(api::AddressState {
-            amount: found.amount,
-            exists: found.exists,
-            frozen: found.frozen,
-        })
+        address_at_as_of(token, address, 0).await?.whole()
     }
 
     async fn holders(&self, token: u32, first: u32, after: String) -> Result<api::HolderPage> {
@@ -3633,16 +3836,7 @@ impl ApiHandler for Tokens {
             ),
             Err(_) => (host::query(query).await?, None),
         };
-        let found = logic::custody_from_json(&answer)?;
-        Ok(api::CustodyTerms {
-            takes_deposits: found.takes_deposits,
-            withdrawable: found.withdrawable,
-            whole_only: found.whole_only,
-            opened: found.opened,
-            held: found.held,
-            block: stamp.map_or(0, |stamp| stamp.number),
-            frozen: found.frozen,
-        })
+        custody_terms(&answer, stamp.map_or(0, |stamp| stamp.number))
     }
 
     async fn burn(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
@@ -4475,24 +4669,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn balance_of_user(&self, token: u32) -> Result<api::OneBalance> {
-        readers_app().await?;
-        let info = known_token(token).await?;
-        state::ready().await?;
-        // From the tables if the token is there, otherwise the user's one
-        // record for it, by its key.
-        let text = match Table::<Balance>::new().get(&token).await? {
-            Some(balance) => balance.amount,
-            None => match logic::user_balance_from_json(
-                &host::query(logic::balance_query(&host::user(), token)?).await?,
-            )? {
-                Some(line) => line.balance,
-                None => "0".to_string(),
-            },
-        };
-        Ok(api::OneBalance {
-            units: logic::parse_amount(&text, info.precision)?,
-            text,
-        })
+        balance_of_user_as_of(token, 0).await?.whole()
     }
 
     async fn sources_of_user(&self, token: u32) -> Result<Vec<api::Source>> {

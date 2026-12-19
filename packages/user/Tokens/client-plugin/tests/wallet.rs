@@ -1017,22 +1017,29 @@ fn the_list_of_issued_tokens_is_read_once_and_follows_the_users_own_creations_an
         "issued_tokens",
         psio::to_pssz(&(Page::first(10),)),
     );
-    let asked = one(sent(), "query");
+    // (For the block the tables are at, 40: a list of before it could
+    // lack a token the user created just before.)
+    let asked = one(sent(), "read_at");
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    assert_eq!(read.at_least, 40);
+    let text = String::from_utf8(read.request.body).unwrap();
+    assert!(text.contains("issuedTokens("), "{text}");
     assert!(
-        query_of(&asked).contains("issuedTokens("),
-        "{}",
-        query_of(&asked)
+        !text.contains("ownedTokens") && !text.contains("ownershipPending"),
+        "{text}"
     );
-    assert!(
-        !query_of(&asked).contains("ownedTokens") && !query_of(&asked).contains("ownershipPending"),
-        "{}",
-        query_of(&asked)
-    );
-    let list = format!(
-        r#"{{"data":{{"issuedTokens":{{"edges":[{{"node":{}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
-        token(7, "cat", 0)
-    );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list.into_bytes()));
+    let list = psibase_client_plugin::stamp::Stamped {
+        body: format!(
+            r#"{{"data":{{"issuedTokens":{{"edges":[{{"node":{}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
+            token(7, "cat", 0)
+        )
+        .into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: 40,
+            id: "ab".repeat(32),
+        }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list));
     let first = issued(sent(), 930);
     assert_eq!(first.edges.len(), 1);
     assert_eq!(

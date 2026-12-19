@@ -55,6 +55,119 @@ thread_local! {
     /// The host has the reads that say their block (`read`, `read_at`): a
     /// test answers each ([`reads`], [`stamped`]).
     static STAMPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The plugin's own read of the tokens the user issues is a test's to
+    /// answer too ([`host_leaves_issued`]).
+    static ISSUED_LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on the plugin's own read of the tokens the user issues is a
+/// test's to answer, on a host that stamps ([`host_stamps`]: otherwise
+/// that host answers it by itself: none, as of the block the read names).
+pub fn host_leaves_issued() {
+    ISSUED_LEFT.with(|s| s.set(true));
+}
+
+/// A token's details as the node answers them.
+pub fn token_json(id: u32, issuer: &str, name: &str, precision: u8) -> String {
+    format!(
+        r#"{{"id":{id},"precision":{precision},"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100000","icon":null,"name":"{name}"}}"#
+    )
+}
+
+/// The node answers what the plugin reads of it, one read after the
+/// other: each must be the ONE read outstanding, its text must contain
+/// the first of the pair, and it must name `floor` as the least its
+/// answer may be of. It is answered the second of the pair (the members
+/// of the answer's data), stamped with the block of the third.
+#[track_caller]
+pub fn answered_as_of(asked: &[(&str, &str, u32)], floor: u32) {
+    for (text, members, stamp) in asked {
+        let outstanding = reads();
+        assert_eq!(
+            outstanding.len(),
+            1,
+            "one read of the node, of {text}: {outstanding:?}"
+        );
+        assert!(outstanding[0].1.contains(text), "{outstanding:?}");
+        assert_eq!(
+            outstanding[0].2,
+            Some(floor),
+            "the block the read names: {outstanding:?}"
+        );
+        reply(outstanding[0].0, OK, stamped(members, *stamp));
+    }
+}
+
+/// A NODE THAT ANSWERS ONE BLOCK BEHIND THE EVENT IT SENT, for one open
+/// live query `page` whose answer is read of the node (the form of
+/// `live_apps.rs`'s test of `heldBy`). The tables are at block 40.
+///
+/// - `first`: the reads the query makes when it is opened, and what the
+///   node answers each: all name block 40 (the block the tables are at),
+///   and the answer then shows `before`.
+/// - `change`: an event of block 42. The reads are made again and name
+///   block 42. `behind`: what the node answers them, the LAST from block
+///   41 with something that is neither `before` nor `after`: nothing is
+///   told the watcher, and nothing more is read.
+/// - block 43 goes by: the reads are made again, still for block 42, and
+///   answered `then` as of block 42: the watcher is told `after`.
+/// - block 44 goes by: nothing is read.
+///
+/// The faults this catches, of the read under test: asked without the
+/// block it is for (a plain query, or a read that names none); an answer
+/// stamped below that block held as the read's answer (no read is made
+/// with the next update: the watcher stays one change behind) or told the
+/// watcher (a figure of before the change); the block asked for rising
+/// with the blocks that go by; the read made again by itself, with
+/// nothing told the plugin.
+#[track_caller]
+pub fn one_block_behind(
+    subscription: u64,
+    page: u64,
+    shown: impl Fn(&[u8]) -> serde_json::Value,
+    first: &[(&str, &str)],
+    before: serde_json::Value,
+    change: Event,
+    behind: &[(&str, &str, u32)],
+    then: &[(&str, &str)],
+    after: serde_json::Value,
+) {
+    let stamped_at = |asked: &[(&str, &str)], block: u32| {
+        asked
+            .iter()
+            .map(|(text, members)| (text.to_string(), members.to_string(), block))
+            .collect::<Vec<_>>()
+    };
+    let give = |asked: Vec<(String, String, u32)>, floor: u32| {
+        let asked: Vec<(&str, &str, u32)> = asked
+            .iter()
+            .map(|(text, members, block)| (text.as_str(), members.as_str(), *block))
+            .collect();
+        answered_as_of(&asked, floor);
+    };
+    give(stamped_at(first, 40), 40);
+    assert_eq!(shown(&item(page).answer), before, "when it is opened");
+
+    block(subscription, 42, vec![change]);
+    assert_eq!(behind.last().map(|(_, _, stamp)| *stamp), Some(41));
+    answered_as_of(behind, 42);
+    assert_eq!(
+        items(page),
+        vec![],
+        "an answer of before the event's block is not told"
+    );
+    assert_eq!(reads(), vec![], "no read before the next update");
+
+    block(subscription, 43, vec![]);
+    give(stamped_at(then, 42), 42);
+    assert_eq!(
+        shown(&item(page).answer),
+        after,
+        "once the node answers as of the event's block"
+    );
+
+    block(subscription, 44, vec![]);
+    assert_eq!(reads(), vec![], "a read that was taken is not made again");
 }
 
 /// From now on this host has the reads that say the block of their answer
@@ -205,6 +318,23 @@ fn file(sent: Vec<Envelope>) {
                     continue;
                 }
                 _ => {}
+            }
+        }
+        // (On a host that stamps the plugin asks its list of the tokens
+        // the user issues for a block: answered none, as of that block.)
+        if e.method == "read_at" && !ISSUED_LEFT.with(std::cell::Cell::get) {
+            let asked = psio::from_pssz::<args::read_at>(&e.body).unwrap();
+            if String::from_utf8_lossy(&asked.request.body).contains("issuedTokens(") {
+                broker::reply(
+                    plugin,
+                    e.request,
+                    OK,
+                    stamped(
+                        r#""issuedTokens":{"edges":[],"pageInfo":{"hasNextPage":false}}"#,
+                        asked.at_least,
+                    ),
+                );
+                continue;
             }
         }
         if e.method == "query" && query_text(&e).contains("issuedTokens(") {

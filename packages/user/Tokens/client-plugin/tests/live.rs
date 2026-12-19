@@ -245,6 +245,231 @@ fn what_was_read_of_the_node_is_read_again_once_the_users_own_command_is_applied
     );
 }
 
+// ---------------------------------------------------------------------
+// A node that answers one block behind the event it sent
+// (`live_host::one_block_behind`): one test for each read of the node a
+// field of the wallet's own view is made of.
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of a token's totals.
+#[test]
+fn token_stats_answered_from_before_the_events_block_are_not_taken_and_are_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let stats = Prepared::new("{ tokenStats(id: 1) { transfers } }");
+    let page = open(7, stats.request("{}"));
+    let stats_2 = STATS_3.replace(r#""transfers":"3""#, r#""transfers":"2""#);
+    one_block_behind(
+        subscription,
+        page,
+        |answer| stats.read(answer)["data"]["tokenStats"]["transfers"].clone(),
+        &[("tokenStats(tokenId: 1)", STATS_3)],
+        "3".into(),
+        paid(25000),
+        &[("tokenStats(tokenId: 1)", &stats_2, 41)],
+        &[("tokenStats(tokenId: 1)", STATS_4)],
+        "4".into(),
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of what one address holds.
+#[test]
+fn an_address_answered_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let address = Prepared::new(
+        "{ addressAt(token: 1, trustee: \"shop\", beneficiary: \"alice\", kind: 16, tag: 5) { amount exists } }",
+    );
+    let page = open(7, address.request("{}"));
+    let asked = r#"address(tokenId: 1, trustee: "shop", beneficiary: "alice", kind: 16, tag: "5")"#;
+    let holds = |amount: u64| {
+        format!(
+            r#""address":{{"amount":"{amount}","terms":3,"orders":0}},"token":{{"precision":4}}"#
+        )
+    };
+    one_block_behind(
+        subscription,
+        page,
+        |answer| address.read(answer)["data"]["addressAt"].clone(),
+        &[(asked, r#""address":null,"token":{"precision":4}"#)],
+        serde_json::json!({ "amount": "0.0000", "exists": false }),
+        paid(25000),
+        &[(asked, &holds(10_000), 41)],
+        &[(asked, &holds(25_000))],
+        serde_json::json!({ "amount": "2.5000", "exists": true }),
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of what a custodian holds for the user.
+#[test]
+fn a_custody_answered_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let custody =
+        Prepared::new("{ custody(token: 1, custodian: \"shop\", kind: 16) { held opened } }");
+    let page = open(7, custody.request("{}"));
+    let asked = r#"offer(tokenId: 1, account: "shop", kind: 16)"#;
+    let holds = |amount: u64| {
+        format!(
+            r#""offer":67,"address":{{"amount":"{amount}","terms":67,"orders":0}},"token":{{"precision":4}}"#
+        )
+    };
+    one_block_behind(
+        subscription,
+        page,
+        |answer| custody.read(answer)["data"]["custody"].clone(),
+        &[(
+            asked,
+            r#""offer":67,"address":null,"token":{"precision":4}"#,
+        )],
+        serde_json::json!({ "held": "0.0000", "opened": false }),
+        paid(25000),
+        &[(asked, &holds(10_000), 41)],
+        &[(asked, &holds(25_000))],
+        serde_json::json!({ "held": "2.5000", "opened": true }),
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of where the user stands with a token.
+#[test]
+fn an_acceptance_answered_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let acceptance = Prepared::new("{ acceptance(token: 9) { accepted standing } }");
+    let page = open(7, acceptance.request("{}"));
+    let asked = r#"holder(tokenId: 9, account: "alice")"#;
+    let gold = token_json(9, "carol", "gold", 2);
+    let stands =
+        |row: &str, holder: &str| format!(r#""address":{row},"holder":"{holder}","token":{gold}"#);
+    one_block_behind(
+        subscription,
+        page,
+        |answer| acceptance.read(answer)["data"]["acceptance"].clone(),
+        &[(asked, &stands("null", "none"))],
+        serde_json::json!({ "accepted": false, "standing": "none" }),
+        paid(25000),
+        &[(asked, &stands("null", "rejected"), 41)],
+        &[(asked, &stands(r#"{"amount":"0","terms":3}"#, "approved"))],
+        serde_json::json!({ "accepted": true, "standing": "approved" }),
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of the token a name names.
+#[test]
+fn a_token_found_by_name_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let found = Prepared::new("{ findToken(name: \"carol.gold\") { id } }");
+    let page = open(7, found.request("{}"));
+    let asked = r#"tokenByName(issuer: "carol", name: "gold")"#;
+    let named = |id: u32| format!(r#""tokenByName":{}"#, token_json(id, "carol", "gold", 2));
+    one_block_behind(
+        subscription,
+        page,
+        |answer| found.read(answer)["data"]["findToken"].clone(),
+        &[(asked, r#""tokenByName":null"#)],
+        serde_json::Value::Null,
+        paid(25000),
+        &[(asked, &named(7), 41)],
+        &[(asked, &named(8))],
+        serde_json::json!({ "id": 8 }),
+    );
+}
+
+/// THE TOKENS THE USER ISSUES are the plugin's own list: read of the node
+/// once the wallet's subscription is answered, and added to when the
+/// service says the user created a token, whose details are then read of
+/// the node. Both reads are of a block: the one the subscription was
+/// answered at, and the one of the event.
+///
+/// The faults this catches: the list read without the block the tables
+/// are at; a list answered from before that block kept as the list (a
+/// token the user created just before is then missing from it until the
+/// plugin starts again); that read made again by itself, or for a block
+/// that rose meanwhile; a created token asked for without its event's
+/// block; a node that does not know the token yet (it answers from before
+/// the event's block) believed, so that the token never enters the list;
+/// the watcher told anything before the node answered as of the block.
+#[test]
+fn the_issued_tokens_answered_from_before_their_block_are_not_taken_and_are_read_again_with_the_next_update(
+) {
+    host_stamps();
+    host_leaves_issued();
+    let subscription = start();
+    answer(subscription, 40);
+    let list = |tokens: &[String]| {
+        format!(
+            r#""issuedTokens":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}}"#,
+            tokens
+                .iter()
+                .map(|token| format!(r#"{{"node":{token}}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let gold = token_json(8, "alice", "gold", 2);
+    let silver = token_json(9, "alice", "silver", 2);
+    // The list, read for block 40 and answered from block 39, when alice
+    // had created nothing: not the list. Nothing more is asked until the
+    // subscription brings a block; then it is read again, for block 40.
+    answered_as_of(&[("issuedTokens(", &list(&[]), 39)], 40);
+    assert_eq!(reads(), vec![], "no read before the next update");
+    block(subscription, 41, vec![]);
+    answered_as_of(&[("issuedTokens(", &list(&[gold.clone()]), 40)], 40);
+    let issued = Prepared::new("{ issuedTokens(first: 100) { edges { node { id } } } }");
+    let page = open(7, issued.request("{}"));
+    let ids = |answer: &[u8]| -> Vec<u64> {
+        issued.read(answer)["data"]["issuedTokens"]["edges"]
+            .as_array()
+            .expect("the list")
+            .iter()
+            .map(|edge| edge["node"]["id"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(ids(&item(page).answer), vec![8]);
+    assert_eq!(reads(), vec![], "the list is held");
+
+    // alice creates token 9 in block 42. The node answers the read of its
+    // details from block 41: it knows no such token.
+    let created = Event::TokenCreated {
+        token: 9,
+        precision: 2,
+        max_issued: 100_000,
+        issuer: account("alice"),
+        flags: 0,
+    };
+    block(subscription, 42, vec![created]);
+    answered_as_of(&[("token(tokenId: 9)", r#""token":null"#, 41)], 42);
+    assert_eq!(
+        items(page),
+        vec![],
+        "nothing is told of an answer of before"
+    );
+    assert_eq!(reads(), vec![], "no read before the next update");
+    block(subscription, 43, vec![]);
+    answered_as_of(
+        &[("token(tokenId: 9)", &format!(r#""token":{silver}"#), 42)],
+        42,
+    );
+    assert_eq!(ids(&last(page).answer), vec![8, 9]);
+    block(subscription, 44, vec![]);
+    assert_eq!(reads(), vec![], "a read that was taken is not made again");
+}
+
 const HISTORY: &str = "query($after: UInt64) { history(token: 0, first: 2, after: $after) { edges { cursor node { memo amount } } pageInfo { hasNextPage endCursor } } }";
 
 /// The fault this catches: the newest page of history read again for a
