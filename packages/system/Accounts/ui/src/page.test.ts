@@ -29,18 +29,41 @@ vi.mock("@psibase/common-lib", () => ({
     },
     clientPlugin: () => ({
         state: () => ({ status: "live", user: "alice1", reason: "" }),
-        onState: () => () => {},
+        onState: (handler: (state: unknown) => void) => {
+            handler({ status: "live", user: "alice1", reason: "" });
+            return () => {};
+        },
         onSession: () => () => {},
         onPresent: () => () => {},
-        on: () => () => {},
         networkName: async () => ({ name: "psinet" }),
-        call: async (method: string) => (method === "requests" || method === "trusted" ? { edges: [], pageInfo: { hasNextPage: false } } : null),
-        callAs: async () => "",
+        // (The plugin's live queries, as the node's library hands them on: the test answers them, with the bytes the plugin answers.)
+        live: (query: Uint8Array, onItem: (item: unknown) => void) => {
+            const one = { query, onItem, stopped: false };
+            inHome.opened.push(one);
+            return () => void (one.stopped = true);
+        },
+        call: async (method: string, args: unknown) => void inHome.called.push(`${method} ${JSON.stringify(args)}`),
     }),
 }));
 
 /** What the node's library says of Home, and what the live hooks asked of it (hoisted: the mock above reads it). */
-const inHome = vi.hoisted(() => ({ leaving: false, framed: false, asked: [] as string[], route: undefined as ((path: string) => void) | undefined }));
+const inHome = vi.hoisted(() => ({
+    leaving: false,
+    framed: false,
+    asked: [] as string[],
+    route: undefined as ((path: string) => void) | undefined,
+    /** The live queries the live hooks opened, and the calls they made. */
+    opened: [] as { query: Uint8Array; onItem: (item: unknown) => void; stopped: boolean }[],
+    called: [] as string[],
+}));
+const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
+/** The open live query whose request is that fixture's bytes. */
+const liveQuery = (name: string) => {
+    const bytes = Buffer.from(fixture(`${name}.request`));
+    const found = inHome.opened.filter((one) => !one.stopped && bytes.equals(Buffer.from(one.query)));
+    if (found.length !== 1) throw new Error(`${found.length} open live queries of ${name}`);
+    return found[0];
+};
 
 const at = (testid: string, within: ParentNode = document) => within.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 const all = (testid: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`)];
@@ -103,6 +126,8 @@ const narrowScreen = () => vi.spyOn(window, "matchMedia").mockImplementation((qu
 beforeEach(() => {
     document.body.innerHTML = '<main id="page"></main>';
     window.history.replaceState(null, "", "#");
+    inHome.opened.length = 0;
+    inHome.called.length = 0;
 });
 afterEach(() => void vi.restoreAllMocks());
 
@@ -122,21 +147,28 @@ describe("the path and the tabs", () => {
         expect(document.querySelector('[role="tab"]')).toBeNull();
         expect(at("request")).toBeNull();
         expect(words("path")).toBe("psinet/Accounts");
-        // Nothing of any account was asked for.
-        expect(dummy.reads).toEqual([]);
+        // Nothing of any account is watched.
+        expect(dummy.watched).toEqual([]);
+        expect(dummy.open()).toEqual([]);
     });
 
-    it("another account signs in: nothing of the one before is shown, not for a moment, and its own is read", async () => {
+    it("another account signs in: nothing of the one before is shown, not for a moment; its own is watched, and nothing of the one before still is", async () => {
         const { dummy, page } = await open({ user: "alice1", requests: [request("r1", "shop", "alice1")], trusted: [{ account: "alice1", app: "market", since: 1_779_000_000 }] });
         expect(at("request")).not.toBeNull();
-        dummy.reads.length = 0;
+        dummy.watched.length = 0;
+        // (No watch is answered for now: what the page shows is what it kept.)
+        dummy.say({ silent: true });
         dummy.signIn("bob42");
-        // At once, before anything is read again: alice1's request is not bob42's to answer.
+        // At once, before any watch said anything of bob42: alice1's request is not bob42's to answer.
         expect(at("request")).toBeNull();
         expect(all("trusted-row")).toEqual([]);
         expect(words("path")).toBe("psinet/Accounts/bob42");
+        expect(at("trusted-empty")).toBeNull();
+        dummy.say({ silent: false });
         await page.idle();
-        expect(dummy.reads.sort()).toEqual(["profile bob42", "requests", "services bob42", "slots bob42", "trusted"]);
+        expect(at("request")).toBeNull();
+        expect([...dummy.watched].sort()).toEqual(["profile bob42", "requests", "services bob42", "slots bob42", "trusted"]);
+        expect(dummy.open().sort()).toEqual(["profile bob42", "requests", "services bob42", "slots bob42", "trusted"]);
     });
 });
 
@@ -144,11 +176,11 @@ const request = (id: string, app: string, account: string): Asking => ({
     id,
     app,
     account,
-    code_hash: "ab".repeat(32),
+    codeHash: "ab".repeat(32),
     size: 2048,
     question: question(app, account),
     always: always(app),
-    asked_at: 1_780_000_000,
+    askedAt: 1_780_000_000,
 });
 
 
@@ -228,6 +260,108 @@ describe("another app asks", () => {
         dummy.answerRequest = answerRequest;
         await press("request-allow");
         expect(at("request")).toBeNull();
+    });
+});
+
+describe("what is shown is what the watches say", () => {
+    it("a list is drawn again from the item its watch is handed, and from nothing else", async () => {
+        const dummy = makeDummy({ user: "alice1" });
+        let push: Parameters<typeof dummy.watchTrusted>[0] = () => {};
+        // (The page's own watch, and nothing answers it but this test.)
+        dummy.watchTrusted = (onItem) => {
+            push = onItem;
+            return () => {};
+        };
+        const page = mount(document.getElementById("page")!, dummy, "services");
+        await page.idle();
+        // Not said yet: neither a row nor "none".
+        expect(all("trusted-row")).toEqual([]);
+        expect(at("trusted-empty")).toBeNull();
+        expect(at("panel")!.getAttribute("aria-busy")).toBe("true");
+        push({ pending: false, followed: true, data: [{ account: "alice1", app: "market", since: 1_779_000_000 }] });
+        expect(all("trusted-row").map((row) => row.dataset.app)).toEqual(["market"]);
+        expect(at("panel")!.hasAttribute("aria-busy")).toBe(false);
+        push({ pending: false, followed: true, data: [{ account: "alice1", app: "market", since: 1_779_000_000 }, { account: "alice1", app: "shop", since: 1_779_500_000 }] });
+        expect(all("trusted-row").map((row) => row.dataset.app)).toEqual(["market", "shop"]);
+        push({ pending: false, followed: true, data: [] });
+        expect(all("trusted-row")).toEqual([]);
+        expect(words("trusted-empty")).toBe("No app is trusted.");
+        // The page asked for nothing to get there, and opened no watch again.
+        expect(dummy.did).toEqual([]);
+        expect(dummy.watched.filter((what) => what === "requests")).toEqual(["requests"]);
+    });
+
+    it("the person's decision changes nothing on the page by itself: the question stays, taken, until the watch says it is gone", async () => {
+        const { dummy, press, page } = await open({ user: "alice1", requests: [request("r1", "shop", "alice1")] });
+        dummy.say({ silent: true });
+        await press("request-allow");
+        expect(dummy.did).toEqual(["answer r1 allow"]);
+        expect(words("request-question")).toBe("Allow shop to replace the program of alice1?");
+        expect((at("request-allow") as HTMLButtonElement).disabled).toBe(true);
+        expect((at("request-decline") as HTMLButtonElement).disabled).toBe(true);
+        dummy.say({ silent: false });
+        await page.idle();
+        expect(at("request")).toBeNull();
+    });
+
+    it("Remove takes nothing off the list by itself: the row stays, its Remove taken, until the watch says it is gone", async () => {
+        const { dummy, press, page } = await open({ user: "alice1", trusted: [{ account: "alice1", app: "market", since: 1_779_000_000 }] });
+        dummy.say({ silent: true });
+        await press("trusted-remove");
+        expect(dummy.did).toEqual(["distrust alice1 market"]);
+        expect(all("trusted-row").map((row) => row.dataset.app)).toEqual(["market"]);
+        expect((at("trusted-remove") as HTMLButtonElement).disabled).toBe(true);
+        dummy.say({ silent: false });
+        await page.idle();
+        expect(all("trusted-row")).toEqual([]);
+    });
+
+    it("what is not kept current says so with one mark, on the tab it is on and on the question; what is, has no mark", async () => {
+        const { dummy, page, press } = await open({ user: "alice1" });
+        expect(at("not-live")).toBeNull();
+        dummy.say({ followed: false });
+        await page.idle();
+        expect(all("not-live").map((mark) => mark.textContent)).toEqual(["Not live"]);
+        await press("tab-profile");
+        expect(all("not-live").length).toBe(1);
+        dummy.appAsks("shop", "alice1");
+        await page.idle();
+        expect(at("not-live", at("request")!)).not.toBeNull();
+        dummy.say({ followed: true });
+        await page.idle();
+        expect(at("not-live")).toBeNull();
+    });
+
+    it("a watch that failed says why, once, and keeps what it said before: no list is said to be empty by it", async () => {
+        const { dummy, page } = await open({ user: "alice1", trusted: [{ account: "alice1", app: "market", since: 1_779_000_000 }] });
+        dummy.fail("trusted", "It could not be read.");
+        await page.idle();
+        expect(all("live-error").map((note) => note.textContent)).toEqual(["It could not be read."]);
+        expect(all("trusted-row").map((row) => row.dataset.app)).toEqual(["market"]);
+        expect(at("trusted-empty")).toBeNull();
+    });
+
+    it("something on its way to the network marks the tab as busy, and no longer when it has arrived", async () => {
+        const { dummy, page } = await open({ user: "alice1" });
+        expect(at("panel")!.hasAttribute("aria-busy")).toBe(false);
+        dummy.say({ pending: true });
+        await page.idle();
+        expect(at("panel")!.getAttribute("aria-busy")).toBe("true");
+        dummy.say({ pending: false });
+        await page.idle();
+        expect(at("panel")!.hasAttribute("aria-busy")).toBe(false);
+    });
+
+    it("THE CONTRACT HAS NO CALL THAT READS: what was read once is watched, and nothing says 'something changed'", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        for (const hooks of [live, makeDummy()] as object[]) {
+            for (const gone of ["profile", "slots", "services", "authServices", "person", "requests", "pendingRequest", "trusted", "onChange"]) expect(gone in hooks, gone).toBe(false);
+            for (const watch of ["watchProfile", "watchSlots", "watchServices", "watchAuthServices", "watchPerson", "watchRequests", "watchTrusted"]) expect(typeof (hooks as Record<string, unknown>)[watch], watch).toBe("function");
+        }
+        // And the page's module of the plugin names no method that reads, and listens for no event.
+        const plugin_ = fs.readFileSync(path.resolve(__dirname, "plugin-live.ts"), "utf8");
+        expect(plugin_.match(/^ {4}(\w+): \{ args:/gm)).toEqual(["    answer_request: { args:", "    distrust: { args:"]);
+        for (const file of ["plugin-live.ts", "hooks-live.ts", "page.ts"]) expect(fs.readFileSync(path.resolve(__dirname, file), "utf8")).not.toMatch(/requests_changed|trust_changed|setInterval|setTimeout|\.on\(/);
     });
 });
 
@@ -335,13 +469,15 @@ describe("the Profile tab", () => {
             ["teaparty3", "Owns and manages it"],
         ]);
         expect(at("viewing")).toBeNull();
-        dummy.reads.length = 0;
+        dummy.watched.length = 0;
         await press("related-row", 2);
         expect(words("path")).toBe("psinet/Accounts/teaparty3");
         expect(words("profile-name")).toBe("@teaparty3");
         expect(window.location.hash).toBe("#teaparty3/profile");
-        expect(dummy.reads).toContain("profile teaparty3");
-        expect(dummy.reads).toContain("slots teaparty3");
+        expect(dummy.watched).toContain("profile teaparty3");
+        expect(dummy.watched).toContain("slots teaparty3");
+        // The account that was shown is watched no more; the person's own decisions still are.
+        expect(dummy.open().sort()).toEqual(["profile teaparty3", "requests", "services teaparty3", "slots teaparty3", "trusted"]);
         expect(words("related-empty")).toBe("None.");
         expect(words("viewing")).toContain("You are signed in as @alice1.");
         await press("back");
@@ -353,15 +489,23 @@ describe("the Profile tab", () => {
 describe("going from one account to another", () => {
     it("an answer about an account that is no longer shown is dropped, however late it comes", async () => {
         const dummy = makeDummy();
-        const profile = dummy.profile;
+        const watchProfile = dummy.watchProfile;
         let late: () => void = () => {};
-        // acme24's answer is held back until the person is back on their own account.
-        dummy.profile = async (account) => {
-            if (account === "acme24") await new Promise<void>((resolve) => void (late = resolve));
-            return profile(account);
+        // acme24's watch says something more after the person is back on their own account (its stop is not heard).
+        dummy.watchProfile = (account, onItem) => {
+            let said: Parameters<typeof onItem>[0] | undefined;
+            const stop = watchProfile(account, (item) => {
+                said = item;
+                onItem(item);
+            });
+            if (account === "acme24") late = () => onItem(said!);
+            return stop;
         };
         const page = mount(document.getElementById("page")!, dummy, "profile", "acme24");
+        await page.idle();
+        expect(words("profile-name")).toBe("@acme24");
         page.show("", "profile");
+        await page.idle();
         late();
         await page.idle();
         expect(words("profile-name")).toBe("@alice1");
@@ -585,12 +729,12 @@ describe("the auth service's own panel, in place", () => {
         expect(at("service-page", manager())!.getAttribute("href")).toBe("https://guard77.psinet.example/#/croquet5");
         expect(sentences(manager())).toEqual([]);
         // Even a set of hooks that offers a panel for it gets none drawn.
-        const slots = dummy.slots;
-        dummy.slots = async (account) => {
-            const answer = (await slots(account))!;
-            if (answer.manager.kind === "service") answer.manager.service.panel = { address: "about:blank#forced", origin: "null" };
-            return answer;
-        };
+        const watchSlots = dummy.watchSlots;
+        dummy.watchSlots = (account, onItem) =>
+            watchSlots(account, (item) => {
+                if (item.data?.manager.kind === "service") item.data.manager.service.panel = { address: "about:blank#forced", origin: "null" };
+                onItem(item);
+            });
         document.body.innerHTML = '<main id="page"></main>';
         const page = mount(document.getElementById("page")!, dummy, "security", "croquet5");
         await page.idle();
@@ -915,8 +1059,27 @@ describe("the live page", () => {
         expect(primaries()).toEqual([]);
         expect(document.querySelector("#page a")).toBeNull();
         expect(document.querySelector("#page iframe")).toBeNull();
-        expect(words("trusted-empty")).toBe("No app is trusted.");
+        // What the person decided is the plugin's two live queries, and nothing is shown of either before it answers.
+        expect(at("trusted-empty")).toBeNull();
+        expect(all("trusted-row")).toEqual([]);
+        liveQuery("trusted").onItem({ block: 0, pending: false, followed: true, answer: fixture("trusted.one.answer") });
+        await page.idle();
+        expect(all("trusted-row").map((row) => row.dataset.app)).toEqual(["workshop"]);
+        expect(at("not-live")).toBeNull();
+        liveQuery("requests").onItem({ block: 0, pending: false, followed: true, answer: fixture("requests.two.answer") });
+        await page.idle();
+        expect(words("request-question")).toBe("Allow appstore to replace the program of alice?");
+        expect(words("request-more")).toBe("1 more request waits after this one.");
+        // Allow is a call of the plugin, and the page keeps the question until the query says it is gone.
+        at("request-allow")!.click();
+        await page.idle();
+        expect(inHome.called).toEqual(['answer_request {"id":"r1","allow":true,"always":false}']);
+        expect(words("request-question")).toBe("Allow appstore to replace the program of alice?");
+        liveQuery("requests").onItem({ block: 0, pending: false, followed: true, answer: fixture("requests.none.answer") });
+        await page.idle();
+        expect(at("request")).toBeNull();
         page.stop();
+        expect(inHome.opened.filter((one) => !one.stopped)).toEqual([]);
     });
 });
 
@@ -968,7 +1131,7 @@ describe("every screen", () => {
 });
 
 describe("the build status (the mock's, for the builder)", () => {
-    const HOOKS_EXTRA = ["did", "reads", "appAsks", "present", "signIn"];
+    const HOOKS_EXTRA = ["did", "watched", "open", "say", "fail", "appAsks", "present", "signIn"];
     /** Every item the page names, over every screen and state the mock can show. */
     const drawn = async () => {
         const ids = new Set<string>();
@@ -1216,10 +1379,10 @@ describe("the page in Home: an app is used in Home, never at its own address", (
     });
     it("the live hooks ask the node's library that once, before the plugin is made, and hand the tab over by it", async () => {
         const { hooks: live } = await import("./hooks-live");
-        const live_ = fs.readFileSync(path.resolve(__dirname, "hooks-live.ts"), "utf8");
-        // (Nothing is connected as the file is read: the plugin is made when first asked for.)
-        expect(live_).toContain("const plugin = () => clientPlugin<Methods, Events>();");
-        expect(live_).not.toMatch(/^const \w+ = clientPlugin</m);
+        // (Nothing is connected as the files are read: the plugin is made when first asked for.)
+        const plugin_ = fs.readFileSync(path.resolve(__dirname, "plugin-live.ts"), "utf8");
+        expect(plugin_).toContain("export const plugin = () => (made ??= clientPlugin<Methods, Record<string, never>>());");
+        for (const file of ["plugin-live.ts", "hooks-live.ts"]) expect(fs.readFileSync(path.resolve(__dirname, file), "utf8")).not.toMatch(/^(export )?const \w+ = clientPlugin</m);
         inHome.leaving = true;
         expect(live.home.leaving()).toBe(true);
     });

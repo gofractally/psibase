@@ -302,6 +302,7 @@ dependencies = [
 name = "auth-multi"
 version = "0.29.0"
 dependencies = [
+ "auth-multi-core",
  "auth-multi-pkg",
  "event-wire",
  "p256",
@@ -317,6 +318,14 @@ dependencies = [
  "t-definer",
  "test-definer-pkg",
  "virtual-server",
+]
+
+[[package]]
+name = "auth-multi-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
 ]
 
 [[package]]
@@ -2540,6 +2549,7 @@ name = "r-auth-multi"
 version = "0.29.0"
 dependencies = [
  "auth-multi",
+ "auth-multi-core",
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_service",
@@ -2750,9 +2760,18 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "roles-core",
  "roles-pkg",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "roles-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-system-workspace-hack",
 ]
 
 [[package]]

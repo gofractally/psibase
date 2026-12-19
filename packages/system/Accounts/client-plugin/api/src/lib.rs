@@ -19,14 +19,15 @@
 //!   app, by the broker's word; which account; the SHA-256 and the size of
 //!   exactly the program that was handed over), asks the client to present
 //!   accounts' view for it, and answers at once with a failure of kind
-//!   `needs-user`. The view shows the request (`pending_request`) and tells
-//!   the plugin the answer (`answer_request`):
+//!   `needs-user`. The view shows the request (its live query's `request(id)`
+//!   and `requests`, see [`live`]) and tells the plugin the answer
+//!   (`answer_request`):
 //!     - allowed, this once: the call, delivered once more, uses the
 //!       approval up and adds the action with the word `once`. It covers
 //!       that program only: other bytes are another request.
 //!     - allowed, and "always trust <app> for this" ([`always`]): a row of
 //!       the persistent table `Trusted` for (account, app). That row is
-//!       the whole permission: the plugin reads it each time and decides,
+//!       the whole permission: the plugin decides by it each time,
 //!       and no host keeps a record of it. From then on that app's requests
 //!       for that account are added with the word `standing` and nobody is
 //!       asked, until the person takes it back (`distrust`).
@@ -44,7 +45,10 @@
 //! of at most [`MAX_CODE`] bytes. It is read, not validated: what the chain
 //! admits it decides itself.
 
-use psibase_client_plugin::{interface, Connection, Page};
+pub mod live;
+
+pub use live::{Asking, TrustedApp};
+use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "accounts";
@@ -69,33 +73,6 @@ pub fn question(app: &str, account: &str) -> String {
 /// The words beside the choice that is remembered for (account, app).
 pub fn always(app: &str) -> String {
     format!("Always trust {app} for this")
-}
-
-/// A request that waits for the person's decision, as accounts' view shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Asking {
-    pub id: String,
-    /// The app that asks: the broker's word for the calling plugin.
-    pub app: String,
-    /// The account whose program would be replaced.
-    pub account: String,
-    /// The SHA-256 of the program, in hex, and its size in bytes.
-    pub code_hash: String,
-    pub size: u32,
-    /// [`question`] and [`always`] for this request.
-    pub question: String,
-    pub always: String,
-    /// Seconds.
-    pub asked_at: u64,
-}
-
-/// An app the person always trusts to replace an account's program.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct TrustedApp {
-    pub account: String,
-    pub app: String,
-    /// Seconds.
-    pub since: u64,
 }
 
 /// The file the person chose as an account's next program, read and checked
@@ -144,30 +121,18 @@ interface! {
         /// now is not what was shown (`code_hash`), and for everything
         /// `set_code` refuses.
         fn replace_program(account: String, handle: u64, code_hash: String) -> String;
-        /// The requests that wait for the person's decision. Accounts' own
-        /// view only, as everything below.
-        fn requests(page: Page) -> Connection<Asking>;
-        /// One of them, by its id: what the view shows when the client
-        /// presents it (`present("request", id)`).
-        fn pending_request(id: String) -> Option<Asking>;
+        /// THE VIEW'S LIVE QUERY: `query` is a request prepared against the
+        /// schema this plugin publishes ([`live::SCHEMA`]); it is answered
+        /// now and again whenever what it selects changes (the requests
+        /// that wait for the person's decision, one of them by its id, the
+        /// apps that are always trusted: see [`live`]). Accounts' own view
+        /// only, as everything below. Nothing of these is read by a call.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         /// The person's decision. `always` (with `allow`): the app is
-        /// trusted for that account from now on.
+        /// trusted for that account from now on. It answers nothing to
+        /// draw: the open queries say what became of it.
         fn answer_request(id: String, allow: bool, always: bool);
-        /// The apps that are always trusted, by account.
-        fn trusted(page: Page) -> Connection<TrustedApp>;
         /// Takes that trust back: the app is asked about again.
         fn distrust(account: String, app: String);
-    }
-}
-
-pub mod events {
-    use super::*;
-    interface! {
-        pub trait Api = "accounts.events" {
-            /// A request for a decision came, or was decided.
-            fn requests_changed();
-            /// An app was trusted, or its trust taken back.
-            fn trust_changed(app: String);
-        }
     }
 }

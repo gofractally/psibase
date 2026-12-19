@@ -1393,6 +1393,27 @@ impl VaultClient {
             within: Some(std::sync::Arc::new(std::sync::Mutex::new(server))),
         }
     }
+    /// A vault of a test's own on `home`, asked in this thread: the code
+    /// the process runs (`psibase_vault::Vault`, no module file, no
+    /// socket), opened with a first password and holding no key yet. For a
+    /// test elsewhere in clpsi that needs something really signed.
+    #[cfg(test)]
+    pub(crate) fn of_a_test(home: &Home) -> VaultClient {
+        let mut server = Server::new(
+            home.clone(),
+            Module::Native(Box::default()),
+            lock::TEST_COST,
+            Instant::now(),
+        );
+        server
+            .handle(Ask {
+                op: "set_password".into(),
+                text: "a test's own password".into(),
+                ..Ask::default()
+            })
+            .expect("a new vault takes its first password");
+        VaultClient::within(home, server)
+    }
 
     fn connect(&self) -> Result<UnixStream> {
         let path = socket_path(&self.home);
