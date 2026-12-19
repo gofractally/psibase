@@ -12,7 +12,7 @@ import {
     relayText,
     withdrawalProgressText,
 } from "@/lib/bridge";
-import { bridgePlugin } from "@/lib/bridge-plugin";
+import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
 import { relativeTime } from "@/lib/words";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -31,17 +31,18 @@ export const BridgeSection = () => {
     const bridge = useBridge();
     const { overview } = bridge;
     const state = overview?.bridge;
-    const [cancelling, setCancelling] = useState<string>();
+    const [cancelling, setCancelling] = useState<bigint>();
     const [cancelError, setCancelError] = useState<string>();
 
     // A withdrawal that is in no batch yet is taken back: one transaction,
-    // and what was set aside for it is held for the account again.
-    const cancel = async (request: string) => {
+    // and what was set aside for it is held for the account again. (The
+    // list below is the plugin's answer: the row leaves it when the chain
+    // has said so, and nothing is read here.)
+    const cancel = async (request: bigint) => {
         setCancelError(undefined);
         setCancelling(request);
         try {
-            await bridgePlugin().callAs(status?.account ?? null, "cancel", { request });
-            bridge.refresh();
+            await bridgePlugin().callAs(status?.account ?? null, "cancel", { request: u64Arg(request) });
         } catch (e) {
             setCancelError(e instanceof Error ? e.message : String(e));
         } finally {
@@ -59,8 +60,17 @@ export const BridgeSection = () => {
             </h2>
 
             {bridge.error && !overview ? (
-                <Notice tone="error" title="The bridge could not be read" className="mt-4">
-                    {bridge.error.message}
+                <Notice
+                    tone="error"
+                    title="The bridge could not be read"
+                    className="mt-4"
+                    action={
+                        <Button variant="outline" onClick={bridge.retry} data-testid="bridge-retry">
+                            Try again
+                        </Button>
+                    }
+                >
+                    {bridge.error}
                 </Notice>
             ) : !state ? (
                 <p className="text-muted-foreground mt-4 text-sm" aria-busy>
@@ -75,13 +85,13 @@ export const BridgeSection = () => {
                     <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <span className="text-muted-foreground text-sm">On this network</span>
                         <span className="figures text-2xl font-semibold tracking-tight" data-testid="bridge-held">
-                            {formatBtc(BigInt(overview.mine.held))}{" "}
+                            {formatBtc(overview.mine.held)}{" "}
                             <span className="text-muted-foreground ml-0.5 text-base font-medium">BTC</span>
                         </span>
                         <span className="text-muted-foreground text-sm">held for you</span>
                     </div>
 
-                    {(state.paused || state.relay_paused) && (
+                    {(state.paused || state.relayPaused) && (
                         <Notice tone="warn" title="The bridge is stopped" className="mt-4">
                             {state.reason || "Nothing can be moved in or out until it runs again."}
                         </Notice>
@@ -134,11 +144,11 @@ export const BridgeSection = () => {
                                 </li>
                             ))}
                             {overview.mine.withdrawals.map((w) => (
-                                <li key={w.id} className="flex flex-wrap items-baseline gap-x-4 py-2.5 text-sm" data-kind="withdraw">
+                                <li key={w.id.toString()} className="flex flex-wrap items-baseline gap-x-4 py-2.5 text-sm" data-kind="withdraw">
                                     <span className="w-20 font-medium">Withdraw</span>
-                                    <span className="figures w-28">{formatBtc(BigInt(w.amount))}</span>
+                                    <span className="figures w-28">{formatBtc(w.amount)}</span>
                                     <span className="text-muted-foreground">{withdrawalProgressText(w)}</span>
-                                    {w.can_cancel && (
+                                    {w.canCancel && (
                                         <Button
                                             variant="outline"
                                             size="sm"

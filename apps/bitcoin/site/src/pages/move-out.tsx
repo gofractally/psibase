@@ -8,7 +8,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { AddressError, parseRecipient } from "@/lib/bitcoin/address";
 import { AmountError, formatBtc, parseBtc } from "@/lib/bitcoin/format";
 import { DEFAULT_MAX_FEE, bridgeNetworkName } from "@/lib/bridge";
-import { bridgePlugin } from "@/lib/bridge-plugin";
+import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
 
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
@@ -23,7 +23,7 @@ export const MoveOut = () => {
     const { status, network, account, scan } = useWallet();
     const bridge = useBridge();
     const state = bridge.overview?.bridge;
-    const held = bridge.overview ? BigInt(bridge.overview.mine.held) : undefined;
+    const held = bridge.overview?.mine.held;
 
     // The wallet's own next unused address, of the kind it receives with.
     const own = account?.address(0, scan?.nextReceiveIndex ?? 0).address;
@@ -53,13 +53,13 @@ export const MoveOut = () => {
     };
     const amount = useMemo(() => {
         const a = sats(amountText);
-        if (a.sats !== undefined && state && a.sats < BigInt(state.min_withdrawal))
-            return { error: `The smallest amount the bridge pays out is ${formatBtc(BigInt(state.min_withdrawal))}.` };
+        if (a.sats !== undefined && state && a.sats < state.minWithdrawal)
+            return { error: `The smallest amount the bridge pays out is ${formatBtc(state.minWithdrawal)}.` };
         return a;
     }, [amountText, state]);
     const fee = useMemo(() => sats(feeText), [feeText]);
     const locked =
-        amount.sats !== undefined && fee.sats !== undefined && state ? amount.sats + fee.sats + BigInt(state.service_fee) : undefined;
+        amount.sats !== undefined && fee.sats !== undefined && state ? amount.sats + fee.sats + state.serviceFee : undefined;
     const short = locked !== undefined && held !== undefined && locked > held;
 
     const ask = async () => {
@@ -70,11 +70,10 @@ export const MoveOut = () => {
             setDone(
                 await bridgePlugin().callAs(status?.account ?? null, "withdraw", {
                     address: recipient.address,
-                    amount: amount.sats.toString(),
-                    max_fee: fee.sats.toString(),
+                    amount: u64Arg(amount.sats),
+                    max_fee: u64Arg(fee.sats),
                 }),
             );
-            bridge.refresh();
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         } finally {
@@ -170,7 +169,7 @@ export const MoveOut = () => {
                         <div className="divide-y">
                             <Row label="Amount paid on Bitcoin">{amount.sats !== undefined ? formatBtc(amount.sats) : "—"}</Row>
                             <Row label="Network fee, at most">{fee.sats !== undefined ? formatBtc(fee.sats) : "—"}</Row>
-                            <Row label="Bridge's service fee">{formatBtc(BigInt(state.service_fee))}</Row>
+                            <Row label="Bridge's service fee">{formatBtc(state.serviceFee)}</Row>
                             <Row label="Set aside until it is paid" strong>
                                 {locked !== undefined ? formatBtc(locked) : "—"}
                             </Row>

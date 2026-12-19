@@ -6,3 +6,5 @@
 /site/.vite-cache
 # Written by tools/configure.mjs: it holds a path of this computer.
 /.cargo/config.toml
+# Written by tools/configure.mjs: the wallet's published schema, copied.
+/client-plugin/wallet-schema.bin

@@ -577,6 +577,12 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     Ok(())
 }
 
+/// What the app's client plugin asks the query service, in the plugin's
+/// own words. The plugin's tests play the node; HERE a real query service
+/// is asked those texts, so a field it no longer answers fails here.
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+
 /// A GraphQL query sent to the app's host as `user` (as nobody, for
 /// `None`): the whole reply. This is the door the app's client plugin
 /// asks at for the page (query/src/graphql.rs).
@@ -617,12 +623,26 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
     assert_eq!(credited(&chain), serde_json::json!([true, false]));
 
     // The bridge's state is anybody's to read: the relay's network, depth and newest block.
-    let state = ask(
-        &chain,
-        None,
-        "query { bridge { ready network token required relayHeight relayTime minDeposit serviceFee } }",
-    );
+    // (Asked in the client plugin's own words: every field it reads is answered.)
+    let state = ask(&chain, None, plugin::BRIDGE_QUERY);
+    assert!(state["errors"].is_null(), "{state}");
     let bridge = &state["data"]["bridge"];
+    for field in [
+        "paused",
+        "reason",
+        "relayPaused",
+        "minDeposit",
+        "minWithdrawal",
+        "serviceFee",
+        "depositFeeBps",
+        "nextFeeBps",
+        "nextFeeAt",
+    ] {
+        assert!(!bridge[field].is_null(), "{field}: {state}");
+    }
+    assert_eq!(bridge["minDeposit"], world.policy.min_deposit);
+    assert_eq!(bridge["minWithdrawal"], world.policy.min_withdrawal);
+    assert_eq!(bridge["serviceFee"], world.policy.service_fee);
     let relay = btcrelay::Wrapper::push_from(&chain, world.publisher)
         .getState()
         .get()?;
@@ -820,6 +840,38 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         ui_events(&chain),
         [request(second, status::IN_BATCH, batch, "")]
     );
+    // What the client plugin READS of it (its own words) is the row the
+    // event said: a plugin that starts now shows what one that was
+    // following shows.
+    let read = ask(
+        &chain,
+        Some(world.alice),
+        &format!(
+            r#"query {{ mine(owner: "{}") {} }}"#,
+            world.alice,
+            plugin::MINE_FIELDS
+        ),
+    );
+    assert!(read["errors"].is_null(), "{read}");
+    assert_eq!(
+        read["data"]["mine"]["withdrawals"],
+        serde_json::json!([{
+            "id": second,
+            "address": to,
+            "amount": 500_000,
+            "maxFee": 10_000,
+            "serviceFee": world.policy.service_fee,
+            "status": status::IN_BATCH,
+            "batch": batch,
+            "signed": 0,
+        }]),
+        "{read}"
+    );
+    assert_eq!(
+        read["data"]["mine"]["held"],
+        held(&chain, token, world.alice),
+        "{read}"
+    );
 
     // Each signer's signatures, as the bridge gathers them: how many it
     // has now, to the accounts the batch pays.
@@ -908,5 +960,20 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         panic!("the fee that applies, and the one announced: {said:?}");
     };
     assert!(*next_fee_at > NOW as u64, "a day ahead: {next_fee_at}");
+    // And what the client plugin READS of the fee is what was said.
+    let read = ask(&chain, None, plugin::BRIDGE_QUERY);
+    assert_eq!(
+        [
+            &read["data"]["bridge"]["depositFeeBps"],
+            &read["data"]["bridge"]["nextFeeBps"],
+            &read["data"]["bridge"]["nextFeeAt"]
+        ],
+        [
+            &serde_json::json!(30),
+            &serde_json::json!(50),
+            &serde_json::json!(next_fee_at)
+        ],
+        "{read}"
+    );
     Ok(())
 }

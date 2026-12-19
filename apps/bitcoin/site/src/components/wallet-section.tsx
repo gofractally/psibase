@@ -1,7 +1,6 @@
 import { ArrowDownLeft, ArrowUpRight, Clock, Loader2, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { useBridge } from "@/hooks/use-bridge";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatBtc, formatSats } from "@/lib/bitcoin/format";
 import { amountText, searchStepText, unitLabel } from "@/lib/words";
@@ -19,7 +18,6 @@ import { NetworkBadge, PrimaryButton, SecondaryButton } from "./ui";
  */
 export const WalletSection = () => {
     const { network, unit, toggleUnit, scan, searched, searching, searchStep, refreshing, refresh } = useWallet();
-    const bridge = useBridge();
     const other = unit === "btc" ? "sats" : "btc";
     const balance = scan?.balance;
 
@@ -39,10 +37,7 @@ export const WalletSection = () => {
                                 variant="ghost"
                                 size="icon"
                                 className="size-7 rounded-lg"
-                                onClick={() => {
-                                    refresh();
-                                    bridge.refresh();
-                                }}
+                                onClick={refresh}
                                 disabled={refreshing}
                                 aria-label="Refresh"
                                 data-testid="refresh"

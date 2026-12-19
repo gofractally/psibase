@@ -1,0 +1,149 @@
+scalar UInt64
+
+type Query {
+  """
+  The account this answer is of: who is signed in where the plugin
+  runs; empty for nobody. A view that shows what is one account's
+  (`mine`) selects it with what it shows, and shows nothing of an
+  answer that names another.
+  """
+  user: String!
+  """
+  The bridge: whether it is set up on this network, the Bitcoin
+  network it holds bitcoin on, its token, its smallest amounts and
+  its fees, and whether it is stopped. Anybody's to see. Answered
+  again when the bridge is set up or stopped and when its own
+  account changes a figure (the service says each to everybody; no
+  read). The relay's figures in it (`required`, `relayHeight`,
+  `relayTime`, `relayPaused`) are as of when the bridge was read.
+  """
+  bridge: Bridge
+  """
+  What is the signed-in account's own at the bridge: what the bridge
+  holds for it (`held`, satoshis), its deposit addresses (newest
+  first) and its withdrawals that are not settled yet (newest
+  first). Nobody signed in: nothing held, no rows. Answered again
+  when the account is given a deposit address, and as a withdrawal
+  of its own is asked for, put into a batch, signed, paid or
+  cancelled, here or on another device (the service says each to
+  the account; no read); `held` follows the wallet's word on what
+  this app holds for the account, as it changes.
+  """
+  mine: Mine
+  """
+  For each Bitcoin output (`<txid>:<index>`, the id as Bitcoin shows
+  it), in the order given: whether the bridge has credited it. At
+  most 32; more, or one that is no output's name, is this field's
+  failure. The bridge's outputs are public on Bitcoin; this says
+  nothing of whose they are. Answered again when a deposit to one of
+  the signed-in account's addresses is credited (the service says it
+  to the account; no read).
+  """
+  credited(outpoints: [String!]!): [Boolean!]
+}
+
+"The bridge, and the Bitcoin relay it reads."
+type Bridge {
+  "False until the bridge is set up on this network: the rest is empty."
+  ready: Boolean!
+  """
+  The Bitcoin network the bridge holds bitcoin on, as the relay
+  names it: `bitcoin`, `signet` or `regtest`.
+  """
+  network: String!
+  """
+  The number of the bridge's token here (`btc`): one unit is one
+  satoshi.
+  """
+  token: Int!
+  "The bridge is stopped: nothing can be moved in or out."
+  paused: Boolean!
+  "Why it stopped, in the service's words; empty while it runs."
+  reason: String!
+  """
+  The confirmations a deposit or a payment needs before it counts.
+  AS OF WHEN THE BRIDGE WAS READ, as the three relay fields below
+  are: the relay is another app, and says nothing as it happens.
+  """
+  required: Int!
+  """
+  The newest Bitcoin block the relay has, and that block's own time
+  (seconds since 1970).
+  """
+  relayHeight: Int!
+  relayTime: Int!
+  "The relay is stopped."
+  relayPaused: Boolean!
+  "The smallest deposit the bridge credits, in satoshis."
+  minDeposit: UInt64!
+  "The smallest withdrawal it pays, in satoshis."
+  minWithdrawal: UInt64!
+  "What a withdrawal costs beside Bitcoin's own fee, in satoshis."
+  serviceFee: UInt64!
+  """
+  The share of a deposit kept as its fee now, in hundredths of a
+  percent.
+  """
+  depositFeeBps: Int!
+  """
+  A fee that was announced and does not apply yet: the share, and
+  from when (seconds since 1970). None announced: the share that
+  applies, and 0.
+  """
+  nextFeeBps: Int!
+  nextFeeAt: UInt64!
+}
+
+"What is the signed-in account's own at the bridge."
+type Mine {
+  """
+  What the bridge holds for the account, in satoshis: the account's
+  to move out, and (with the wallet) to take into its own balance.
+  """
+  held: UInt64!
+  "Its deposit addresses, newest first (at most 50)."
+  addresses: [DepositAddress!]!
+  "Its withdrawals that are not settled yet, newest first (at most 50)."
+  withdrawals: [Withdrawal!]!
+}
+
+"""
+A deposit address of the signed-in account: bitcoin paid to it is
+credited to that account and to nobody else.
+"""
+type DepositAddress {
+  "Its number among all the bridge's deposit addresses."
+  index: Int!
+  address: String!
+}
+
+"A withdrawal of the signed-in account that is not settled yet."
+type Withdrawal {
+  "The request's number."
+  id: UInt64!
+  "The Bitcoin address it pays."
+  address: String!
+  """
+  What is paid, the most its Bitcoin fee may be, and the bridge's
+  own fee: satoshis, all three set aside when it was asked for.
+  """
+  amount: UInt64!
+  maxFee: UInt64!
+  serviceFee: UInt64!
+  """
+  0: waiting for the next batch. 1: in a batch (the Bitcoin
+  transaction is fixed and being signed). 4: set aside, its fee
+  allowance is too low for now. 5: waiting until the bridge's own
+  bitcoin can pay it.
+  """
+  status: Int!
+  "The batch it is in; 0: none yet."
+  batch: Int!
+  """
+  How many of the three signers have signed that batch's
+  transaction (two are enough).
+  """
+  signed: Int!
+  "The signed-in account may still cancel it: it is in no batch."
+  canCancel: Boolean!
+}

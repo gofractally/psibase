@@ -383,6 +383,7 @@ dependencies = [
  "psibase",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "serde",
  "serde_json",
 ]
@@ -2406,6 +2407,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

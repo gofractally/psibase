@@ -172,15 +172,7 @@ fn said<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
 /// Says the bridge's terms as they are now, to everybody.
 fn say_terms(c: &Config) {
     let p = policy(c);
-    let at = now();
-    let fee = deposit_fees(at).fee_bps;
-    let (next_fee_bps, next_fee_at) = match DepositFeesTable::read().get_index_pk().get(&()) {
-        Some(fees) if fees.activates_at > at => (
-            fees.pending.as_ref().map_or(fee, |next| next.fee_bps),
-            fees.activates_at,
-        ),
-        _ => (fee, 0),
-    };
+    let (fee, next_fee_bps, next_fee_at) = deposit_fee_said(now());
     BridgeUi::Terms {
         token: c.token,
         network: said(&p.network),
@@ -250,6 +242,21 @@ pub fn deposit_fees(at: u64) -> FeeTerms {
         p.current
     }
 }
+/// The deposit fee as a page is told it at `at`: the share that applies,
+/// and the one that was announced and does not apply yet with when it will
+/// (none announced: the share that applies, and 0).
+pub fn deposit_fee_said(at: u64) -> (u16, u16, u64) {
+    let fee = deposit_fees(at).fee_bps;
+    match DepositFeesTable::read().get_index_pk().get(&()) {
+        Some(fees) if fees.activates_at > at => (
+            fee,
+            fees.pending.as_ref().map_or(fee, |next| next.fee_bps),
+            fees.activates_at,
+        ),
+        _ => (fee, fee, 0),
+    }
+}
+/// The chain's time, in seconds.
 pub fn now() -> u64 {
     psibase::services::transact::Wrapper::call()
         .currentBlock()

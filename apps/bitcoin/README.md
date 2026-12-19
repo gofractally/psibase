@@ -21,17 +21,24 @@ default: a person adds it from the store, and it runs in the dock.
 ```
 apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            bitcoin: addresses, deposits, withdrawals, batches   -> server/service.wasm
+  service/            btc: addresses, deposits, withdrawals, batches       -> server/service.wasm
+    src/lib.rs          `ui`: what it says as it changes (UI events), to whom it concerns
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
   query/              btc+1                                                -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account
     src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
-    api/                its interface
+    api/                its interface, and the schema of its live queries (schema.bin, schema.graphql)
+    src/live.rs         what it keeps of the bridge, how the service's events change it, and its answers
+    tests/              the node and the wallet's plugin played: live.rs, schema.rs, page_queries.rs
   site/               the page (React, TypeScript; BDK in WebAssembly follows the wallet's coins)
+    src/queries/          what the page shows of the bridge, as queries; prepared by the build into src/generated
+    src/lib/live.ts       the page's open live queries; hooks/use-live-query.ts for a component
+    src/fixtures/         the plugin's own answers (written by its tests), which the page's tests read
     src/lib/bitcoin/      addresses, coins, fees, transactions, the Esplora client; unit tests beside each
     src/lib/keys-vault.ts the only way to a key: the vault, through the client plugin (keys-plugin.ts)
     src/lib/bridge.ts     what the page makes of the bridge's answers; bridge-plugin.ts reaches the plugin
+  tools/page-queries.mjs  prepares the page's queries (PSIO's compiler, built here where the build tree has none)
   tests/walk.sh       the first-time walk: sets the bridge up from the command line, then browser.mjs
   tests/browser.mjs   the browser walk, in the dock; each check says the fault it catches
   tests/chain-setup.sh  for the walk's chain only: the Regtest server in the deployed content policy
@@ -44,7 +51,7 @@ the crate `btcbridge-core` in `../btc-relay/core`, with their native tests.
 
 ```sh
 ./build.sh                     # the page, the plugin, the two services, then bitcoin.app/
-./build.sh test                # the page's unit tests, the plugin's, and the service's on a simulated chain
+./build.sh test                # the plugin's tests, the page's, and the service's on a simulated chain
 ../../tools/check-app bitcoin  # the four checks; deploys signing and btc-relay first
 ```
 
@@ -126,10 +133,39 @@ What the drawing left open, and what was chosen (each is small to change):
   asked by the vault when a payment is signed: the page's review screen
   is where a person agrees.
 - **The bridge**, through the app's own client plugin and nothing else
-  (`clientPlugin()`, called AS the account the page shows). The plugin
-  reads `btc+1`'s GraphQL as the signed-in account and sends the
-  service's own actions (`newAddress`, `withdraw`, `cancel`); the host
-  signs. The page fetches nothing of the chain and builds no transaction.
+  (`clientPlugin()`, as the account the page shows). Data goes ONE WAY:
+
+  ```
+  service `btc`  --UI events-->  client plugin  --live answers-->  page
+        ^                                                            |
+        +------------- the plugin's intents (actions) <--------------+
+  ```
+
+  WHAT THE PAGE SHOWS is the answer of two live queries, prepared when
+  the page is built (`site/src/queries`): `bridge.graphql` (whose answer
+  it is, the bridge, what is the account's own) and `credited.graphql`
+  (which of the wallet's payments the bridge has credited). The plugin
+  answers each at once and again whenever its answer changes; the page
+  reads nothing by a call, asks nothing twice, has no Refresh for the
+  bridge and no timer that reads it.
+
+  WHAT THE PLUGIN KEEPS it read once from `btc+1` (as the signed-in
+  account, at the block of the newest event it has) and then changes by
+  what the service SAYS (`service/src/lib.rs`, `ui::BridgeUi`): `Terms`
+  to everybody (set up, stopped, a figure changed), and to the account
+  concerned `Address`, `Credited`, `Request` (a withdrawal's whole row at
+  each step: asked for, in a batch, paid, cancelled) and `Signed` (how
+  many of the three have signed its batch). An event is folded into what
+  is kept with no read. What the bridge HOLDS for the account is the
+  wallet's to say: the plugin watches the wallet's plugin (`tokens`,
+  `heldBy`) and its word is the figure shown.
+
+  WHAT THE PAGE DOES is one of three intents: `deposit_address`,
+  `withdraw`, `cancel`. The plugin sends the service's own action
+  (`newAddress`, `withdraw`, `cancel`) and the host signs; what changed
+  comes back as the service's events, here and on every other device of
+  the account. The page fetches nothing of the chain and builds no
+  transaction.
 - **Bitcoin**, for the wallet: public Esplora servers, fetched by the page
   (named in the content policy). As before; see the end.
 
@@ -201,10 +237,18 @@ held for the owner, and the service fee to what is held for the treasury.
 - **A step on the vault's own page** (the recovery phrase, bringing a
   wallet in, unlocking) takes the tab to the app's own address and back
   (`site/src/slots.tsx`, gofractally/psibase#2514).
-- **The bridge is not followed live.** The plugin keeps nothing and
-  subscribes to nothing: the page reads the bridge again after each
-  command and whenever the wallet has looked at Bitcoin (every minute, or
-  Refresh). The service's events are history events only.
+- **The relay's line is not live.** The newest Bitcoin block, the
+  confirmations needed and whether the relay is stopped are the relay's
+  (`btcrelay`, another app), which says nothing as it happens and has no
+  client plugin: in the bridge's answer they are as of when the bridge was
+  read (the schema says so). They become live when the relay says its own
+  changes and its plugin answers live queries.
+- **An answer never says it is pending** (`pending` is always false): a
+  withdrawal asked for appears when its transaction is in a block.
+- **The query service is still a GraphQL text door** (`btc+1`), which the
+  plugin reads; it publishes no schema of its own.
+- **The service's history events** (`Deposited`, `Requested`, ...) are
+  still the node's history events; nothing of the page reads them.
 - **The plugin's lists are the newest 50 rows, not connections**, and it has
   no terminal view and no card.
 - **Moving out takes only from what the bridge holds for the account.**

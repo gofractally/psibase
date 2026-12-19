@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { WalletTx } from "./bitcoin/scan";
 import {
+    depositFeeText,
     depositPayments,
     depositProgressText,
     depositsInProgress,
     onBridgeNetwork,
+    outpointOf,
     relayText,
     withdrawalProgressText,
 } from "./bridge";
@@ -39,6 +41,12 @@ describe("deposits in progress", () => {
         const payments = depositPayments(history, ["bcrt1qbridge"]);
         expect(depositsInProgress(payments, [false, true]).map((p) => p.txid)).toEqual(["aa"]);
         expect(depositsInProgress(payments, undefined).map((p) => p.txid)).toEqual(["aa", "bb"]);
+        // The bridge's word could not be read: every payment is still shown.
+        expect(depositsInProgress(payments, null).map((p) => p.txid)).toEqual(["aa", "bb"]);
+    });
+
+    it("names a payment as the bridge is asked about it", () => {
+        expect(depositPayments(history, ["bcrt1qbridge"]).map(outpointOf)).toEqual(["aa:1", "bb:0"]);
     });
 
     it("says how far a deposit is of what the bridge needs", () => {
@@ -58,9 +66,19 @@ describe("a withdrawal's progress", () => {
 
 describe("the relay and the network", () => {
     it("writes the newest Bitcoin block the relay has", () => {
-        expect(relayText({ relay_height: 91204, relay_time: 100 }, () => "4 minutes ago")).toBe(
+        expect(relayText({ relayHeight: 91204, relayTime: 100 }, () => "4 minutes ago")).toBe(
             "Bitcoin block 91,204, 4 minutes ago",
         );
+        expect(relayText({ relayHeight: 0, relayTime: 0 }, () => "never")).toBe("Bitcoin block 0");
+    });
+    it("writes the deposit fee, and a fee that was announced with its first day", () => {
+        const day = (seconds: number) => `day ${seconds}`;
+        expect(depositFeeText({ depositFeeBps: 10, nextFeeBps: 10, nextFeeAt: 0n }, day)).toBe("0.1% of the amount");
+        expect(depositFeeText({ depositFeeBps: 10, nextFeeBps: 25, nextFeeAt: 1800000000n }, day)).toBe(
+            "0.1% of the amount (0.25% from day 1800000000)",
+        );
+        // Announced again at the share that applies: nothing to say.
+        expect(depositFeeText({ depositFeeBps: 10, nextFeeBps: 10, nextFeeAt: 1800000000n }, day)).toBe("0.1% of the amount");
     });
     it("the bridge acts only where the wallet looks at the bridge's own Bitcoin network", () => {
         expect(onBridgeNetwork("regtest", "regtest")).toBe(true);

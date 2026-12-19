@@ -12,8 +12,7 @@
 //! Every list is bounded: the newest rows, at most the stated number.
 use async_graphql::{Object, SimpleObject};
 use btcbridge::{
-    AddressTable, BatchTable, ConfigTable, DepositFeesTable, RequestTable, SignatureTable,
-    UtxoTable,
+    AddressTable, BatchTable, ConfigTable, RequestTable, SignatureTable, UtxoTable,
 };
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
@@ -52,8 +51,14 @@ pub struct Bridge {
     pub min_deposit: u64,
     pub min_withdrawal: u64,
     pub service_fee: u64,
-    /// The share of a deposit kept as its fee, in hundredths of a percent.
+    /// The share of a deposit kept as its fee now, in hundredths of a
+    /// percent.
     pub deposit_fee_bps: u32,
+    /// A fee that was announced and does not apply yet: the share, and
+    /// from when (seconds since 1970). None announced: the fee that
+    /// applies, and 0.
+    pub next_fee_bps: u32,
+    pub next_fee_at: u64,
 }
 
 #[derive(SimpleObject)]
@@ -100,6 +105,7 @@ impl Query {
         };
         let policy: serde_json::Value = serde_json::from_str(&config.policy).unwrap_or_default();
         let sats = |name: &str| policy.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        let (fee, next_fee_bps, next_fee_at) = btcbridge::deposit_fee_said(btcbridge::now());
         let relay = btcrelay::Wrapper::call().findState();
         let tip = relay
             .as_ref()
@@ -128,10 +134,9 @@ impl Query {
             min_deposit: sats("min_deposit"),
             min_withdrawal: sats("min_withdrawal"),
             service_fee: sats("service_fee"),
-            deposit_fee_bps: DepositFeesTable::read()
-                .get_index_pk()
-                .get(&())
-                .map_or(0, |f| f.current.fee_bps as u32),
+            deposit_fee_bps: fee as u32,
+            next_fee_bps: next_fee_bps as u32,
+            next_fee_at,
         }
     }
 
