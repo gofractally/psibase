@@ -5,7 +5,7 @@
 import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
+import type { Candle, Depth, Level, Market, Order, PoolPoint, Ppm, Price, RatePoint } from "../hooks";
 import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
@@ -135,14 +135,14 @@ export const ZOOMS = [5000, 10000, 20000, 50000, 100000, 0]; // part of the pric
 
 export function DepthChart(props: {
     market: Market; book: Level[]; zoom: number; onZoom: (d: number) => void; readInto: HTMLElement | null;
-    /** Stage 2: the earning threshold on each side. */
-    edge?: { bid: Price | null; ask: Price | null } | null;
+    /** STAGE 2, where lending is open: the plugin's picture out to `span` (ppm of the price) each side, in place of the book's; with it the earning threshold of each side. */
+    depth?: { data: Depth; span: Ppm } | null;
     /** The person's marked order, and whether it is a lending order. */
     marked?: { order: Order; lend: boolean } | null;
     /** A lend order being typed: its price. */
     preview?: number | null;
 }) {
-    const { market, book, zoom, edge, marked, preview } = props; // prettier-ignore
+    const { market, book, zoom, depth, marked, preview } = props; // prettier-ignore
     const px = prices(market);
     const bids = useMemo(() => book.filter((l) => l.side === "BUY"), [book]);
     const asks = useMemo(() => book.filter((l) => l.side === "SELL"), [book]);
@@ -151,16 +151,17 @@ export function DepthChart(props: {
         <Plot label="Depth chart" onWheel={props.onZoom} onPinch={props.onZoom} readInto={props.readInto}>
             {(W, H, at) => {
                 const Bm = 20, top = 8, PH = H - Bm - top, P = px.pool; // prettier-ignore
-                if (!points.length || !P) return [null, <Empty>No orders</Empty>]; // prettier-ignore
+                if (!(depth ? depth.data.bids.length + depth.data.asks.length : points.length) || !P) return [null, <Empty>No orders</Empty>]; // prettier-ignore
                 const poolR = { quote: market.pool.quote, base: market.pool.base };
                 const side = (up: boolean) => {
                     const pts = points.filter((q) => (up ? compare(gridRatio(q.price), poolR) > 0 : compare(gridRatio(q.price), poolR) <= 0));
                     const out = (up ? pts : pts.slice().reverse()).map((q) => ({ p: px.num(q.price), pool: units(q.pool, px.bp), orders: units(q.orders, px.bp) }));
                     return [{ p: P, pool: 0, orders: 0 }, ...out];
                 };
-                const B_ = side(false), A_ = side(true); // prettier-ignore
-                const span = ZOOMS[zoom] ? (P * ZOOMS[zoom]) / 1e6 : Math.max(P - B_[B_.length - 1].p, A_[A_.length - 1].p - P) || P * 0.03;
-                const lo = P - span, hi = P + span, tot = (u: { pool: number; orders: number }) => u.pool + u.orders; // prettier-ignore
+                const given = (pts: Depth["bids"]) => [{ p: P, pool: 0, orders: 0 }, ...pts.map((q) => ({ p: px.ratio(q.price), pool: units(q.pool, px.bp), orders: units(q.orders, px.bp) }))];
+                const B_ = depth ? given(depth.data.bids) : side(false), A_ = depth ? given(depth.data.asks) : side(true); // prettier-ignore
+                const span = depth ? (P * depth.span) / 1e6 : ZOOMS[zoom] ? (P * ZOOMS[zoom]) / 1e6 : Math.max(P - B_[B_.length - 1].p, A_[A_.length - 1].p - P) || P * 0.03;
+                const lo = Math.max(P - span, 0), hi = P + span, tot = (u: { pool: number; orders: number }) => u.pool + u.orders; // prettier-ignore
                 const cmax = Math.max(tot(B_[B_.length - 1]), tot(A_[A_.length - 1]), 1e-9) * 1.08;
                 const x = (p: number) => ((p - lo) / (hi - lo)) * (W - R), y = (c: number) => top + PH - (c / cmax) * PH; // prettier-ignore
                 const pt = (p: number, c: number) => x(p).toFixed(1) + "," + y(c).toFixed(1);
@@ -168,7 +169,7 @@ export function DepthChart(props: {
                 const poolLine = (a: typeof B_) => a.map((u, i) => (i ? "L" : "M") + pt(u.p, u.pool)).join("");
                 const totalPts = (a: typeof B_) => a.flatMap((u, i) => (i && a[i - 1].orders !== u.orders ? [pt(u.p, u.pool + a[i - 1].orders), pt(u.p, tot(u))] : [pt(u.p, tot(u))]));
                 const dec = cmax < 1 ? 4 : cmax < 100 ? 2 : 0, nx = W < 500 ? 2 : 4, cl = (p: number) => Math.min(Math.max(p, lo), hi); // prettier-ignore
-                const eb = edge?.bid ? px.num(edge.bid) : null, ea = edge?.ask ? px.num(edge.ask) : null; // prettier-ignore
+                const eb = depth?.data.threshold_bid ? px.ratio(depth.data.threshold_bid) : null, ea = depth?.data.threshold_ask ? px.ratio(depth.data.threshold_ask) : null; // prettier-ignore
                 // what the pointer is over
                 const hp = at === null ? null : lo + (Math.min(Math.max(at, 0), W - R) / (W - R)) * (hi - lo);
                 const atPrice = (p: number) => {
@@ -222,7 +223,7 @@ export function DepthChart(props: {
                                 );
                             })} {/* prettier-ignore */}
                             <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
-                            <text x={x(lo + span / 2)} y={top + 14} textAnchor="middle" style={{ fontWeight: 600 }}>Buyers</text> {/* prettier-ignore */}
+                            <text x={x((lo + P) / 2)} y={top + 14} textAnchor="middle" style={{ fontWeight: 600 }}>Buyers</text> {/* prettier-ignore */}
                             <text x={x(hi - span / 2)} y={top + 14} textAnchor="middle" style={{ fontWeight: 600 }}>Sellers</text> {/* prettier-ignore */}
                             {(eb !== null || ea !== null) && (() => {
                                 const c = (x(eb !== null ? cl(eb) : P) + x(ea !== null ? cl(ea) : P)) / 2;
@@ -261,10 +262,12 @@ export function DepthChart(props: {
     );
 }
 /** How far a price is from the pool's, as the smallest zoom level that holds it. */
-export const zoomFor = (market: Market, price: Price, from: number): number => {
+/** The lend chart's zoom levels (plugin-2.schema, `depth`): how far each side of the price, in ppm. */
+export const SPANS = [20_000, 100_000, 500_000, 2_000_000];
+export const zoomFor = (market: Market, price: Price, from: number, levels: number[] = ZOOMS): number => {
     const px = prices(market), d = px.pool ? (Math.abs(px.num(price) - px.pool) / px.pool) * 1e6 : 0; // prettier-ignore
     let z = from;
-    while (ZOOMS[z] && d > ZOOMS[z]) z++;
+    while (levels[z] && z < levels.length - 1 && d > levels[z]) z++;
     return z;
 };
 /** All the orders of one side, in base atoms (for the book's bars). */
@@ -338,7 +341,7 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
 
 // ------------------------------------------------------------------- rate
 /** Stage 2. Above: the rate, a step line. Below: what is borrowed against the pool, and its target. One token at a time. */
-export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
+export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: { floor: Ppm; ceiling: Ppm }; target: number; interval: number; readInto: HTMLElement | null }) {
     return (
         <Plot label="Rate chart" readInto={readInto}>
             {(W, H, at) => {

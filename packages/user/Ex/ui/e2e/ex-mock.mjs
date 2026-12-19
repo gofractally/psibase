@@ -3,6 +3,7 @@
 //   yarn mock && node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
 //   EX_FILE=<another build of the page>
+//   EX_ONLY=<part of a walk's name>   (while fixing: only the walks whose name has it)
 //
 // It serves the one built file over https on loopback (mock-loop/serve.mjs),
 // and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
@@ -24,6 +25,7 @@ const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
 const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) => s.split("x").map(Number));
 const SCHEMES = (process.env.EX_SCHEMES ?? "light,dark").split(",");
 const SHOTS = process.env.EX_SHOTS ?? "";
+const ONLY = process.env.EX_ONLY ?? "";
 const BASE = `https://127.0.0.1:${PORT}/`;
 // THE DEVICE'S ZONE: one where neither the hour nor the minute is UTC's. Every time on the page is this device's.
 const ZONE = "Asia/Kolkata";
@@ -480,20 +482,35 @@ async function states(context, narrow, tag) {
 }
 
 // ----------------------------------------------------------------- stage 2
-async function stage2(context, narrow, tag) {
-    const w = await open(context, "tick=off&stage2=on&show=position", narrow);
-    const { page } = w;
+// Each part of stage 2 is open per market (`?open=`, `?open.<market>=`), in the order the parts land. A walk opens a
+// page with some of them and checks, besides what it presses, that NOTHING OF A CLOSED PART is on the page.
+const DRAWN = {
+    margin: ["#modes", "#acct [data-margin]", "#acct [data-transfer]"],
+    exit_queue: ["#exitq"],
+    borrow: ["#ratebox", '[data-atab="positions"]', "#r-borrow", "#r-ratio"],
+    lend: ['[data-atab="lending"]', "#kind option[value=LEND]"],
+};
+/** With the Balances tab shown: every closed part's marks are absent, and the Rate chart is offered only with borrowing. */
+async function closedParts(w, open, where) {
+    for (const part of Object.keys(DRAWN)) {
+        if (open.includes(part)) continue;
+        for (const s of DRAWN[part]) ok((await w.count(s)) === 0, `${where}: ${part} is closed but ${s} is on the page`);
+    }
+    ok((await w.text("#mode")).includes("Rate") === open.includes("borrow"), `${where}: the Rate chart is offered without borrowing, or not with it`);
+}
+
+/** A signed-in page whose first answers are in: the tabs have their counts, so nothing moves under the first press. */
+async function openWith(context, query, narrow) {
+    const w = await open(context, query, narrow);
+    await w.until("the person's orders are in", async () => (await w.count("#atabs .n")) > 0);
+    return w;
+}
+
+/** The Stop order type (the page's own switch): a stop is placed and cancelled. */
+async function stops(context, narrow, tag) {
+    const w = await open(context, "tick=off&stage2=on", narrow);
     await w.section("order");
-    ok((await w.count("#modes button")) === 2, "stage 2 is on but Spot / Margin is not offered");
-    ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only|Lend", "stage 2 is on but Lend is not offered");
-    ok((await w.text(".types")).includes("Stop"), "stage 2 is on but Stop is not offered");
-    await w.targets("the form with stage 2");
-    // a lend order says whether it would earn where it rests
-    await w.choose("#kind", "LEND");
-    await w.type("#amount", "0.01");
-    await w.until("earning or not is said", async () => (await w.count("#lendchip [data-earning]")) === 1);
-    await w.choose("#kind", "STANDARD");
-    // a stop
+    ok((await w.text(".types")).includes("Stop"), "the switch is on but Stop is not offered");
     await w.press(".types button:nth-child(3)");
     ok((await w.text("#l-price")) === "Trigger price", "a stop has no trigger price");
     await w.press(".sides .s");
@@ -505,46 +522,423 @@ async function stage2(context, narrow, tag) {
     await w.until("two stops", async () => (await w.count("#acct tr[data-stop]")) === 2);
     await w.press("#acct tr[data-stop]:first-of-type [data-cstop]");
     await w.until("one stop", async () => (await w.count("#acct tr[data-stop] [data-cstop]")) === 1);
-    // margin
-    await w.section("order");
-    await w.press(".types button:nth-child(1)");
-    await w.press("#modes button:nth-child(2)");
-    await w.until("the margin figures", async () => (await w.count("#r-borrow")) === 1 && (await w.count("#r-ratio")) === 1 && (await w.count("#r-line")) === 1);
-    ok((await w.count("#marginbox")) === 1 && (await w.count("#ratebox")) === 1, "the strip does not show the margin and the borrow rate");
-    await w.atab("positions");
-    ok((await w.text("#acct")).includes("Borrowed") && (await w.count("#closepos")) === 1, "the position is not shown");
-    await w.targets("positions");
-    await w.atab("lending");
-    ok((await w.count("#acct [data-earning]")) >= 1, "lending orders are not shown");
-    await w.targets("lending");
-    await w.press("#acct [data-edit]");
-    ok((await w.text("dialog h3")).startsWith("Edit "), "a lending order's edit does not open");
-    await w.press("dialog .foot .ghost");
-    // deposit and withdraw say where to and where from; a transfer between the two
+    await done(w, `${tag} stops`);
+}
+
+/** 2a + 2b: margin open and nothing else. Spot and Margin, Transfer with Max, Balances with Margin, the form in Margin. */
+async function margin(context, narrow, tag) {
+    const w = await openWith(context, "tick=off&open=margin", narrow);
+    const { page } = w;
+    const cell = async (token, what) => num(await w.text(`#acct tr[data-token="${token}"] [data-${what}]`));
+
+    // ---- balances: Spot and Margin; a transfer between them
     await w.atab("balances");
+    await closedParts(w, ["margin"], "margin open");
+    await w.targets("balances with Margin");
+    const spot = await cell(2, "available"), held = await cell(2, "margin"); // prettier-ignore
+    ok(held === 8000, `the Margin account does not show its 8,000 USD: ${held}`);
+    ok((await w.count("#acct [data-transfer]")) === 2, "Transfer is not offered for exactly the two tokens of the market shown");
+    await w.press('#acct tr[data-token="2"] [data-transfer]');
+    ok((await w.text("dialog h3")) === "Transfer USD · BTC/USD", `the transfer sheet does not say whose account: ${await w.text("dialog h3")}`);
+    await w.targets("the transfer sheet");
+    // Max: the line that says how much there is fills the field with all of it
+    await w.press("#t-max");
+    ok(Number(await w.value("#t-amt")) === spot, `Max filled ${await w.value("#t-amt")}, Spot holds ${spot}`);
+    await w.type("#t-amt", "5,000.5x");
+    ok((await w.value("#t-amt")) === "5000.5", "the amount typed is not made a number");
+    await w.press("#ok");
+    await w.toast("Transferred");
+    await w.until("5,000.5 USD moved to Margin", async () => Math.abs((await cell(2, "margin")) - held - 5000.5) < 0.01 && Math.abs((await cell(2, "available")) - spot + 5000.5) < 0.01);
+    // back: more than is there is refused in the sheet, in a person's words; Max is all that is in Margin
+    await w.press('#acct tr[data-token="2"] [data-transfer]');
+    await w.press('#t-dir [data-v="out"]');
+    await w.type("#t-amt", "99999999");
+    await w.press("#ok");
+    await w.until("too much is refused", async () => (await w.text("#dmsg")) === "Not enough balance");
+    await w.press("#t-max");
+    ok(Number(await w.value("#t-amt")) === held + 5000.5, `Max out of Margin filled ${await w.value("#t-amt")}`);
+    await w.type("#t-amt", "1000");
+    await w.press("#ok");
+    await w.toast("Transferred");
+    await w.until("1,000 USD moved back", async () => Math.abs((await cell(2, "margin")) - held - 4000.5) < 0.01);
+    // a deposit says where to; into Margin it lands in this market's account
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    ok((await w.text("#d-side")) === "To SpotTo Margin" || (await w.text("#d-side")).replace(/\s+/g, "") === "ToSpotToMargin", "a deposit does not ask Spot or Margin");
-    await w.targets("the deposit sheet with stage 2");
+    ok((await w.text("#d-side")).replace(/\s+/g, "") === "ToSpotToMargin", "a deposit does not ask Spot or Margin");
+    await w.targets("the deposit sheet with Margin");
     await w.press('#d-side [data-v="MARGIN"]');
     await w.type("#d-amt", "100");
     await w.press("#ok");
     await w.toast("Deposited");
+    await w.until("100 USD more in Margin", async () => Math.abs((await cell(2, "margin")) - held - 4100.5) < 0.01);
     await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
     await w.press('#d-side [data-v="MARGIN"]');
-    ok((await w.text(".sum")).length > 0 && (await w.text("dialog .sum")).includes("Can leave Margin"), "a withdrawal from Margin does not say what can leave");
+    await w.until("what can leave Margin is said", async () => num(await w.text("#d-max")) === held + 4100.5);
     await w.press("dialog .foot .ghost");
-    // (on a narrow page too: nothing a person can do on a wide one is missing)
-    await w.press('#acct tr[data-token="2"] [data-transfer]');
-    await w.targets("the transfer sheet");
-    await w.press('#t-dir [data-v="out"]');
-    ok((await w.text("dialog .sum")).includes("Can move"), "a transfer out of Margin does not say what can move");
-    await w.press("#t-max");
+
+    // ---- the form in Margin: the price is the worst price, and nothing waits
+    await w.section("order");
+    ok((await w.text("#l-price")) === "Price" && (await w.count("#kind")) === 1 && (await w.count("#expires")) === 1, "in Spot the form is not stage 1's");
+    await w.press("#modes button:nth-child(2)");
+    ok((await w.text("#l-price")) === "Worst price", "in Margin the price is not called the worst price");
+    ok((await w.count("#kind")) === 0 && (await w.count("#expires")) === 0 && (await w.count("#r-rests")) === 0, "in Margin an order kind, a time or a resting price is offered");
+    ok((await w.text("#mg-returns")) === "What does not trade now is returned", "the form does not say that nothing waits");
+    ok(num(await w.text("#avail")) === held + 4100.5, `Available is not the Margin account's: ${await w.text("#avail")}`);
+    await w.targets("the Margin form");
+    await w.type("#price", "64,010");
+    await w.type("#amount", "0.3");
+    await w.until("a part is returned", async () => (await w.count("#returned")) > 0 && num(await w.text("#returned")) > 0.25);
+    ok(num(await w.text("#avg")) <= 64010, `the average ${await w.text("#avg")} is over the worst price`);
+    await w.press("#go");
+    await w.toast("Bought 0.0");
+    // more than the account holds: said in the form, nothing sent
+    await w.type("#price", "70000");
+    await w.type("#amount", "5");
+    await w.press("#go");
+    await w.until("an order the account cannot pay is refused", async () => (await w.text("#msg")) === "Not enough USD in Margin");
+    // a market order, then what was bought is sold again: Max is the account's BTC
+    await w.press(".types button:nth-child(2)");
+    await w.type("#amount", "0.01");
+    await w.press("#go");
+    await w.toast("Bought 0.01 BTC");
+    await w.press(".sides .s");
+    await w.until("the BTC bought is in Margin", async () => num(await w.text("#avail")) > 0.01);
+    await w.press(".pct button:nth-child(4)");
+    ok(Number(await w.value("#amount")) > 0.01, "Max did not fill the amount");
+    await w.press("#go");
+    await w.toast("Sold 0.0");
+    await w.press(".sides .b");
+    await w.press(".types button:nth-child(1)");
+    // with Margin chosen a row of Balances offers Transfer and nothing else
+    await w.atab("balances");
+    ok((await w.count("#acct [data-fund]")) === 0 && (await w.count("#acct [data-transfer]")) === 2, "with Margin chosen Balances offers more than Transfer");
+    await w.targets("balances with Margin chosen");
+    // no order was left waiting by any of it
+    await w.atab("orders");
+    ok((await w.count("#acct tr[data-mark]")) === 4, "a Margin order was left waiting");
+    await w.atab("history");
+    ok((await w.text("#acct")).includes("Transfer"), "the history does not say Transfer");
+
+    // ---- another market's Margin account is its own: empty, so the form offers a transfer into it
+    await w.press("#pick");
+    await w.press('#picker [data-mk="2"]');
+    await w.until("ETH/USD shown", async () => (await w.text("#pair")) === "ETH/USD");
+    await w.section("order");
+    ok((await w.text("#go")) === "Transfer USD", `with an empty Margin account the form offers: ${await w.text("#go")}`);
+    await w.press("#go");
+    ok((await w.text("dialog h3")) === "Transfer USD · ETH/USD", "the transfer sheet is not this market's");
+    await w.press("dialog .foot .ghost");
+    await w.press("#modes button:nth-child(1)");
+    ok((await w.text("#go")) === "Buy ETH", "back in Spot the form is not Spot's");
+
+    // ---- details: the plumbing of it, and nowhere else
+    await w.section("chart");
+    await w.press("#details summary");
+    ok((await w.text("#detailtext")).includes("stage 2 parts open in this market: margin"), "Details does not say which parts are open");
+    const body = await page.evaluate(() => [...document.querySelectorAll("#app > .panel:not(#details)")].map((e) => e.textContent).join(" "));
+    for (const word of ["atoms", "ppm", "plugin", "sub-account", "row", "query"]) ok(!new RegExp(`\\b${word}\\b`).test(body), `"${word}" is said outside Details`);
+    await done(w, `${tag} margin`);
+}
+
+/** A part is a market's own: open in one market only, it is drawn there and nowhere else; opened while the page looks, it appears. */
+async function perMarket(context, narrow, tag) {
+    const w = await openWith(context, "tick=off&open.2=margin", narrow);
+    await w.atab("balances");
+    await closedParts(w, [], "BTC/USD, every part closed");
+    ok((await w.text("#acct thead")).includes("Available"), "with every part closed Balances is not stage 1's");
+    await w.press("#pick");
+    await w.press('#picker [data-mk="2"]');
+    await w.until("ETH/USD shown", async () => (await w.text("#pair")) === "ETH/USD");
+    await w.section("order");
+    ok((await w.count("#modes button")) === 2, "margin is open in ETH/USD but Spot / Margin is not offered there");
+    await w.atab("balances");
+    ok((await w.count("#acct [data-transfer]")) === 2, "Transfer is not offered for ETH and USD");
+    // the switch of BTC/USD is thrown while the page looks: the view follows the hook's value, with no reload
+    await w.press("#pick");
+    await w.press('#picker [data-mk="1"]');
+    await w.until("BTC/USD shown", async () => (await w.text("#pair")) === "BTC/USD");
+    await w.section("order");
+    ok((await w.count("#modes")) === 0, "margin is closed in BTC/USD but Spot / Margin is offered");
+    await w.mock("exMock.set_open(1, ['margin'])");
+    await w.until("Spot / Margin appears", async () => (await w.count("#modes button")) === 2);
+    await w.press("#modes button:nth-child(2)");
+    ok((await w.text("#go")) === "Transfer USD", "a Margin account just opened is not empty");
+    // the exit queue is closed here: leaving the pool is stage 1's, paid at once, and no request is drawn
+    await w.atab("pool");
+    await w.press('[data-pool="leave"]');
+    ok((await w.count("#x-r-ends")) === 0, "the exit queue is closed but the sheet says when the exit ends");
+    await w.type("#x-amt", "1");
     await w.press("#ok");
-    await w.toast("Transferred");
+    await w.toast("Exited pool");
+    ok((await w.count("#exitq")) === 0, "the exit queue is closed but a request is drawn");
+    await done(w, `${tag} per-market`);
+}
+
+/** 2f: margin and the exit queue open. Leaving the pool waits in the queue: asked, waiting, paid, Claim, Cancel. */
+async function exitQueue(context, narrow, tag) {
+    // (the clock stands still: time passes when the walk says so, as a busy market's would)
+    const w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue", narrow);
+    const request = async () => Promise.all(["#x-state", "#x-asked", "#x-waiting", "#x-paid"].map((s) => w.text(s)));
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue"], "margin and the exit queue open");
+    await w.atab("pool");
+    ok((await w.count("#exitq")) === 0, "a request to leave is drawn before one was made");
+    const shares = num((await w.text("#myshares")).split("·")[0]);
+
+    // ---- the sheet says about what and about when; the request then waits under the pool
+    await w.press('[data-pool="leave"]');
+    await w.targets("the exit sheet");
+    await w.press("#x-max");
+    ok(Number(await w.value("#x-amt")) === shares, `Max filled ${await w.value("#x-amt")} of ${shares} shares`);
+    await w.type("#x-amt", "3");
+    ok((await w.text("#x-out")).startsWith("≈ 3 BTC + "), `what is received is not said as about: ${await w.text("#x-out")}`);
+    const ends = await w.text("#x-ends");
+    // (the 19th on this device too, written the device's way: the walk's device is en-US in ZONE)
+    ok(/^≈ Dec 19, \d{1,2}:\d\d [AP]M$/.test(ends), `when the exit ends is not said: ${ends}`);
+    await w.press("#ok");
+    await w.toast("Exiting");
+    await w.until("the request is drawn", async () => (await w.count("#exitq")) === 1);
+    let [state, asked, waiting, paid] = await request();
+    ok(state === "Exiting · ends " + ends.slice(2), `the request ends ${state}, the sheet said ${ends}`);
+    ok(asked === "3 shares" && waiting === "3 shares" && paid === "—", `a request just made: ${asked}, ${waiting}, ${paid}`);
+    ok((await w.count("#x-claim")) === 0, "Claim is offered with nothing to claim");
+    ok(num((await w.text("#myshares")).split("·")[0]) === shares - 3, "the shares asked did not leave Spot");
+    await w.see("#x-cancel");
+    await w.targets("the pool with a request");
+
+    // ---- ten minutes of a busy market: a slice is paid, and waits to be claimed
+    await w.mock("exMock.elapse(600)");
+    await w.until("Claim appears", async () => (await w.count("#x-claim")) === 1);
+    [state, asked, waiting, paid] = await request();
+    ok(state.startsWith("Exiting · ends") && asked === "3 shares" && num(waiting) < 3 && num(waiting) > 2.9 && paid === "—", `after a slice: ${state}, ${asked}, ${waiting}, ${paid}`);
+    ok(/^Claim 0\.0\d+ BTC \+ [\d,.]+ USD$/.test(await w.text("#x-claim")), `Claim does not say what it pays: ${await w.text("#x-claim")}`);
+    await w.targets("the pool with something to claim");
+    await w.press("#x-claim");
+    await w.toast("Claimed");
+    await w.until("claimed", async () => (await w.count("#x-claim")) === 0 && (await w.text("#x-paid")) !== "—");
+    ok((await w.text("#x-state")).startsWith("Exiting"), "the request is said to be paid out while shares wait");
+
+    // ---- three days: nothing waits any more; it says so only now, and the last claim ends it
+    await w.mock("exMock.elapse(3 * 86400)");
+    await w.until("paid out", async () => (await w.text("#x-state")) === "Paid out");
+    ok((await w.text("#x-waiting")) === "0 shares" && (await w.count("#x-cancel")) === 0, "paid out, but shares wait or Cancel is offered");
+    await w.press("#x-claim");
+    await w.toast("Claimed");
+    await w.until("the request is gone", async () => (await w.count("#exitq")) === 0);
+
+    // ---- a second request, cancelled: the shares are back
+    await w.press('[data-pool="leave"]');
+    await w.type("#x-amt", "2");
+    await w.press("#ok");
+    await w.toast("Exiting");
+    await w.until("the second request is drawn", async () => (await w.count("#exitq")) === 1);
+    await w.press("#x-cancel");
+    await w.toast("Exit cancelled");
+    await w.until("the request is gone", async () => (await w.count("#exitq")) === 0);
+    ok(num((await w.text("#myshares")).split("·")[0]) === shares - 3, `after the cancel the person has ${await w.text("#myshares")}`);
+    await w.atab("history");
+    const said = await w.text("#acct tbody");
+    ok(said.includes("Exit cancelled") && said.includes("Exit pool"), "the history does not say the exit and its cancel");
+    await done(w, `${tag} exit queue`);
+}
+
+/** 2c + 2d: borrowing open. The position card, the form's Borrow / Margin ratio / Liq. price, Pay back, the Rate chart; then a position at risk. */
+async function borrow(context, narrow, tag) {
+    let w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow&show=position", narrow);
+    /** Where the bar's filled part ends and where its tick stands, in pixels; and its colour. */
+    const bar = (id) => w.page.evaluate((id) => { const e = document.querySelector(id); return { end: e.querySelector(".hb i").getBoundingClientRect().right, tick: e.querySelector(".hb u").getBoundingClientRect().left, colour: e.className.replace("health", "").trim(), says: e.querySelector("b").textContent }; }, id); // prettier-ignore
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue", "borrow"], "borrowing open");
+    ok(num(await w.text('#acct tr[data-token="3"] [data-margin]')) === 0.5, "the sample position's 0.5 BTC are not in Margin");
+
+    // ---- the position card
+    await w.atab("positions");
+    const card = async () => Promise.all(["#pos-holding", "#pos-borrowed", "#pos-collateral", "#posratio", "#pos-line"].map((s) => w.text(s)));
+    ok((await card()).join(" | ") === "0.5 BTC | 20,833 USD | 32,000 USD | 65.1% | 44,040.96", `the position card says ${(await card()).join(" | ")}`);
+    let b = await bar("#posbar");
+    ok(b.end < b.tick && b.colour === "" && b.says === "65.1%", `inside the limit the bar is not left of its tick: ${JSON.stringify(b)}`);
+    ok((await w.count("#atrisk")) === 0, "At risk is said of a position that is not");
+    await w.targets("the position card");
+
+    // ---- the form in Margin: what an order borrows, and the account after it
+    await w.section("order");
+    await w.press("#modes button:nth-child(2)");
+    await w.until("the borrow rate is said", async () => /^\d+\.\d\d% USD · \d+\.\d\d% BTC$/.test(await w.text("#ratestat")));
+    ok((await bar("#ratio")).says === "65.1%" && (await w.text("#line")) === "44,040.96", "before an amount is typed the form does not say the account as it is");
+    await w.type("#price", "64400");
+    await w.type("#amount", "0.1");
+    await w.until("what is borrowed is said", async () => /^6,4\d\d(\.\d+)? USD$/.test(await w.text("#borrow")));
+    b = await bar("#ratio");
+    ok(num(b.says) > 65.1 && num(b.says) < 80 && b.end < b.tick, `the ratio after the order: ${JSON.stringify(b)}`);
+    await w.targets("the Margin form with borrowing");
+    await w.press("#go");
+    await w.toast("Bought 0.1 BTC");
+    // more than four fifths of the collateral: refused in the form
+    await w.type("#price", "70000");
+    await w.type("#amount", "3");
+    await w.press("#go");
+    await w.until("over the limit is refused", async () => (await w.text("#msg")) === "Over the margin limit");
+
+    // ---- pay back a part, then all of it
+    await w.atab("positions");
+    await w.until("the card follows the order", async () => /^27,2\d\d(\.\d+)? USD$/.test(await w.text("#pos-borrowed")) && (await w.text("#pos-holding")) === "0.6 BTC");
+    await w.press("#closepos");
+    ok((await w.text("dialog h3")) === "Pay back USD · BTC/USD", "the Pay back sheet does not say what and where");
+    await w.targets("the Pay back sheet");
+    await w.type("#pb-amt", "10,000x");
+    ok((await w.value("#pb-amt")) === "10000", "the amount typed is not made a number");
+    await w.until("what is sold is said", async () => /^≈ 0\.15\d+ BTC$/.test(await w.text("#pb-sell")));
+    const after = await bar("#pb-ratio");
+    await w.press("#ok");
+    await w.toast("Paid back");
+    await w.until("the card says the ratio the sheet said", async () => (await w.text("#posratio")) === after.says && /^17,2\d\d(\.\d+)? USD$/.test(await w.text("#pos-borrowed")));
+    await w.press("#closepos");
+    await w.press("#pb-max");
+    await w.until("nothing would be owed", async () => (await bar("#pb-ratio")).says === "0.0%" && (await w.text("#pb-line")) === "—");
+    await w.press("#ok");
+    await w.toast("Paid back");
+    await w.until("no position is left", async () => (await w.count("#closepos")) === 0 && (await w.text("#acct")).includes("No open position"));
+    await w.atab("history");
+    ok((await w.text("#acct tbody")).includes("Paid back"), "the history does not say Paid back");
+
+    // ---- the rate chart
     await w.section("chart");
     await w.press("#mode button:nth-child(3)");
-    await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
-    await done(w, `${tag} stage2`);
+    await w.until("the rate is drawn", async () => (await w.count("#plot svg path, #plot svg polyline")) > 0);
+    await w.press("#rtok button:nth-child(2)");
+    await w.until("the other token's rate is drawn", async () => (await w.count("#plot svg path, #plot svg polyline")) > 0);
+    await w.press("#details summary");
+    ok((await w.text("#detailtext")).includes("borrowing:"), "Details does not say the borrowing");
+    await done(w, `${tag} borrow`);
+
+    // ---- a position near its line
+    w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow&show=risk&atab=positions", narrow);
+    await w.section("account");
+    ok(await w.page.locator("#atrisk").isVisible(), "At risk is not shown");
+    b = await bar("#posbar");
+    ok(b.end > b.tick && b.colour === "low" && b.says === "91.3%", `at risk the bar is not past its tick and red: ${JSON.stringify(b)}`);
+    ok((await w.text("#atrisk")).includes("At risk"), "At risk is not said");
+    await w.targets("the position card at risk");
+    // nothing may leave: Max is nothing, and the sheet refuses
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="3"] [data-transfer]');
+    await w.press('#t-dir [data-v="out"]');
+    await w.until("nothing can leave", async () => num(await w.text("#t-max")) < 0.05);
+    await w.type("#t-amt", "0.1");
+    await w.press("#ok");
+    await w.until("over the limit is refused in the sheet", async () => (await w.text("#dmsg")) === "Over the margin limit");
+    await done(w, `${tag} at-risk`);
+}
+
+/**
+ * Stage 2e, lending: Lend in the form's one dropdown and its chip; the depth chart at the plugin's spans with the
+ * earning threshold, the order being typed and the picked lend order; the Lending table; notice and what is left of
+ * it; an order moved at once and one moved by notice; what happens at a notice's end.
+ */
+async function lending(context, narrow, tag) {
+    const w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow,lend", narrow);
+    const box = (s) => w.page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }, s); // prettier-ignore
+    const row = (id) => `#acct tr[data-lend="${id}"]`;
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue", "borrow", "lend"], "every part open");
+
+    // ---- the form: Lend is one of the kinds of a limit order, in Spot
+    await w.section("order");
+    await w.type("#price", "63900");
+    await w.type("#amount", "0.05");
+    await w.press("#kindinfo");
+    ok((await w.count("#kindpop div")) === 3 && (await w.text("#kindpop-lend")).includes("24 h notice"), "the (i) does not say what Lend is");
+    await w.choose("#kind", "LEND");
+    await w.until("the chip says it would earn there", async () => (await w.count("#lendchip [data-earning=true]")) === 1 && (await w.text("#lendchip")) === "● Earning");
+    ok((await w.count("#f-exp")) === 0, "a Lend order is offered a time of its own");
+    await w.type("#price", "62000");
+    await w.until("far from the market it would not earn", async () => (await w.text("#lendchip")) === "▲ Not earning at this price");
+    await w.targets("the lend form");
+    await w.type("#price", "63900");
+    await w.until("the chip follows the price", async () => (await w.text("#lendchip")) === "● Earning");
+
+    // ---- the depth chart: the plugin's four spans, the earning threshold each side, the order being typed
+    await w.section("chart");
+    await w.press("#mode button:nth-child(2)");
+    await w.until("the lend chart", async () => (await w.count("#earn-b")) === 1 && (await w.count("#earn-a")) === 1 && (await w.count("#previewline")) === 1);
+    ok((await w.count("#zooms button")) === 4 && (await w.text("#zooms")).replace(/\s+/g, " ") === "2% 10% 50% 200%", `the lend chart's zooms are ${await w.text("#zooms")}`);
+    ok((await w.page.locator("#earnlabel").textContent()) === "Earning", "the earning band is not named");
+    ok((await w.count("#plot .poolcurve")) === 2 && (await w.count("#plot .ordersline")) === 2, "the pool's curve or the orders are not drawn each side");
+    let band = await box("#earn-b"), typed = await box("#previewline"); // prettier-ignore
+    ok(band.width > 2 && typed.left >= band.left - 1 && typed.left <= band.right + 1, `an order that would earn is drawn outside the buyers' earning band: ${JSON.stringify([band, typed])}`);
+    await w.press("#zooms button:nth-child(1)");
+    await w.until("2% each side", async () => (await w.page.getAttribute("#zooms button:nth-child(1)", "aria-pressed")) === "true" && (await box("#earn-b")).width > band.width * 2);
+    await w.targets("the lend chart");
+
+    // ---- placed: a third lend order, at the price of the first
+    await w.section("order");
+    await w.press("#go");
+    await w.toast("Order placed");
+
+    // ---- the Lending table
+    await w.atab("lending");
+    await w.until("three lend orders", async () => (await w.count("#acct tr[data-lend]")) === 3);
+    const says = async (id) => (await w.text(row(id))).replace(/\s+/g, " ");
+    ok(/● Earning/.test(await says(9101)) && (await w.count(`${row(9101)} [data-notice]`)) === 1 && (await w.count(`${row(9101)} [data-lcancel]`)) === 0, `the order that earns: ${await says(9101)}`);
+    ok(/○ Not earning/.test(await says(9102)) && (await w.count(`${row(9102)} [data-lcancel]`)) === 1 && (await w.count(`${row(9102)} [data-notice]`)) === 0, `the order that does not earn: ${await says(9102)}`);
+    await w.targets("lending");
+
+    // ---- the far order picked: marked on the chart, beyond the earning band
+    await w.press(`${row(9102)} td:nth-child(2)`);
+    await w.until("the picked lend order is marked", async () => (await w.count("#markline")) === 1 && (await w.page.getAttribute("#markline", "stroke-width")) === "2.5");
+    band = await box("#earn-b");
+    const mark = await box("#markline");
+    ok(mark.left < band.left, `an order that does not earn is marked inside the earning band: ${JSON.stringify([band, mark])}`);
+    ok((await w.page.locator("#marklabel").textContent()).includes("USD"), "the mark does not say the order's amount");
+
+    // ---- notice: the row says what is left of it, from the notice's end and the clock
+    await w.atab("lending");
+    await w.press(`${row(9101)} [data-notice]`);
+    await w.toast("Notice given");
+    await w.until("the row says what is left", async () => (await says(9101)).includes("Leaves in 24:00 while this app is open on one of your devices"));
+    ok((await w.count(`${row(9101)} td.act button`)) === 0, "an order under notice can still be edited");
+    await w.mock("exMock.advance(7260)");
+    await w.atab("balances");
+    await w.atab("lending");
+    await w.until("two hours later", async () => (await says(9101)).includes("Leaves in 21:59"));
+    await w.targets("a notice running");
+
+    // ---- an order moved: the far one, toward the market, at once
+    await w.press(`${row(9102)} [data-edit]`);
+    ok((await w.text("#dlg h3")) === "Edit BTC/USD" && (await w.value("#e-price")) === "62812.5", `the sheet opens with ${await w.value("#e-price")}`);
+    ok(await w.page.locator("#ok").isDisabled(), "nothing changed and Move can be pressed");
+    await w.type("#e-price", "63000");
+    await w.until("Move", async () => (await w.text("#ok")) === "Move" && !(await w.page.locator("#ok").isDisabled()));
+    await w.targets("the edit sheet");
+    await w.press("#ok");
+    await w.toast("Moved");
+    await w.until("the order is at its new price", async () => (await w.count(row(9102))) === 0 && (await w.text("#acct")).includes("62,968.75"));
+
+    // ---- the third order earns: away from the market it moves by notice, and the sheet says when
+    const third = await w.page.evaluate(() => [...document.querySelectorAll("#acct tr[data-lend]")].map((r) => r.dataset.lend).find((id) => id !== "9101" && document.querySelector(`#acct tr[data-lend="${id}"] [data-notice]`)));
+    ok(!!third, "the order placed here does not earn");
+    await w.press(`${row(third)} [data-edit]`);
+    await w.type("#e-price", "63500");
+    await w.until("Give notice", async () => (await w.text("#ok")) === "Give notice" && (await w.count("#e-ends")) === 1);
+    ok(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M$/.test(await w.text("#e-ends")), `the notice's end is said as ${await w.text("#e-ends")}`);
+    await w.press("#ok");
+    await w.toast("Notice given");
+    await w.until("the row says Moves", async () => (await says(third)).includes("Moves in 24:00"));
+
+    // ---- the first notice's end: the plugin's cancel has gone, the order is not there, its funds are the person's
+    await w.mock("exMock.advance(86400 - 7260)");
+    await w.mock("exMock.tick()");
+    await w.until("the order left at its notice's end", async () => (await w.count(row(9101))) === 0);
+    // ---- the second's: nothing is sent by itself; the row asks, and the press sends the move
+    await w.mock("exMock.advance(7260)");
+    await w.mock("exMock.tick()");
+    await w.until("the row asks", async () => (await w.count(`${row(third)} [data-movenow]`)) === 1 && (await says(third)).includes("Notice over: move now?"));
+    await w.targets("a notice over");
+    await w.press(`${row(third)} [data-movenow]`);
+    await w.toast("Moved");
+    await w.until("moved", async () => (await w.count(row(third))) === 0 && (await w.text("#acct")).includes("63,437.50"));
+    await w.atab("history");
+    await w.until("the history has the steps", async () => (await w.text("#acct")).includes("Order cancelled") && (await w.text("#acct")).includes("Order placed"));
+    await done(w, `${tag} lending`);
 }
 
 // ----------------------------------------------- a network with no market yet
@@ -605,6 +999,7 @@ try {
         for (const [width, height] of SIZES) {
             const narrow = width <= 700;
             const run = async (name, device, walk) => {
+                if (ONLY && !name.includes(ONLY)) return;
                 const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false, timezoneId: ZONE, locale: "en-US" });
                 const start = Date.now(), at = checks; // prettier-ignore
                 try {
@@ -629,7 +1024,12 @@ try {
             });
             await run("states", "light", (c) => states(c, narrow, tag));
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
-            await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
+            await run("stops", "light", (c) => stops(c, narrow, tag));
+            await run("stage 2: margin", "light", (c) => margin(c, narrow, tag));
+            await run("stage 2: a part per market", "dark", (c) => perMarket(c, narrow, tag));
+            await run("stage 2: the exit queue", "dark", (c) => exitQueue(c, narrow, tag));
+            await run("stage 2: borrowing", "light", (c) => borrow(c, narrow, tag));
+            await run("stage 2: lending", "dark", (c) => lending(c, narrow, tag));
         }
         await browser.close();
     }

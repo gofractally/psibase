@@ -2,7 +2,7 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, ExHooks, Features, Market, MarketId, Open, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { amount, fixed, gridNumber, priceDecimals, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -27,13 +27,15 @@ export type Page = {
     /** A sheet is opened over the page. */
     open(sheet: Sheet): void;
 };
-/** The sheets: deposit and withdraw, transfer, the pool, a sale of shares, a new market, a lending order's edit. */
+/** The sheets: deposit and withdraw, transfer (Spot and the Margin account of the market shown), the pool, a sale of shares, a new market, an order's time. */
 export type Sheet =
     | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
     | { kind: "transfer"; token: TokenId }
+    | { kind: "payback" }
+    | { kind: "lend"; order: OrderId }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
-    | { kind: "edit" | "expiry"; order: OrderId };
+    | { kind: "expiry"; order: OrderId };
 export const PageContext = createContext<Page | null>(null);
 export const usePage = (): Page => {
     const page = useContext(PageContext);
@@ -70,7 +72,10 @@ export function prices(m: Market) {
     }; // prettier-ignore
 }
 
-/** The service's words of refusal (build/actions.md), in a person's. */
+/** No part of stage 2 open: what a market is until its plugin says otherwise. */
+export const CLOSED: Open = { margin: false, borrow: false, lend: false, exit_queue: false };
+
+/** The service's words of refusal (build/actions.md, build2/actions-2.md), in a person's. */
 const WORDS: Record<string, string> = {
     "not signed in": "Sign in",
     "no market": "No such market",
@@ -96,7 +101,26 @@ const WORDS: Record<string, string> = {
     "nothing done": "Nothing to trade at this price",
     "too many orders": "Order limit reached",
     "over the margin limit": "Over the margin limit",
-    "would breach maintenance margin": "Over the margin limit",
+    // stage 2 (build2/actions-2.md)
+    "borrowing not open": "Borrowing is not open yet",
+    "lending not open": "Lending is not open yet",
+    "not open": "Not open yet",
+    "margin cannot rest": "A Margin order does not wait",
+    "not this market's token": "Not a token of this market",
+    "over the debt limit": "The pool cannot lend that much",
+    "debt too small": "Too little to borrow",
+    "nothing owed": "Nothing to pay back",
+    "lender cannot borrow": "An account that lends here cannot borrow here",
+    "borrower cannot lend": "An account that borrows here cannot lend here",
+    "lend too small": "Too little to lend",
+    "notice needed": "Give notice first",
+    "not needed": "No notice needed",
+    "notice given": "Notice already given",
+    "not lendable": "Not a lend order",
+    "no exit": "Nothing is leaving the pool",
+    "nothing to claim": "Nothing to claim yet",
+    "exit queue busy": "Too many are leaving the pool. Try again later",
+    "pool is lent out": "The pool is lent out. Try again later",
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";

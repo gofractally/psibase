@@ -8,14 +8,15 @@ import { hooks } from "#hooks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
-import { zoomFor } from "./components/charts";
+import { SPANS, zoomFor } from "./components/charts";
 import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
+import { wakeAt } from "./lib/wake";
+import { CLOSED, type Page, PageContext, type Pending, type Sheet, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
@@ -36,15 +37,17 @@ export function App() {
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
     const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
-    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool", "rate"], "price"));
+    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "rate", "pool"], "price"));
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
-    const [mode, setMode] = useState<Mode>("SPOT");
+    // (where lending is open the depth chart has the plugin's four spans: its own choice, 10% at first)
+    const [spanAt, setSpanAt] = useState(1);
+    const [lendAt, setLendAt] = useState<number | null>(null);
+    const [modeChosen, setMode] = useState<Mode>("SPOT");
     const [picked, setPicked] = useState<{ price: Price; n: number } | null>(null);
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
-    const [lendPreview, setLendPreview] = useState<number | null>(null);
     const [sheet, setSheet] = useState<Sheet | null>(null);
     const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
@@ -58,10 +61,13 @@ export function App() {
     const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
     // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
     const listed = useLive(`listed:${user}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
-    const extras = useLive(`extras:${user}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
-    const marginBalances = useLive(`mbal:${user}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
-    const positions = useLive(`pos:${user}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
-    const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    // STAGE 2: the market says which of its parts are open; a view whose part is closed is not drawn and asks nothing.
+    const marketMargin = useLive(`mm:${id}`, id !== null ? () => hooks.market_margin(id) : null) ?? null;
+    const open = marketMargin?.open ?? CLOSED;
+    const position = useLive(`position:${user}:${id}`, user && id !== null && open.margin ? () => hooks.position(id) : null) ?? null;
+    const exit = useLive(`exit:${user}:${id}`, user && id !== null && open.exit_queue ? () => hooks.exit(id) : null) ?? null;
+    const lending = useLive(`lending:${user}`, user && open.lend ? () => hooks.lending(null) : null) ?? [];
+    const mode: Mode = open.margin ? modeChosen : "SPOT";
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${user}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
@@ -74,14 +80,16 @@ export function App() {
     }, [settings.scheme]);
 
     // The one wake-up: the earliest time an order is to be cancelled. Also when the page opens.
-    const next = orders.reduce<number | null>((t, o) => (o.expires !== null && o.auto !== "DUE" && (t === null || o.expires < t) ? o.expires : t), null);
+    // (stage 2: and the earliest end of a lend order's notice)
+    const nextExpiry = orders.reduce<number | null>((t, o) => (o.expires !== null && o.auto !== "DUE" && (t === null || o.expires < t) ? o.expires : t), null);
+    const next = lending.reduce<number | null>((t, o) => (o.notice_ends !== null && o.plan_auto !== "DUE" && (t === null || o.notice_ends < t) ? o.notice_ends : t), nextExpiry);
     useEffect(() => {
         void hooks.tick();
     }, []);
     useEffect(() => {
         if (next === null) return;
-        const wake = setTimeout(() => void hooks.tick(), Math.max(0, (next - hooks.now()) * 1000) + 200);
-        return () => clearTimeout(wake);
+        // (however far the time is: a timer holds 24.8 days at most, lib/wake.ts)
+        return wakeAt(next, () => hooks.now(), () => void hooks.tick());
     }, [next]);
     // An order seen past its time (the page opened after it, or its cancel did not leave): one call, in which the
     // plugin sends what the person permitted. A browser signs what a page's own call accounts for, and nothing a
@@ -170,6 +178,7 @@ export function App() {
         setMarketId(m.id);
         setChart("depth");
         setZoom((z) => zoomFor(m, o.price, z));
+        setSpanAt((z) => zoomFor(m, o.price, z, SPANS));
         if (narrow) setNtab("chart");
     };
     const markedOrder = marked !== null ? orders.find((o) => o.id === marked && o.market === market.id) : undefined;
@@ -178,30 +187,30 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
+                <Strip market={market} stamp={stamp} punit={punit} marketMargin={marketMargin} mode={mode} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
                 <ChartPanel
-                    market={market} book={book} mode={chart === "rate" && !margin ? "price" : chart} setMode={setChart} interval={interval} setInterval={setIv}
-                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin}
-                    marked={markedOrder ? { order: markedOrder, lend: markedOrder.kind === "LEND" } : null} preview={lendPreview}
+                    market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
+                    punit={punit} setPunit={setPunit} zoom={open.lend ? spanAt : zoom} setZoom={open.lend ? setSpanAt : setZoom}
+                    marked={markedOrder ? { order: markedOrder, lend: open.lend && markedOrder.kind === "LEND" } : null} marketMargin={marketMargin} lendAt={lendAt}
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
                 <OrderForm
-                    market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                    picked={picked} onPending={onPending} onLendPreview={setLendPreview}
+                    market={market} book={book} balances={balances} open={open} position={position} orderCount={orders.length} mode={mode} setMode={setMode}
+                    picked={picked} onPending={onPending} noticeSecs={marketMargin?.params.notice_secs ?? 0} onLendAt={setLendAt}
                     onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                 />
                 <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
-                    pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
+                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode} exit={exit} lending={lending}
+                    pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null}
                 />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread} />
+                <Details market={market} book={book} stamp={stamp} orders={orders} marketMargin={marketMargin} unread={unread} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} open={open} marketMargin={marketMargin} orders={orders} />
             {toasted}
         </PageContext.Provider>
     ); // prettier-ignore

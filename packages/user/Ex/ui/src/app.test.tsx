@@ -56,12 +56,12 @@ describe("the page", () => {
         expect(doc.querySelectorAll("#acct tr[data-mark]").length).toBe(4);
         expect(doc.querySelector("#go")?.textContent).toBe("Buy BTC");
     });
-    it("the one switch on: margin, lending, stops and the rate are there", async () => {
+    it("the one switch on: stops, and every part of stage 2 that is built (app-stage2.test.tsx holds each part)", async () => {
         const doc = await page("stage2=on");
         expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
-        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "Lending", "History", "Pool"]);
+        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Positions", "Balances", "Lending", "History", "Pool"]);
         expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
         expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
     });
@@ -126,6 +126,30 @@ describe("the page", () => {
             expect([when("9110"), when("9101")?.textContent, tick.mock.calls.length]).toEqual([null, "Expired: cancel?", 3]);
             await act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
             expect(tick.mock.calls.length).toBe(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("an order whose time is 30 days away: the page calls nothing until then, not at once and not on the way (a timer holds 24.8 days at most)", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const { hooks } = await import("#hooks");
+            // one order alone has a time: 30 days from now, with its permission
+            await act(async () => {
+                await hooks.set_expiry(9102n, null, false);
+                await hooks.set_expiry(9107n, null, false);
+                await hooks.set_expiry(9110n, hooks.now() + 30 * 86_400, true);
+            });
+            const tick = vi.spyOn(hooks, "tick");
+            const row = () => doc.querySelector('#acct tr[data-mark="9110"]');
+            await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+            expect([tick.mock.calls.length, row() !== null]).toEqual([0, true]);
+            // a piece of the wait ends on the way (lib/wake.ts): nothing is called then
+            await act(async () => void (await vi.advanceTimersByTimeAsync(25 * 86_400_000)));
+            expect([tick.mock.calls.length, row() !== null]).toEqual([0, true]);
+            await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 86_400_000)));
+            expect([tick.mock.calls.length, row()]).toEqual([1, null]);
         } finally {
             vi.useRealTimers();
         }

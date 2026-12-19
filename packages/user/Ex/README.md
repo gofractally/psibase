@@ -83,6 +83,35 @@ invitations its sign-up service gives in a day, and its operator raises
 that in the sign-up service's settings (`max_per_day`; the keeper asks
 as the admin: `chain-lib.mjs`, `keeper`, `cmd: "node"`).
 
+The page's STAGE 2 views (`mocks/trade/build2`) are drawn from PART 3 of
+`ui/src/hooks.ts` (the shapes of `plugin-2.schema`), each only where its
+part is open in the market shown (`market_margin(id).open`); a closed part
+draws nothing. The live adapter (`hooks-live.ts`) answers every part closed
+until the plugin has stage 2. The dummy builds the parts in the landing
+order, and one it has not built cannot be opened (`BUILT` in
+`hooks-dummy.ts`: margin, the exit queue, borrowing and lending). The mock
+page takes `?open=margin,exit_queue,borrow,lend` (every market) and
+`?open.<market id>=...` (one market), and `exMock.set_open(market, parts)`
+while it runs; with `?clock=still` time passes only when a walk says so
+(`exMock.elapse(seconds)`: a busy market, a clock step every ten minutes).
+Where borrowing is open `?show=position` and `?show=risk` give the sample
+person a position in BTC/USD (inside its limit; at risk), and
+`exMock.others_borrow(market, token, amount)` moves what the pool has lent.
+The dummy's borrowing is the rules in outline (the pool's own price as the
+reference price, one clock for every market, simple interest, the person's
+own position covered at a clock step): figures a view can be built on, not
+the service's arithmetic to the atom. So is its lending: where lending is
+open the sample person's two BTC/USD buys are lend orders (one earning, one
+beyond the earning threshold); an order is free to leave when it does not
+earn or its notice is over (the service's test is the weakest position's
+line with the order taken out); a notice does not thin what the order
+backs; lenders are paid by size at clock steps; and the nearest 32 lend
+levels count toward the threshold. `exMock.advance(seconds)` moves the
+clock alone and `exMock.tick()` is the page's wake-up, for a notice's end.
+In `lend_preview`, `move_lending_order` and a plan to move the amount is in
+the base token, as in `place_limit` (the schema does not say); the Edit
+sheet shows the token the order offers and converts at the new price.
+
 The join holds the mock to the real services: every query text the plugin
 sends, the one subscription's text and every event's bytes are equal on
 both along a seeded stream, with no exception listed (`EXPECTED` in
@@ -148,8 +177,9 @@ the token service's words).
 ## Not built
 
 - STAGE 2: margin and lending. The service refuses them (`margin not
-  open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off.
+  open`, `bad kind`); the page draws a part's views only where the market
+  says the part is open, which nothing but the dummy hooks says yet; stops
+  stay behind its `stage2` switch, which is off.
 - THE PERSON'S HISTORY ON A CHAIN FAILS TODAY, and not in this package:
   `r-ex` asks the token service for the pair's transfers
   (`transfersIn(ex, token?, the person, before, limit)`) and step 3's

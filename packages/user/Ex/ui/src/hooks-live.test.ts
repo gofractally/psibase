@@ -318,11 +318,32 @@ describe("an intent", () => {
 
     it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {
         const host = play();
-        expect((await hooks.pay_back(1)).refused).toBe("margin not open");
-        expect((await hooks.give_notice(1n)).state).toBe("REFUSED");
+        expect((await hooks.pay_back(1, null, { quote: 1n, base: 1n })).refused).toBe("margin not open");
+        expect((await hooks.give_notice(1n, { kind: "LEAVE", limit: null, amount: null, auto: true })).state).toBe("REFUSED");
+        expect((await hooks.take(1, "BUY", 5n, { quote: 1n, base: 1n }, 0n, "MARGIN")).refused).toBe("margin not open");
+        expect((await hooks.transfer(1, 2, 5n, "WALLET", "SPOT")).refused).toBe("margin not open");
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
         expect(features).toEqual({ stage2: false });
+    });
+    it("every part of stage 2 is closed: the market's stage 2 side answers nothing, so the page draws none of its views", () => {
+        play();
+        const seen: unknown[] = [];
+        hooks.market_margin(1)((m) => seen.push(m));
+        hooks.position(1)((p) => seen.push(p));
+        hooks.exit(1)((e) => seen.push(e));
+        expect(seen).toEqual([null, null, null]);
+    });
+    it("a transfer is the plugin's own move, one call: Spot to Margin, Margin to Spot, Margin to the wallet", async () => {
+        const host = play();
+        await hooks.transfer(1, 2, 5n, "SPOT", "MARGIN");
+        await hooks.transfer(1, 2, 6n, "MARGIN", "SPOT");
+        await hooks.transfer(1, 2, 7n, "MARGIN", "WALLET");
+        expect(host.calls).toEqual([
+            ["to_margin", { market: 1, token: 2, amount: "5" }],
+            ["to_spot", { market: 1, token: 2, amount: "6" }],
+            ["withdraw_margin", { market: 1, token: 2, amount: "7" }],
+        ]);
     });
 });

@@ -339,7 +339,6 @@ describe("live data, never asked for twice", () => {
         expect(after[0].fee_base).toBe(rows[0].fee_base);
         expect(after.slice(1)).toEqual(rows.slice(1));
         expect(await now(d.rate_history(1, USD, 3600, 10, null))).toEqual([]);
-        expect((await now(dummy({ stage2: true }).rate_history(1, USD, 3600, 10, null))).length).toBe(10);
     });
 });
 
@@ -378,29 +377,22 @@ describe("the contract's shape", () => {
         await pages.page(null, a.older!, 25);
         expect(d.asked.history.length).toBe(2);
     });
-    it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
-        const d = dummy();
+    it("with every part of stage 2 closed nothing of it answers: the market says closed, queries are empty, intents are refused in the service's words, nothing moves", async () => {
+        const d = dummy(), before = await spot(d, USD); // prettier-ignore
         expect(await now(d.features)).toEqual({ stage2: false });
-        expect(await now(d.margin_market(1))).toBeNull();
-        expect(await now(d.order_extras)).toEqual([]);
-        expect(await now(d.margin_balances(1))).toEqual([]);
-        expect(await now(d.open_positions)).toEqual([]);
-        for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
+        expect((await now(d.market_margin(1)))?.open).toEqual({ margin: false, borrow: false, lend: false, exit_queue: false });
+        expect([await now(d.position(1)), await now(d.positions), await now(d.lending(null)), await now(d.exit(1)), await now(d.exits)]).toEqual([null, [], [], null, []]);
+        const worst = price("70000", "BUY");
+        const refusals = [
+            await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false),
+            await d.transfer(1, USD, 1n, "SPOT", "MARGIN"), await d.take(1, "BUY", 1_000_000n, worst, 0n, "MARGIN"), await d.refresh_margin(1),
+        ]; // prettier-ignore
+        for (const r of refusals) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
+        expect(await now(d.margin_quote(limit("BUY", "70000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
+        expect(await now(d.move_preview(1, USD, "SPOT", "MARGIN", null))).toMatchObject({ max: 0n, refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { kind: "LEND" }), null))).toMatchObject({ refused: "bad kind" });
         expect((await now(d.orders(null))).every((o) => o.kind !== "LEND")).toBe(true);
-    });
-    it("with stage 2 on the Margin account takes a deposit and lets go only of what may move", async () => {
-        const d = dummy({ stage2: true, show: "position" });
-        const held = async () => (await now(d.margin_balances(1))).find((b) => b.token.id === BTC)!;
-        const btc = await held();
-        expect(btc.movable).toBeGreaterThan(0n);
-        expect(btc.movable).toBeLessThan(btc.amount);
-        expect(await d.to_spot(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect(await d.withdraw_margin(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect((await d.to_spot(1, BTC, btc.movable / 2n)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
-        expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+        expect(await spot(d, USD)).toEqual({ ...before, margin: 0n, borrowed: 0n });
     });
 });
