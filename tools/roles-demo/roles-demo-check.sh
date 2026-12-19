@@ -308,7 +308,11 @@ run demo "$LOGS/demo.out" bash "$DEMO" "$BUILD" "$CHAIN" "$PKGS"
 RC=$?
 grep '^== ' "$LOGS/demo.out" | show
 if [ "$RC" -ne 0 ]; then
-    fail "roles-demo.sh ran to its end: read exit $RC in its step \"$(grep '^== ' "$LOGS/demo.out" | tail -n 1 | cut -c4-90)\"; expected exit 0"
+    # What it said when it stopped: the chain's refusal, if its last push
+    # left one (the last "error" of the trace it prints), else its last line.
+    SAID=$(grep -v '^== ' "$LOGS/demo.out" | sed -n 's/^ *"error": "\(.*\)",\{0,1\}$/\1/p' | tail -n 1)
+    [ -n "$SAID" ] || SAID=$(grep -v '^== ' "$LOGS/demo.out" | grep -v '^ *$' | tail -n 1)
+    fail "roles-demo.sh ran to its end: read exit $RC in its step \"$(grep '^== ' "$LOGS/demo.out" | tail -n 1 | cut -c4-90)\", where it said \"$(printf '%s' "$SAID" | cut -c1-300)\"; expected exit 0"
     grep -v '^== ' "$LOGS/demo.out" | tail -n 12 | show
     exit 1
 fi
