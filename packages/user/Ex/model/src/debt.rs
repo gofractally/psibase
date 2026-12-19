@@ -845,15 +845,27 @@ impl Run {
     /// this position would reach K5's cap or K6 is found by a trial of the step; if so no
     /// step is made, and event 19 says what the sale of all its collateral would leave
     /// unpaid. PLANTED (ShortBooked): the step is made, and K6 books.
+    /// THE TRIAL IS THE VERY STEP THAT IS MADE (19 Dec, found by the stage 2 service's
+    /// builder): its amount is `cover_amount`, the one function the step itself asks, with
+    /// the action that follows (K1b's `ahead`) and the order that leaves (rule 16b's), on
+    /// the state the step is made on. PLANTED (TrialWithoutAction): the trial as it was,
+    /// its amount searched WITHOUT the action that follows; where K1b's step is larger the
+    /// trial says "can be covered in full" and the step then books.
     fn left_outside(&mut self, who: &str, mk: u32, t: usize, p: &Position) -> bool {
         if !self.m.s2.no_booking || self.f().has(Fault::ShortBooked) {
             return false;
         }
+        let ahead = if self.f().has(Fault::TrialWithoutAction) {
+            None
+        } else {
+            self.x2.ahead.clone()
+        };
+        let amount = self.cover_amount(who, mk, t, p, ahead);
         let mut trial = self.m.run(self.time, &self.sender);
         trial.x2.trial = true;
         trial.x2.covering = Some((who.to_string(), mk));
         trial.x2.to_pot = self.x2.to_pot;
-        trial.x2.leaving = self.x2.leaving;
+        trial.x2.cover_target = Some(amount);
         if !matches!(trial.cover_step(who, mk, t, p.clone()), Ok(true)) {
             return false;
         }
@@ -1719,6 +1731,33 @@ impl Run {
         whole(fit(hi))
     }
 
+    /// K3, THE AMOUNT OF A COVER STEP of this position on the state as it stands: ONE
+    /// function, asked by the step that is made and by rule H's trial of it (`left_outside`)
+    /// with the same `ahead` (K1b: the action whose legs follow the step) and the same
+    /// leaving order (`x2.leaving`, rule 16b), so that the step tried is the step made.
+    fn cover_amount(
+        &self,
+        who: &str,
+        mk: u32,
+        t: usize,
+        p: &Position,
+        ahead: Option<crate::model::Action>,
+    ) -> u64 {
+        let par = self.par(mk);
+        let m = &self.m.markets[&mk];
+        let d = self.m.debt(mk, t, p.ds[t]);
+        let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
+        // PLANTED (CoverNotToInside): the amount of the rule before run 5, a tenth of the
+        // debt (its parameter is struck).
+        if self.f().has(Fault::CoverNotToInside) {
+            let old_step = self.m.s2.old_cover_step_ppm as u64;
+            let target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
+            return if d - target < least { d } else { target };
+        }
+        // Run 5: the least that leaves it inside (`least_cover`).
+        self.least_cover(who, mk, t, p, d, least, ahead, self.x2.leaving)
+    }
+
     /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
     /// step that could sell nothing within its worst price is not made and waits.)
 
@@ -1729,23 +1768,11 @@ impl Run {
         let m = self.m.markets[&mk].clone();
         let tokens = [m.base, m.quote];
         let d = self.m.debt(mk, t, p.ds[t]);
-        // K3.
-        let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
-        // The amount of the rule before run 5 (a tenth of the debt; its parameter is struck):
-        // read below only with `CoverNotToInside` planted.
-        let old_step = self.m.s2.old_cover_step_ppm as u64;
-        let mut target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
-        if d - target < least {
-            target = d;
-        }
-        // Run 5: the least that leaves it inside (`least_cover`).
-        // PLANTED (CoverNotToInside): the amount above, a tenth of the debt.
-        if let Some(set) = self.x2.cover_target.take() {
-            target = set;
-        } else if !f.has(Fault::CoverNotToInside) {
-            let (ahead, leaving) = (self.x2.ahead.clone(), self.x2.leaving);
-            target = self.least_cover(who, mk, t, &p, d, least, ahead, leaving);
-        }
+        // K3: the amount a trial was told to try, or `cover_amount`.
+        let target = match self.x2.cover_target.take() {
+            Some(set) => set,
+            None => self.cover_amount(who, mk, t, &p, self.x2.ahead.clone()),
+        };
         // K4.
         let lq0 = clock::lq(m.x, m.y);
         let worst = self.cover_worst(mk);

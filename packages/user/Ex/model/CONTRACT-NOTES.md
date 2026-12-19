@@ -3889,6 +3889,71 @@ stand (as before, and as `cancelAll` passes it over); the other shape is K1a's t
    step and K1 as any action there would, the weakest owing its token is not inside its line
    without the order.)
 
+### 19 Dec: rule H's trial is the very step that is made (found by the stage 2 service's builder)
+
+The finding, in its words (the service's commit 5e0dd1d253, built against 76226001a9):
+"`left_outside` (the model's switch for rule H, behind `no_booking`) tries a step whose amount
+K3 searched WITHOUT the action that follows (`x2.ahead` is not carried into its trial), while
+the step K1b then makes searches WITH it and can be larger: where they differ the model can
+say 'can be covered in full' and then book. The service tries the very step it makes."
+
+**(1) Read in the code: yes, the two searches could differ, in K1b alone.** `left_outside`
+made its trial on a fresh run and copied `covering`, `to_pot` and `leaving` into it, not
+`ahead`. The trial's `cover_step` then searched K3's amount with no action following: the
+least after which the position is inside as the state stands. K1b's own step searches the
+least after which it is inside AFTER the action's legs (the whole debt if no amount does).
+They differ whenever the action's legs weaken the covered position, which is the only case
+K1b is for. The other users were whole: the trade's K1, the clock's K1 (K1c), rule 14's
+`cover`, `payBack`'s K1 and the K1 before a taking out set no `ahead`; the covers a leaving
+causes (rule C) set `leaving`, which was carried.
+
+**(2) The state, and what the model did there** (vector `hold-cannot-cover-ahead`; by hand:
+the band off and `config.noBooking`; typed:
+`the_trial_of_a_cover_made_ahead_is_the_step_that_is_made`). Bob owes 10,022,473,504 quote
+against 131,852,130 base, a million base atoms inside his line. Carol sells 1,500,000,000
+base: the pool's price is a sixth of what it was, the average has not moved in that block, so
+bob is still inside his line, and the sale of all his base at the pool as it stands would
+leave 8,021,354,514 unpaid. In that block dave's margin buy of 280,000,000 base would borrow
+3,576,280,363 quote; with that much more owed bob would be outside.
+
+| dave's buy (step 11) | at 8b9beb2afd (now planted `TrialWithoutAction`) | built |
+|---|---|---|
+| the trial | a least step (bob is inside as the state stands): can be covered in full | the whole debt, the step K1b would make: cannot |
+| cover step | all 131,852,130 base: 131,588,953 sold for 2,001,118,991 quote, fee 131,589, penalty 131,588 | none |
+| K6 | BOOKS 8,021,354,514 | nothing |
+| event 19 | none | market 1, token 2, short 8,021,354,514 |
+| dave's legs | run: 280,000,000 base for 3,572,707,655 | end before their first: `stopped` 2, nothing borrowed |
+| bob | no base, no debt | as he was |
+
+So under the switch the model booked where the service's rule says nothing is booked. It
+broke nothing else there: I16 is promised by nobody in a state made by hand.
+**Under the rules as they stand for everybody (no switch) the gap did nothing:** the trial is
+asked only under the switch; K1b's step is made as searched and "K6 books nothing" is asserted
+after every step of every tied vector, walk and stream.
+
+**(3) Built.** `Run::cover_amount` (src/debt.rs) is the one function that decides a cover
+step's amount (K3's search with the action that follows and the leaving order).
+`left_outside` asks it and hands that amount to its trial; `cover_step` asks it on the same
+state. New checker line (`check2::check_step`): under the service's rule a step that books
+fails, "H: under the service's rule nothing is booked".
+
+| planted | seen |
+|---|---|
+| `TrialWithoutAction` (new, family `hold`) | red: `hold-cannot-cover-ahead`, the checker at step 11: "H: under the service's rule nothing is booked, and K6 booked a loss of 8021354514 of token 1 of market 1"; typed: the cover of all bob's base and the loss |
+| `ShortBooked` (kept) | red by the same checker line in that vector (step 11); red in `hold-cannot-cover` as before (the step is made and K6 books) |
+
+**(4) Could any of the 1,000 streams have reached it? No, from the generator.** The switch
+is set in one place, `vector2::setup`, from a vector's `config.noBooking` beside
+`config.byHand`; two vectors ask for it. tests/fuzz2.rs (`start`), tests/lend.rs and the
+worlds of tests/common/world.rs never set it, so no stream ever ran the trial. The borrowing
+flavour of fuzz2 does make margin takes that K1b covers ahead of, on the default path, where
+the step is made as searched and its K6 is asserted 0 after every step.
+
+**The rig's I7.** Agreed, no action: the model's I7 holds `SD`'s fall to what each cover step
+raised (`min(raised, debt)` and K6's loss), and the vectors compare the service's figures to
+the model's to the atom, so the rig's looser bound (whom a cover covered) loses nothing the
+vectors do not hold.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by

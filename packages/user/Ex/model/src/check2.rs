@@ -998,6 +998,15 @@ pub fn check_step(
     never_weaker(before, sender, action, after, out)?;
     // I18 (run 5, C of 21:50): a lend order's leaving leaves nobody outside.
     leaving_leaves_inside(before, after)?;
+    // H of 22:30, THE SERVICE'S RULE (a state made by hand, `config.noBooking`): NOTHING IS
+    // BOOKED. A position K1 cannot cover in full is left outside; no cover step reaches K6.
+    if after.s2.no_booking {
+        if let Some((mk, t, loss, _)) = out.more.losses.first() {
+            return fail(format!(
+                "H: under the service's rule nothing is booked, and K6 booked a loss of {loss} of token {t} of market {mk}"
+            ));
+        }
+    }
     // S2, I10: by the transfers.
     // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
     let looked = |a: &Address| {

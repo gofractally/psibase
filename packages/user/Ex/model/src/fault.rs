@@ -196,6 +196,7 @@ faults! {
     TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
     PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
     ShortBooked = "hold", "H of 22:30, the service's rule in a state made by hand: a position K1 cannot cover in full is covered all the same, and K6 books (the service builds no such path)";
+    TrialWithoutAction = "hold", "H of 22:30, the trial of a cover step as it was until 19 Dec: its amount is searched WITHOUT the action that follows (K1b), so where the step made ahead of an action is larger the trial says it can be covered in full and the step then books";
     AheadFromPot = "", "a cover made ahead of an action's legs pays that action's sender the pool's whole fee pot of the collateral token: a third party pays for the push (made for tests/adv.rs, `adv_weakest_nobody_else_below`)";
     TakeOutRefused = "hold", "K1a as it was before the 22:30 decision, E: `toSpot`, `withdrawMargin` and a lend order's `cancel` make no cover step and are refused `covers come first` while somebody is outside (a refusal undoes the covers: no press gets through)";
     BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";

@@ -1553,6 +1553,80 @@ fn a_cancel_reads_l2_after_its_clock_step_and_covers() {
     }
 }
 
+/// 19 Dec, found by the stage 2 service's builder (its commit 5e0dd1d253): RULE H's TRIAL
+/// IS THE VERY STEP THAT IS MADE. The vector `hold-cannot-cover-ahead` by typed figures (a
+/// state made by hand: the band off, `config.noBooking`). Bob owes 10,022,473,504 quote
+/// against 131,852,130 base and is inside his line; after carol's sale the pool as it
+/// stands could not cover him in full. Step 11, dave's margin buy in that block: the cover
+/// it causes (K1b) is the whole debt, which cannot be covered in full: no step, event 19
+/// with 8,021,354,514, and dave's legs end before their first. Nothing is booked.
+#[test]
+fn the_trial_of_a_cover_made_ahead_is_the_step_that_is_made() {
+    let name = "hold-cannot-cover-ahead";
+    let v = file(name);
+    let shorts = |o: &ex_model::Outcome| -> Vec<(u32, u32, u64)> {
+        o.more
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                ex_model::stage2::Event2::CoverShort {
+                    market,
+                    token,
+                    short,
+                    ..
+                } => Some((*market, *token, *short)),
+                _ => None,
+            })
+            .collect()
+    };
+    let bob = |m: &Model| {
+        m.s2.positions
+            .get(&("bob".to_string(), 1))
+            .map_or((0, 0), |p| (p.held[0], m.debt(1, 1, p.ds[1])))
+    };
+    let before = at(name, 11, Faults::NONE);
+    assert_eq!(bob(&before), (131_852_130, 10_022_473_504));
+    assert!(outside_of(&before).is_empty());
+    assert!(ex_model::check2::no_default_at(&before, true).is_err());
+    let (m, o) = played(name, 11, Faults::NONE).expect("accepted");
+    assert!(steps_of(&o).is_empty() && o.more.losses.is_empty());
+    assert_eq!(shorts(&o), [(1, 2, 8_021_354_514)]);
+    let take = o.more.take.expect("a take");
+    assert_eq!((take.stopped, take.borrowed, take.covers), (2, 0, 0));
+    assert!(o.transfers.is_empty());
+    assert_eq!(bob(&m), (131_852_130, 10_022_473_504));
+    // Bob is inside as the state stands: rule 14 finds nothing, and a buy that leaves him
+    // inside is taken.
+    assert_eq!(
+        played(name, 12, Faults::NONE).unwrap_err(),
+        "nothing to cover"
+    );
+    let (_, o) = played(name, 13, Faults::NONE).expect("accepted");
+    let take = o.more.take.expect("a take");
+    assert!(take.stopped == 0 && take.borrowed > 0 && shorts(&o).is_empty());
+    // PLANTED (TrialWithoutAction): the trial as it was until 19 Dec. Its amount is
+    // searched without dave's legs: bob is inside, so the least step, which can be covered
+    // in full. The step then made is the whole debt: all of bob's base, and K6 books.
+    let (m, o) = played(name, 11, Faults::one(Fault::TrialWithoutAction)).expect("accepted");
+    assert_eq!(
+        steps_of(&o),
+        [("bob".to_string(), 131_588_953, 2_001_118_991, 131_588, 0)]
+    );
+    assert_eq!(o.more.losses, [(1, 1, 8_021_354_514, 0)]);
+    assert!(shorts(&o).is_empty());
+    assert_eq!(bob(&m), (0, 0));
+    assert_eq!(o.more.take.expect("a take").stopped, 0);
+    for fault in [Fault::TrialWithoutAction, Fault::ShortBooked] {
+        match vector::write(&v, Faults::one(fault)) {
+            Err(vector::Trouble::Invariant(11, t)) => assert_eq!(
+                t,
+                "H: under the service's rule nothing is booked, and K6 booked a loss of 8021354514 of token 1 of market 1"
+            ),
+            other => panic!("{fault:?}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
 /// Run 5, the tie that keeps "no default" (I16; actions-2.md rule 21, the run 5 line), by typed
 /// figures, and rule 21 under candidate (D).
 #[test]
