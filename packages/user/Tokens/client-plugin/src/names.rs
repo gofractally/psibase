@@ -103,6 +103,17 @@ pub async fn learn_of(accounts: impl IntoIterator<Item = u64>) -> Result<()> {
     ask(unknown.into_iter().collect()).await
 }
 
+/// THE ORDER OF A LIST A PERSON READS IS THAT OF ITS ACCOUNTS' SPELLINGS,
+/// not of their numbers (the order of the tables' keys and of the node's
+/// lists) nor of the numbers' texts (`#...` for a hashed account). This
+/// has the spellings of the accounts a list's rows hold (as the texts the
+/// rows hold them by) asked of the host, together; the list is then put
+/// in order by [`written`] of each, where it is worded. An account the
+/// host has no spelling for is ordered by the text of its number.
+pub async fn learn_of_held<'a>(accounts: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    learn_of(accounts.into_iter().filter_map(number_of)).await
+}
+
 async fn ask(wanted: Vec<u64>) -> Result<()> {
     for chunk in wanted.chunks(pcp::names::MAX_ACCOUNT_NAMES) {
         let numbers: Vec<pcp::AccountNumber> =

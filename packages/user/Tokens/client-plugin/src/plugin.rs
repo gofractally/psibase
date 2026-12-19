@@ -174,6 +174,40 @@ fn infos(wallet: &logic::WalletData) -> BTreeMap<u32, api::TokenInfo> {
         .collect()
 }
 
+/// WHAT WAITS, IN THE ORDER A PERSON READS IT: by token, then by the
+/// SPELLINGS of the sender and of the receiver (`names::learn_of_held`),
+/// then by tag. The rows come in the order of the accounts' numbers (the
+/// table's key, the node's list). A page is put in order within itself:
+/// which rows a page holds, and its two ends' cursors, stay the key's.
+async fn waiting_in_order<T>(
+    rows: &mut [T],
+    of: impl Fn(&T) -> (u32, &str, &str, u64),
+) -> Result<()> {
+    crate::names::learn_of_held(rows.iter().flat_map(|row| {
+        let (_, creditor, debitor, _) = of(row);
+        [creditor, debitor]
+    }))
+    .await?;
+    rows.sort_by_cached_key(|row| {
+        let (token, creditor, debitor, tag) = of(row);
+        (
+            token,
+            crate::names::written(creditor),
+            crate::names::written(debitor),
+            tag,
+        )
+    });
+    Ok(())
+}
+
+/// What a row of `waiting` is ordered by (`waiting_in_order`).
+fn in_waiting_order(
+    edge: &psibase_client_plugin::page::Edge<api::PendingTransfer>,
+) -> (u32, &str, &str, u64) {
+    let w = &edge.node;
+    (w.token_id, &w.creditor, &w.debitor, w.tag)
+}
+
 fn pending_transfer(
     w: Waiting,
     tokens: &BTreeMap<u32, api::TokenInfo>,
@@ -191,6 +225,24 @@ fn pending_transfer(
         tag: w.tag,
         frozen: w.frozen,
     }
+}
+
+/// WHAT IS HELD FOR THE USER, IN THE ORDER A PERSON READS IT: by token,
+/// then by the keeper's SPELLING, then by type and tag (as
+/// `waiting_in_order`, and a page within itself as there).
+async fn held_in_order<T>(rows: &mut [T], of: impl Fn(&T) -> (u32, &str, u8, u64)) -> Result<()> {
+    crate::names::learn_of_held(rows.iter().map(|row| of(row).1)).await?;
+    rows.sort_by_cached_key(|row| {
+        let (token, custodian, kind, tag) = of(row);
+        (token, crate::names::written(custodian), kind, tag)
+    });
+    Ok(())
+}
+
+/// What a row of `held_for_me` is ordered by (`held_in_order`).
+fn in_held_order(edge: &psibase_client_plugin::page::Edge<api::Held>) -> (u32, &str, u8, u64) {
+    let h = &edge.node;
+    (h.token_id, &h.custodian, h.kind, h.tag)
 }
 
 fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
@@ -1424,9 +1476,14 @@ async fn settle(
 /// rows of their own.
 async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
     let user = host::user();
-    let rows = Table::<Waiting>::new()
+    let mut rows = Table::<Waiting>::new()
         .range(Page::first(crate::MAX_IDS as u32))
         .await?;
+    waiting_in_order(&mut rows.edges, |e| {
+        let w = &e.node;
+        (w.token_id, &w.creditor, &w.debitor, w.tag)
+    })
+    .await?;
     let mut accepted: BTreeMap<u32, Option<api::TokenInfo>> = BTreeMap::new();
     for id in rows.nodes().map(|w| w.token_id) {
         if accepted.contains_key(&id) {
@@ -2177,7 +2234,7 @@ impl ApiHandler for Tokens {
         if let Some((at, size)) = at_node(&page)? {
             let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(
+            let mut rows = node_page(
                 wallet
                     .pending
                     .iter()
@@ -2185,13 +2242,16 @@ impl ApiHandler for Tokens {
                 more,
                 end,
                 block,
-            ));
+            );
+            waiting_in_order(&mut rows.edges, in_waiting_order).await?;
+            return Ok(rows);
         }
         let rows = Table::<Waiting>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|w| w.token_id)).await?;
-        let rows = rows
+        let mut rows = rows
             .map(|w| pending_transfer(w, &tokens, &user))
             .at_block(block);
+        waiting_in_order(&mut rows.edges, in_waiting_order).await?;
         Ok(goes_on(
             rows,
             &page,
@@ -2211,7 +2271,7 @@ impl ApiHandler for Tokens {
         if let Some((at, size)) = at_node(&page)? {
             let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(
+            let mut rows = node_page(
                 wallet
                     .held_for_me
                     .iter()
@@ -2219,11 +2279,14 @@ impl ApiHandler for Tokens {
                 more,
                 end,
                 block,
-            ));
+            );
+            held_in_order(&mut rows.edges, in_held_order).await?;
+            return Ok(rows);
         }
         let rows = Table::<HeldRow>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
-        let rows = rows.map(|h| held(h, &tokens)).at_block(block);
+        let mut rows = rows.map(|h| held(h, &tokens)).at_block(block);
+        held_in_order(&mut rows.edges, in_held_order).await?;
         Ok(goes_on(
             rows,
             &page,
@@ -4528,6 +4591,11 @@ impl ApiHandler for Tokens {
                 || api::same_account(&row.custodian, &app)
                 || row.kind < tokens_core::kind::FIRST_FREE
         });
+        // (Each of the two by the keepers' spellings: `held_in_order`.)
+        held_in_order(&mut held, |row| {
+            (row.token_id, &row.custodian, row.kind, row.tag)
+        })
+        .await?;
         held.sort_by_key(|row| !is_sub(row, &user));
         for row in held {
             let units = logic::parse_amount(&row.amount, info.precision)?;
@@ -5161,6 +5229,12 @@ impl ApiHandler for Tokens {
         let mut rows = Table::<Reader>::new().range(page).await?;
         rows.edges
             .retain(|edge| api::same_account(&edge.node.user, &user));
+        // In the order a person reads them: by the apps' SPELLINGS, not
+        // by their numbers (the table's key). A page within itself, as
+        // `waiting_in_order`.
+        crate::names::learn_of_held(rows.nodes().map(|row| row.app.as_str())).await?;
+        rows.edges
+            .sort_by_cached_key(|edge| crate::names::written(&edge.node.app));
         Ok(rows.map(|row| api::BalanceReader {
             app: row.app,
             allowed: row.allowed,

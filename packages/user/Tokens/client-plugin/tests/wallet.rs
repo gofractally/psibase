@@ -1561,9 +1561,10 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
                 "40.0000",
                 400_000
             ),
-            // (In the order of the keepers' NUMBERS, the table's key.)
-            ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
+            // (In the order of the keepers' SPELLINGS, not of their
+            // numbers, the table's key.)
             ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
+            ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
         ]
     );
     assert_eq!(sources[1].from.tag, rent);
@@ -2027,8 +2028,9 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     reads_are_not_granted(&mut store, "bazaar");
     assert_eq!(
         readers(&mut store),
-        // (In the order of the apps' NUMBERS, the table's key.)
-        [("shop".to_string(), true), ("bazaar".to_string(), false)]
+        // (In the order of the apps' SPELLINGS, not of their numbers,
+        // the table's key.)
+        [("bazaar".to_string(), false), ("shop".to_string(), true)]
     );
     // The first app's grant stands.
     assert!(asks(
@@ -2099,6 +2101,148 @@ fn a_grant_is_forgotten_by_either_text_of_the_apps_account() {
         );
         reads_are_not_granted(&mut store, app);
     }
+}
+
+/// A LIST A PERSON READS IS IN THE ORDER OF ITS ACCOUNTS' SPELLINGS: the
+/// tables are keyed by the accounts' NUMBERS, and neither the order of
+/// the numbers nor that of the numbers' texts (a hashed account's is
+/// `#...`, before every letter) is the order a reader looks a name up in.
+/// Of an account whose name is hashed between two whose names are
+/// readable: what waits for the user, where a token can be paid from, and
+/// the apps that read the user's balances.
+// FAULT: a list in the order of its table's key (the numbers); a list in
+// the order of the texts its rows hold (`#...` first).
+#[test]
+fn a_list_a_person_reads_is_in_the_order_of_its_accounts_spellings() {
+    // By their letters: FIRST, HASHED, LAST.
+    const FIRST: &str = "tkaghnhqw";
+    const HASHED: &str = "tkbznonku";
+    const LAST: &str = "zed";
+    let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap();
+    assert!(number(HASHED).is_hashed());
+    assert!(!number(FIRST).is_hashed() && !number(LAST).is_hashed());
+    // The text of the hashed account's number, as the rows hold it.
+    let numbered = number(HASHED).to_string();
+    assert!(numbered.starts_with('#'), "{numbered}");
+    // The order of the three NUMBERS is not that of the spellings, nor is
+    // the order of the numbers' texts: a list in either is seen here.
+    let spelled = [FIRST, HASHED, LAST];
+    let mut by_number = spelled;
+    by_number.sort_by_key(|name| number(name).value);
+    assert_ne!(by_number, spelled);
+    let mut by_text = spelled.map(|name| number(name).to_string());
+    by_text.sort();
+    assert_ne!(by_text, spelled.map(|name| number(name).to_string()));
+
+    // Alice's wallet: her balance, and psi held for her by each of the
+    // three (a type under 16: hers to pay from).
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+    let row = |trustee: &str, kind: u8, amount: u64| {
+        format!(
+            r#"{{"node":{{"tokenId":1,"trustee":"{}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{},"orders":0,{token}}}}}"#,
+            number(trustee),
+            if kind == 0 { 3 } else { 2 },
+        )
+    };
+    let rows = [
+        row("alice", 0, 1_000_000),
+        row(LAST, 3, 30_000),
+        row(HASHED, 3, 20_000),
+        row(FIRST, 3, 10_000),
+    ];
+    let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
+    let end = at
+        + SNAPSHOT[at..]
+            .find(
+                r#"],
+    "pageInfo""#,
+            )
+            .expect("the end of the list");
+    let mut snapshot = SNAPSHOT.to_string();
+    snapshot.replace_range(at..end, &rows.join(","));
+    let subscription = start();
+    played::register(HASHED);
+    broker::reply(
+        plugin,
+        subscription,
+        NEXT,
+        psio::to_pssz(&host::Update {
+            block: 40,
+            answer: Some(snapshot.into_bytes()),
+            events: vec![],
+        }),
+    );
+    sent();
+
+    // WHAT WAITS FOR HER, one transfer of psi from each.
+    block(
+        subscription,
+        41,
+        vec![
+            waits(1, LAST, "alice", 0xa3, 3),
+            waits(1, HASHED, "alice", 0xa2, 2),
+            waits(1, FIRST, "alice", 0xa1, 1),
+        ],
+    );
+    assert_eq!(
+        waiting_now()
+            .into_iter()
+            .map(|w| (w.1, w.2))
+            .collect::<Vec<_>>(),
+        [
+            (FIRST.to_string(), "a1".to_string()),
+            (numbered.clone(), "a2".to_string()),
+            (LAST.to_string(), "a3".to_string()),
+        ],
+        "what waits, by the senders' spellings"
+    );
+
+    // WHERE PSI CAN BE PAID FROM, as an app she lets read is told.
+    let mut store = Store::new();
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+        .0
+        .unwrap();
+    let sources: Vec<api::Source> = psio::from_pssz(
+        &asks(
+            &mut store,
+            "shop",
+            "sources_of_user",
+            psio::to_pssz(&(1u32,)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("balance", "", "100.0000"),
+            ("holding", FIRST, "1.0000"),
+            ("holding", numbered.as_str(), "2.0000"),
+            ("holding", LAST, "3.0000"),
+        ],
+        "the sources, by the keepers' spellings"
+    );
+
+    // THE APPS THAT READ HER BALANCES: the three, and the shop.
+    for app in [LAST, HASHED, FIRST] {
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+    }
+    assert_eq!(
+        readers(&mut store)
+            .into_iter()
+            .map(|(app, _)| app)
+            .collect::<Vec<_>>(),
+        ["shop", FIRST, HASHED, LAST],
+        "the readers, by the apps' spellings"
+    );
 }
 
 #[test]
@@ -5381,14 +5525,14 @@ fn three_wait(subscription: u64) {
 fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_order() {
     let subscription = with_two_tokens();
     three_wait(subscription);
-    // (The list's order is its key's: the token, then the NUMBERS of the
-    // two accounts, which is not the order of their letters: carol's
-    // number is under bob's.)
+    // (The list's order: the token, then the SPELLINGS of the two
+    // accounts. Not the order of the table's key, which holds their
+    // numbers: carol's number is under bob's.)
     assert_eq!(
         waiting_now(),
         [
-            (1, "carol".to_string(), "a2".to_string(), false),
             (1, "bob".to_string(), "a1".to_string(), false),
+            (1, "carol".to_string(), "a2".to_string(), false),
             (7, "bob".to_string(), "a3".to_string(), false),
             (9, "dave".to_string(), "a4".to_string(), false),
         ]
@@ -5416,8 +5560,8 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
     assert_eq!(
         actions,
         [
-            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
             ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
+            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
             ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
         ]
     );
@@ -5430,8 +5574,8 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
             .map(|w| (w.2, w.3))
             .collect::<Vec<_>>(),
         [
-            ("a2".to_string(), true),
             ("a1".to_string(), true),
+            ("a2".to_string(), true),
             ("a3".to_string(), true),
             ("a4".to_string(), false),
         ]
