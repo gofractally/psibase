@@ -84,15 +84,15 @@
         if (asking) return sayView(ways.ASKING);
         if (shown) return sayView(shown);
         if (!rows.length && loading) return el("section", { class: "say quiet" }, [el("p", { text: "Reading…" })]);
-        const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this device" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
+        const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this browser" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
         if (!rows.length)
-            return el("section", {}, [head, el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this device will be listed here from now on." })])]);
+            return el("section", {}, [head, el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
         const t = ways.tally(rows, now);
         const of = more ? "of the latest" : "in all";
         return el("section", {}, [
             head,
             el("div", { class: "tiles" }, [
-                tile("Sent", ways.count(t.sent), more ? "the latest" : "from this device"),
+                tile("Sent", ways.count(t.sent), more ? "the latest" : "from this browser"),
                 tile("In a block", ways.count(t.in), "the network's word", "in"),
                 tile("Not in", ways.count(t.notIn), "the network's word", "notIn"),
                 tile("Open", ways.count(t.open), of, "open"),
@@ -114,7 +114,7 @@
         const holder = el("section", { class: "one" }, [back, el("p", { class: "s", text: "Reading…" })]);
         const found = rows.find((r) => r.at === at && r.name === name);
         const draw = (row, bytes) => {
-            if (!row) return holder.replaceChildren(back, el("p", { text: "That transaction is not in this device's log." }));
+            if (!row) return holder.replaceChildren(back, el("p", { text: "That transaction is not in this browser's log." }));
             const state = ways.stateOf(row, now);
             const title = ways.titleOf(row);
             const answer = row.answer || {};
@@ -147,7 +147,7 @@
                           answer.action ? pair("Refused at", [answer.action.service, answer.action.method].filter(Boolean).join(" · ")) : null,
                           row.differs ? pair("Id it named", answer.id, true) : null,
                       ])
-                    : el("p", { class: "s", text: "No answer was recorded on this device." }),
+                    : el("p", { class: "s", text: "No answer was recorded in this browser." }),
                 el("p", { class: "s" }, [el("span", { text: "The answer is the network's word. " }), el("a", { href: "#/how/how-word", text: "How this works" })]),
                 bytes ? el("details", {}, [el("summary", { text: "The bytes that were sent" }), el("p", { class: "mono wrap", text: bytes })]) : null,
             ];
@@ -160,10 +160,10 @@
     };
 
     const HOW = [
-        ["how-kept", "What is written down", ["Every transaction this device sends as you is written down before it leaves: the bytes that are sent, the time, and the app whose page sent it.", "What a row says of a transaction is read from those bytes: its id, each action's account and method, and the block it named when it was signed. It is not an app's description of what it did."]],
-        ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked on this device, is being built; this page will show it beside the answer."]],
+        ["how-kept", "What is written down", ["Every transaction this browser sends as you is written down before it leaves: the bytes that are sent, the time, and the app whose page sent it.", "What a row says of a transaction is read from those bytes: its id, each action's account and method, and the block it named when it was signed. It is not an app's description of what it did."]],
+        ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked in this browser, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
-        ["how-device", "This device only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
+        ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
         ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
     ];
     const howView = (at) => {

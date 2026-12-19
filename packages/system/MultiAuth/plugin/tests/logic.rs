@@ -1522,3 +1522,142 @@ fn a_level_and_a_time_are_said_in_the_pages_words_and_no_two_times_read_the_same
         assert!(seen.insert(duration_words(seconds)), "{seconds}");
     }
 }
+
+/// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8): the text of the
+/// number of a method with a long name is `#` and the digits of a hash,
+/// which is no name. Nothing gives a plugin another service's own spelling of its
+/// method, so the line of such an action says its service alone; this
+/// service's own methods are said by its own spelling.
+fn proposing(service: &str, method: &str) -> String {
+    let one = [act("larimerllc", service, method, &[])];
+    headline(&act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "", None).unwrap(),
+    ))
+}
+
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    assert_eq!(
+        proposing("tokens", "transfer_from_account_to_account_with_memo_v2"),
+        "Propose to larimerllc: tokens"
+    );
+}
+
+#[test]
+fn this_services_own_method_is_said_by_its_own_spelling() {
+    assert_eq!(
+        proposing("auth-multi", "sendPreApproved"),
+        "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}
+
+/// The same rule on what `describe` says (the account page draws it): the
+/// title of an action this decoder cannot describe, and the actions a
+/// proposal holds, each by its service and its method.
+#[test]
+fn what_cannot_be_described_is_said_by_its_service_alone_where_the_method_has_no_name() {
+    // (As the service answers such a method: the text of its number.)
+    let described = describe(&act("larimerllc", "tokens", "#jnt2tw77jegaz", &[]), None);
+    assert_eq!(described.title, "tokens");
+}
+
+#[test]
+fn the_actions_a_proposal_holds_are_listed_by_service_and_method_under_the_same_rule() {
+    let held = [
+        act(
+            "larimerllc",
+            "tokens",
+            "transfer_from_account_to_account_with_memo_v2",
+            &[],
+        ),
+        act(
+            "larimerllc",
+            "auth-multi",
+            "sendPreApproved",
+            &psio::to_pssz(&(7u64,)),
+        ),
+        act("larimerllc", "tokens", "credit", &[]),
+    ];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &held, "", None).unwrap(),
+    );
+    let described = describe(&propose, None);
+    let listed: Vec<&str> = described.sections[0]
+        .lines
+        .iter()
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["tokens", "auth-multi: sendPreApproved", "tokens: credit"]
+    );
+}
+
+/// An account with a hashed name has two texts: its name, and the text of
+/// its number (gofractally/psibase#2718 item 8). An action is the
+/// account's own by its NUMBER, whichever text names the sender.
+#[test]
+fn an_action_whose_sender_is_the_account_under_its_other_text_can_be_sent() {
+    let team = "our-team-of-2026-treasur";
+    let said = name(team).to_string();
+    assert_eq!(
+        unsendable(team, &[act(&said, "tokens", "credit", &[])]),
+        None
+    );
+}
+
+/// THE ADDRESS OF AN ACCOUNT'S PAGE TAKES NAMES ONLY (the page's own rule,
+/// and the host's for an account in a path). An account whose number does
+/// not give its name back has no name this plugin can write: its world has
+/// no call that names an account. Its action is shown with NO address
+/// rather than one that opens nothing, and the line stands, with the text
+/// of the number.
+#[test]
+fn an_action_of_an_account_whose_number_gives_no_name_is_shown_with_no_address() {
+    let team = "our-team-of-2026-treasur";
+    let one = [act(team, "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args(team, &one, "", None).unwrap(),
+    );
+    assert_eq!(
+        headline(&propose),
+        "Propose to #kqeh35ftkuwaa: tokens · credit"
+    );
+    // (`/#/#kqeh35ftkuwaa/waiting` opens nothing.)
+    assert_eq!(detail(&propose), None);
+    let member = NewMember {
+        account: Some("alice".to_string()),
+        key: None,
+        level: "approve".to_string(),
+        label: String::new(),
+    };
+    let args = set_record_proposal(team, &[member], 1, 1, false, 0, "").unwrap();
+    let (_, list, ..) = psio::from_pssz::<Proposed>(&args).unwrap();
+    assert_eq!(
+        detail(&act(team, "auth-multi", "setRecord", &list[0].rawData)),
+        None
+    );
+    let invites = psio::to_pssz(&(name(team), vec![(name("erin"), 3u8, String::new())]));
+    assert_eq!(
+        detail(&act(team, "auth-multi", "inviteMembers", &invites)),
+        None
+    );
+    // A numbered account's text is no name the address takes either.
+    let numbered = [act("larimerllc+3", "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc+3", &numbered, "", None).unwrap(),
+    );
+    assert_eq!(detail(&propose), None);
+}

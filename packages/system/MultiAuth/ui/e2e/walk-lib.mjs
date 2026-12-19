@@ -20,7 +20,6 @@ import os from "node:os";
 import path from "node:path";
 import { softPasskeys } from "../../../../user/Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../../user/Supervisor/ui/e2e/first-contact.mjs";
-import { isHashed } from "../../../../user/Tokens/ui/e2e/names.mjs";
 import { HOST, ONLY_THIS_MACHINE, PROXY, ROOT, RUN, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
@@ -29,22 +28,12 @@ export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(RUN, "shots");
 export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 /**
- * A free name: four characters or more, with a digit. Eight characters, which a name made by an auth service needs.
- * OF THE READABLE KIND (Tokens ui/e2e/names.mjs; gofractally/psibase#2608): an account's number keeps the name's
- * spelling only where the name's code fits it, and which names fit is a matter of their letters: of this shape
- * about four in ten of "w1…" and "w2…" do not fit and are stored hashed. Names drawn at random are drawn until one
- * is readable, so that a run does not differ from the next by the kind of its people's names. What the pages do
- * for a person whose name is hashed is not what these walks hold.
+ * A free name for one of the walk's people or accounts (./free-name.mjs: there, so that what is drawn can be checked
+ * without a chain). Readable, unless the walk is asked otherwise: HASHED_USER=1, the second person's name is one
+ * that is stored hashed; HASHED_ACCOUNT=1, the shared accounts' names are (and are ten characters).
  */
-export const freeName = (prefix) => {
-    for (let i = 0; i < 10000; i += 1) {
-        const name = `${prefix}${letters(6 - prefix.length)}${Math.floor(Math.random() * 90) + 10}`;
-        if (!isHashed(name)) return name;
-    }
-    throw new Error(`no readable name was found under ${prefix} in 10000 tries`);
-};
+export { freeName } from "./free-name.mjs";
 
 const hand = handOff();
 if (hand.admin?.development !== false) throw new Error(`this is not a production chain: admin.development = ${JSON.stringify(hand.admin?.development)}`);

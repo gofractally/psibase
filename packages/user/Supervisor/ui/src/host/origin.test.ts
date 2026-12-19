@@ -1,6 +1,8 @@
 // Which origins a supervisor frame takes for an app of its network (origin.ts).
 import { describe, expect, it } from "vitest";
 
+import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP as LIBRARY_DOCK_APP } from "../../../../CommonApi/common/packages/common-lib/src/dock";
 import { DOCK_APP, ofThisNetwork, originOfApp, serviceFromOrigin, underDock } from "./origin";
 
@@ -33,7 +35,33 @@ describe("the origin of an app's pages", () => {
         for (const app of ["tokens", "home", "a", "x-admin", "a1234567890123456b"]) expect(serviceFromOrigin(originOfApp(app, ME)!, ME)).toBe(app);
     });
     it("is none for what is not an app's name: nothing in it can name another host, a path or a port", () => {
-        for (const bad of ["", "Tokens", "1app", "-app", "tokens.evil.example", "evil.example/", "tokens/x", "tokens:1", "tokens@evil", "tokens#", "a b", "x".repeat(19)]) expect(originOfApp(bad, ME), bad).toBeUndefined();
+        for (const bad of ["", "Tokens", "1app", "-app", "tokens.evil.example", "evil.example/", "tokens/x", "tokens:1", "tokens@evil", "tokens#", "a b", "x".repeat(25)]) expect(originOfApp(bad, ME), bad).toBeUndefined();
+    });
+    // LONG NAMES (gofractally/psibase#2608, #2718 item 8): an app's name has up to 24 characters, by the one rule of
+    // an app's name (shared-ui `appNamePattern`). Its origin is made of the NAME, whether or not the account's number
+    // gives the name back.
+    const LONGEST = "abcdefghijklmnopqrstuvwx";
+    const HASHED = "tkbznonku";
+    it("is given to an app whose name has up to 24 characters, and read back as that app", () => {
+        expect(originOfApp(LONGEST, ME)).toBe(`https://${LONGEST}.psibase.example:8443`);
+        for (const app of ["a".repeat(19), "a".repeat(24), LONGEST, "my-long-named-app-2026", "a-1-b"]) expect(serviceFromOrigin(originOfApp(app, ME)!, ME), app).toBe(app);
+        expect(originOfApp(LONGEST + "y", ME)).toBeUndefined();
+        expect(originOfApp("a".repeat(24) + "-", ME)).toBeUndefined();
+    });
+    it("is given by the name of an app whose number does not give its name back, never by the text of its number", () => {
+        // (Which name is hashed is the coder's word.)
+        expect(accountNumber(HASHED) >> 63n).toBe(1n);
+        expect(accountName(accountNumber(HASHED))).toMatch(/^#[a-z2-7]{13}$/);
+        expect(originOfApp(HASHED, ME)).toBe(`https://${HASHED}.psibase.example:8443`);
+        expect(serviceFromOrigin(originOfApp(HASHED, ME)!, ME)).toBe(HASHED);
+        expect(originOfApp(accountName(accountNumber(HASHED)), ME)).toBeUndefined();
+    });
+    it("is none for a hyphen where a name has none: last, or two in a row", () => {
+        for (const bad of ["a-", "a--b", "tokens-", "my--app", "a-b-"]) expect(originOfApp(bad, ME), bad).toBeUndefined();
+    });
+    it("is given to exactly the names the shared rule of an app's name admits", () => {
+        const names = ["a", "a1", "x-admin", "tokens", "auth-multi", "a".repeat(18), "a".repeat(19), "a".repeat(24), "a".repeat(25), "a-", "a--b", "-a", "1a", "a_b", "A", "", "a.b", "a+1", "é", "a\n", "a".repeat(23) + "-", "a-" + "b".repeat(22), "a-" + "b".repeat(23)];
+        for (const name of names) expect(originOfApp(name, ME) !== undefined, JSON.stringify(name)).toBe(appNamePattern.test(name));
     });
     it("is none where this document's origin is none, or is no host under a network", () => {
         expect(originOfApp("tokens", "null")).toBeUndefined();
