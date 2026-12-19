@@ -14,7 +14,13 @@ const ANSWER: &str = r#"{"data":{"union":{"account":"tradeunion","totalVotes":"6
 #[test]
 fn only_an_account_name_goes_into_a_query() {
     assert!(is_account("tradeunion"));
-    for bad in ["", "trade\" union", "Trade", "a}b", "abcdefghijklmnopqrst"] {
+    for bad in [
+        "",
+        "trade\" union",
+        "Trade",
+        "a}b",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
         assert!(!is_account(bad), "{bad:?}");
         assert!(union_query(bad).is_err(), "{bad:?}");
         assert!(unions_query(bad).is_err(), "{bad:?}");

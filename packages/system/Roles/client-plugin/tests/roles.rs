@@ -71,7 +71,13 @@ fn only_an_account_name_goes_into_the_query() {
     assert!(roles_query("alice")
         .unwrap()
         .contains(r#"rolesOf(who: "alice")"#));
-    for bad in ["", "Alice", "a\") { x }", "a b", "aaaaaaaaaaaaaaaaaaa"] {
+    for bad in [
+        "",
+        "Alice",
+        "a\") { x }",
+        "a b",
+        "aaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
         assert!(roles_query(bad).is_err(), "{bad:?} went into a query");
     }
 }

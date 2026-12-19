@@ -3,12 +3,13 @@
 // sign-in page (main.ts) and the switching page (switch.ts), which both
 // send a visitor, and a session, on to an app: they check the destination
 // the same way, here.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../guest-session";
 
 // The app and path come from the URL, so they are checked here and nothing
 // else is trusted: the app must be a plain service name on this network and
 // the path must stay on that app.
-export const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+export const ACCOUNT_NAME = appNamePattern;
 
 export interface Destination {
     app: string;

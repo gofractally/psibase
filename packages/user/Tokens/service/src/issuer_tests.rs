@@ -1968,7 +1968,12 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         35
     );
 
-    // The rows, a page at a time.
+    // The rows, a page at a time, IN THE ORDER OF THE LIST'S KEY: the
+    // token, then the beneficiary's NUMBER (not its name's letters), the
+    // kind, the tag. carol's number is below bob's (0x4af8ec0000000000
+    // and 0x5c5dc00000000000: programs/psinode/tests/name.py, and bob's
+    // in doc/consensus/vectors/account-names.json), so carol's row is the
+    // first and bob's is what follows it.
     let first = ask("/held?trustee=ti-hold&limit=1").unwrap();
     assert_eq!(first["more"], true, "{first}");
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
@@ -1978,17 +1983,28 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
             row["token"].as_u64(),
             row["beneficiary"].as_str(),
             row["kind"].as_u64(),
+            row["tag"].as_str(),
             row["amount"].as_u64()
         ),
-        (Some(token as u64), Some("bob"), Some(k as u64), Some(35)),
+        (
+            Some(token as u64),
+            Some("carol"),
+            Some(k as u64 + 1),
+            // (`tag` above, 0xa100_0000_0000_00a1, in decimal digits.)
+            Some("11601272640106397857"),
+            Some(12)
+        ),
         "{row}"
     );
     assert_eq!(
         row["terms"].as_u64(),
-        Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64)
+        Some((terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS) as u64)
     );
+    // After carol's row (its whole key: the tag too).
     let rest = ask(&format!(
-        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}"
+        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=carol&kind={}&tag={}",
+        k + 1,
+        tag.0
     ))
     .unwrap();
     assert_eq!(rest["more"], false, "{rest}");
@@ -2001,14 +2017,20 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
             row["tag"].as_str(),
             row["amount"].as_u64()
         ),
-        (
-            Some("carol"),
-            Some(k as u64 + 1),
-            Some(tag.0.to_string().as_str()),
-            Some(12)
-        ),
+        (Some("bob"), Some(k as u64), Some("0"), Some(35)),
         "{row}"
     );
+    assert_eq!(
+        row["terms"].as_u64(),
+        Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64)
+    );
+    // After bob's row, the last: nothing.
+    let none = ask(&format!(
+        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}"
+    ))
+    .unwrap();
+    assert_eq!(none["more"], false, "{none}");
+    assert_eq!(none["rows"].as_array().unwrap().len(), 0, "{none}");
 
     // The stored transfers, memo and data intact, oldest first, paged by
     // the row number; only those of addresses `ti-hold` is the trustee of.

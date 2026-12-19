@@ -12,9 +12,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { memoryBackground } from "./background-store";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
+import { createPql } from "./pql";
 import { memorySubscribed } from "./subscribed";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
@@ -33,8 +35,8 @@ const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const QUERY = new Uint8Array([0, 0xff, 0x80, 0xc3, 0x28]);
 const answerOf = (text: string) => new Uint8Array([...QUERY, ...new TextEncoder().encode(text)]);
 
-/** A host for nobody (no fuel, no socket) whose app `board` has the plugin at `plugin`. */
-const made = (plugin: string) => {
+/** A host for nobody (no fuel, no socket) whose app `board` has the plugin at `plugin`. `more`: what a test's host has besides. */
+const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     const host = new ClientHost({
         user: "",
         chain: "c0ffee",
@@ -47,6 +49,7 @@ const made = (plugin: string) => {
         setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
         clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
         log: () => undefined,
+        ...more,
     } as unknown as HostDeps);
     const page = async () => {
         const got: Payload[] = [];
@@ -392,6 +395,76 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         ]);
         expect(first.cleared).toBe(true);
         expect([h.submitted, h.of("dock-background-acted")]).toEqual([[], []]);
+        h.host.end();
+    });
+});
+
+// WHAT ACCOUNTS ARE CALLED, THROUGH THE SAME TWO REAL MODULES: the plugin's `named(numbers)` asks the host
+// `account_names` and its `account(spelling)` asks `account_of` (psibase_client_plugin::host), as any plugin
+// does. The real broker stamps the asking app and writes 64-bit numbers as strings of digits both ways
+// (rust/psibase_broker/src/wasm.rs); the host (host.ts) answers from a played Accounts, through its own
+// resolver (pql.ts). The rule itself is account-names.test.ts's: here it is the wire between the two.
+describe.skipIf(!built)("a plugin's account_names and account_of through the real supervisor.wasm and a real plugin", () => {
+    const long = accountNumberFromString("a-very-long-account-name");
+    const alice = accountNumberFromString("alice");
+    const unregistered = accountNumberFromString("another-long-name-12345");
+    /** A host (of `user`; none: nobody's) whose Accounts has the one long name; every request to it, as the texts of the numbers asked. */
+    const named = (plugin: string, user = "") => {
+        const asked: string[][] = [];
+        const pql = createPql({
+            schema: async () => undefined,
+            post: async (app, _contentType, body) => {
+                expect(app).toBe("accounts");
+                const query = new TextDecoder().decode(body);
+                const list = JSON.parse(query.slice(query.indexOf("["), query.lastIndexOf("]") + 1)) as string[];
+                asked.push(list);
+                const said = list.map((text) => (text === accountName(long) ? "a-very-long-account-name" : null));
+                return { body: new TextEncoder().encode(JSON.stringify({ data: { accountNames: said } })), block: 0 };
+            },
+        });
+        return { ...made(plugin, { pql, user }), asked };
+    };
+
+    for (const [name, plugin] of [
+        ["of contract 2", PLUGIN],
+        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+    ] as const)
+        it(`a plugin ${name} is answered the names in the order it asked, and the number of a typed name, each 64 bits whole`, async () => {
+            const h = named(plugin);
+            const board = await h.page();
+            // (The numbers are above what a JSON number holds: a hop that made numbers of them would not give them back.)
+            expect(long > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
+            expect(await board.call("named", { numbers: [String(long | 2n), String(alice), String(unregistered)] })).toEqual([
+                "a-very-long-account-name+2",
+                "alice",
+                accountName(unregistered),
+            ]);
+            // One request for the two that are not readable, asked as the app the broker says: the same again asks only for the miss.
+            expect(h.asked).toEqual([[accountName(long), accountName(unregistered)]]);
+            expect(await board.call("named", { numbers: [String(long)] })).toEqual(["a-very-long-account-name"]);
+            expect(h.asked).toHaveLength(1);
+            // A number that fits a JSON number is written as one by the broker (`e` is 2^52, and nobody is 0): read all the same.
+            expect(await board.call("named", { numbers: [String(accountNumberFromString("e")), "0"] })).toEqual(["e", ""]);
+            expect(h.asked).toHaveLength(1);
+            // A typed name: its number in digits, whole; none where nobody registered it. Nobody is signed in: the user's number is 0
+            // (which the broker writes a page as the JSON number it fits).
+            expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: 0, mine: false });
+            expect(await board.call("account", { spelling: "another-long-name-12345" })).toEqual({ number: null, me: 0, mine: false });
+            expect(await board.call("account", { spelling: "Not A Name" })).toEqual({ number: null, me: 0, mine: false });
+            expect(h.asked.slice(1)).toEqual([[accountName(long)], [accountName(unregistered)]]);
+            // More than the host names at once: the host's refusal is the plugin's call's failure, in the host's words.
+            h.asked.length = 0;
+            const crowd = Array.from({ length: 65 }, (_, i) => String(long + (BigInt(i + 1) << 8n)));
+            await expect(board.call("named", { numbers: crowd })).rejects.toThrow(/at most 64 accounts are named at once: 65 were asked/);
+            expect(h.asked).toEqual([]);
+            h.host.end();
+        });
+
+    it("the signed-in user's number is the number of the name signed in with, where that name is not readable from it", async () => {
+        const h = named(PLUGIN, "a-very-long-account-name");
+        const board = await h.page();
+        expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: String(long), mine: true });
+        expect(await board.call("account", { spelling: "alice" })).toEqual({ number: null, me: String(long), mine: false });
         h.host.end();
     });
 });

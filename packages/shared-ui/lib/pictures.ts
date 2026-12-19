@@ -19,6 +19,7 @@
 // GraphQL error: `undefined` here, "not said". The caller then does what it
 // did before (asks for the file), so nothing is lost where a picture
 // exists; the request that may not be found stays only on such a network.
+import { accountNamePattern } from "./account-form.ts";
 import { proxyUrl } from "@psibase/common-lib";
 
 type Ask = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "json">>;
@@ -51,7 +52,7 @@ const once = (key: string, ask: () => Promise<string | undefined>) => {
     return answer;
 };
 
-const NAME = /^[a-z0-9-]{1,18}$/;
+const NAME = accountNamePattern;
 
 /** The path of the account's picture on the profiles service's site; "": it has none; undefined: not said. */
 export const avatarPathOf = (account: string, version = "", ask?: Ask): Promise<string | undefined> =>

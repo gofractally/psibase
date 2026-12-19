@@ -14,6 +14,19 @@ pub struct Account {
     /// The sequence of the account's last sequenced transaction
     /// (gofractally/psibase#2512); 0 if none
     pub txSequence: u32,
+    /// Primary name encoded as 24 padded base-38 digits.
+    pub fullName: u128,
+}
+
+impl Account {
+    pub fn display_name(&self) -> String {
+        let mut name = crate::unpack_account_name(self.fullName);
+        if self.accountNum.is_subaccount() {
+            name.push('+');
+            name.push_str(&self.accountNum.subaccount().to_string());
+        }
+        name
+    }
 }
 
 /// What `newAccount` does when the account exists (C++
@@ -67,6 +80,11 @@ mod service {
 
     #[action]
     fn newAccount(name: AccountNumber, authService: AccountNumber, mode: NewAccountMode) -> bool {
+        unimplemented!()
+    }
+
+    #[action]
+    fn newNamed(name: String, authService: AccountNumber, mode: NewAccountMode) -> bool {
         unimplemented!()
     }
 
