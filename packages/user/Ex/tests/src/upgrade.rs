@@ -141,7 +141,11 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
     // accepted, and it pays. It is market 1's first action: 16 and 8 come first.
     let (had_base, had_quote, pool) = (b.spot(bob, base), b.spot(bob, quote), b.pool(m1));
     let time = b.now();
-    let exit = as_stage1(&schemas, bob, "exitPool", json!({ "market": m1, "shares": shares, "atLeast": { "base": 0, "quote": 0 } }));
+    // (`atLeast.quote` is set to what the exit pays of the quote at the least, far more than it pays of
+    // the base: read in another place than stage 1 packs it, it refuses the exit.)
+    let least = (pool.y as u128 * shares as u128 / pool.t as u128) as u64;
+    assert!(least > pool.x, "the fixture: the quote paid is not far over the base paid");
+    let exit = as_stage1(&schemas, bob, "exitPool", json!({ "market": m1, "shares": shares, "atLeast": { "base": 0, "quote": least } }));
     let trace = pushed(&b.chain, vec![exit]);
     assert!(trace.error.is_none(), "exitPool as stage 1 packs it: {}", trace.error.unwrap_or_default());
     assert!(b.spot(bob, base) > had_base && b.spot(bob, quote) > had_quote, "exitPool paid nothing");
