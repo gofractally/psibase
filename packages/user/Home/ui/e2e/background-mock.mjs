@@ -42,6 +42,8 @@ const STOP = process.env.WALK_STOP === "1";
 
 /** The sample as the walk expects it, written here on its own (src/launcher-mock.tsx). */
 const NAME = "Background transactions";
+/** Home's name for the other group of switches that the address #settings/apps shows (signed-mock.mjs walks them). */
+const ACTIVITY = "Your activity";
 /** Home's own sentences: the question before the app's words, what allowing means after them, the line over the switches, the notice. */
 const ASKS = (app) => `${app} would like to submit transactions in the background for the following purposes:`;
 const THEN = ["These may use your fuel.", "You will be notified each time it acts.", "You can change this at any time in Settings › Apps."];
@@ -126,10 +128,13 @@ const focusWhere = (page) =>
         if (at.closest("#bg-ask")) return `sheet ${at.id || at.tagName.toLowerCase()}`;
         return at.closest("#stage") ? `under ${at.id || at.tagName.toLowerCase()}` : "outside";
     });
-/** The switches of Settings, section Apps: each row as it reads and as it is drawn. */
+/**
+ * The switches of Settings, section Apps: each row as it reads and as it is drawn. (Every row of the frames but the
+ * switches "Can see your activity", which an app may have as well: those are walked by signed-mock.mjs.)
+ */
 const rowsNow = (page) =>
     page.evaluate(() =>
-        [...document.querySelectorAll('#settings .st-pane[data-section="apps"] .st-card > *')].map((row) => {
+        [...document.querySelectorAll('#settings .st-pane[data-section="apps"] .st-card > :not(.signed-row)')].map((row) => {
             const words = row.querySelector(":scope > div");
             return {
                 name: words?.firstChild?.textContent ?? null,
@@ -142,7 +147,7 @@ const rowsNow = (page) =>
         }),
     );
 const told = (rows) => rows.map((row) => [row.name, row.on, row.reason]);
-const rowOf = (app) => `#settings .switch-row[data-app="${app}"]`;
+const rowOf = (app) => `#settings .switch-row:not(.signed-row)[data-app="${app}"]`;
 /** The switch of `app` says `on`, and is drawn so (its track has come to its colour). */
 const rowIs = (page, app, on, accent) =>
     until(
@@ -443,7 +448,8 @@ async function overScrolled(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// SETTINGS, AS THE ADDRESS OPENS IT: three apps that asked; and nobody.
+// SETTINGS, AS THE ADDRESS OPENS IT: three apps that asked (the same address also shows the switches "Can see your
+// activity", in a group of their own after these and under the row of an app that has both); and nobody.
 // ---------------------------------------------------------------------------------------------------------
 async function settings(t) {
     const { page, check, scheme } = t;
@@ -452,10 +458,10 @@ async function settings(t) {
         const pane = document.querySelector('#settings .st-pane[data-section="apps"]');
         return { groups: [...pane.querySelectorAll(".st-group")].map((group) => group.textContent), order: [...pane.children].map((kid) => kid.className), cards: pane.querySelectorAll(".st-card").length, lines: [...pane.querySelectorAll(".said")].map((line) => line.textContent) };
     });
-    check(same(pane.groups, [NAME]) && same(pane.order, ["st-group", "said", "st-card"]) && Boolean(await seen(t, "#settings .st-group", "the group's name", false)), `the switches are in Settings, section Apps, in one card under their group's name (${JSON.stringify(pane.groups)})`);
+    check(same(pane.groups, [NAME, ACTIVITY]) && same(pane.order, ["st-group", "said", "st-card", "st-group", "st-card"]) && Boolean(await seen(t, "#settings .st-group", "the group's name", false)), `the switches are in Settings, section Apps, in one card under their group's name, before the other group there (${JSON.stringify(pane.groups)})`);
     check(same(pane.lines, [GROUP_LINE]) && Boolean(await seen(t, "#settings .st-pane .said", "Home's line under the group's name", false)), `under the group's name, Home's one line of what these switches allow (${JSON.stringify(pane.lines)})`);
     const apart = await page.evaluate(() =>
-        [...document.querySelectorAll("#settings .switch-row")].map((row) => {
+        [...document.querySelectorAll("#settings .switch-row:not(.signed-row)")].map((row) => {
             const said = row.querySelector(".app-said");
             const as = said && getComputedStyle(said);
             return Boolean(said) && parseFloat(as.borderLeftWidth) >= 2 && as.backgroundColor !== "rgba(0, 0, 0, 0)" && as.backgroundColor !== getComputedStyle(row.closest(".st-card")).backgroundColor;
