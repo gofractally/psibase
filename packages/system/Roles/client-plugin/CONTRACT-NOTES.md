@@ -141,10 +141,11 @@ read.
 list, and after the person's own command that changes an account's auth
 service or its owner.
 
-An event says a row was written, not that it is answered: a service writes
-rows under its own name for any account, and the registry answers one only
-while that service is the account's auth service. The plugin never takes a
-row from an event; an event only makes it ask `rolesOf` again.
+An event says a row was written, not that it is still answered: only the
+account's auth service writes a row (`roles` refuses anybody else, and then
+nobody is told), and the registry answers it only while that service is
+still the account's auth service. The plugin never takes a row from an
+event; an event only makes it ask `rolesOf` again.
 
 The same holds for everything else an answer says that no event of the
 person's announces:
@@ -182,13 +183,16 @@ failure in both ways of asking, never an answer with fewer roles.
 - whether a row is answered at all after its account selected another
   auth service, and which accounts the person owns: as of the last read,
   until `refresh`.
-- that an event changes the answer: any service may write a row that names
-  the person, under its own name, for an account that never selected it.
-  The person is sent its event, the plugin reads once, and the answer is
-  the same (no new item). Such rows are never answered, but each takes a
-  place in the registry's bounded read of a person's rows (`roles+1`,
-  `told`) until somebody clears it (`roles::clear`): enough of them cut the
-  answer short (`more`).
+- that the person's real roles are all in the answer. The registry reads
+  the first 64 rows that name a person, by account number, and says `more`
+  when there are others. Only an account's auth service writes a row, so
+  no service fills that read with rows of accounts that never selected it.
+  But whoever makes accounts on an auth service of its own can name the
+  person an actor of each: one row, and one event to the person (one read
+  by this plugin), for each account it paid to make. Enough of them cut a
+  real answer short. The cure is in the registry's order of reading (the
+  person's own roles first, or rows the person has not acknowledged last)
+  and is not made yet.
 
 ## How it is built
 
