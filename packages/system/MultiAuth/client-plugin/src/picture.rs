@@ -486,32 +486,6 @@ pub fn confirm(handle: u64, id: u64, user: u64, block: Option<u32>) {
     announce();
 }
 
-/// The chain applied the person's approval of `id` AND ITS SEND, in
-/// `block`: it is no longer open. (The service's events of it, when they
-/// come, change nothing more.)
-pub fn confirm_sent(handle: u64, id: u64, user: u64, block: Option<u32>) {
-    with(|s| s.pending.approvals.retain(|(held, _)| *held != handle));
-    sent(id, user, block);
-}
-
-/// The chain applied the person's send of `id`, in `block`: it is held as
-/// open no more, as of that block. (Read at that block or later, what is
-/// held has that already.)
-pub fn sent(id: u64, user: u64, block: Option<u32>) {
-    with(|s| {
-        let Some(held) = s.held.as_mut().filter(|_| s.user == user) else {
-            return;
-        };
-        if block.is_some_and(|block| block <= held.read_at) {
-            return;
-        }
-        if remove(held, id) {
-            held.block = held.block.max(block.unwrap_or(0));
-        }
-    });
-    announce();
-}
-
 // --------------------------------------------------------- the node's answer
 
 /// The query that fills the picture: the subscription's, and a read's.

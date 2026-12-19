@@ -15,8 +15,7 @@
 //! | `may_act` `record` `awaiting` `proposals_of`             | the app's own view  |
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
 //! | `ready_of` `ready_count` `send_outcome` `names`          |                     |
-//! | `approve` `approve_and_send` `send` `reject` `withdraw`  | the app's own view  |
-//! | `propose_set_record`                                     | the app's own view  |
+//! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
 //! | `propose_invite_members`                                 | the app's own view  |
 //! | `create` `accept_invite` `decline_invite`                | the app's own view  |
 //! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
@@ -45,8 +44,8 @@ pub mod picture;
 pub mod query;
 
 use api::{
-    Act, ApiHandler, Approval, Approved, Closed, Invite, Member, Method, NameRule, Outcome,
-    Proposal, Record, Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
+    Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record,
+    Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
 use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
@@ -862,24 +861,6 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
     transaction.submit().await
 }
 
-/// The actions of the approval that completes proposal `id`, in the order
-/// they are sent in, as ONE transaction of the person's: the approval,
-/// then the send (which needs it).
-pub fn approval_with_send(id: u64) -> [(&'static str, Vec<u8>); 2] {
-    [
-        ("approve", psio::to_pssz(&(id,))),
-        ("sendPreApproved", psio::to_pssz(&(id,))),
-    ]
-}
-
-/// Whether a failed submit was THE CHAIN'S REFUSAL of the transaction
-/// (nothing of it was applied): then the approval may be sent alone. A
-/// person who said no, a reply that never came (it may have been
-/// applied), nobody signed in: those are not, and nothing more is sent.
-pub fn chain_refused(error: &Error) -> bool {
-    matches!(error.kind(), kind::CHAIN | kind::OUT_OF_FUEL)
-}
-
 /// The person's answer to the invite of `account`: one action, theirs.
 async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     signed_in()?;
@@ -1119,67 +1100,6 @@ impl ApiHandler for AuthMulti {
             Some(proposal) => proposal.complete,
             None => false,
         })
-    }
-
-    async fn approve_and_send(&self, id: u64) -> Result<Approved> {
-        own_view_only()?;
-        signed_in()?;
-        // (The person by their number, as the picture holds them.)
-        let user = names::me();
-        let change = picture::begin_approve(id);
-        // ONE TRANSACTION: the approval and the send, both the person's.
-        let mut both = host::transaction();
-        for (method, data) in approval_with_send(id) {
-            both.add(method, data);
-        }
-        let refused = match both.submit().await {
-            Ok(applied) => {
-                picture::confirm_sent(change, id, user, applied.block.map(|block| block.number));
-                return Ok(Approved {
-                    sent: true,
-                    complete: true,
-                    not_sent: String::new(),
-                });
-            }
-            Err(e) if chain_refused(&e) => e,
-            Err(e) => {
-                picture::drop_pending(change);
-                return Err(e);
-            }
-        };
-        // The chain refused the two together, so neither was applied. A
-        // SEND THAT FAILS DOES NOT COST THE APPROVAL: it is sent alone.
-        match one("approve", psio::to_pssz(&(id,))).await {
-            Ok(applied) => {
-                picture::confirm(change, id, user, applied.block.map(|block| block.number))
-            }
-            Err(e) => {
-                picture::drop_pending(change);
-                return Err(e);
-            }
-        }
-        // WHAT THE SERVICE SAYS NOW DECIDES what the first refusal was:
-        // complete, and the send was refused for a reason of its own;
-        // not complete, and it simply needs others still.
-        let complete = self.proposal(id).await?.is_some_and(|p| p.complete);
-        Ok(Approved {
-            sent: false,
-            complete,
-            not_sent: if complete {
-                refused.text().to_string()
-            } else {
-                String::new()
-            },
-        })
-    }
-
-    async fn send(&self, id: u64) -> Result<()> {
-        own_view_only()?;
-        signed_in()?;
-        let user = names::me();
-        let applied = one("sendPreApproved", psio::to_pssz(&(id,))).await?;
-        picture::sent(id, user, applied.block.map(|block| block.number));
-        Ok(())
     }
 
     async fn reject(&self, id: u64, reason: String) -> Result<()> {

@@ -9,14 +9,13 @@
 //!   account as the text of its number, which is no name where the name
 //!   does not fit the number (`#...`); a page asks here for the names of
 //!   the accounts it holds, all of one drawing together;
-//! - COMMANDS, each a transaction of the signed-in person's own with
-//!   actions of `auth-multi`: `approve`, `reject`, `withdraw`,
-//!   `propose_set_record`, `propose_invite_members`, `create`,
-//!   `accept_invite`, `decline_invite`, and THE SEND OF AN APPROVED
-//!   PROPOSAL, which a member who may propose or approve sends as
-//!   themselves and pays for: `send`, and `approve_and_send` for the
-//!   approval that completes a proposal (the approval and the send, one
-//!   transaction);
+//! - COMMANDS, each one action of `auth-multi` sent by the signed-in
+//!   person: `approve`, `reject`, `withdraw`, `propose_set_record`,
+//!   `propose_invite_members`, `create`, `accept_invite`,
+//!   `decline_invite`;
+//!   (the account's own unsigned send of an approved proposal is the
+//!   legacy plugin's, `auth-multi:plugin/api.send-pre-approved`: the host
+//!   call for it is invited to that kind of plugin);
 //! - THE AUTH PLUGIN CONTRACT (notes/roles/auth-plugin-contract.md):
 //!   `wrap`, `render`, `working_on`, `page`, `level`.
 //!
@@ -207,7 +206,8 @@ pub struct Closed {
     pub account: String,
     /// `executed`, `rejected`, `expired` or `withdrawn`.
     pub outcome: String,
-    /// Who ended it (for a send: who sent it); empty: nobody (an expiry).
+    /// Who ended it (for a send: who sent it, the account itself or a
+    /// member who paid for the send); empty: nobody (an expiry).
     pub by: String,
     pub when: String,
     pub proposer: String,
@@ -218,21 +218,6 @@ pub struct Closed {
     pub approved: Vec<Approval>,
     pub rejected: Vec<Rejection>,
     pub methods: Vec<Method>,
-}
-
-/// What became of `approve_and_send`. The approval counted in every case
-/// (where it did not, the call fails and says why).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Approved {
-    /// The proposal was sent, in the transaction that carried the approval.
-    pub sent: bool,
-    /// The approvals it needs are there now: the service's word, after
-    /// the approval. Not sent and not complete: it simply needs others
-    /// still (what the view showed was behind).
-    pub complete: bool,
-    /// Complete and not sent: why the chain refused the send, in its own
-    /// sentence. Empty otherwise.
-    pub not_sent: String,
 }
 
 /// What a send by a person in a role would be (`send_outcome`).
@@ -363,23 +348,8 @@ interface! {
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
         // ---- commands (the signed-in person's own transactions) ----
-        /// The approval alone: nothing is sent by it. True: the approvals
-        /// needed are there now.
+        /// True: the approvals needed are there now.
         fn approve(id: u64) -> bool;
-        /// The approval that completes a proposal, WITH THE SEND: one
-        /// transaction of the person's, `approve(id)` then
-        /// `sendPreApproved(id)`, which they pay for. Where the chain
-        /// refuses that, the approval is sent alone (a send that fails
-        /// does not cost the approval) and the answer says what the
-        /// service says of the proposal then.
-        fn approve_and_send(id: u64) -> Approved;
-        /// The send of a proposal that has its approvals: the person's own
-        /// transaction, `sendPreApproved(id)`, which they pay for. Its
-        /// actions run as the proposal's account; who sends brings no
-        /// authority. The service takes it from a member of that account
-        /// who may propose or approve (whether or not they approved it),
-        /// and refuses it to anybody else: a view offers it to those.
-        fn send(id: u64);
         fn reject(id: u64, reason: String);
         fn withdraw(id: u64);
         /// `propose(account, [account -> setRecord(account, …)], reason, none)`. Answers the proposal's number.
