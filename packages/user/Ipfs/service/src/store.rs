@@ -151,29 +151,30 @@ fn site_in(entries: &[Entry]) -> Option<Checksum256> {
         .map(|entry| entry.cid.digest)
 }
 
-/// WHO HEARS THAT AN ACCOUNT'S SITE CHANGED (gofractally/psibase#2705):
-/// everybody, where the site itself is served to everybody; the account
-/// alone otherwise. "Served to everybody" is not decided here: it is the
-/// account's own word in the http service (`setPublic`), the one rule by
-/// which a request to the account's host is answered for someone who is
-/// not signed in (HttpServer.cpp, `servedSignedOut`). A site that is
-/// behind the sign-in gate is told to nobody but its account: default
-/// deny. The word is read when the site changes: an account that makes
-/// itself public, or takes that back, emits nothing here, and its next
-/// change of site goes by the new word.
-fn site_audience(account: AccountNumber) -> event_wire::Audience {
-    if psibase::services::http_server::Wrapper::call().isPublic(account) {
-        event_wire::Audience::Public
-    } else {
-        event_wire::Audience::of(&[account.value])
-    }
-}
-
 /// The account's `/site` is another folder than it was (`now`; none: it
-/// has none): the merkle event (`crate::SiteSet`), and the UI event to
-/// whoever the site is served to (`site_audience`). Called from the two
-/// places an account's top folder is written (`close`, and `set_path` of
-/// the whole files), so no action changes a site without it.
+/// has none): the merkle event (`crate::SiteSet`), and the UI event.
+/// Called from the two places an account's top folder is written
+/// (`close`, and `set_path` of the whole files), so no action changes a
+/// site without it.
+///
+/// THE UI EVENT GOES TO EVERYBODY, whoever's site it is
+/// (gofractally/psibase#2705), so that the host in anybody's browser hears
+/// that the client plugin it runs may be stale:
+///
+/// - It says nothing that is not answered to whoever asks already. Its
+///   data is the account and the id of its new site folder, and the query
+///   service answers exactly that for any account, with no look at the
+///   account's `http.setPublic`: `/@<account>/site/...` (a file, with its
+///   id as ETag, or the folder's listing), `/ipfs/<id>` (what an id names)
+///   and `POST /plugin-ids` (the id of a named `.wasm` of an account's
+///   site): `serve_files` and `plugin_ids` in `query-service/src/lib.rs`.
+/// - The two events made for the same purpose are public for every
+///   account: `sites`' `SiteFileChanged` and `setcode`'s `CodeChanged`.
+/// - There is no audience "everyone who runs this app", and an app's new
+///   plugin must reach every person who has the app open.
+///
+/// The event of an account's FILES (`UI_FILES_CHANGED`, above) is not
+/// this one and stays the account's alone.
 fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     let folder = now.unwrap_or_default();
     // The `events` service holds the tree of the block's merkle events
@@ -184,7 +185,7 @@ fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     }
     let mut data = account.value.to_le_bytes().to_vec();
     data.extend_from_slice(&folder);
-    let packed = event_wire::pack(&site_audience(account), crate::UI_SITE_CHANGED, &data);
+    let packed = event_wire::pack(&event_wire::Audience::Public, crate::UI_SITE_CHANGED, &data);
     #[cfg(target_family = "wasm")]
     unsafe {
         psibase::native_raw::emitEvent(

@@ -357,7 +357,7 @@ version is live:
 | | service | event | audience | data |
 |---|---|---|---|---|
 | code | `setcode` | `CodeChanged` (bit 1; it was there before) | public | PSSZ `{ service, codeHash, vmType, vmVersion }` |
-| site | `ipfs` | `UI_SITE_CHANGED` (index 1) | public where the account's site is (`http.isPublic(account)`: its host answers who is not signed in), so that a host that keeps the app's plugin hears that it is stale (#2705); the account itself otherwise | the account (u64 little-endian), then the 32 bytes of `folder` |
+| site | `ipfs` | `UI_SITE_CHANGED` (index 1) | public, for every account, so that a host that runs the app's plugin hears that it is stale (#2705): it says what Files answers about any account's site to whoever asks, and `sites`' `SiteFileChanged` is public too. (Files' other event, index 0, "this account's files changed", stays the account's alone) | the account (u64 little-endian), then the 32 bytes of `folder` |
 
 ### Checking what is served against a proven event
 
