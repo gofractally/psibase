@@ -1,7 +1,7 @@
-//! `roles` on a tester chain: who may tell a role, what the query
-//! service answers while a service is the account's auth service and once
-//! it is not, who is answered, and who is told. Each test names the fault
-//! it is there to catch.
+//! `roles` on a tester chain: who may tell a role (the account's auth
+//! service, while it is that, and nobody else), what the query service
+//! answers once the account has another auth service, who is answered,
+//! and who is told. Each test names the fault it is there to catch.
 //!
 //! The auth services that speak here are `auth-any` and `auth-delg`
 //! themselves: on the tester chain a transaction may be sent as a system
@@ -21,7 +21,7 @@ const DAVE: AccountNumber = account!("dave");
 const ERIN: AccountNumber = account!("erin");
 const ANY: AccountNumber = auth_any::SERVICE;
 const DELG: AccountNumber = auth_delegate::SERVICE;
-const ONLY: &str = "only a service says who may act as an account";
+const ONLY: &str = "only the account's auth service";
 const STILL: &str = "still the account's auth service";
 
 fn accounts_on_auth_any(chain: &Chain) {
@@ -88,103 +88,69 @@ fn refused(reply: &serde_json::Value, text: &str) {
     assert!(reply["errors"].to_string().contains(text), "{reply}");
 }
 
-// FAULT: an account that is no service writes a row; a service writes a
-// row under another's name, or changes or removes another's; a row of a
-// service the account never selected is answered, or cannot be removed;
-// or a person's roles are answered to somebody else.
+// FAULT: somebody other than the account's auth service (another auth
+// service, a user, the account itself) gives or takes a role, and the row
+// is written or its user told; what the account's auth service says is
+// not written, or its user is not told; or a person's roles are answered
+// to somebody else.
 #[psibase::test_case(packages("Roles", "AuthDelegate"))]
-fn a_service_writes_under_its_own_name_and_is_answered_only_as_the_auth_service(
+fn only_the_accounts_auth_service_says_its_roles(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     accounts_on_auth_any(&chain);
-    let grant = |user, level| Grant { user, level };
-    // Not a service: refused.
-    for sender in [DAVE, ALICE] {
+    told(&chain);
+    // Another auth service (one alice never selected), a user, alice
+    // herself: refused.
+    for sender in [DELG, DAVE, ALICE] {
         Wrapper::push_from(&chain, sender)
             .tell(BOB, ALICE, APPROVE)
             .match_error(ONLY)?;
         Wrapper::push_from(&chain, sender)
-            .set(ALICE, vec![grant(BOB, APPROVE)])
+            .set(
+                ALICE,
+                vec![Grant {
+                    user: BOB,
+                    level: APPROVE,
+                }],
+            )
             .match_error(ONLY)?;
     }
-    assert_eq!(rows(&chain), vec![]);
-    // A SERVICE ALICE NEVER SELECTED says bob may act as her: the row
-    // stands under that service's name, is answered to nobody, and anybody
-    // removes it.
-    Wrapper::push_from(&chain, DELG)
-        .tell(BOB, ALICE, APPROVE)
-        .get()?;
-    assert_eq!(rows(&chain), vec![row(BOB, ALICE, DELG, APPROVE)]);
-    assert_eq!(roles(&chain, BOB), vec![]);
-    refused(
-        &ask(&chain, Some(BOB), ALICE),
-        "only an account you may act as",
-    );
-    assert_eq!(
-        Wrapper::push_from(&chain, ERIN)
-            .clear(ALICE, DELG, 10)
-            .get()?,
-        1
-    );
-    assert_eq!(rows(&chain), vec![]);
-    // (an account that does not exist has no auth service: the same)
+    // (an account that does not exist has no auth service)
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, account!("nobody"), APPROVE)
-        .get()?;
-    assert_eq!(roles(&chain, BOB), vec![]);
-    assert_eq!(
-        Wrapper::push_from(&chain, ERIN)
-            .clear(account!("nobody"), ANY, 10)
-            .get()?,
-        1
-    );
+        .match_error(ONLY)?;
+    // Nothing was written, nobody was told, nothing is answered.
     assert_eq!(rows(&chain), vec![]);
+    assert_eq!(told(&chain), vec![]);
+    assert_eq!(roles(&chain, BOB), vec![]);
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, ALICE, 4)
         .match_error("a level is")?;
 
-    // Her auth service says it: answered.
+    // Her auth service says it: written, told to bob, answered.
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, ALICE, PROPOSE)
         .get()?;
     assert_eq!(rows(&chain), vec![row(BOB, ALICE, ANY, PROPOSE)]);
+    assert_eq!(told(&chain), vec![set_event(BOB, ALICE, ANY, PROPOSE)]);
     assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "propose")]);
     // Told again at another level: the one row, changed.
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, ALICE, VIEW)
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "view")]);
-
-    // ANOTHER SERVICE SAYS MORE OF THE SAME TWO: its row stands beside the
-    // auth service's, under its own name. The auth service's row is as it
-    // was, and is the one answered.
-    Wrapper::push_from(&chain, DELG)
-        .tell(BOB, ALICE, APPROVE)
-        .get()?;
-    let mut both = rows(&chain);
-    both.sort_by_key(|r| r.level);
-    assert_eq!(
-        both,
-        vec![row(BOB, ALICE, ANY, VIEW), row(BOB, ALICE, DELG, APPROVE)]
-    );
-    assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "view")]);
-    // It replaces and takes back only what stands under its own name: its
-    // `set` is told what IT had said, and the other's row stays.
-    assert_eq!(
-        Wrapper::push_from(&chain, DELG)
-            .set(ALICE, vec![grant(CAROL, PROPOSE)])
-            .get()?,
-        vec![grant(BOB, APPROVE)]
-    );
-    Wrapper::push_from(&chain, DELG)
-        .tell(CAROL, ALICE, 0)
-        .get()?;
-    Wrapper::push_from(&chain, DELG).tell(BOB, ALICE, 0).get()?;
+    // Nor does anybody else take it back: the row stays, and bob is told
+    // of the change his auth service made and of nothing else.
+    for sender in [DELG, BOB] {
+        Wrapper::push_from(&chain, sender)
+            .tell(BOB, ALICE, 0)
+            .match_error(ONLY)?;
+        Wrapper::push_from(&chain, sender)
+            .set(ALICE, vec![])
+            .match_error(ONLY)?;
+    }
     assert_eq!(rows(&chain), vec![row(BOB, ALICE, ANY, VIEW)]);
-    // Nor does the person take it back.
-    Wrapper::push_from(&chain, BOB)
-        .tell(BOB, ALICE, 0)
-        .match_error(ONLY)?;
+    assert_eq!(told(&chain), vec![set_event(BOB, ALICE, ANY, VIEW)]);
     assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "view")]);
 
     // A person is answered about itself and about an account it may act
@@ -242,8 +208,10 @@ fn set_replaces_what_the_auth_service_said_of_the_account(
 }
 
 // FAULT: a row is still answered after the account selected another
-// auth service; what the former auth service writes is answered; rows of
-// the auth service in force can be cleared; or clearing is unbounded.
+// auth service; the former auth service can still write, or tells
+// somebody; the service the account selected cannot write, or its user is
+// not told; rows of the auth service in force can be cleared, or those of
+// the one that left cannot; or clearing is unbounded.
 #[psibase::test_case(packages("Roles", "AuthDelegate"))]
 fn what_a_former_auth_service_said_is_not_answered(
     chain: psibase::Chain,
@@ -266,37 +234,49 @@ fn what_a_former_auth_service_said_is_not_answered(
     accounts::Wrapper::push_from(&chain, ALICE)
         .setAuthServ(DELG)
         .get()?;
+    told(&chain);
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, CAROL), vec![]);
     // Dave owns her: that is read from auth-delg, which told nothing.
     assert_eq!(roles(&chain, DAVE), vec![role(ALICE, DELG, "approve")]);
-    // What the old auth service says of her now is written under its
-    // name and answered to nobody; what the new one says is answered.
-    Wrapper::push_from(&chain, ANY)
-        .tell(CAROL, ALICE, VIEW)
-        .get()?;
+    // The old auth service says nothing more of her: it neither gives,
+    // changes, takes back nor replaces, and nobody is told.
     Wrapper::push_from(&chain, ANY)
         .tell(CAROL, ALICE, APPROVE)
-        .get()?;
-    assert_eq!(roles(&chain, CAROL), vec![]);
-    Wrapper::push_from(&chain, DELG)
+        .match_error(ONLY)?;
+    Wrapper::push_from(&chain, ANY)
         .tell(ERIN, ALICE, VIEW)
-        .get()?;
-    assert_eq!(roles(&chain, ERIN), vec![role(ALICE, DELG, "view")]);
-    Wrapper::push_from(&chain, DELG)
-        .tell(ERIN, ALICE, 0)
-        .get()?;
+        .match_error(ONLY)?;
+    Wrapper::push_from(&chain, ANY)
+        .tell(BOB, ALICE, 0)
+        .match_error(ONLY)?;
+    Wrapper::push_from(&chain, ANY)
+        .set(ALICE, vec![])
+        .match_error(ONLY)?;
+    assert_eq!(told(&chain), vec![]);
+    // The one she selected may, and its user is told.
     Wrapper::push_from(&chain, DELG)
         .tell(DAVE, ALICE, APPROVE)
         .get()?;
+    assert_eq!(told(&chain), vec![set_event(DAVE, ALICE, DELG, APPROVE)]);
     assert_eq!(roles(&chain, DAVE), vec![role(ALICE, DELG, "approve")]);
     assert_eq!(
         ask(&chain, Some(DAVE), DAVE)["data"]["rolesOf"][0]["owned"],
         true
     );
 
-    // The old rows are all still there; only the reads leave them out.
-    assert_eq!(rows(&chain).len(), 4);
+    // The old rows are all still there, as they were; only the reads
+    // leave them out.
+    let mut all = rows(&chain);
+    all.sort_by_key(|r| (r.account.value, r.authService.value, r.user.value));
+    let mut expected = vec![
+        row(BOB, ALICE, ANY, APPROVE),
+        row(CAROL, ALICE, ANY, APPROVE),
+        row(DAVE, ALICE, DELG, APPROVE),
+        row(BOB, ERIN, ANY, APPROVE),
+    ];
+    expected.sort_by_key(|r| (r.account.value, r.authService.value, r.user.value));
+    assert_eq!(all, expected);
 
     // Anybody clears them, so many at a time; of the auth service that is
     // the account's now, nothing.
@@ -613,6 +593,93 @@ fn owned_accounts_never_take_the_place_of_a_told_role(
     Ok(())
 }
 
+// TODAY'S BEHAVIOUR OF THE BOUND, pinned so that a change of it must touch
+// this test (a person's own roles first, or rows the person has not
+// acknowledged last, would be such a change). Of the rows that name a
+// person, the first 64 (`roles+1`: `MAX_ROLES`) BY ACCOUNT NUMBER are
+// read, whoever wrote them and whenever. A row among them that is no
+// longer answered (its account selected another auth service) takes its
+// place in the read and is left out of the answer. The rows after the
+// 64th are not looked at. The answer says that it was cut.
+//
+// FAULT: other rows than the first by account number are answered, or in
+// another order; a row that is not answered takes no place in the read;
+// a cut answer does not say that it was cut, or a whole one says it was.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn a_person_named_by_more_accounts_than_the_bound_is_answered_the_first_by_account_number(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    // Sixty-six accounts, made in an order that is not their numbers', and
+    // the auth service of each says bob may view it.
+    let mut named: Vec<AccountNumber> = (0..66u32)
+        .map(|i| AccountNumber::from_exact(&format!("r{:07}", (i * 37) % 66)).unwrap())
+        .collect();
+    for name in &named {
+        chain.new_account(*name).unwrap();
+        Wrapper::push_from(&chain, ANY)
+            .tell(BOB, *name, VIEW)
+            .get()?;
+    }
+    named.sort_by_key(|name| name.value);
+    let as_answered = |names: &[AccountNumber]| -> Vec<_> {
+        names
+            .iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    ANY.to_string(),
+                    "view".to_string(),
+                    false,
+                    String::new(),
+                )
+            })
+            .collect()
+    };
+    // The first sixty-four by account number, in that order, and "more".
+    assert_eq!(
+        answered(&chain, BOB),
+        (as_answered(&named[..64]), true)
+    );
+
+    // The first of them selects another auth service. Its row is still
+    // read, in its place, and left out: sixty-three are answered, and the
+    // sixty-fifth does not move up.
+    let first = named[0];
+    auth_delegate::Wrapper::push_from(&chain, first)
+        .setOwner(CAROL)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, first)
+        .setAuthServ(DELG)
+        .get()?;
+    assert_eq!(
+        answered(&chain, BOB),
+        (as_answered(&named[1..64]), true)
+    );
+
+    // Its row cleared, the read begins at the second: the sixty-fifth is
+    // answered, the sixty-sixth is not, and the answer still says "more".
+    assert_eq!(
+        Wrapper::push_from(&chain, ERIN)
+            .clear(first, ANY, 10)
+            .get()?,
+        1
+    );
+    assert_eq!(
+        answered(&chain, BOB),
+        (as_answered(&named[1..65]), true)
+    );
+    // Sixty-four rows left: whole, and it does not say "more".
+    Wrapper::push_from(&chain, ANY)
+        .tell(BOB, named[65], 0)
+        .get()?;
+    assert_eq!(
+        answered(&chain, BOB),
+        (as_answered(&named[1..65]), false)
+    );
+    Ok(())
+}
+
 /// The registry's UI events since this was last asked: each with its
 /// readers.
 fn told(chain: &Chain) -> Vec<(Vec<AccountNumber>, RolesUi)> {
@@ -712,30 +779,42 @@ fn the_user_of_a_row_is_told_when_it_is_set_changed_or_removed(
         ]
     );
 
-    // A row of a service the account never selected: its user is told all
-    // the same (an event does not say that the row is answered). A row of
-    // auth-delg says `owned`.
+    // A row of auth-delg says `owned`. (The shop is made owned by alice:
+    // auth-delg is its auth service.)
+    let shop = account!("shop0000");
+    make_owned(&chain, BOB, shop, ALICE);
+    assert_eq!(told(&chain), vec![]);
+    Wrapper::push_from(&chain, DELG)
+        .tell(DAVE, shop, VIEW)
+        .get()?;
+    assert_eq!(told(&chain), vec![set_event(DAVE, shop, DELG, VIEW)]);
+    // A service that is not the account's auth service is refused, and
+    // nobody is told.
     Wrapper::push_from(&chain, DELG)
         .tell(DAVE, ERIN, VIEW)
-        .get()?;
-    assert_eq!(told(&chain), vec![set_event(DAVE, ERIN, DELG, VIEW)]);
+        .match_error(ONLY)?;
+    assert_eq!(told(&chain), vec![]);
 
-    // `clear`: each user whose row goes is told, and not whoever cleared.
+    // `clear`: once the shop has selected another auth service, each user
+    // whose row goes is told, and not whoever cleared.
     Wrapper::push_from(&chain, DELG)
-        .tell(BOB, ERIN, PROPOSE)
+        .tell(BOB, shop, PROPOSE)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, shop)
+        .setAuthServ(ANY)
         .get()?;
     told(&chain);
     assert_eq!(
         Wrapper::push_from(&chain, CAROL)
-            .clear(ERIN, DELG, 10)
+            .clear(shop, DELG, 10)
             .get()?,
         2
     );
     let mut gone = told(&chain);
     gone.sort_by_key(|(readers, _)| readers[0].value);
     let mut expected = vec![
-        removed_event(BOB, ERIN, DELG),
-        removed_event(DAVE, ERIN, DELG),
+        removed_event(BOB, shop, DELG),
+        removed_event(DAVE, shop, DELG),
     ];
     expected.sort_by_key(|(readers, _)| readers[0].value);
     assert_eq!(gone, expected);
@@ -797,10 +876,20 @@ fn who_may_act_as_an_account_is_answered_to_anybody(
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, ERIN, PROPOSE)
         .get()?;
-    // Alice: a service she never selected names carol; her auth service
-    // names dave.
+    // Alice: auth-delg was her auth service once (owner: erin) and named
+    // carol then; she selected auth-any again, which names dave. What
+    // auth-delg said and whom it has as her owner are still there.
+    auth_delegate::Wrapper::push_from(&chain, ALICE)
+        .setOwner(ERIN)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, ALICE)
+        .setAuthServ(DELG)
+        .get()?;
     Wrapper::push_from(&chain, DELG)
         .tell(CAROL, ALICE, APPROVE)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, ALICE)
+        .setAuthServ(ANY)
         .get()?;
     Wrapper::push_from(&chain, ANY)
         .tell(DAVE, ALICE, VIEW)

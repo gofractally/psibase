@@ -6,9 +6,9 @@
 //!
 //! A ROW IS ANSWERED ONLY WHILE IT IS TRUE: its auth service is the
 //! account's auth service NOW, read from `accounts` for each answer.
-//! Rows of a service that left the account, or that the account never
-//! selected (a service writes under its own name for any account), are
-//! never answered, cleared or not.
+//! (`roles` lets only the account's auth service write a row; this is the
+//! same check again, at the read.) Rows of a former auth service are never
+//! answered, cleared or not.
 //!
 //! ACCOUNTS OWNED THROUGH `auth-delg` are answered without a row here:
 //! OWNERSHIP IS READ, NOT COPIED. A query service reads no other
@@ -128,13 +128,23 @@ mod service {
 
         /// The rows of the registry that name `user`, while each is true.
         ///
-        /// At most `MAX_ROLES` rows are READ, answered or not: a row whose
-        /// service is not the account's auth service takes a place in the
-        /// read and is left out of the answer. So rows that name a person
-        /// for accounts that never selected their writer (any service may
-        /// write them) can push that person's roles out of this read; the
-        /// answer then says `more`, and anybody removes such rows
-        /// (`roles::clear`).
+        /// THE BOUND. The first `MAX_ROLES` rows BY ACCOUNT NUMBER (the
+        /// table's key: user, account, auth service) are READ, answered or
+        /// not; the rest are not looked at, and the answer says `more`. A
+        /// row whose service is no longer the account's auth service takes
+        /// its place in the read and is left out of the answer, until
+        /// somebody removes it (`roles::clear`).
+        ///
+        /// WHAT THAT COSTS. A row is written only by the auth service of
+        /// its account, so nobody fills this read with rows of accounts
+        /// that never selected them. But whoever makes accounts on an auth
+        /// service of its own can name `user` an actor of each: enough of
+        /// them, with numbers before those of the accounts `user` really
+        /// acts as, push those out of this read. The cure is in the order
+        /// read here (the person's own roles first, or rows the person has
+        /// not acknowledged last): a design step, not made yet. A test of
+        /// `roles` holds today's order
+        /// (`a_person_named_by_more_accounts_than_the_bound_...`).
         fn told(&mut self, user: AccountNumber) -> (Vec<Direct>, bool) {
             self.of(user)
                 .told

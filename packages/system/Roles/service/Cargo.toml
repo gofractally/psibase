@@ -1,6 +1,6 @@
 [package]
 name = "roles"
-description = "The registry of roles: rows {user, account, auth service, level} that a service writes under its own name, answered while it is the account's auth service"
+description = "The registry of roles: rows {user, account, auth service, level} that only the account's auth service sets"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
