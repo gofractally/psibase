@@ -197,7 +197,11 @@ pub fn at_block(block: u32) {
 /// The rating a page shows, from the counters of an event (one star first).
 fn rating_of(bars: &[u32; 5]) -> (Rating, u32) {
     let reviews: u64 = bars.iter().map(|n| *n as u64).sum();
-    let sum: u64 = bars.iter().zip(1u64..).map(|(n, stars)| *n as u64 * stars).sum();
+    let sum: u64 = bars
+        .iter()
+        .zip(1u64..)
+        .map(|(n, stars)| *n as u64 * stars)
+        .sum();
     let tenths = if reviews == 0 {
         0
     } else {
@@ -222,7 +226,10 @@ fn each_card(reads: &mut BTreeMap<Need, (u64, Read)>, app: &str, change: &dyn Fn
             Need::Featured | Need::MyCards => value.downcast_ref::<Vec<Card>>().and_then(|cards| {
                 cards.iter().any(|c| c.account == app).then(|| {
                     let mut cards = cards.clone();
-                    cards.iter_mut().filter(|c| c.account == app).for_each(change);
+                    cards
+                        .iter_mut()
+                        .filter(|c| c.account == app)
+                        .for_each(change);
                     Rc::new(cards) as Rc<dyn Any>
                 })
             }),
@@ -247,12 +254,14 @@ fn each_card(reads: &mut BTreeMap<Need, (u64, Read)>, app: &str, change: &dyn Fn
                     Rc::new(cards) as Rc<dyn Any>
                 })
             }),
-            Need::App(of) if of == app => value.downcast_ref::<Option<AppPage>>().and_then(|page| {
-                page.clone().map(|mut page| {
-                    change(&mut page.card);
-                    Rc::new(Some(page)) as Rc<dyn Any>
+            Need::App(of) if of == app => {
+                value.downcast_ref::<Option<AppPage>>().and_then(|page| {
+                    page.clone().map(|mut page| {
+                        change(&mut page.card);
+                        Rc::new(Some(page)) as Rc<dyn Any>
+                    })
                 })
-            }),
+            }
             _ => None,
         };
         if let Some(next) = next {
@@ -590,7 +599,11 @@ impl Root {
                 return Ok(Some(all));
             }
             // (A page that does not go on, or goes nowhere: the list ends here.)
-            if !page.more || page.end.is_empty() || page.end == asked_after || all.edges.len() == first {
+            if !page.more
+                || page.end.is_empty()
+                || page.end == asked_after
+                || all.edges.len() == first
+            {
                 all.has_next_page = page.more;
                 return Ok(Some(all));
             }
@@ -627,7 +640,10 @@ impl Root {
     /// is not in the store (or is no account's name). At most 200; more is
     /// this field's failure, not a shorter answer. Anybody's to see.
     /// Answered again as `apps` is.
-    fn cards(&self, accounts: Vec<String>) -> std::result::Result<Option<Vec<Option<Card>>>, String> {
+    fn cards(
+        &self,
+        accounts: Vec<String>,
+    ) -> std::result::Result<Option<Vec<Option<Card>>>, String> {
         if accounts.len() > MAX_CARDS {
             return Err(format!("at most {MAX_CARDS} cards are read in one query"));
         }
@@ -691,7 +707,11 @@ impl Root {
                 all.has_next_page = true;
                 return Ok(Some(all));
             }
-            if !page.more || page.end.is_empty() || page.end == asked_after || all.reviews.len() == first {
+            if !page.more
+                || page.end.is_empty()
+                || page.end == asked_after
+                || all.reviews.len() == first
+            {
                 all.has_next_page = page.more;
                 return Ok(Some(all));
             }
@@ -869,14 +889,21 @@ pub fn ui_event(body: &[u8]) -> Option<(u64, &[u8])> {
         return None;
     }
     let service = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
-    if psibase::AccountNumber::from_exact(&host::service()).ok().map(|s| s.value) != Some(service) {
+    if psibase::AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
         return None;
     }
     let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
     if ty & psibase::UI_EVENT_KIND_BIT == 0 {
         return None;
     }
-    Some((ty & psibase::UI_EVENT_TYPE_BITS, body.get(2 + u16_at(18)?..)?))
+    Some((
+        ty & psibase::UI_EVENT_TYPE_BITS,
+        body.get(2 + u16_at(18)?..)?,
+    ))
 }
 
 /// One subscription to the service as `user`: every event it is sent is

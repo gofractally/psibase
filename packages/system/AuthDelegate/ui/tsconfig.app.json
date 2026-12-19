@@ -1,0 +1,16 @@
+{
+    "extends": "../../../tsconfig.app.json",
+    "compilerOptions": {
+        "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "baseUrl": "./",
+        "paths": {
+            // Which hooks the page is built with is the build's choice (vite.config.mts: the live ones;
+            // vite.mock.config.mts: the dummy ones). The types are the live module's: both are `NewAccountHooks`.
+            "#hooks": ["src/hooks-live.ts"],
+            // (A `paths` here takes the place of the shared one: the library's line is said again.)
+            "@psibase/common-lib": ["../../../user/CommonApi/common/packages/common-lib/src"]
+        }
+    },
+    "include": ["src"]
+}

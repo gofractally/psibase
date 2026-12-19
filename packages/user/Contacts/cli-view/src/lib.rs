@@ -5,12 +5,20 @@
 //! list as a text to save, and what other apps ask for: choosing the one
 //! contact an app gets, and whether an app may look up names.
 //!
-//! It holds no logic: every key is a call to its own app's plugin, and it
-//! reads again when the plugin says something changed.
+//! It holds no logic. WHAT IT SHOWS IT WATCHES: three live queries on its
+//! own app's plugin (the window of the list with the count, the requests
+//! that wait, the apps that may look up names), kept open for as long as
+//! the view is; each is answered again when what it selects changes, and
+//! the view draws the answer. WHAT THE PERSON DOES is a call of the plugin
+//! that answers nothing to draw: what became of it comes as the next
+//! answer of a query. The view reads nothing again itself.
 
-use contacts_client_api::{self as api, events::ApiHandler as EventsHandler, what};
+pub mod queries;
+
+use api::live::{Asking, Contact, Granted, Status};
+use contacts_client_api::{self as api, what};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
-use psibase_client_plugin::{self as pcp, host, kind, Page, PageInfo, Remote, Result, Watcher};
+use psibase_client_plugin::{self as pcp, host, kind, live, Remote, Result};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -19,6 +27,13 @@ use std::cell::RefCell;
 
 /// How many contacts one screen asks for.
 pub const PAGE: u32 = 20;
+
+/// Under the list, only while changes made elsewhere do not arrive by
+/// themselves.
+pub const NOT_FOLLOWED: &str =
+    "Not updating by itself right now. It refreshes when you open this view or make a change.";
+/// The plugin was replaced by one with another schema while the view was open.
+pub const UPDATED: &str = "Contacts was updated: open it again.";
 
 #[derive(Clone, Default, PartialEq)]
 enum Mode {
@@ -31,7 +46,7 @@ enum Mode {
         focus: usize,
     },
     /// "Remove it?"
-    Remove(api::Contact),
+    Remove(Contact),
     /// Typing the beginning of a nickname.
     Find,
     /// Typing the path of a file to bring in; `replace`: contacts that are
@@ -40,17 +55,17 @@ enum Mode {
     /// The list as a text, and how far it is scrolled.
     Export { text: String, top: usize },
     /// Another app asks for one contact: the user chooses it in the list.
-    Pick(api::Asking),
+    Pick(Asking),
     /// Another app asks to look up names: allow or decline.
-    Allow(api::Asking),
+    Allow(Asking),
     /// Another app suggests an account for the list: add it, or not.
-    Suggest(api::Asking),
+    Suggest(Asking),
     /// The apps that may look up names, and which is selected.
     Apps(usize),
 }
 
 /// The account and the nickname offered of a `what::ADD` request.
-fn suggested(ask: &api::Asking) -> (String, String) {
+fn suggested(ask: &Asking) -> (String, String) {
     let mut lines = ask.text.split('\n');
     (
         lines.next().unwrap_or_default().to_string(),
@@ -61,16 +76,30 @@ fn suggested(ask: &api::Asking) -> (String, String) {
 #[derive(Default)]
 struct Book {
     screen: Option<Screen>,
-    rows: Vec<api::Contact>,
-    info: PageInfo,
-    /// The page shown.
-    at: Option<Page>,
+    /// The window of the list as last answered: its rows, how many
+    /// contacts come before it, and how many there are in all.
+    rows: Vec<Contact>,
+    from: u32,
+    total: u32,
+    /// How many contacts come before the window that is watched.
+    skip: u32,
     selected: usize,
     /// The beginning of a nickname the list is narrowed to, if any.
     finding: Option<String>,
-    status: Option<api::Status>,
-    waiting: Vec<api::Asking>,
-    granted: Vec<api::Granted>,
+    status: Option<Status>,
+    /// The requests that wait; None: not said yet.
+    waiting: Option<Vec<Asking>>,
+    granted: Vec<Granted>,
+    /// A request the client brought this view to the front for, before
+    /// the requests that wait were said.
+    presenting: Option<String>,
+    /// What is shown of Profiles is not kept current there.
+    not_followed: bool,
+    /// The live query of the list's window: another when the window is.
+    list: Option<live::Watch>,
+    /// The live queries of the requests and of the apps, for as long as
+    /// the view is open.
+    watches: Vec<live::Watch>,
     mode: Mode,
     message: String,
     /// More lines of the last answer (what an import left out).
@@ -80,7 +109,6 @@ struct Book {
 
 thread_local! {
     static BOOK: RefCell<Book> = RefCell::new(Book::default());
-    static READ: Watcher = Watcher::new();
 }
 
 fn with<R>(f: impl FnOnce(&mut Book) -> R) -> R {
@@ -205,7 +233,7 @@ fn list_lines(b: &Book, lines: &mut Vec<Line<'static>>, hits: &mut Vec<(usize, S
             style,
         ));
     }
-    match (b.info.has_previous_page, b.info.has_next_page) {
+    match (b.from > 0, b.from + (b.rows.len() as u32) < b.total) {
         (false, true) => lines.push(Line::styled("  PageDown shows more.", dim)),
         (true, true) => lines.push(Line::styled(
             "  PageDown shows more, PageUp the ones before.",
@@ -335,10 +363,14 @@ fn redraw() {
                                     dim,
                                 ));
                             }
-                            if !b.waiting.is_empty() {
+                            if b.not_followed {
+                                lines.push(Line::styled(format!("  {NOT_FOLLOWED}"), dim));
+                            }
+                            let waiting = b.waiting.as_deref().unwrap_or_default();
+                            if !waiting.is_empty() {
                                 lines.push(Line::from(""));
                                 lines.push(Line::styled("Waiting for you", head));
-                                for ask in &b.waiting {
+                                for ask in waiting {
                                     hits.push((lines.len(), "r".to_string()));
                                     lines.push(Line::from(match ask.what.as_str() {
                                         what::PICK => format!("  {} asks you to choose a contact   (r: choose)", ask.app),
@@ -413,63 +445,194 @@ fn outcome(result: Result<api::Outcome>, done: String) -> bool {
     }
 }
 
-/// Everything shown, read again. One read in flight; the newest wins.
-async fn load() -> Result<()> {
-    let watcher = READ.with(Watcher::clone);
-    watcher
-        .run(|| async {
-            let (page, finding) = with(|b| {
-                (
-                    b.at.clone().unwrap_or_else(|| Page::first(PAGE)),
-                    b.finding.clone(),
-                )
-            });
-            let status = plugin().status().await?;
-            let rows = match finding {
-                Some(prefix) => plugin().find(prefix, page).await?,
-                None => plugin().contacts(page).await?,
-            };
-            let waiting = plugin().requests(Page::first(20)).await?;
-            let granted = plugin().permissions(Page::first(20)).await?;
-            with(|b| {
-                b.status = Some(status);
-                b.info = rows.page_info;
-                b.rows = rows.edges.into_iter().map(|e| e.node).collect();
-                b.selected = b.selected.min(b.rows.len().saturating_sub(1));
-                b.waiting = waiting.edges.into_iter().map(|e| e.node).collect();
-                b.granted = granted.edges.into_iter().map(|e| e.node).collect();
-            });
-            Ok(())
-        })
-        .await
+/// What a live query could not say, as a failure to show.
+fn unread(text: String) -> pcp::Error {
+    if text == api::live::NOT_SIGNED_IN {
+        pcp::Error::of(kind::NOT_SIGNED_IN, text)
+    } else {
+        pcp::Error::new(text)
+    }
 }
 
-async fn reload() {
-    if let Err(error) = load().await {
-        say(Err(error));
+/// Reads one answer of a live query with the reader made for its query:
+/// the data, or why there is none.
+macro_rules! read {
+    ($query:ident, $item:expr) => {
+        $item
+            .map_err(|e: pcp::Error| e.text().to_string())
+            .and_then(
+                |live: live::Live| match queries::$query::read(&live.answer) {
+                    Ok(queries::$query::Answer::Data {
+                        data: Some(data),
+                        errors,
+                    }) => Ok((live, data, errors.first().map(|e| e.message.clone()))),
+                    Ok(queries::$query::Answer::Data { errors, .. }) => Err(errors
+                        .first()
+                        .map(|e| e.message.clone())
+                        .unwrap_or_default()),
+                    Ok(queries::$query::Answer::Refused(why)) => Err(why),
+                    Ok(queries::$query::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+                    Err(why) => Err(why.to_string()),
+                },
+            )
+    };
+}
+
+/// WATCHES THE WINDOW OF THE LIST that is to be shown (`skip`, and what is
+/// being found): the query that was open for another window is let go of.
+/// What is on the screen stays until this one's first answer.
+fn watch_list() {
+    let (skip, prefix) = with(|b| (b.skip, b.finding.clone()));
+    let Ok(request) = (queries::list::Variables {
+        skip,
+        first: PAGE,
+        prefix,
+    })
+    .request() else {
+        return;
+    };
+    let watch = live::watch(&host::service(), request, move |item| {
+        match read!(list, item) {
+            Ok((live, data, failed)) => {
+                with(|b| {
+                    b.not_followed = !live.followed;
+                    if let Some(status) = data.status {
+                        b.status = Some(Status {
+                            contacts: status.contacts,
+                            profiles_on: status.profiles_on,
+                            profiles_refused: status.profiles_refused,
+                            waiting: status.waiting,
+                        });
+                    }
+                    if let Some(page) = data.contacts {
+                        b.from = skip;
+                        b.total = page.total;
+                        b.rows = page
+                            .rows
+                            .into_iter()
+                            .map(|row| Contact {
+                                account: row.account,
+                                nickname: row.nickname,
+                                note: row.note,
+                                display_name: row.display_name,
+                                ..Contact::default()
+                            })
+                            .collect();
+                        b.selected = b.selected.min(b.rows.len().saturating_sub(1));
+                    }
+                });
+                match failed {
+                    Some(why) => say(Err(unread(why))),
+                    None => redraw(),
+                }
+            }
+            Err(why) => say(Err(unread(why))),
+        }
+    });
+    with(|b| b.list = Some(watch));
+}
+
+/// Opens the view's live queries: every answer is put where it is drawn
+/// from, and drawn. Kept until the view ends.
+fn watch() {
+    let app = host::service();
+    let requests = queries::requests::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let permissions = queries::permissions::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let watches = vec![
+        live::watch(&app, requests, |item| match read!(requests, item) {
+            Ok((_, data, _)) => {
+                let waiting: Vec<Asking> = data
+                    .requests
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|row| Asking {
+                        id: row.id,
+                        app: row.app,
+                        origin: row.origin,
+                        what: row.what,
+                        text: row.text,
+                        asked_at: row.asked_at,
+                    })
+                    .collect();
+                let presenting = with(|b| {
+                    b.waiting = Some(waiting);
+                    b.presenting.take()
+                });
+                match presenting {
+                    Some(request) => presented(&request),
+                    None => redraw(),
+                }
+            }
+            Err(why) => say(Err(unread(why))),
+        }),
+        live::watch(&app, permissions, |item| match read!(permissions, item) {
+            Ok((_, data, _)) => {
+                with(|b| {
+                    b.granted = data
+                        .permissions
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|row| Granted {
+                            app: row.app,
+                            what: row.what,
+                            since: row.since,
+                        })
+                        .collect();
+                    if let Mode::Apps(selected) = &mut b.mode {
+                        *selected = (*selected).min(b.granted.len().saturating_sub(1));
+                    }
+                });
+                redraw();
+            }
+            Err(why) => say(Err(unread(why))),
+        }),
+    ];
+    with(|b| b.watches = watches);
+    watch_list();
+}
+
+/// Another window of the list: `skip` contacts come before it.
+fn turn(skip: u32) {
+    with(|b| {
+        b.skip = skip;
+        b.selected = 0;
+    });
+    watch_list();
+}
+
+/// The client brought this view to the front for `request`: what it is,
+/// is in what the live query of the requests said.
+fn presented(request: &str) {
+    match with(|b| {
+        b.waiting
+            .as_ref()
+            .map(|waiting| waiting.iter().find(|ask| ask.id == request).cloned())
+    }) {
+        Some(Some(asking)) => decide(asking),
+        Some(None) => say(Ok("That request was decided already.".to_string())),
+        // (Not said yet: decided when it is.)
+        None => with(|b| b.presenting = Some(request.to_string())),
     }
     redraw();
 }
 
-/// Another page of the list.
-async fn turn(page: Page) {
-    with(|b| {
-        b.at = Some(page);
-        b.selected = 0;
-    });
-    reload().await;
-}
-
 /// The user decides a request of another app here.
-fn decide(asking: api::Asking) {
-    with(|b| {
+fn decide(asking: Asking) {
+    let moved = with(|b| {
         b.message.clear();
         b.report.clear();
         b.failed = false;
-        b.finding = None;
-        b.at = None;
         b.selected = 0;
+        b.finding.take().is_some() || std::mem::take(&mut b.skip) != 0
     });
+    // (A contact is chosen from the whole list, from its top.)
+    if moved {
+        watch_list();
+    }
     enter(match asking.what.as_str() {
         what::PICK => Mode::Pick(asking),
         what::ADD => Mode::Suggest(asking),
@@ -534,23 +697,13 @@ impl ViewHandler for View {
         redraw();
         if first {
             term::client().hint(HINT.to_string());
-            reload().await;
+            watch();
         }
         Ok(())
     }
 
     async fn present(&self, _route: String, request: String) -> Result<()> {
-        // The client brought this view to the front for a request: what it
-        // is, the plugin recorded when the other app asked.
-        match plugin().pending_request(request).await {
-            Ok(Some(asking)) => {
-                decide(asking);
-                reload().await;
-            }
-            Ok(None) => say(Ok("That request was decided already.".to_string())),
-            Err(error) => say(Err(error)),
-        }
-        redraw();
+        presented(&request);
         Ok(())
     }
 
@@ -565,25 +718,16 @@ impl ViewHandler for View {
                     with(|b| b.selected = (b.selected + 1).min(b.rows.len().saturating_sub(1)))
                 }
                 "PageDown" => {
-                    if let Some(cursor) =
-                        with(|b| b.info.has_next_page.then(|| b.info.end_cursor.clone()))
-                    {
-                        turn(Page::after(PAGE, cursor)).await;
+                    if let Some(next) = with(|b| {
+                        let next = b.from + b.rows.len() as u32;
+                        (next < b.total).then_some(next)
+                    }) {
+                        turn(next);
                     }
                 }
                 "PageUp" => {
-                    // What is found is paged from the front only: back to its beginning.
-                    if let Some(cursor) = with(|b| {
-                        b.info
-                            .has_previous_page
-                            .then(|| b.info.start_cursor.clone())
-                    }) {
-                        turn(if with(|b| b.finding.is_some()) {
-                            Page::first(PAGE)
-                        } else {
-                            Page::before(PAGE, cursor)
-                        })
-                        .await;
+                    if let Some(from) = with(|b| (b.from > 0).then_some(b.from)) {
+                        turn(from.saturating_sub(PAGE));
                     }
                 }
                 row if row.starts_with("row:") => {
@@ -599,7 +743,7 @@ impl ViewHandler for View {
             Mode::List => match code {
                 "Esc" | "q" => {
                     if with(|b| b.finding.take().is_some()) {
-                        turn(Page::first(PAGE)).await;
+                        turn(0);
                     } else {
                         term::client().quit();
                     }
@@ -626,7 +770,7 @@ impl ViewHandler for View {
                 "/" => {
                     with(|b| b.finding = Some(String::new()));
                     enter(Mode::Find);
-                    turn(Page::first(PAGE)).await;
+                    turn(0);
                 }
                 "i" => enter(Mode::Import {
                     path: String::new(),
@@ -645,22 +789,22 @@ impl ViewHandler for View {
                             .as_ref()
                             .is_some_and(|s| s.profiles_on && !s.profiles_refused)
                     });
-                    let result = plugin().show_profiles(!on).await;
-                    say(match result {
-                        Ok(true) => Ok("What accounts say of themselves is shown.".to_string()),
-                        Ok(false) => Ok("What accounts say of themselves is not shown.".to_string()),
+                    // (Whether they are shown is the list's own answer; here
+                    // only what could not be done is said.)
+                    match plugin().show_profiles(!on).await {
+                        Ok(()) => say(Ok(String::new())),
                         Err(error) if error.kind() == kind::NEEDS_USER => {
-                            Err(pcp::Error::new("Profiles has to let Contacts read names first: open Profiles and allow it there, then press p here."))
+                            say(Err(pcp::Error::new("Profiles has to let Contacts read names first: open Profiles and allow it there, then press p here.")))
                         }
-                        Err(error) => Err(error),
-                    });
-                    reload().await;
+                        Err(error) => say(Err(error)),
+                    }
                 }
                 "g" => enter(Mode::Apps(0)),
                 "r" => {
-                    if let Some(asking) = with(|b| b.waiting.first().cloned()) {
+                    if let Some(asking) =
+                        with(|b| b.waiting.as_ref().and_then(|w| w.first().cloned()))
+                    {
                         decide(asking);
-                        reload().await;
                     }
                 }
                 _ => {}
@@ -718,7 +862,6 @@ impl ViewHandler for View {
                         },
                     ) {
                         enter(Mode::List);
-                        reload().await;
                     }
                 }
                 _ => {
@@ -740,7 +883,6 @@ impl ViewHandler for View {
                         plugin().remove(contact.account.clone()).await,
                         format!("{} is removed from your contacts.", contact.account),
                     );
-                    reload().await;
                 }
                 "n" | "Esc" => enter(Mode::List),
                 _ => {}
@@ -749,14 +891,14 @@ impl ViewHandler for View {
                 "Esc" => {
                     with(|b| b.finding = None);
                     enter(Mode::List);
-                    turn(Page::first(PAGE)).await;
+                    turn(0);
                 }
                 "Enter" => enter(Mode::List),
                 _ => {
                     let mut prefix = with(|b| b.finding.clone().unwrap_or_default());
                     if typed(&mut prefix, &key) {
                         with(|b| b.finding = Some(prefix));
-                        turn(Page::first(PAGE)).await;
+                        turn(0);
                     }
                 }
             },
@@ -791,7 +933,6 @@ impl ViewHandler for View {
                         },
                         Err(error) => say(Err(error)),
                     }
-                    reload().await;
                 }
                 _ => {
                     if typed(&mut path, &key) {
@@ -826,7 +967,6 @@ impl ViewHandler for View {
                         true => format!("{} gets no contact.", asking.app),
                         false => format!("{} gets {account}.", asking.app),
                     }));
-                    reload().await;
                 }
             }
             Mode::Suggest(asking) => {
@@ -854,7 +994,6 @@ impl ViewHandler for View {
                             }));
                         }
                     }
-                    reload().await;
                 }
             }
             Mode::Allow(asking) => {
@@ -870,7 +1009,6 @@ impl ViewHandler for View {
                         true => format!("{} may look up names in your contacts.", asking.app),
                         false => format!("{} may not look up names in your contacts.", asking.app),
                     }));
-                    reload().await;
                 }
             }
             Mode::Apps(selected) => match code {
@@ -884,7 +1022,6 @@ impl ViewHandler for View {
                         let result = plugin().revoke(app.clone()).await;
                         say(result.map(|_| format!("{app} may no longer look up names: it is asked about again next time.")));
                         with(|b| b.mode = Mode::Apps(0));
-                        reload().await;
                     }
                 }
                 _ => {}
@@ -899,29 +1036,16 @@ impl ViewHandler for View {
     }
 }
 
-impl EventsHandler for View {
-    async fn contacts_changed(&self) -> Result<()> {
-        reload().await;
-        Ok(())
-    }
-    async fn requests_changed(&self) -> Result<()> {
-        reload().await;
-        Ok(())
-    }
-    async fn permission_changed(&self, _app: String) -> Result<()> {
-        reload().await;
-        Ok(())
-    }
-}
-
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {
         if m.from == pcp::envelope::HOST {
             term::view::api_dispatch(&View, &m.method, &m.body).await
         } else {
-            api::events::api_dispatch(&View, &m.method, &m.body).await
+            // (The plugin's event for the dock: this view reads through its live queries.)
+            Ok(Vec::new())
         }
     },
 }

@@ -77,7 +77,9 @@ describe("the question an app's page asks, and its end", () => {
         ["a question's number below zero", { ask: -2 }],
         ["an app with a capital", { app: "Exchange" }],
         ["an app that starts with a digit", { app: "1exchange" }],
-        ["an app of 19 characters", { app: "a".repeat(19) }],
+        ["AN APP OF 25 CHARACTERS, one more than the chain takes", { app: "a".repeat(25) }],
+        ["an app that ends in a hyphen", { app: "exchange-" }],
+        ["an app with two hyphens together", { app: "ex--change" }],
         ["an app with a dot", { app: "ex.change" }],
         ["an app that is not text", { app: 7 }],
         ["a reason of 161 characters", { reason: "r".repeat(161) }],
@@ -92,8 +94,12 @@ describe("the question an app's page asks, and its end", () => {
         expect(overOf(payload)).toBeUndefined();
         expect(actedOf(payload)).toBeUndefined();
     });
-    it("an app of 18 characters, with digits and dashes, is an app", () => {
-        expect(askedOf({ ...ASK, app: "a2345678901234-678" })?.app).toBe("a2345678901234-678");
+    // (BY THE TREE'S RULE FOR AN APP'S NAME, the longest the chain takes: not by a shorter one of Home's own.)
+    it.each([
+        ["of 24 characters, the longest the chain takes", "a".repeat(24)],
+        ["of 24 with digits and hyphens between them", `${"a2345-".repeat(3)}b23456`],
+    ])("an app %s is an app", (_name, app) => {
+        expect(askedOf({ ...ASK, app })?.app).toBe(app);
     });
     it("its end: which question, and nothing else", () => {
         expect(overOf({ kind: "dock-background-over", session: 4, ask: 2, app: "exchange" })).toEqual({ kind: "dock-background-over", session: 4, ask: 2 });

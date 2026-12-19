@@ -15,6 +15,8 @@ const appDirectory = path.resolve(__dirname);
 // build goes to mock-build/, and only a build that succeeded is moved over the page, in one rename.
 // HOME_MOCK_ROOT names another folder to build FROM (a copy of this one's page and `src`, with a fault planted:
 // e2e/launcher-faults.mjs), and HOME_MOCK_OUT another folder to put the page in; such a page is shown to nobody.
+// A COPY HOLDS THE PAGE AND `src` AND NOTHING ELSE: what its sources import from outside the package (the tree's shared
+// rules, packages/shared-ui/lib) is the tree's own file, found from this package's place (`outsideFromHere`).
 const root = path.resolve(process.env.HOME_MOCK_ROOT ?? appDirectory);
 const built = path.resolve(root, "mock-build");
 const shown = path.resolve(process.env.HOME_MOCK_OUT ?? path.join(root, "mock-dist"));
@@ -54,11 +56,25 @@ const oneFile = (): Plugin => ({
     },
 });
 
+/** In a copy: an import that leaves the copy by a relative path is read from where it leads out of this package's own `src`. */
+const outsideFromHere = (): Plugin => ({
+    name: "home-mock-outside-from-here",
+    enforce: "pre",
+    resolveId(source, importer) {
+        if (root === appDirectory || !importer || !source.startsWith("../")) return null;
+        const from = path.dirname(importer.split("?")[0]);
+        const within = path.relative(root, from);
+        // (An importer that is not the copy's, or an import that stays in the copy: as it is.)
+        if (within.startsWith("..") || path.isAbsolute(within) || !path.relative(root, path.resolve(from, source)).startsWith("..")) return null;
+        return this.resolve(path.resolve(appDirectory, within, source), importer, { skipSelf: true });
+    },
+});
+
 export default defineConfig({
     root,
     base: "./",
     publicDir: false,
-    plugins: [oneFile()],
+    plugins: [outsideFromHere(), oneFile()],
     resolve: {
         alias: [{ find: "#hooks", replacement: path.resolve(root, "src/hooks-dummy.ts") }],
     },

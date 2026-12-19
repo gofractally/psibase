@@ -65,6 +65,57 @@ STORED_BYTES_DIFFER = {
 }
 
 
+# Cases whose report holds values made from the key of the chain's vault.
+# Each tester draws that key at random for each chain, so these values are
+# another in every run. Lines that differ between the two runs of the C++
+# tester are not compared anyway; but a value of few possibilities (the
+# result of a memcmp, say) is now and then the same in both C++ runs and
+# another in the Rust run, and the line is then compared. For exactly these
+# cases the verdict must be equal and the reports of the same length; their
+# lines may differ.
+# (Module, case) -> what in the report is made from the key.
+RANDOM_KEY_DIFFER = {
+    ("XKeys-test.wasm", "a node-local service signs as an account with its key in the node's vault"):
+        "the key, and for each of 128 signatures the result of memcmp(s, half the order) (XKeys-test.cpp:107)",
+}
+
+# Cases the Rust tester passes and the C++ tester is known not to, each with
+# why. For exactly these cases the verdicts are to be as the list says: pass
+# under psitest-rs, and not pass (failed, or stopped at a REQUIRE) under the
+# C++ tester in both of its runs. Their reports are not compared. A case of
+# the list that the C++ tester passes is reported as different, so that the
+# line is taken out when what it waits on is there; a case the Rust tester
+# does not pass is different as any other.
+# (Module, case) -> reason.
+PASSKEY_VAULT = ("Rust only: the case enrols or signs in with a passkey, which makes or unlocks "
+                 "the node's vault; the C++ tester's test vault has no passkeys (TestVault.hpp)")
+FILES_REPLY = ("waits on the C++ files reply (paused): the C++ HttpSocket takes no reply that is "
+               "a file of the store (\"Invalid flags for HttpSocket: 2\"), as psinode_test_file_store")
+RUST_ONLY = {
+    ("XAdmin-test.wasm", "x-admin: where a request comes from makes it an admin's only on a test node's socket"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin login: whether visitors must sign in is set by the admin page and nobody else'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-http: with nothing set visitors must sign in, except on a test node; what an admin sets is what counts on both'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-admin login: the admin's cookie counts only on a request of the admin page's own"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin login: a sign-in that was begun is finished, however many others begin after it'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-http: x-admin's own server is not taken away or pointed elsewhere"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin hand-over: the touch is spent at the begin, and the keys are taken only with a proof for this request'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-admin vault: a grant is not made or redeemed by a browser's request"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-admin vault: a sign-in with the passkey unlocks the node's vault"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin vault: a second passkey waits until a passkey that unlocks the vault approves it'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-admin vault: a chain account appointed as admin reads the vault's state and nothing more"): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin vault: a passkey that gives its secret when it is made unlocks the vault with the enrolment, in one touch'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", 'x-admin vault: an enrolment the vault refuses still enrols, and says what the vault said'): PASSKEY_VAULT,
+    ("XAdmin-test.wasm", "x-admin vault: a service's secret is set and removed with a touch of the passkey, and is never said back"): PASSKEY_VAULT,
+    ("XIpfs-test.wasm", 'x-ipfs: a block is stored only under the id of its bytes'): FILES_REPLY,
+    ("XIpfs-test.wasm", 'x-ipfs: a larger file is uploaded in parts, in order, each checked'): FILES_REPLY,
+    ("XIpfs-test.wasm", 'x-ipfs: files and directories are served from the file store'): FILES_REPLY,
+    ("XIpfs-test.wasm", 'x-ipfs: a file of more than 1024 parts is the tree the IPFS tools build'): FILES_REPLY,
+    ("XIpfs-test.wasm", "x-ipfs: what it serves never runs as a page of the node's host"): FILES_REPLY,
+    ("XIpfs-test.wasm", "x-ipfs: the node's administrator stores, and nobody else until storing is charged for"): FILES_REPLY,
+}
+
+
 def mirror(build, where):
     """A directory with a link to every entry of the build directory."""
     os.makedirs(where, exist_ok=True)
@@ -237,19 +288,43 @@ def run_testers(name, args, tag, opts, env, reuse):
     return runs, outputs
 
 
-def classify(name, order, by_name, stored_bytes_differ=None):
+def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, random_key_differ=None):
     """The cases of module `name`, each with what every tester said of it
     (`by_name[case][tester] = (verdict, lines)`): how many are equal, which
     differ, which differ and are allowed to (`stored_bytes_differ`, by
-    default STORED_BYTES_DIFFER), how many vary between the two C++ runs."""
+    default STORED_BYTES_DIFFER), how many vary between the two C++ runs,
+    and which are as `rust_only` (by default RUST_ONLY) names them: passed
+    by the Rust tester and not by the C++ tester. Those are in no other
+    count. A case of `random_key_differ` (by default RANDOM_KEY_DIFFER) is
+    allowed as one of `stored_bytes_differ` is, if its reports are of the
+    same length; what is allowed for it carries its "why"."""
     if stored_bytes_differ is None:
         stored_bytes_differ = STORED_BYTES_DIFFER
+    if rust_only is None:
+        rust_only = RUST_ONLY
+    if random_key_differ is None:
+        random_key_differ = RANDOM_KEY_DIFFER
     equal, different, varying = 0, [], 0
     allowed = []
+    named = []
     for key in order:
         cpp = by_name[key].get("cpp")
         cpp2 = by_name[key].get("cpp2")
         rs = by_name[key].get("rs")
+        if (name, key) in rust_only:
+            said = {t: (v[0] if v else "absent") for t, v in (("cpp", cpp), ("cpp2", cpp2), ("rs", rs))}
+            cpp_said = said["cpp"] if said["cpp"] == said["cpp2"] else f"{said['cpp']} / {said['cpp2']}"
+            if said["rs"] == "pass" and said["cpp"] in ("fail", "cut") and said["cpp2"] in ("fail", "cut"):
+                named.append({"case": key, "cpp": cpp_said, "rs": said["rs"], "reason": rust_only[(name, key)]})
+            elif said["rs"] == "pass" and "pass" in (said["cpp"], said["cpp2"]):
+                different.append({"case": key, "cpp": cpp_said, "rs": said["rs"],
+                                  "first": "the case is named as one the C++ tester does not pass (RUST_ONLY), "
+                                           "and it passes: take its line out"})
+            else:
+                different.append({"case": key, "cpp": cpp_said, "rs": said["rs"],
+                                  "first": "the case is named as one only the Rust tester passes (RUST_ONLY), "
+                                           "and that is not what the testers said"})
+            continue
         if cpp is not None and rs is not None and cpp2 is not None and cpp[1] != cpp2[1]:
             # The test varies by itself.
             varying += 1
@@ -282,13 +357,20 @@ def classify(name, order, by_name, stored_bytes_differ=None):
             diff = first_difference(cpp[1], rs[1])
             allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
             equal += 1
+        elif cpp[1] != rs[1] and (name, key) in random_key_differ and len(cpp[1]) == len(rs[1]):
+            # The same verdict and as many lines; lines made from the
+            # vault's key differ (see RANDOM_KEY_DIFFER).
+            diff = first_difference(cpp[1], rs[1])
+            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]},
+                            "why": "made from the vault's random key: " + random_key_differ[(name, key)]})
+            equal += 1
         elif cpp[1] != rs[1]:
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
                               "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
         else:
             equal += 1
-    return equal, different, allowed, varying
+    return equal, different, allowed, varying, named
 
 
 def compare_module(module, args, opts, env):
@@ -338,13 +420,18 @@ def compare_module(module, args, opts, env):
                 by_name[key].pop(tester, None)
         result["alone"].append(key)
 
-    equal, different, allowed, varying = classify(name, order, by_name)
+    equal, different, allowed, varying, named = classify(name, order, by_name)
     result["cases"] = len(order)
     result["equal"] = equal
     result["different"] = different
     result["allowed"] = allowed
     result["varying"] = varying
-    result["status_equal"] = result["runs"]["cpp"]["status"] == result["runs"]["rs"]["status"]
+    result["rust_only"] = named
+    # The two testers end with the same status; or the Rust tester with 0
+    # and the C++ tester not, where a case named Rust-only is why.
+    result["status_equal"] = (result["runs"]["cpp"]["status"] == result["runs"]["rs"]["status"]
+                              or (bool(named) and result["runs"]["rs"]["status"] == 0
+                                  and result["runs"]["cpp"]["status"] != 0))
     result.update(compare_logs(cpp_log, cpp2_log, rs_log))
     # What a tester said last, if it did not end with status 0: the reason
     # a run stopped is there.
@@ -399,14 +486,15 @@ def main():
 
     results = []
     all_equal = True
-    print(f"{'module':28} {'cases':>5} {'equal':>5} {'diff':>4} {'vary':>4}  status cpp/rs    seconds cpp/rs  log")
+    print(f"{'module':28} {'cases':>5} {'equal':>5} {'diff':>4} {'vary':>4} {'rs only':>7}  status cpp/rs    seconds cpp/rs  log")
     for module in modules:
         result = compare_module(module, args, opts, env)
         results.append(result)
         runs = result["runs"]
         ok = not result["different"] and result["status_equal"]
         all_equal = all_equal and ok
-        print(f"{result['module']:28} {result['cases']:5} {result['equal']:5} {len(result['different']):4} {result['varying']:4}  "
+        print(f"{result['module']:28} {result['cases']:5} {result['equal']:5} {len(result['different']):4} {result['varying']:4} "
+              f"{len(result['rust_only']):7}  "
               f"{str(runs['cpp']['status']):>7}/{str(runs['rs']['status']):<7} "
               f"{runs['cpp']['seconds']:7}/{runs['rs']['seconds']:<7} "
               f"{'equal' if result['log_equal'] else str(len(result['log_records_different'])) + ' kinds differ'}"
@@ -422,8 +510,17 @@ def main():
             elif first:
                 print(f"        {first}")
         for d in result["allowed"]:
-            print(f"    allowed (the size of a stored block, block-sections.md section 11) {d['case']!r}: "
-                  f"line {d['first']['line']}")
+            why = d.get("why", "the size of a stored block, block-sections.md section 11")
+            print(f"    allowed ({why}) {d['case']!r}: line {d['first']['line']}")
+        reasons = []
+        for d in result["rust_only"]:
+            if d["reason"] not in reasons:
+                reasons.append(d["reason"])
+        for reason in reasons:
+            cases_of = [d for d in result["rust_only"] if d["reason"] == reason]
+            print(f"    Rust only, by name (RUST_ONLY), {len(cases_of)} cases: {reason}")
+            for d in cases_of:
+                print(f"        {d['case']!r}: cpp {d['cpp']}, rs {d['rs']}")
         for tester in ("cpp", "rs"):
             for line in runs[tester].get("last", []):
                 print(f"    {tester} last: {line}")
@@ -433,8 +530,9 @@ def main():
     total = sum(r["cases"] for r in results)
     equal = sum(r["equal"] for r in results)
     allowed = sum(len(r["allowed"]) for r in results)
+    named = sum(len(r["rust_only"]) for r in results)
     print(f"\n{len(results)} modules, {total} cases, {equal} equal ({allowed} of them allowed to differ in their report), "
-          f"{total - equal} different; "
+          f"{named} named as passed by the Rust tester only, {total - equal - named} different; "
           f"details in {os.path.join(opts.out, 'results.json')}")
     return 0 if all_equal else 1
 

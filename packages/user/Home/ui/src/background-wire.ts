@@ -10,6 +10,7 @@
 // again here because Home shows it. Text that is not so is never cut to fit: it is not shown.
 //
 // Nothing here touches the page, and nothing runs on a clock.
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
 
 /** The most characters of the reason an app gives when it asks, and of its words for a transaction it sent. */
@@ -18,7 +19,8 @@ export const WORDS_MAX = 120;
 /** The most apps a list is read for: more than any account has. */
 export const ROWS_MAX = 256;
 
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+/** An app is its account's name as an address spells one: the tree's shared rule for it (packages/shared-ui/lib/account-form.ts). */
+const APP = appNamePattern;
 /** What plain words have none of: the control characters, the line separators, and the marks that turn the direction of text around (first and last code point of each run). */
 const NOT_PLAIN: readonly (readonly [number, number])[] = [
     [0x00, 0x1f],

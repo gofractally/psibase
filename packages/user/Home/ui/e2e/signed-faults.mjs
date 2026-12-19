@@ -238,7 +238,7 @@ const FAULTS = [
     { name: "the page's notice is not handed the way to say what was seen", file: MOCK, find: "signedMissed: reading.signedMissed, signedTold: reading.signedTold },", put: "signedMissed: reading.signedMissed, signedTold: () => Promise.resolve({ ok: true }) }," },
     // ---- whose it was: an account of any length the chain takes ----
     { name: "the notice's sentence is kept on one line", file: BGCSS, find: ".bg-notice b { font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }", put: ".bg-notice b { font-size: 14px; line-height: 1.3; white-space: nowrap; }" },
-    { name: "the reader holds the account to the app's pattern", file: WIRE, find: "!accountNamePattern.test(said.account)) return undefined;", put: "!APP.test(said.account)) return undefined;" },
+    { name: "the reader holds the account to eighteen characters", file: WIRE, find: "!accountNamePattern.test(said.account)) return undefined;", put: "!/^[a-z0-9][a-z0-9-]{0,17}$/.test(said.account)) return undefined;" },
     // ---- under a supervisor whose frame names no such call ----
     { name: "a supervisor whose frame names no such call lists its lines all the same", file: DUMMY, find: `signedList: watch("signedList", () => (named.includes("signed") ? `, put: `signedList: watch("signedList", () => (named.length >= 0 ? ` },
     { name: "the page says of every supervisor that it names everything", file: MOCK, find: `dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);`, put: `dummy.names(["signed", "signed-elsewhere"]);` },

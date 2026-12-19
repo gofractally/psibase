@@ -87,22 +87,22 @@ describe("an app's own sub-seed keys, asked by the host for the app's client plu
     // FAULT CAUGHT: the new way derives from anything but the app's sub-seed as before (the app-keys extension, a
     // seed of the host's, another suite): every address of a wallet moves.
     it("are the keys the vault answers that app itself: the same extended public key, as its 78 bytes, and the same signature", async () => {
-        const before = (await asApp<{ extendedPublic: string }>("bitcoin", { op: "extended-public", key: ref(ACCOUNT) })).extendedPublic;
-        const now = (await own<{ key: string }>("bitcoin", { op: "extended-public", key: ref(ACCOUNT) })).key;
+        const before = (await asApp<{ extendedPublic: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).extendedPublic;
+        const now = (await own<{ key: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key;
         expect(now).toMatch(/^[0-9a-f]{156}$/);
         expect(xpubText(now)).toBe(before);
         const item = { kind: "ecdsa", key: ref(CHILD), digest: DIGEST };
-        const signedBefore = (await asApp<{ signatures: string[] }>("bitcoin", { op: "sign", items: [item] })).signatures;
-        expect((await own<{ signatures: string[] }>("bitcoin", { op: "sign", items: [item] })).signatures).toEqual(signedBefore);
+        const signedBefore = (await asApp<{ signatures: string[] }>("btc", { op: "sign", items: [item] })).signatures;
+        expect((await own<{ signatures: string[] }>("btc", { op: "sign", items: [item] })).signatures).toEqual(signedBefore);
     });
 
     // FAULT CAUGHT: the signature is made with the account path's key (not the child asked for), with a high s
     // (Bitcoin refuses it), or with a random nonce (two signatures of one digest give the key away to nobody, but a
     // repeated nonce over two digests does: the nonce must be the digest's own).
     it("sign with the key AT THE PATH ASKED: the signature verifies under the child public key anybody derives from the extended key; low s; the same twice", async () => {
-        const account = HDKey.fromExtendedKey(xpubText((await own<{ key: string }>("bitcoin", { op: "extended-public", key: ref(ACCOUNT) })).key));
+        const account = HDKey.fromExtendedKey(xpubText((await own<{ key: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key));
         const child = account.deriveChild(0).deriveChild(5).publicKey!;
-        const sign = async () => (await own<{ signatures: string[] }>("bitcoin", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).signatures[0];
+        const sign = async () => (await own<{ signatures: string[] }>("btc", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).signatures[0];
         const signature = await sign();
         expect(signature).toMatch(/^[0-9a-f]{128}$/);
         expect(secp256k1.verify(hexToBytes(signature), hexToBytes(DIGEST), child, { lowS: true })).toBe(true);
@@ -110,7 +110,7 @@ describe("an app's own sub-seed keys, asked by the host for the app's client plu
         expect(secp256k1.Signature.fromCompact(signature).hasHighS()).toBe(false);
         expect(await sign()).toBe(signature);
         // (Taproot's: BIP340 under the same child, x-only.)
-        const schnorrSig = (await own<{ signatures: string[] }>("bitcoin", { op: "sign", items: [{ kind: "schnorr", key: ref(CHILD), message: DIGEST }] })).signatures[0];
+        const schnorrSig = (await own<{ signatures: string[] }>("btc", { op: "sign", items: [{ kind: "schnorr", key: ref(CHILD), message: DIGEST }] })).signatures[0];
         expect(schnorr.verify(hexToBytes(schnorrSig), hexToBytes(DIGEST), child.slice(1))).toBe(true);
     });
 
@@ -118,25 +118,25 @@ describe("an app's own sub-seed keys, asked by the host for the app's client plu
     // key gives away every app's), or the account is not.
     it("another app, and another seed of the same app, have other keys", async () => {
         const key = async (app: string, seed = "bitcoin") => (await own<{ key: string }>(app, { op: "extended-public", key: ref(ACCOUNT, seed) })).key;
-        const mine = await key("bitcoin");
-        expect([await key("evil"), await key("btcwallet"), await key("bitcoin", "other")].filter((k) => k === mine)).toEqual([]);
+        const mine = await key("btc");
+        expect([await key("evil"), await key("btcwallet"), await key("btc", "other")].filter((k) => k === mine)).toEqual([]);
     });
 
     // FAULT CAUGHT: an app (through the older `host:vault`, where Supervisor says the APP is calling and passes
     // its request on as it is) names another app and has that app's keys sign.
     it("is the host's request only: the same words from an app are refused, and nothing is signed", async () => {
-        for (const as of ["evil", "bitcoin", "supervisor"])
-            await expect(own("bitcoin", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] }, as)).rejects.toMatchObject({ code: "invalid-input" });
+        for (const as of ["evil", "btc", "supervisor"])
+            await expect(own("btc", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] }, as)).rejects.toMatchObject({ code: "invalid-input" });
     });
 
     // FAULT CAUGHT: the wrapper is a way round to everything the vault does for whoever is named: the account's
     // own signing key (`ks/sign`, by naming the app `host`), a secret handed out (`derive-secret`), a sub-seed
     // made or destroyed.
     it("carries an app's wallet requests and no other: a key-store request, a derived secret, an erasable seed inside it are refused, whatever app is named", async () => {
-        for (const app of ["bitcoin", "host"])
+        for (const app of ["btc", "host"])
             for (const request of [
                 { op: "ks/sign", digest: DIGEST, publicKey: "00" },
-                { op: "ks/own", account: "bob", app: "bitcoin", request: { op: "status" } },
+                { op: "ks/own", account: "bob", app: "btc", request: { op: "status" } },
                 { op: "ks/roots", account: "bob" },
                 { op: "derive-secret", seed: "bitcoin", label: "x", length: 32 },
                 { op: "create-erasable", seed: "erasable/x" },
@@ -152,12 +152,12 @@ describe("an app's own sub-seed keys, asked by the host for the app's client plu
 
     // FAULT CAUGHT: a locked vault's keys are used (a kept copy of the secret), or its state is said as open.
     it("say the vault's state, and use nothing of a vault that is locked", async () => {
-        expect(await own("bitcoin", { op: "status" })).toEqual({ state: "unlocked" });
-        expect(await own("bitcoin", { op: "list-imported" })).toEqual({ names: [] });
-        expect(await own("bitcoin", { op: "status" }, "host", "carol")).toEqual({ state: "none" });
+        expect(await own("btc", { op: "status" })).toEqual({ state: "unlocked" });
+        expect(await own("btc", { op: "list-imported" })).toEqual({ names: [] });
+        expect(await own("btc", { op: "status" }, "host", "carol")).toEqual({ state: "none" });
         await session.lockVault("bob");
-        expect(await own("bitcoin", { op: "status" })).toEqual({ state: "locked" });
-        await expect(own("bitcoin", { op: "extended-public", key: ref(ACCOUNT) })).rejects.toMatchObject({ code: "locked" });
-        await expect(own("bitcoin", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).rejects.toMatchObject({ code: "locked" });
+        expect(await own("btc", { op: "status" })).toEqual({ state: "locked" });
+        await expect(own("btc", { op: "extended-public", key: ref(ACCOUNT) })).rejects.toMatchObject({ code: "locked" });
+        await expect(own("btc", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).rejects.toMatchObject({ code: "locked" });
     });
 });

@@ -33,7 +33,7 @@ const MAX_NAME = 40;
 const MAX_LINE = 100;
 const MAX_CARDS = 200;
 /** Only the store's own picture door, with the version it names: nothing else is ever asked of it for a picture. */
-const ICON = /^\/listing\/[a-z0-9-]{1,18}\/icon(\?v=[A-Za-z0-9]{1,80})?$/;
+const ICON = /^\/listing\/(?=[a-z0-9-]{1,24}(?:\/|$))[a-z0-9]+(?:-[a-z0-9]+)*\/icon(\?v=[A-Za-z0-9]{1,80})?$/;
 
 const line = (value: unknown, most: number) => (typeof value === "string" ? value.replace(/\p{Cc}/gu, " ").trim().slice(0, most) : "");
 

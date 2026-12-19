@@ -22,7 +22,9 @@ describe("the question whether an app may read the record", () => {
         ["a question's number under zero", { ask: -1 }],
         ["an app that is no account's name", { app: "Activity" }],
         ["an app that is a path", { app: "../activity" }],
-        ["an app's name of nineteen characters", { app: "a".repeat(19) }],
+        ["AN APP'S NAME OF TWENTY-FIVE CHARACTERS, one more than the chain takes", { app: "a".repeat(25) }],
+        ["an app's name that begins with a digit, as an account's may", { app: "1activity" }],
+        ["an app's name that ends in a hyphen", { app: "activity-" }],
         ["no app", { app: undefined }],
     ])("not read: %s", (_name, wrong) => {
         expect(signedAskedOf({ ...ASK, ...wrong })).toBeUndefined();
@@ -30,8 +32,12 @@ describe("the question whether an app may read the record", () => {
     it.each([null, undefined])("nothing (%s) is no message: not read, and nothing is thrown", (payload) => {
         expect(signedAskedOf(payload)).toBeUndefined();
     });
-    it("an account's name of eighteen characters, with a digit and a hyphen, is one", () => {
-        expect(signedAskedOf({ ...ASK, app: "tool-library-12345" })?.app).toBe("tool-library-12345");
+    // (BY THE TREE'S RULE FOR AN APP'S NAME, the longest the chain takes: not by a shorter one of Home's own.)
+    it.each([
+        ["of twenty-four characters, the longest the chain takes", "a".repeat(24)],
+        ["of twenty-four with digits and hyphens between them", `${"a2345-".repeat(3)}b23456`],
+    ])("an app's name %s is one", (_name, app) => {
+        expect(signedAskedOf({ ...ASK, app })?.app).toBe(app);
     });
 });
 
@@ -67,12 +73,11 @@ describe("a transaction applied as the account that this browser did not send", 
     it("AN ID IS ONE ID HOWEVER IT WAS WRITTEN: capitals are said in small letters", () => {
         expect(elsewhereOf({ ...SEEN, id: ID.toUpperCase() })?.id).toBe(ID);
     });
-    // THE ACCOUNT IS READ BY THE ACCOUNT'S RULE, NOT AN APP'S: since the long names a person's name is up to 24
-    // characters (an app's address spells 18), and the frame says it whole.
+    // THE ACCOUNT IS READ BY THE ACCOUNT'S RULE, NOT AN APP'S: a person's name is up to 24 characters and may begin
+    // with a digit, as no app's does, and the frame says it whole.
     it.each([
         ["of twenty-four characters, the longest the chain takes", "a".repeat(24)],
         ["of twenty-four with digits and hyphens between them", `${"a2345-".repeat(3)}b23456`],
-        ["of nineteen, one more than an app's address spells", "a".repeat(19)],
         ["that begins with a digit, as no app's does", "1alice"],
     ])("an account's name %s is read", (_name, account) => {
         expect(elsewhereOf({ ...SEEN, account })).toEqual({ ...SEEN, account });

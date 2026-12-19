@@ -134,6 +134,8 @@ const WATCHED: [name: string, open: (hooks: HomeHooks) => Watch<unknown>, asks: 
     ["changedKeys", (h) => h.changedKeys, [["key-roots", "changed_keys", undefined]]],
     ["rolesOf", (h) => h.rolesOf("alice1"), [["roles", "roles_of", { who: "alice1" }]]],
     ["settingsFile", (h) => h.settingsFile, [["home", "settings_read", undefined]]],
+    // (Contacts' own call for the dock, `contact(account)`: its published schema has no `isContact` and no `user`.)
+    ["isContact", (h) => h.isContact("bob22"), [["contacts", "contact", { account: "bob22" }]]],
 ];
 /** What is read once, and what the person does (`PRESSED`: those, by name): the same. */
 const PRESSED = ["addApp", "removeApp", "adoptKey", "dismissKey", "writeSettings"];
@@ -210,6 +212,17 @@ describe("what the live hooks make of a plugin's answer", () => {
         expect([many.data?.keys.length, many.data?.full.length, many.data?.more]).toEqual([128, 16, false]);
         expect((await first((h) => h.changedKeys, null)).data).toEqual({ keys: [], more: false, full: [] });
     });
+    it("the keys that changed, BY THE TREE'S RULES FOR A NAME: an account of 24 characters (digits first, hyphens between) and an app of 24 are rows; 25 of either, an app that starts with a digit, a name that ends in a hyphen are none", async () => {
+        const good = { account: "bob22", app: "chat", was: "3f9a 11c0 7e52 a8d4", now: "b071 5c2e 9d10 44fa", answer: false };
+        const [account24, app24] = ["9a-" + "b".repeat(21), "a" + "b".repeat(23)];
+        const said = {
+            keys: [{ ...good, account: account24 }, { ...good, app: app24 }, { ...good, account: "b".repeat(25) }, { ...good, app: "a".repeat(25) }, { ...good, app: "9chat" }, { ...good, account: "bob-" }, { ...good, app: "chat-" }],
+            more: false,
+            full: [app24, "a".repeat(25), "9chat", "chat-", "chat"],
+        };
+        const read = await first((h) => h.changedKeys, said);
+        expect([read.data?.keys.map((key) => [key.account, key.app]), read.data?.full]).toEqual([[[account24, "chat"], ["bob22", app24]], [app24, "chat"]]);
+    });
     it("the accounts one may act as: the registry's rows of that account; what is no list could not be asked, and is never 'none'", async () => {
         const rows = [{ account: "bakery5", auth_service: "auth-multi", level: "approve", waiting: 2 }, { account: "till9", auth_service: "auth-delg", level: "approve", via: "bakery5" }];
         expect((await first((h) => h.rolesOf("alice1"), rows)).data?.map((role) => [role.account, role.authService, role.waiting])).toEqual([["bakery5", "auth-multi", 2]]);
@@ -222,6 +235,27 @@ describe("what the live hooks make of a plugin's answer", () => {
         expect((await first((h) => h.settingsFile, "")).data).toEqual(new Uint8Array(0));
         for (const none of [null, undefined, 7]) expect((await first((h) => h.settingsFile, none)).data).toBeNull();
         for (const not of ["0", "zz", "00 ff"]) expect((await first((h) => h.settingsFile, not)).error?.reason, not).toBe("not bytes");
+    });
+    it("A CONTACT: yes only where the plugin answers a contact that is that very account; none, another account's, or anything else is no", async () => {
+        expect(await first((h) => h.isContact("bob22"), { account: "bob22", nickname: "Bob", note: "", addedAt: 7, displayName: "", bio: "", picture: "", pictureBlock: 0 })).toEqual(answered(true));
+        for (const not of [null, undefined, {}, { account: "carol3" }, { isContact: true }, { user: "alice1", isContact: true }, true, "bob22"]) expect((await first((h) => h.isContact("bob22"), not)).data, JSON.stringify(not)).toBe(false);
+    });
+    it("a contact that could not be asked is a failure in the plugin's words, never 'not a contact'", async () => {
+        const failed = await first((h) => h.isContact("bob22"), () => {
+            throw new Error("not-signed-in");
+        });
+        expect([failed.data, failed.error?.reason]).toEqual([undefined, "not-signed-in"]);
+    });
+    it("THE CONTACT IS ASKED WITHOUT THE DOCK'S LIVE QUERIES: none of them is of Contacts, none is fetched for it, and no live query is opened", async () => {
+        let fetched = 0;
+        const plugins = door();
+        plugins.answers(() => ({ account: "bob22" }));
+        const hooks = hooksLive(() => (fetched++, Promise.reject(new Error("not fetched"))));
+        hooks.connect(plugins.way);
+        hooks.began("alice1");
+        const bob = watching(hooks.isContact("bob22"));
+        await turn();
+        expect([bob.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered(true)], 0, 0, ["app", "apps", "categories", "featured", "fuel", "money", "myApps", "provider"]]);
     });
     it("what is read once: the accounts of a host's registry, and an invitation's yes only where the plugin says `true`", async () => {
         const { hooks, answers } = made();
@@ -265,6 +299,46 @@ describe("what the live hooks make of a plugin's answer", () => {
 });
 
 describe("when the live hooks ask again by themselves: a plugin's event, and nothing else", () => {
+    it("A CONTACT, when the plugin says the contacts changed: FIRST that the answer handed before holds no longer, then the answer now; no other event of any plugin asks", async () => {
+        const { hooks, asked, answers, tells, heard } = made();
+        let contacts = ["bob22"];
+        answers((_app, _method, args) => (contacts.includes((args as { account: string }).account) ? args : null));
+        const bob = watching(hooks.isContact("bob22"));
+        await turn();
+        contacts = [];
+        tells("appstore", "changed");
+        tells("contacts", "changed");
+        expect(bob.items).toEqual([answered(true)]);
+        tells("contacts", "contacts_changed");
+        // (At once, before anything is answered: whoever keeps the old answer lets go of it now.)
+        expect(bob.items).toEqual([answered(true), { pending: false, followed: false }]);
+        await turn();
+        expect(bob.items[2]).toEqual(answered(false));
+        expect([asked, [...heard.keys()]]).toEqual([[["contacts", "contact", { account: "bob22" }], ["contacts", "contact", { account: "bob22" }]], ["contacts contacts_changed"]]);
+    });
+    it("a contact's watch that is stopped when it is told so is not asked for again", async () => {
+        const { hooks, asked, tells } = made();
+        const stop: (() => void)[] = [];
+        const items: Live<boolean>[] = [];
+        stop.push(hooks.isContact("bob22")((now) => void (items.push(now), now.data === undefined && !now.error && stop[0]())));
+        await turn();
+        tells("contacts", "contacts_changed");
+        await turn();
+        expect([asked, items]).toEqual([[["contacts", "contact", { account: "bob22" }]], [answered(false), { pending: false, followed: false }]]);
+    });
+    it("the contacts change while NOBODY IS SIGNED IN: nothing is asked and nothing more is said; asked again for whoever signs in next", async () => {
+        const { hooks, asked, tells } = made();
+        const once: Asked = ["contacts", "contact", { account: "bob22" }];
+        const bob = watching(hooks.isContact("bob22"));
+        await turn();
+        hooks.began(null);
+        const said = bob.items.length;
+        tells("contacts", "contacts_changed");
+        await turn();
+        expect([asked, bob.items.length - said]).toEqual([[once], 0]);
+        hooks.began("carol3");
+        expect(asked).toEqual([once, once]);
+    });
     it("A CHANGE OF MEMBERS is handed on with the block the plugin says it is of (read at that block or after), and only to whoever listens to that service", async () => {
         const { hooks, asked, tells } = made();
         const multi = watching(hooks.members("auth-multi"));
@@ -333,6 +407,22 @@ describe("another account (the dock closed its channels): every watch that is op
         // (Somebody signs in again: asked for them.)
         hooks.began("carol3");
         expect(asked).toEqual([once, once, once, once]);
+    });
+    it("A CONTACT IS OF WHO IS SIGNED IN, AND THE ANSWER NAMES NOBODY: one on its way when another account signs in is nobody's (never the list of the one before under this one's name), and it is asked again for the account now signed in", async () => {
+        const { hooks, asked, answers } = made();
+        const late: ((said: unknown) => void)[] = [];
+        answers(() => new Promise((said) => late.push(said)));
+        const bob = watching(hooks.isContact("bob22"));
+        const once: Asked = ["contacts", "contact", { account: "bob22" }];
+        hooks.began("carol3");
+        // (alice1's list had bob22: said after carol3 signed in.)
+        late[0]({ account: "bob22" });
+        await turn();
+        const meanwhile = bob.items.map((item) => item.data);
+        // (carol3's has not.)
+        late[1](null);
+        await turn();
+        expect([meanwhile, bob.items.map((item) => item.data), asked]).toEqual([[undefined], [undefined, false], [once, once]]);
     });
     it("the same supervisor given again is not listened to twice; another one is listened to anew", async () => {
         const { hooks, way, tells } = made();
@@ -760,8 +850,8 @@ describe("the account's figures (its fuel, its balance): ANSWERED LIVE by the pl
     });
 });
 
-describe("the account's apps, the store and the contact gate: ANSWERED LIVE by the App Store's and Contacts' plugins, each as that app's own view", () => {
-    const PUBLISHED = { appstore: "../../../AppStore/client-plugin/api/schema.bin", contacts: "../../../Contacts/client-plugin/api/schema.bin" };
+describe("the account's apps and the store: ANSWERED LIVE by the App Store's plugin, as that app's own view", () => {
+    const PUBLISHED = { appstore: "../../../AppStore/client-plugin/api/schema.bin" };
     /** A query text prepared here, by psio's compiler, against the schema `app`'s plugin publishes: what the build's own preparing has to come to. */
     const preparedHere = (app: keyof typeof PUBLISHED, text: string) => loadPrepared<object, unknown>(prepareArtifact(loadSchema(new Uint8Array(fs.readFileSync(path.resolve(__dirname, PUBLISHED[app])))), text));
     const CARD = "account name line icon";
@@ -795,7 +885,6 @@ describe("the account's apps, the store and the contact gate: ANSWERED LIVE by t
         watching(hooks.featured);
         watching(hooks.apps("money", "wa"));
         watching(hooks.app("chat"));
-        watching(hooks.isContact("bob22"));
         void hooks.categories();
         await turn();
         expect(lives.map((one) => [one.app, one.query])).toEqual([
@@ -803,7 +892,6 @@ describe("the account's apps, the store and the contact gate: ANSWERED LIVE by t
             ["appstore", preparedHere("appstore", `{ featured { ${CARD} } }`).request({})],
             ["appstore", preparedHere("appstore", `query($first: Int!, $category: String!, $search: String!) { apps(first: $first, category: $category, search: $search) { edges { node { ${CARD} } } hasNextPage } }`).request({ first: 24, category: "money", search: "wa" })],
             ["appstore", preparedHere("appstore", `query($account: String!) { app(account: $account) { card { ${CARD} } } }`).request({ account: "chat" })],
-            ["contacts", preparedHere("contacts", "query($account: String!) { user isContact(account: $account) }").request({ account: "bob22" })],
             ["appstore", preparedHere("appstore", "{ categories }").request({})],
         ]);
         expect([asked, [...heard.keys()], listened]).toEqual([[], [], []]);
@@ -860,22 +948,6 @@ describe("the account's apps, the store and the contact gate: ANSWERED LIVE by t
             [false, true, undefined, "the store's service did not answer"],
         ]);
     });
-    it("A CONTACT: yes or no as the plugin says it for the account signed in here, again whenever the list changes; a check that FAILED is a failure (never 'not a contact'), and so is another account's answer", async () => {
-        const { hooks, asked, lives, answer } = store();
-        const bob = watching(hooks.isContact("bob22"));
-        await turn();
-        lives[0].onItem(answer({ data: { user: "alice1", isContact: true } }));
-        lives[0].onItem(answer({ data: { user: "alice1", isContact: false } }));
-        lives[0].onItem(answer({ data: { user: "alice1", isContact: null }, ...failure("isContact", "not-signed-in") }));
-        lives[0].onItem(answer({ data: { user: "carol3", isContact: true } }));
-        expect(bob.items.map(said)).toEqual([
-            [false, true, true, undefined],
-            [false, true, false, undefined],
-            [false, true, undefined, "not-signed-in"],
-            [false, true, undefined, OF_ANOTHER],
-        ]);
-        expect([asked, lives.length]).toEqual([[], 1]);
-    });
     it("THE STORE'S CATEGORIES ARE READ ONCE: the first answer is the answer, held to the store's own categories, and the query is let go; one that could not be read fails with the reason, and is let go as well", async () => {
         const { hooks, asked, lives, answer } = store();
         const once = hooks.categories();
@@ -892,17 +964,15 @@ describe("the account's apps, the store and the contact gate: ANSWERED LIVE by t
         await expect(failed).rejects.toThrow("appstore has no client plugin");
         expect([asked, lives.length]).toEqual([[], 3]);
     });
-    it("ANOTHER ACCOUNT: the account's apps and the contact's watch are told at once that what they were handed holds no longer, the queries of the account before are let go, and each is opened for the account now signed in", async () => {
+    it("ANOTHER ACCOUNT: the account's apps are told at once that what they were handed holds no longer, the query of the account before is let go, and it is opened for the account now signed in", async () => {
         const { hooks, lives, answer } = store();
         const apps = watching(hooks.myApps);
-        const bob = watching(hooks.isContact("bob22"));
         await turn();
         lives[0].onItem(answer({ data: { user: "alice1", myApps: [card("tokens", "Wallet")] } }));
-        lives[1].onItem(answer({ data: { user: "alice1", isContact: true } }));
         hooks.began("carol3");
-        expect([apps.items.at(-1), bob.items.at(-1)]).toEqual([{ pending: false, followed: false }, { pending: false, followed: false }]);
-        expect(lives.map((one) => [one.app, one.stopped])).toEqual([["appstore", true], ["contacts", true], ["appstore", false], ["contacts", false]]);
-        lives[2].onItem(answer({ data: { user: "carol3", myApps: [] } }));
+        expect(apps.items.at(-1)).toEqual({ pending: false, followed: false });
+        expect(lives.map((one) => [one.app, one.stopped])).toEqual([["appstore", true], ["appstore", false]]);
+        lives[1].onItem(answer({ data: { user: "carol3", myApps: [] } }));
         expect(said(apps.items.at(-1)!)).toEqual([false, true, [], undefined]);
     });
 });

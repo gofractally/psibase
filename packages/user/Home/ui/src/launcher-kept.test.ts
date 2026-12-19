@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+// (What can be an app's account is the dock's own word for it, as desk.ts gives it to `keptLayout`.)
+import { isApp } from "./desk";
 import { MAX_KEPT_APPS, keptLayout } from "./launcher-kept";
-
-const isApp = (name: unknown): name is string => typeof name === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(name);
 
 describe("the launcher's layout, as it is kept in the account's settings", () => {
     it("what was kept is taken as it was arranged: the pages, the folders with their names, in order", () => {

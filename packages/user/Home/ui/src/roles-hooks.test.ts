@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_OWNERS, connectRoles, roles, standingAsked } from "./roles-hooks";
+import { readFileSync } from "node:fs";
+
+import { isNetworksOwn, mayFrame } from "./arrive";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, roles, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -133,5 +136,46 @@ describe("where an account stands (roles-hooks standingAsked, standingOf): the p
         vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
         connectRoles(registry(noPlugin), () => "alice");
         expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: false });
+    });
+});
+
+describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
+    it("are two, each the auth service's own page that makes one: an owned account, then a shared one", () => {
+        expect(makeAccountWays()).toEqual([
+            { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
+            { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
+        ]);
+        expect([OWNED_AUTH, SHARED_AUTH, NEW_ACCOUNT_PATH]).toEqual(["auth-delg", "auth-multi", "/new.html"]);
+    });
+
+    it("open a page the dock frames ONLY BY ITS OWN RULE: the store does not list the service and the producers speak for its account", async () => {
+        // Each service's account is owned by the network's root, which is the producers' own; another service of
+        // the same kind somebody else made is owned by them.
+        const auth: Record<string, string> = { "auth-delg": "auth-delg", "auth-multi": "auth-delg", root: "producers", "auth-fake": "auth-delg", mallory: "auth-sig" };
+        const owner: Record<string, string> = { "auth-delg": "root", "auth-multi": "root", "auth-fake": "mallory" };
+        const standing = (app: string) =>
+            standingAsked(
+                app,
+                async (account) => auth[account],
+                async (account) => (owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+            );
+        const framed = async (app: string, listed: boolean) => mayFrame({ app, inDock: false, networksOwn: isNetworksOwn({ listed, standing: await standing(app) }) });
+        for (const row of makeAccountWays()) {
+            expect(await framed(row.app, false)).toBe(true);
+            // (Listed in the store, it is the person's to add: not framed for one who has not.)
+            expect(await framed(row.app, true)).toBe(false);
+        }
+        expect(await framed("auth-fake", false)).toBe(false);
+        // (Not asked yet, or it could not be asked: never framed.)
+        expect(mayFrame({ app: OWNED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: false, standing: undefined }) })).toBe(false);
+    });
+
+    it("are drawn a finger high, and pressed open the row's own page in the dock", () => {
+        const css = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
+        expect(css).toMatch(/\.item\.make \{ min-height: 44px; \}/);
+        const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+        expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
+        expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
+        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
     });
 });

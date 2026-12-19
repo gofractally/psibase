@@ -737,10 +737,11 @@ impl Node {
             }
             Node::Indent(width, nested) => {
                 let data = nested.format(record);
-                // The C++ condition ends `&& !os.str().back() != '\n'`,
-                // which is true whatever the last character is: the break
-                // is added even after a newline.
-                if !data.is_empty() && !out.is_empty() {
+                // A break before the block, unless the text so far
+                // already ends with one (the C++ node's formatter, as
+                // corrected in gofractally/psibase#2651: it wrote the
+                // break after a line break too, an empty line).
+                if !data.is_empty() && !out.is_empty() && out.last() != Some(&b'\n') {
                     out.push(b'\n');
                 }
                 let mut indenting = true;
@@ -899,6 +900,21 @@ mod tests {
             "  a\n"
         );
         assert_eq!(f("x{Indent:2:{Channel}}", &base()), "x");
+        // A block right after a line break gets no empty line before it
+        // (two of the cases of gofractally/psibase#2651; a value that itself
+        // ends with a line break is not made here: the record's values are
+        // written on one line).
+        assert_eq!(
+            f(
+                "x{Indent:2:{Message}}{Indent:4:{Channel}}",
+                &base().with("Message", "m").with("Channel", "c")
+            ),
+            "x\n  m\n    c\n"
+        );
+        assert_eq!(
+            f("head\n{Indent:2:{Message}}", &base().with("Message", "m")),
+            "head\n  m\n"
+        );
         assert_eq!(
             f("{Syslog:rfc5424}{Message}", &base().with("Channel", "chain")),
             "<134>1 2025-12-02T08:49:00.301Z node1.example.com psinode 4242 chain [timeQuality tzKnown=\"1\" isSynced=\"1\"] Produced block"

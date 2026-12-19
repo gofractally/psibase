@@ -10,7 +10,6 @@ import appsQuery from "./queries/appstore/apps.graphql";
 import categoriesQuery from "./queries/appstore/categories.graphql";
 import featuredQuery from "./queries/appstore/featured.graphql";
 import myAppsQuery from "./queries/appstore/myApps.graphql";
-import isContactQuery from "./queries/contacts/isContact.graphql";
 import providerQuery from "./queries/profiles/provider.graphql";
 import moneyQuery from "./queries/tokens/money.graphql";
 import fuelQuery from "./queries/vserver/fuel.graphql";
@@ -24,5 +23,4 @@ export const PREPARED: Queries = {
     categories: loadPrepared(categoriesQuery),
     apps: loadPrepared(appsQuery),
     app: loadPrepared(appQuery),
-    isContact: loadPrepared(isContactQuery),
 };

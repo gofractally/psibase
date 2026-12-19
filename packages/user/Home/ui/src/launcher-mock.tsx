@@ -129,11 +129,11 @@ const ASKERS: [app: string, reason: string][] = [
     ["teams", "Keep you in the call when you look at another app"],
 ];
 const LONG_ASKER = "tool-library1";
-// (The record of what this browser sent. The app whose page reads it here; one with the longest account there is, 18
+// (The record of what this browser sent. The app whose page reads it here; one with the longest account there is, 24
 // characters; and the apps that have a line where Settings or a notice is opened by its address: one that also asked
 // to act in the background, and one that has only this switch.)
 const READER = "activity";
-const LONG_READER = "tool-library-coop1";
+const LONG_READER = "tool-library-cooperative";
 /** An app with no line, whose page reads the record where a notice is up already. */
 const ASKS_LATER = "explorer";
 const READERS = (): SignedLine[] => [

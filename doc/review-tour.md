@@ -146,7 +146,7 @@ Visible in traces but not consensus: action trace time, the transaction limit an
 
 ### 7. Application work carried on the branch
 
-The first commits (a4e5c0a0e through 0a93ef490) add Exchange, Favor, Signing and the BTC/ETH bridge work, with demos and their documents under `docs/exchange/`. They account for a large share of the line count and are not part of the platform review unless you want them to be.
+The first commits (a4e5c0a0e through 0a93ef490) add Favor, Signing and the BTC/ETH bridge work, with demos, and an exchange prototype that has since left the tree. They account for a large share of the line count and are not part of the platform review unless you want them to be.
 
 ### 8. Build and toolchain
 

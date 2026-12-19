@@ -8,6 +8,7 @@
 // NO TEXT OF AN APP'S IS IN ANY OF THEM: an app is its account's name, and nothing else of it is read.
 //
 // Nothing here touches the page, and nothing runs on a clock.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 
 /** The most apps a list is read for: more than any account has. */
@@ -16,17 +17,13 @@ export const LINES_MAX = 256;
 export const MISSED_MAX = 50;
 export const TOLD_MAX = 64;
 
-/** An APP is its account's name as an address spells one (this branch's rule for an app, as carry.ts has it). */
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
 /**
- * AN ACCOUNT'S NAME, of any length the chain takes since the long names: 1 to 24 of a-z and 0-9, with single hyphens
- * between them. NOT AN APP'S PATTERN: a person's name may be longer than an address spells, and may begin with a digit.
- * THE TREE'S SHARED RULE is `accountNamePattern` of packages/shared-ui/lib/account-form.ts, which the long-names work
- * brought (bytemaster/head, 50e003dbf8). THIS BRANCH IS FROM BEFORE IT AND HAS NO SUCH FILE: the rule stands here in
- * that file's own words until the two are merged, and is then that import (no pattern is written beside the shared one).
+ * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
+ * AN ACCOUNT'S NAME (`accountNamePattern`): of any length the chain takes, 1 to 24 of a-z and 0-9 with single hyphens
+ * between them. AN APP is its account's name as an address spells one (`appNamePattern`): the same, and it begins
+ * with a letter. A person's name is not held to an app's rule: it may begin with a digit.
  */
-const MAX_ACCOUNT_NAME_LENGTH = 24;
-const accountNamePattern = new RegExp("^(?=.{1," + MAX_ACCOUNT_NAME_LENGTH + "}$)[a-z0-9]+(?:-[a-z0-9]+)*$");
+const APP = appNamePattern;
 /** A transaction's id: 64 hex digits. */
 const ID = /^[0-9a-f]{64}$/i;
 /** A row's name in the record: hex digits, 8 to 64 of them (what the frame takes for one in a page's reading: Supervisor host/signed-reader.ts). */

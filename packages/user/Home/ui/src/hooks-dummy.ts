@@ -13,6 +13,7 @@
 // which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
 // hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
@@ -83,7 +84,8 @@ const sample = () => ({
 /** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
 const SHOWN_AT_LEAST_MS = 1200;
 const ANSWERS: readonly unknown[] = ["allow", "not-now", "undecided"];
-const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+/** An app's name, by the tree's shared rule for one (packages/shared-ui/lib/account-form.ts). */
+const APP_NAME = appNamePattern;
 /** The supervisor's own: what its frame's hello names of the record, the most rows it lists as missed, the most ids it takes as told, and an id as it takes one. */
 const NAMES = ["signed", "signed-elsewhere"];
 const MOST_MISSED = 50;

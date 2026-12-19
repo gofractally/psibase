@@ -48,7 +48,15 @@ namespace psibase::net
                        << static_cast<Derived*>(iter->second.ptr)->producer_name().str() << "->"
                        << static_cast<Derived*>(this)->producer_name().str() << ": "
                        << msg.to_string() << std::endl;
-                   static_cast<Derived*>(this)->recv(origin, maybe_sign_message(msg));
+                   // (as the routing layers of the node: a message that
+                   // is held to a block the node holds waits behind it)
+                   auto  message = maybe_sign_message(msg);
+                   auto& node    = *static_cast<Derived*>(this);
+                   if (node.waits_for_held_block(origin, message) &&
+                       node.hold_message(origin, message, [this, origin, message]
+                                         { static_cast<Derived*>(this)->recv(origin, message); }))
+                      return;
+                   node.recv(origin, message);
                 }
              });
       }

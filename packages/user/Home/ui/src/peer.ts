@@ -42,6 +42,7 @@
 // FOR (one it was told a blob came from); none: every instance of that account. A label, not a key.
 //
 // Nothing here touches the document, the network or a clock of its own: tested without a browser.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { PageId } from "./carry";
 import type { Watch } from "./hooks";
 import type { Delivery, Link } from "./intro-link";
@@ -50,8 +51,8 @@ import { peerCalls } from "./peer-calls";
 import type { SchemaCheck } from "./peer-schema";
 
 /** An account's name. */
-const ACCOUNT = /^[a-z][a-z0-9-]{0,9}$/;
-export const isAccount = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
+const ACCOUNT = accountNamePattern;
+export const isAccount = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name);
 
 /** How long a blob for an app that is not open is held. */
 export const HOLD_MS = 60_000;
@@ -270,7 +271,7 @@ export const peerRouter = (deps: {
     const arrived = (delivery: Delivery) => {
         const me = deps.who();
         const { from, app, kind, data, instance: sender } = delivery;
-        if (!me || !isAccount(from) || !isAccount(app)) return;
+        if (!me || !isAccount(from) || !appNamePattern.test(app)) return;
         const then = era;
         if (kind === KIND.here) {
             // The answer to a question this dock asked: by the account it was asked of, with the question's own number.
@@ -356,7 +357,7 @@ export const peerRouter = (deps: {
             const m = data as { dock?: unknown; type?: unknown; op?: unknown; id?: unknown; account?: unknown; data?: unknown } | null;
             if (!m || m.dock !== 1 || m.type !== "peer") return false;
             // (THE APP IS `app`: the frame this came from. Nothing in the message is read as one.)
-            if (!deps.serves(app) || !isAccount(app)) return true;
+            if (!deps.serves(app) || !appNamePattern.test(app)) return true;
             const reply = (said: Reply) => typeof m.id === "number" && deps.tell(page, { dock: 1, type: "peer-reply", id: m.id, ...said });
             const no = (code: string, message: string) => reply({ ok: false, code, message });
             const me = deps.who();

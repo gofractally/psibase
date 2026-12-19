@@ -24,7 +24,13 @@ thread_local! {
 }
 
 fn query_text(e: &Envelope) -> String {
-    String::from_utf8(psio::from_pssz::<args::query>(&e.body).unwrap().request.body).unwrap()
+    String::from_utf8(
+        psio::from_pssz::<args::query>(&e.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap()
 }
 
 /// Runs the plugin until it waits, filing what it sent.
@@ -44,7 +50,12 @@ fn file(sent: Vec<Envelope>) {
         // (This host has no read for a block: the plugin then asks with a
         // plain query, which a test answers.)
         if e.method == "read_at" || e.method == "read" {
-            broker::reply(plugin, e.request, ERROR, psio::to_pssz(&"no such method: read".to_string()));
+            broker::reply(
+                plugin,
+                e.request,
+                ERROR,
+                psio::to_pssz(&"no such method: read".to_string()),
+            );
             continue;
         }
         // The host's storage, served as a host does.
@@ -57,11 +68,19 @@ fn file(sent: Vec<Envelope>) {
                     continue;
                 }
                 "table_range" => {
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
+                    broker::reply(
+                        plugin,
+                        e.request,
+                        OK,
+                        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+                    );
                     continue;
                 }
                 "table_apply" => {
-                    for write in psio::from_pssz::<args::table_apply>(&e.body).unwrap().writes {
+                    for write in psio::from_pssz::<args::table_apply>(&e.body)
+                        .unwrap()
+                        .writes
+                    {
                         STORE.with(|s| match write.value {
                             Some(value) => {
                                 s.borrow_mut().insert((write.table, write.key), value);
@@ -127,7 +146,8 @@ pub fn login(user: &str) {
 pub fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) {
     let update = host::Update {
         block,
-        answer: (block == 40).then(|| br#"{"data":{"userResources":{"balanceUnits":"0"}}}"#.to_vec()),
+        answer: (block == 40)
+            .then(|| br#"{"data":{"userResources":{"balanceUnits":"0"}}}"#.to_vec()),
         events,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
@@ -141,7 +161,10 @@ pub fn reply(request: u64, method: &str, body: Vec<u8>) {
 
 /// The queries the plugin asked of the node and nobody answered yet.
 pub fn queries() -> Vec<(u64, String)> {
-    take("query").into_iter().map(|e| (e.request, query_text(&e))).collect()
+    take("query")
+        .into_iter()
+        .map(|e| (e.request, query_text(&e)))
+        .collect()
 }
 
 /// The node's answer to a query: these members of `data`.
@@ -151,7 +174,10 @@ pub fn data(members: &str) -> Vec<u8> {
 
 /// What the plugin asked the WALLET's plugin by `method`, not yet answered.
 pub fn asked_wallet(method: &str) -> Vec<Envelope> {
-    take(method).into_iter().filter(|e| e.to == "tokens").collect()
+    take(method)
+        .into_iter()
+        .filter(|e| e.to == "tokens")
+        .collect()
 }
 
 /// A UI event of the service as a subscriber is sent it: its number, its data.
@@ -191,7 +217,19 @@ pub fn summary(block: u32, spot: u64) -> Vec<u8> {
     data.extend_from_slice(&block.to_le_bytes());
     data.extend_from_slice(&1_797_000_000u32.to_le_bytes());
     // spot, surge fee, surge ppm, used, reserved, pool, unpaid, capacity, index, cpu price, net price
-    for figure in [spot, 0, 0, 5_000_000, 1_000_000, 0, 0, 1_000_000_000, spot, 7, 9] {
+    for figure in [
+        spot,
+        0,
+        0,
+        5_000_000,
+        1_000_000,
+        0,
+        0,
+        1_000_000_000,
+        spot,
+        7,
+        9,
+    ] {
         data.extend_from_slice(&(figure as u64).to_le_bytes());
     }
     assert_eq!(data.len(), 96);
@@ -260,8 +298,14 @@ impl Prepared {
     pub fn new(text: &str) -> Prepared {
         let schema = psio::graphql::GqlSchema::from_bytes(include_bytes!("../../schema.bin"))
             .expect("the published schema");
-        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None)
-            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
         Prepared { schema, query }
     }
 
@@ -273,6 +317,12 @@ impl Prepared {
 
     /// What an answer says, as the GraphQL response it is.
     pub fn read(&self, answer: &[u8]) -> serde_json::Value {
-        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }

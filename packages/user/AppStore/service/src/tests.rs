@@ -2417,7 +2417,11 @@ fn every_change_is_one_ui_event_to_whom_it_concerns(
             panic!("{event:?}")
         };
         assert_eq!((*account, *app, *s, *b), (alice, todo, stars, bars));
-        assert_eq!(*time == 0, stars == 0, "a review says when; a removal does not");
+        assert_eq!(
+            *time == 0,
+            stars == 0,
+            "a review says when; a removal does not"
+        );
     }
     assert_eq!(review(&chain, bob, todo, 5, ""), crate::ADD_TO_REVIEW);
     assert_eq!(ui_events(&chain), [], "a refused review");
@@ -2446,7 +2450,8 @@ fn every_change_is_one_ui_event_to_whom_it_concerns(
 #[test]
 fn the_lists_in_the_events_are_within_what_they_declare() {
     use psibase::UiEvents;
-    let full = |n: usize| -> Vec<AccountNumber> { (1..=n as u64).map(AccountNumber::new).collect() };
+    let full =
+        |n: usize| -> Vec<AccountNumber> { (1..=n as u64).map(AccountNumber::new).collect() };
     let featured = AppStoreUi::FeaturedSet {
         apps: psio::pssz::BoundedList(full(crate::MAX_FEATURED)),
     }

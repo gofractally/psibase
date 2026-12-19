@@ -313,6 +313,13 @@ describe("acting in the background: the supervisor's side, as the dummy answers 
             { app: "mail", on: "yes" },
         ]);
     });
+    it("a switch, BY THE TREE'S RULE FOR AN APP'S NAME: a name of 24 characters is an app's (one that never asked), and it is turned once it has asked; one of 25 is no app", async () => {
+        const dummy = hooksDummy();
+        const [long, longer] = ["a".repeat(24), "a".repeat(25)];
+        const before = [await dummy.hooks.backgroundSet(long, false), await dummy.hooks.backgroundSet(longer, false)];
+        dummy.data.background = [{ app: long, on: true, reason: "Fetch new mail", at: 1 }];
+        expect([...before, await dummy.hooks.backgroundSet(long, false), rows(dummy.hooks)]).toEqual([{ ok: false, why: "not-asked" }, { ok: false, why: "not-an-app" }, { ok: true }, [[long, false, "Fetch new mail"]]]);
+    });
     it("what the supervisor is put to refuse is refused in its word and changes nothing; from the start again nothing is refused and the questions that were up are over", async () => {
         const dummy = hooksDummy();
         dummy.data.background = [{ app: "mail", on: true, reason: "Fetch new mail", at: 1 }];
@@ -548,6 +555,13 @@ describe("the record of what this browser sent: the supervisor's side, as the du
             { app: "Not An App", allowed: true, shown_ms: 5000 },
             { app: "chat", allowed: "yes", shown_ms: 5000 },
         ]);
+    });
+    it("a switch, BY THE TREE'S RULE FOR AN APP'S NAME: a name of 24 characters is an app's (one with no line), and its line is written once it has one; one of 25 is no line", async () => {
+        const dummy = hooksDummy();
+        const [long, longer] = ["a".repeat(24), "a".repeat(25)];
+        const before = [await dummy.hooks.signedSet(long, false, 0), await dummy.hooks.signedSet(longer, false, 0)];
+        dummy.data.signed = [{ app: long, allowed: true, at: 1 }];
+        expect([...before, await dummy.hooks.signedSet(long, false, 0), lines(dummy.hooks)]).toEqual([{ ok: false, why: "not-asked" }, { ok: false, why: "not-a-line" }, { ok: true }, [[long, false]]]);
     });
     it("a switch turned while that app's question is up: the question is over with the line", async () => {
         const dummy = hooksDummy();

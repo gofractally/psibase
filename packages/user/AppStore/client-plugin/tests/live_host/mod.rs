@@ -5,6 +5,7 @@
 //! publishes.
 #![allow(dead_code)]
 
+use appstore_client_plugin::__dispatcher as plugin;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::live::Live;
@@ -12,7 +13,6 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use appstore_client_plugin::__dispatcher as plugin;
 
 pub const VIEW: &str = "appstore/view";
 pub const APP: &str = "appstore";
@@ -25,7 +25,13 @@ thread_local! {
 }
 
 fn query_text(e: &Envelope) -> String {
-    String::from_utf8(psio::from_pssz::<args::query>(&e.body).unwrap().request.body).unwrap()
+    String::from_utf8(
+        psio::from_pssz::<args::query>(&e.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap()
 }
 
 /// Runs the plugin until it waits, filing what it sent.
@@ -45,7 +51,12 @@ fn file(sent: Vec<Envelope>) {
         // (This host has no read for a block: the plugin then asks with a
         // plain query, which a test answers.)
         if e.method == "read_at" || e.method == "read" {
-            broker::reply(plugin, e.request, ERROR, psio::to_pssz(&"no such method: read".to_string()));
+            broker::reply(
+                plugin,
+                e.request,
+                ERROR,
+                psio::to_pssz(&"no such method: read".to_string()),
+            );
             continue;
         }
         // The host's storage, served as a host does.
@@ -58,11 +69,19 @@ fn file(sent: Vec<Envelope>) {
                     continue;
                 }
                 "table_range" => {
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default()));
+                    broker::reply(
+                        plugin,
+                        e.request,
+                        OK,
+                        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+                    );
                     continue;
                 }
                 "table_apply" => {
-                    for write in psio::from_pssz::<args::table_apply>(&e.body).unwrap().writes {
+                    for write in psio::from_pssz::<args::table_apply>(&e.body)
+                        .unwrap()
+                        .writes
+                    {
                         STORE.with(|s| match write.value {
                             Some(value) => {
                                 s.borrow_mut().insert((write.table, write.key), value);
@@ -151,7 +170,10 @@ pub fn reply(request: u64, method: &str, body: Vec<u8>) {
 
 /// The queries the plugin asked of the node and nobody answered yet.
 pub fn queries() -> Vec<(u64, String)> {
-    take("query").into_iter().map(|e| (e.request, query_text(&e))).collect()
+    take("query")
+        .into_iter()
+        .map(|e| (e.request, query_text(&e)))
+        .collect()
 }
 
 /// The node's answer to a query: these members of `data`.
@@ -166,7 +188,12 @@ pub fn event(event: appstore::ui::AppStoreUi) -> Vec<u8> {
     let data = event.into_data();
     let mut body = Vec::new();
     body.extend_from_slice(&18u16.to_le_bytes());
-    body.extend_from_slice(&psibase::AccountNumber::from_exact(APP).unwrap().value.to_le_bytes());
+    body.extend_from_slice(
+        &psibase::AccountNumber::from_exact(APP)
+            .unwrap()
+            .value
+            .to_le_bytes(),
+    );
     body.extend_from_slice(&((1u64 << 56) | bit).to_le_bytes());
     body.extend_from_slice(&18u16.to_le_bytes());
     body.extend_from_slice(&data);
@@ -239,8 +266,14 @@ impl Prepared {
     pub fn new(text: &str) -> Prepared {
         let schema = psio::graphql::GqlSchema::from_bytes(include_bytes!("../../api/schema.bin"))
             .expect("the published schema");
-        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None)
-            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
         Prepared { schema, query }
     }
 
@@ -252,7 +285,13 @@ impl Prepared {
 
     /// What an answer says, as the GraphQL response it is.
     pub fn read(&self, answer: &[u8]) -> serde_json::Value {
-        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }
 
@@ -305,7 +344,9 @@ pub fn page(card: &str, mine: bool, my_review: &str) -> String {
 
 /// A review as the store's query service writes it.
 pub fn review(account: &str, stars: u8, text: &str) -> String {
-    format!(r#"{{"account":"{account}","name":"","stars":{stars},"time":1796947200,"text":"{text}"}}"#)
+    format!(
+        r#"{{"account":"{account}","name":"","stars":{stars},"time":1796947200,"text":"{text}"}}"#
+    )
 }
 
 /// Plays the node until the plugin asks nothing more: every query is

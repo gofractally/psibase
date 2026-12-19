@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // ONE SUPERVISOR FOR EVERY APP, held by the dock (gofractally/psibase#2444).
 //
 // On a page of its own an app's page makes a hidden frame of the
@@ -182,7 +183,7 @@ export const TERMINAL_APP = "cli";
 const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
 const BACK_TO_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-ask", "present"]);
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 
 /** A page the dock made a frame for: which app's, and a number of the dock's own for that frame. */
 export type PageId = number;
@@ -387,7 +388,7 @@ export const ACCOUNT_ROW = "";
 export const KIND_ACCOUNT = 3;
 /** THE ACCOUNT'S OLDER KEY ROOTS among them: no app's name either, `kind` 4. Listed only with `other`; it has no removal. */
 export const KIND_ROOTS = 4;
-const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const APP_NAME = appNamePattern;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
     Array.isArray(rows) &&

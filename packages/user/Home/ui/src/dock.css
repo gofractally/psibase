@@ -130,6 +130,8 @@ body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.o
 .item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; text-decoration: none; min-width: 0; }
 button.item:hover, a.item:hover { background: var(--hi); }
 .item.on { background: var(--hi); }
+/* (A row that makes an account: a finger's height at any width.) */
+.item.make { min-height: 44px; }
 .item small { display: block; color: var(--dim); font-size: 12px; }
 .item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* CANNOT START: the app's own short reason and the one press, in the value's own place. The dot is the dock's notice

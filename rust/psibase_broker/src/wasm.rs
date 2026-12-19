@@ -209,6 +209,8 @@ struct HostCallOut {
     /// `submit` only: the services whose plugins said the user allowed their actions (`HostCall::joined`).
     joined: Vec<JoinedOut>,
     fuel: u32,
+    /// `submit` only: the words a `submit_under` was sent under (`Broker::permission_of`); none for any other.
+    permission: Option<String>,
 }
 
 #[derive(Default, JsonText)]
@@ -327,6 +329,9 @@ impl State {
         if !call.notification {
             self.host_calls.insert(call.id, call.method.clone());
         }
+        let permission = (call.method == SUBMIT)
+            .then(|| self.broker.permission_of(call.id).map(str::to_string))
+            .flatten();
         HostCallOut {
             id: call.id,
             from: call.from,
@@ -349,6 +354,7 @@ impl State {
                 })
                 .collect(),
             fuel: call.fuel,
+            permission,
         }
     }
 

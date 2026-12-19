@@ -76,7 +76,7 @@ const AS = (account, count) => (count === 1 ? `A transaction was applied as @${a
 const HOLD_MS = 1200;
 /** The app whose page reads the record, and the one with the longest account and a long name: each as Home names it. */
 const READER = "@activity";
-const LONG_ACCOUNT = "tool-library-coop1";
+const LONG_ACCOUNT = "tool-library-cooperative";
 const LONG_READER = `@${LONG_ACCOUNT} ("Neighbourhood Tool Library and Community")`;
 /** Home's own sentences where nothing changed; and why, in the browser that keeps nothing (the sample's refusal). */
 const NOT_KEPT = (app) => `Nothing was changed for ${app}.`;

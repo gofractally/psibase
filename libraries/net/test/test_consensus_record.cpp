@@ -54,7 +54,7 @@ namespace
          // "a" boots the chain itself: the one start without a record
          // that does not wait
          nodes.nodes.push_back(std::make_unique<TestNode<node_type>>(
-             ctx, AccountNumber{"a"}, std::move(prover), TempDatabase{}, record));
+             ctx, scriptProducer("a"), std::move(prover), TempDatabase{}, record));
          nodes.add(AccountNumber{"main"});
          nodes.connect_all();
          boot<C>(nodes[0], producers);
@@ -81,7 +81,7 @@ namespace
          TempDatabase db = sameDatabase ? nodes.nodes[0]->db : TempDatabase{};
          nodes.nodes[0].reset();
          nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
-             ctx, AccountNumber{name}, std::make_shared<CompoundProver>(), std::move(db), record,
+             ctx, scriptProducer(name), std::make_shared<CompoundProver>(), std::move(db), record,
              [this](node_type& node)
              {
                 node._recall_answer_time = answerTime;
@@ -234,30 +234,30 @@ TEST_CASE("consensus record format", "[record]")
    CHECK(hex(payload) ==
          "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"  // chain id
          "02000000"  // two records
-         "00B82A1B83AEDF04"  // alice: term 7, voted for bob, nothing else
+         "00000000008F1709"  // alice: term 7, voted for bob, nothing else
          "07000000"
-         "0029A41B0B345E05"
+         "0000000000C05D5C"
          "00000000000000000000000000000000000000000000000000000000000000000000000000000000"  // bestConfirm
          "00000000000000000000000000000000000000000000000000000000000000000000000000000000"  // bestPrepared
          "00000000"  // no prepares
          "00"  // no nextPrepares
-         "0029A41B0B345E05"  // bob: term 0x01020304, no vote
+         "0000000000C05D5C"  // bob: term 0x01020304, no vote
          "04030201"
          "0000000000000000"
          "0900000014131211ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"  // bestConfirm
          "0800000024232221CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD"  // bestPrepared
          "02000000"  // two prepares
-         "00B82A1B83AEDF0403000000010203"
-         "0029A41B0B345E0500000000"
+         "00000000008F170903000000010203"
+         "0000000000C05D5C00000000"
          "01"  // nextPrepares
          "01000000"
-         "0023359CC3B7A80501000000FF");
+         "0000000000ECF84A01000000FF");
 
    // A slot: the checksum, the sequence number, the size, the payload
    std::vector<char> slot(ConsensusRecordStore::slotSize);
    ConsensusRecordStore::writeSlot(slot.data(), 0x0102030405, payload);
    CHECK(hex({slot.begin(), slot.begin() + 44}) ==
-         "01C12320B5424A4CB62D11F7641FCF8E19133EFC3CE103800CB32C1427F22BA1"  // sha256 of the rest
+         "64B637F476B71CCC4DF0AF8CA68471C6DB9C17FC27379A346908469030B0C8C2"  // sha256 of the rest
          "0504030201000000"  // sequence number
          "22010000");  // size of the payload
    CHECK(std::vector(slot.begin() + 44, slot.begin() + 44 + payload.size()) == payload);
@@ -986,9 +986,18 @@ TEST_CASE("cft: a producer that cannot write its record is not elected", "[cft][
 
 namespace
 {
-   struct BftRestart : RestartNode<BftConsensus>
+   // These views specify the leader by position in the sorted producer set.
+   // Map the roles before RestartNode boots and until it has shut down.
+   struct BftRestart : private ScriptedProducers, RestartNode<BftConsensus>
    {
-      BftRestart() : RestartNode<BftConsensus>({"a", "b", "c", "d"}) {}
+      explicit BftRestart(
+          std::filesystem::path            recordFile = {},
+          std::shared_ptr<psibase::Prover> prover     = std::make_shared<CompoundProver>())
+          : RestartNode<BftConsensus>({"a", "b", "c", "d"},
+                                      std::move(recordFile),
+                                      std::move(prover))
+      {
+      }
       // The view changes of two other producers bring the node to their
       // view; with its own that is a quorum, and the view is ready.
       void enterView(TermNum view)
@@ -1092,8 +1101,8 @@ TEST_CASE("bft: an announced view is kept across a restart", "[bft][record]")
    CHECK(node.a().current_term == 7);
    {
       auto store = peek(node.record);
-      REQUIRE(store.find(AccountNumber{"a"}));
-      CHECK(store.find(AccountNumber{"a"})->term == 7);
+      REQUIRE(store.find(scriptProducer("a")));
+      CHECK(store.find(scriptProducer("a"))->term == 7);
    }
    node.connect();
    // A block of a view that it left, with view changes for that view
@@ -1101,6 +1110,123 @@ TEST_CASE("bft: an announced view is kept across a restart", "[bft][record]")
    node.send(block1);
    CHECK(node.a().current_term == 7);
    CHECK(!node.prepared(block1.id()));
+}
+
+// gofractally/psibase#2679. A producer's own certificate for a block of
+// the joint phase, after a restart. a of [a,c,d,e] (next set [a,b,c,d])
+// sees the joint block prepared by c, d and itself, a quorum of both sets,
+// records that and signs its commit. It is restarted, and a peer that
+// holds the prepares of c, d and e sends it those: in memory a now has
+// three of the first set and two of the next. Then a announces a new
+// view.
+//
+// Fails if a's view change does not name the block (a producer that has
+// signed a commit for a block and names nothing lets a view start below
+// it), if it does not carry the recorded prepares (the ones in memory do
+// not prove the block to the next set), or if the record no longer holds
+// the quorum afterwards (it must never be replaced by less).
+TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][record]")
+{
+   TEST_START(logger);
+   // (the letters are roles by account number, as in the other scripted cases)
+   ScriptedProducers         roles;
+   RestartNode<BftConsensus> node({"a", "c", "d", "e"});
+   auto                      enter = [&](TermNum view)
+   {
+      for (auto producer : {"e", "c", "d"})
+         node.send(makeViewChange(producer, view));
+   };
+   auto names = [](const auto& confirms)
+   {
+      std::vector<AccountNumber> result;
+      for (const auto& confirm : confirms)
+         result.push_back(confirm.producer);
+      return result;
+   };
+   const std::vector<AccountNumber> quorum = makeAccounts({"a", "c", "d"});
+
+   enter(3);
+   auto block1 = makeBlock(node.headState(), "e", 3);
+   auto start  = makeBlock(block1, "e", 3, setProducers(bft("a", "b", "c", "d")));
+   auto joint  = makeBlock(start, "e", 3);
+   node.send(block1);
+   node.send(start);
+   enter(3);
+   node.send(joint);
+   enter(3);
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   REQUIRE(node.head().blockId == joint.id());
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      REQUIRE(!!state->nextProducers);
+   }
+   REQUIRE(node.committed(joint.id()));
+   // a does not know the block irreversible
+   REQUIRE(node.a().chain().commit_index() < joint.info().header.blockNum);
+   {
+      auto store = peek(node.record);
+      REQUIRE(store.find(scriptProducer("a")));
+      REQUIRE(names(store.find(scriptProducer("a"))->prepares) == quorum);
+   }
+
+   node.restart();
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   node.send(makePrepare(joint, "e"));
+   // What the case rests on: in memory a holds the prepares of c, d and
+   // e and no other, its own neither
+   {
+      auto pos = node.a().confirmations.find(joint.id());
+      REQUIRE(pos != node.a().confirmations.end());
+      std::vector<AccountNumber> held;
+      for (const auto& msg : pos->second.prepares)
+         held.push_back(msg.data->producer().unpack());
+      std::ranges::sort(held);
+      REQUIRE(held == makeAccounts({"c", "d", "e"}));
+   }
+
+   // One producer goes on to view 5, and a announces the next view. That
+   // is the first view change a signs after the restart, and it is read
+   // as its peer holds it. (Not what make_view_change() says later: a
+   // leads view 4, a peer sends a producer its own view change back, and
+   // a leader takes the prepares of a view change that proves its block,
+   // its own among them.)
+   node.send(makeViewChange("e", 5));
+   REQUIRE(node.a().current_term > 3);
+   auto& main = node.nodes[1];
+   auto  idx  = main.active_producers[0]->getIndex(scriptProducer("a"));
+   REQUIRE(idx);
+   REQUIRE(main.producer_views[0][*idx].best_message);
+   ViewChangeMessage sent = main.producer_views[0][*idx].best_message->data->unpack();
+   REQUIRE(sent.term == node.a().current_term);
+   CHECK(sent.best_prepared == joint.id());
+   CHECK(sent.best_prepared_term == 3);
+   CHECK(names(sent.prepares) == quorum);
+   REQUIRE(!!sent.nextPrepares);
+   CHECK(names(*sent.nextPrepares) == quorum);
+   {
+      auto* state = node.a().chain().get_state(joint.id());
+      REQUIRE(state != nullptr);
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->getProdsAuthRevision(), state->blockId(), sent.prepares, *state->producers));
+      CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
+          state->nextProducers->authState->revision, state->blockId(), *sent.nextPrepares,
+          *state->nextProducers));
+   }
+   // The record as it is on disk
+   {
+      auto  store  = peek(node.record);
+      auto* record = store.find(scriptProducer("a"));
+      REQUIRE(record);
+      CHECK(record->bestPrepared.id == joint.id());
+      // (the recorded three, and e's once a has taken its own view
+      // change back: never less than the proof it had)
+      CHECK(std::ranges::includes(names(record->prepares), quorum));
+      REQUIRE(!!record->nextPrepares);
+      CHECK(names(*record->nextPrepares) == quorum);
+   }
 }
 
 // The database can be behind the record: a loss of power with a database
@@ -1119,7 +1245,7 @@ TEST_CASE("bft: a leader whose database lost its block does not lead the view ag
    node.disconnect();
    runFor(node.ctx, 1s);
    auto produced = node.head();
-   REQUIRE(produced.header.producer == AccountNumber{"a"});
+   REQUIRE(produced.header.producer == scriptProducer("a"));
    REQUIRE(produced.header.term == 4);
    REQUIRE(node.prepared(produced.blockId));
 
@@ -1210,7 +1336,7 @@ TEST_CASE("bft: a producer whose record is lost signs nothing at first", "[bft][
    node.othersEnterView(9);
    node.send(block3);
    CHECK(node.prepared(block3.id()));
-   CHECK(peek(node.record).find(AccountNumber{"a"}) != nullptr);
+   CHECK(peek(node.record).find(scriptProducer("a")) != nullptr);
 }
 
 // Leading is signing. The peers of a restarted producer send it the view
@@ -1275,10 +1401,9 @@ TEST_CASE("bft: a leader that may not sign stops producing", "[bft][record]")
 TEST_CASE("bft: a producer that cannot write its record does not lead", "[bft][record]")
 {
    TEST_START(logger);
-   TempDir dir{"psibase-consensus-record"};
-   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
-                                  dir.path / "missing" / "consensus-record");
-   auto head = node.head();
+   TempDir    dir{"psibase-consensus-record"};
+   BftRestart node(dir.path / "missing" / "consensus-record");
+   auto       head = node.head();
    for (auto producer : {"b", "c", "d", "a"})
       node.send(makeViewChange(producer, 4));
    REQUIRE(node.a().current_term == 4);
@@ -1421,7 +1546,7 @@ TEST_CASE("a producer that learns its chain from peers waits", "[cft][bft][recor
    CHECK(!node.a()._saved_record);
    node.pass(27s);
    CHECK(!node.waiting());
-   CHECK(peek(node.record).find(AccountNumber{"a"}) != nullptr);
+   CHECK(peek(node.record).find(scriptProducer("a")) != nullptr);
 
    // A record file from before any chain (an earlier build wrote one at
    // the first start on an empty database) changes nothing: what it says
@@ -1429,7 +1554,7 @@ TEST_CASE("a producer that learns its chain from peers waits", "[cft][bft][recor
    std::filesystem::remove(node.record);
    {
       auto store = peek(node.record);
-      store.store(ConsensusRecord{.producer = AccountNumber{"a"}});
+      store.store(ConsensusRecord{.producer = scriptProducer("a")});
       REQUIRE(store.chainId() == Checksum256{});
    }
    node.restart(false, false);
@@ -1503,7 +1628,7 @@ TEST_CASE("the wait of a producer without a record", "[bft][record]")
    CHECK(!node.waiting());
    node.send(block3);
    CHECK(node.prepared(block3.id()));
-   CHECK(peek(node.record).find(AccountNumber{"a"}) != nullptr);
+   CHECK(peek(node.record).find(scriptProducer("a")) != nullptr);
 }
 
 // The wait is measured on a steady clock. The clock of the node's timers
@@ -1606,9 +1731,9 @@ TEST_CASE("a name taken while the node runs waits from then", "[bft][record]")
       return min + 7s;
    };
    auto taken = node.a()._record_now();
-   node.a().set_producer_id(AccountNumber{"c"});
+   node.a().set_producer_id(scriptProducer("c"));
    node.pass(0s);
-   REQUIRE(node.a().producer_name() == AccountNumber{"c"});
+   REQUIRE(node.a().producer_name() == scriptProducer("c"));
    // A fresh wait, of the full length, from now
    REQUIRE(asked == std::vector{std::pair{std::chrono::milliseconds{300000},
                                           std::chrono::milliseconds{600000}}});
@@ -1626,16 +1751,16 @@ TEST_CASE("a name taken while the node runs waits from then", "[bft][record]")
    node.send(block1);
    REQUIRE(node.head().blockId == block1.id());
    CHECK(!node.prepared(block1.id()));
-   CHECK(peek(node.record).find(AccountNumber{"c"}) == nullptr);
+   CHECK(peek(node.record).find(scriptProducer("c")) == nullptr);
    node.pass(306s);
    CHECK(node.waiting());
-   CHECK(peek(node.record).find(AccountNumber{"c"}) == nullptr);
+   CHECK(peek(node.record).find(scriptProducer("c")) == nullptr);
    node.pass(2s);
    CHECK(!node.waiting());
-   CHECK(peek(node.record).find(AccountNumber{"c"}) != nullptr);
+   CHECK(peek(node.record).find(scriptProducer("c")) != nullptr);
 
    // Back to "a": its record is there, no wait
-   node.a().set_producer_id(AccountNumber{"a"});
+   node.a().set_producer_id(scriptProducer("a"));
    node.pass(0s);
    CHECK(!node.waiting());
    CHECK(asked.size() == 1);
@@ -1645,9 +1770,8 @@ TEST_CASE("a name taken while the node runs waits from then", "[bft][record]")
 TEST_CASE("bft: no prepare without a record of it", "[bft][record]")
 {
    TEST_START(logger);
-   TempDir dir{"psibase-consensus-record"};
-   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
-                                  dir.path / "missing" / "consensus-record");
+   TempDir    dir{"psibase-consensus-record"};
+   BftRestart node(dir.path / "missing" / "consensus-record");
 
    auto block1 = makeBlock(node.headState(), "b", 5);
    // (the view is ready without the node's own view change, which it
@@ -1776,7 +1900,7 @@ namespace
    // The node's own view change as it holds it (and as its peers do)
    SignedMessage<ViewChangeMessage> ownViewChangeOf(node_type& node)
    {
-      auto idx = node.active_producers[0]->getIndex(AccountNumber{"a"});
+      auto idx = node.active_producers[0]->getIndex(scriptProducer("a"));
       REQUIRE(idx);
       auto& view = node.producer_views[0][*idx];
       REQUIRE(view.best_message);
@@ -1804,7 +1928,7 @@ namespace
       BftConsensus consensus;
       for (auto name : names)
          consensus.producers.push_back(
-             Producer{AccountNumber{name}, name == std::string_view{"a"} ? keyOfA : Claim{}});
+             Producer{scriptProducer(name), name == std::string_view{"a"} ? keyOfA : Claim{}});
       return std::make_shared<ProducerSet>(ConsensusData{consensus});
    }
    // Everything of the node that a message could have moved
@@ -1909,11 +2033,11 @@ TEST_CASE("bft: the view of an own view change is not taken, its prepared block 
    // with its proof
    {
       auto store = peek(node.record);
-      REQUIRE(store.find(AccountNumber{"a"}));
-      CHECK(store.find(AccountNumber{"a"})->term == node.a().current_term);
-      CHECK(store.find(AccountNumber{"a"})->term < 1000);
-      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == block1.id());
-      CHECK(store.find(AccountNumber{"a"})->prepares.size() == 3);
+      REQUIRE(store.find(scriptProducer("a")));
+      CHECK(store.find(scriptProducer("a"))->term == node.a().current_term);
+      CHECK(store.find(scriptProducer("a"))->term < 1000);
+      CHECK(store.find(scriptProducer("a"))->bestPrepared.id == block1.id());
+      CHECK(store.find(scriptProducer("a"))->prepares.size() == 3);
    }
    // and the view change it signs says no less than the one the others
    // hold, and is one they accept
@@ -2039,13 +2163,13 @@ TEST_CASE("bft: only messages under the producer's current key are its own",
    CHECK(!node.a().is_own_key(otherKey()));
 
    // A message it never signed: another producer's
-   node.a().recall_own_confirm(state, AccountNumber{"b"}, Claim{});
+   node.a().recall_own_confirm(state, scriptProducer("b"), Claim{});
    node.send(makePrepare(block1, "b"));
    node.send(makeViewChange("b", 7, block1.info(), {"b"}));
    CHECK((node.a().best_confirm == before.confirm));
    CHECK((node.a().best_prepared == before.prepared));
    // A wrong key under its name
-   node.a().recall_own_confirm(state, AccountNumber{"a"}, otherKey());
+   node.a().recall_own_confirm(state, scriptProducer("a"), otherKey());
    {
       auto wrong   = viewChange;
       wrong.signer = otherKey();
@@ -2148,9 +2272,9 @@ TEST_CASE("bft: a producer without a record is bound by its own prepare and comm
    REQUIRE(node.a().is_term_ready());
    {
       auto store = peek(node.record);
-      REQUIRE(store.find(AccountNumber{"a"}));
-      CHECK(store.find(AccountNumber{"a"})->term == 5);
-      CHECK(store.find(AccountNumber{"a"})->bestConfirm.id == block1.id());
+      REQUIRE(store.find(scriptProducer("a")));
+      CHECK(store.find(scriptProducer("a"))->term == 5);
+      CHECK(store.find(scriptProducer("a"))->bestConfirm.id == block1.id());
    }
    // The leader's other block at that height in view 5
    node.send(block2);
@@ -2290,7 +2414,7 @@ TEST_CASE("bft: the first signature of a producer without a record waits for its
    auto&      main = node.nodes[1];
    auto ownViewAtMain = [&]
    {
-      auto idx = main.active_producers[0]->getIndex(AccountNumber{"a"});
+      auto idx = main.active_producers[0]->getIndex(scriptProducer("a"));
       REQUIRE(idx);
       REQUIRE(main.producer_views[0][*idx].best_message);
       return *main.producer_views[0][*idx].best_message;
@@ -2631,9 +2755,10 @@ TEST_CASE("bft: a commit beside a prepared block that the node does not have is 
    // and through a later block that carries the proof of the commit
    // (validate_aux_consensus_data)
    node.lose();
-   BlockConfirm proof{node.beside.info().header.blockNum,
-                      {{AccountNumber{"b"}, {}}, {AccountNumber{"c"}, {}}, {AccountNumber{"d"}, {}}},
-                      std::nullopt};
+   BlockConfirm proof{
+       node.beside.info().header.blockNum,
+       {{scriptProducer("b"), {}}, {scriptProducer("c"), {}}, {scriptProducer("d"), {}}},
+       std::nullopt};
    auto         next = makeBlock(node.beside, "b", 5, proof);
    CHECK_THROWS_AS(node.send(next), consensus_failure);
    node.ctx.restart();
@@ -2676,7 +2801,7 @@ TEST_CASE("bft: a restart before the name is a producer leaves the question open
    auto       stored = [&]
    {
       return std::filesystem::exists(node.record) &&
-             peek(node.record).find(AccountNumber{"a"}) != nullptr;
+             peek(node.record).find(scriptProducer("a")) != nullptr;
    };
    auto notYetProducer = [&]
    {
@@ -2945,7 +3070,7 @@ TEST_CASE("bft: a view change that cannot be validated does not cost the block i
    node.ctx.restart();
    CHECK(orderToXid(node.a().best_prepared).id() == Checksum256{});
    {
-      auto idx = node.a().active_producers[0]->getIndex(AccountNumber{"a"});
+      auto idx = node.a().active_producers[0]->getIndex(scriptProducer("a"));
       REQUIRE(idx);
       CHECK(node.a().producer_views[0][*idx].term == 11);
    }
@@ -3067,7 +3192,7 @@ TEST_CASE("bft: an own view change for a block of joint consensus needs both quo
       {
          result.nextPrepares.emplace();
          for (auto name : *nextPreparers)
-            result.nextPrepares->push_back({AccountNumber{name}, {}});
+            result.nextPrepares->push_back({scriptProducer(name), {}});
       }
       return result;
    };
@@ -3098,11 +3223,11 @@ TEST_CASE("bft: an own view change for a block of joint consensus needs both quo
    REQUIRE(!node.waiting());
    {
       auto store = peek(node.record);
-      REQUIRE(store.find(AccountNumber{"a"}));
-      CHECK(store.find(AccountNumber{"a"})->bestPrepared.id == joint.id());
-      CHECK(store.find(AccountNumber{"a"})->prepares.size() >= 3);
-      REQUIRE(!!store.find(AccountNumber{"a"})->nextPrepares);
-      CHECK(store.find(AccountNumber{"a"})->nextPrepares->size() >= 3);
+      REQUIRE(store.find(scriptProducer("a")));
+      CHECK(store.find(scriptProducer("a"))->bestPrepared.id == joint.id());
+      CHECK(store.find(scriptProducer("a"))->prepares.size() >= 3);
+      REQUIRE(!!store.find(scriptProducer("a"))->nextPrepares);
+      CHECK(store.find(scriptProducer("a"))->nextPrepares->size() >= 3);
    }
 }
 
@@ -3188,7 +3313,7 @@ TEST_CASE("bft: a leader whose record cannot be written after a block stands dow
    auto head = node.head();
    REQUIRE(node.prepared(head.blockId));
    REQUIRE(node.a().may_sign_now());
-   REQUIRE(node.a().state_checksum_signer() == AccountNumber{"a"});
+   REQUIRE(node.a().state_checksum_signer() == scriptProducer("a"));
    // From here on every write fails (the directory of this file does not
    // exist)
    node.a()._consensus_record =
@@ -3198,7 +3323,7 @@ TEST_CASE("bft: a leader whose record cannot be written after a block stands dow
    // Block B exists
    auto produced = node.head();
    REQUIRE(produced.header.blockNum == head.header.blockNum + 1);
-   REQUIRE(produced.header.producer == AccountNumber{"a"});
+   REQUIRE(produced.header.producer == scriptProducer("a"));
    // without a prepare of its producer
    CHECK(!node.prepared(produced.blockId));
    // and no further block is begun
@@ -3347,7 +3472,7 @@ TEST_CASE("the node that boots a chain while its record file cannot be set aside
 TEST_CASE("the wait of a producer without a record is told to its operator", "[bft][record]")
 {
    TEST_START(logger);
-   BftRestart node;
+   RestartNode<BftConsensus> node({"a", "b", "c", "d"});
    std::filesystem::remove(node.record);
    std::vector<std::string> notices;
    std::vector<std::string> reminders;
@@ -3544,9 +3669,8 @@ TEST_CASE("bft: a producer that could not record its view is told to stop and wa
           "[bft][record][leave]")
 {
    TEST_START(logger);
-   TempDir                   dir{"psibase-consensus-record"};
-   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
-                                  dir.path / "missing" / "consensus-record");
+   TempDir    dir{"psibase-consensus-record"};
+   BftRestart node(dir.path / "missing" / "consensus-record");
    for (auto producer : {"b", "c", "d"})
       node.send(makeViewChange(producer, 4));
    REQUIRE(node.a().current_term == 4);
@@ -3572,8 +3696,8 @@ TEST_CASE("bft: a producer that could not sign its view is told to stop and wait
           "[bft][record][leave]")
 {
    TEST_START(logger);
-   auto                      key = std::make_shared<TakenAwayKey>();
-   RestartNode<BftConsensus> node({"a", "b", "c", "d"}, {}, key);
+   auto       key = std::make_shared<TakenAwayKey>();
+   BftRestart node({}, key);
    key->gone = true;
    for (auto producer : {"b", "c", "d"})
       node.send(makeViewChange(producer, 4));
@@ -3581,8 +3705,8 @@ TEST_CASE("bft: a producer that could not sign its view is told to stop and wait
    REQUIRE(!node.waiting());
    // The view is recorded (the record says what the producer may not
    // sign any more) and not announced
-   REQUIRE(peek(node.record).find(AccountNumber{"a"}) != nullptr);
-   REQUIRE(peek(node.record).find(AccountNumber{"a"})->term == 4);
+   REQUIRE(peek(node.record).find(scriptProducer("a")) != nullptr);
+   REQUIRE(peek(node.record).find(scriptProducer("a"))->term == 4);
    REQUIRE(node.a().is_view_outdated());
    REQUIRE(somethingWaits(node.ctx));
 

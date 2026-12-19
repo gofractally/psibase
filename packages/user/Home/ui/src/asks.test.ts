@@ -24,7 +24,7 @@ describe("a visitor's Home asks nothing of other apps", () => {
     });
 
     it("an address is of an app by its account name and of a path of it, and nothing else is one", () => {
-        for (const [app, path] of [["", "/x"], ["App", "/x"], ["a/b", "/x"], ["..", "/x"], ["tokens-", "/x"], ["tokens", "x"], ["tokens", ""], ["x".repeat(19), "/"]])
+        for (const [app, path] of [["", "/x"], ["App", "/x"], ["a/b", "/x"], ["..", "/x"], ["tokens-", "/x"], ["tokens", "x"], ["tokens", ""], ["x".repeat(25), "/"]])
             expect(throughHome("alice", app, path), `${app} ${path}`).toBeUndefined();
         expect(throughHome("alice", "x-admin", "/")).toBe("/proxy/x-admin/");
     });

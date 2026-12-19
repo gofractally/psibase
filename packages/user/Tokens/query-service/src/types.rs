@@ -84,6 +84,15 @@ pub struct Token {
     /// token `psi` of the account `psi`); else `issuer.name`
     /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
     /// named it.
+    ///
+    /// THE ISSUER IN IT IS THE TEXT OF THE ISSUER'S NUMBER, as `issuer`
+    /// is: for an issuer whose name is hashed that is `#` and 13
+    /// characters ("#lahl5g6q6hxia.gold"), not its spelling, which only
+    /// the Accounts service keeps. This service reads no other
+    /// service's rows: a page that shows a token words the label itself
+    /// from `issuer`, `name` and the spelling it asks its host for (the
+    /// wallet's client plugin: `names::called`). The `#` form names the
+    /// same token where it is typed.
     // (The rule is `tokens_core::name::label`.)
     pub label: String,
 }
@@ -162,7 +171,8 @@ pub struct AddressRow {
     /// THE ROW'S TERMS (`Terms`, one byte; a number in an answer written
     /// as text): what the address is: 1 the trustee may withdraw, 2 the
     /// beneficiary may withdraw, 4 somebody other than the two may
-    /// deposit (on an own balance: deposits land, "accept"), 16 own
+    /// deposit (on an own balance: deposits land, "accept"), 8 the
+    /// trustee links the row's transfers by counterparty, 16 own
     /// balance only: a deposit by anybody else is refused ("reject"),
     /// 32 the row stays when it is empty, 64 funds leave only as the
     /// whole amount. An own balance with neither 4 nor 16 asks: what is
@@ -299,6 +309,7 @@ impl Transfer {
             by,
             memo,
             data,
+            ..
         } = entry
         else {
             return None;

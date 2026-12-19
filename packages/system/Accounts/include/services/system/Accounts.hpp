@@ -3,6 +3,7 @@
 #include <psibase/Table.hpp>
 #include <psibase/name.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psio/ext_int.hpp>
 #include <chrono>
 
 #include <optional>
@@ -46,8 +47,18 @@ namespace SystemService
       /// account's creation, so storing a sequence rewrites the row at the
       /// size it has.
       std::uint32_t txSequence = 0;
+      /// Canonical primary spelling, including for IDs which encode directly.
+      psio::uint128 fullName = 0;
+
+      std::string displayName() const
+      {
+         auto result = psibase::unpackAccountName(fullName);
+         if (accountNum.subaccount())
+            result += "+" + std::to_string(accountNum.subaccount());
+         return result;
+      }
    };
-   PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence)
+   PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
    PSIO_REFLECT_TYPENAME(AccountTable)
 
@@ -147,6 +158,10 @@ namespace SystemService
                       psibase::AccountNumber authService,
                       NewAccountMode         mode);
 
+      /// Register a primary account with its full spelling. Required for a
+      /// hashed ID. Numbered subaccounts inherit their parent's spelling.
+      bool newNamed(std::string name, psibase::AccountNumber authService, NewAccountMode mode);
+
       /// Used to update the auth service used by an account
       void setAuthServ(psibase::AccountNumber authService);
 
@@ -198,6 +213,8 @@ namespace SystemService
       };
 
      private:
+      bool createAccount(psibase::AccountNumber name, psibase::AccountNumber authService,
+                         NewAccountMode mode, std::string strName);
       void assignAuth(psibase::AccountNumber name, psibase::AccountNumber authService);
    };
 
@@ -205,6 +222,7 @@ namespace SystemService
                 method(init),
                 method(preapproveAcc, name),
                 method(newAccount, name, authService, mode),
+                method(newNamed, attr(name, utf8), authService, mode),
                 method(setAuthServ, authService),
                 method(getAccount, name),
                 method(getAuthOf, account),

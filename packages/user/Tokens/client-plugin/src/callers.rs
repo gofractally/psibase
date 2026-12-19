@@ -148,6 +148,7 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("cancel_token", OwnView),
     ("sweep", OwnView),
     ("set_flag", OwnView),
+    ("set_history", OwnView),
     ("set_icon", OwnView),
     ("remove_icon", OwnView),
     // ---- sub-accounts, escrows ----
@@ -229,9 +230,7 @@ pub fn is(class: Caller, sender: &str, origin: &str, service: &str) -> bool {
                 && origin == sender
         }
         OwnData => sender != service && sender != envelope::HOST && envelope::valid_app(sender),
-        Live => {
-            is(OwnView, sender, origin, service) || is(OwnData, sender, origin, service)
-        }
+        Live => is(OwnView, sender, origin, service) || is(OwnData, sender, origin, service),
         Anyone => true,
     }
 }

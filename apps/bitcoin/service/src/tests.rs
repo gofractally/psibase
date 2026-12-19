@@ -149,11 +149,7 @@ fn headers(chain: &Chain, world: &World, headers: &[Header]) -> Result<(), psiba
 /// service with three providers whose keys the bridge owns, and the bridge
 /// set up on a policy made of those keys.
 fn world(chain: &Chain) -> Result<World, psibase::Error> {
-    chain.start_block_at(
-        TimePointSec::from_ticks(NOW)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     let (alice, treasury, publisher) = (
         account!("alice"),
         account!("treasury"),
@@ -293,6 +289,33 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
             c.paused
         ),
         (token, world.treasury, 0, 0, 0, false)
+    );
+    // The token is the bridge's, with the bridge's own account name as its
+    // name, so that it is called `btc` and nothing longer; eight places (a
+    // unit is a satoshi); and the bridge gave up taking funds back by its
+    // right as issuer, and routes nothing of the token to itself.
+    use psibase::services::tokens::{Proxies, TokenSettings};
+    let row = Tokens::push_from(&chain, world.alice)
+        .getToken(token)
+        .get()?
+        .expect("the bridge's token");
+    assert_eq!(
+        (row.issuer, row.precision, row.issued, row.retired),
+        (APP, 8, 0, 0)
+    );
+    assert!(row.flags.has(TokenSettings::UNRECALLABLE));
+    assert_eq!((row.proxies, row.may_proxy), (Proxies::NONE, Proxies::NONE));
+    let named = Tokens::push_from(&chain, world.alice)
+        .getName(token)
+        .get()?
+        .expect("the token's name");
+    assert_eq!(
+        (named.issuer, named.name.text().as_deref()),
+        (APP, Some("btc"))
+    );
+    assert_eq!(
+        psibase::services::token_types::label(APP, Some(named.name), token),
+        "btc"
     );
     assert!(refused(
         Wrapper::push_from(&chain, APP)

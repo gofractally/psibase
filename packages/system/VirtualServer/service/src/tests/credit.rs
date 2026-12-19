@@ -88,8 +88,29 @@ pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
     held == fuel + reserves + collateral + fees + commission
 }
 
-/// Bytes of storage that cost a great deal: for a payer that cannot pay.
-const BIG_WRITE: u64 = 64_000_000;
+/// Bytes of storage a payer with the fuel of these cases cannot pay for.
+/// No more than that: a refusal for the price must not wait on the
+/// writing (a transaction's time limit is on the clock; 64 MB, as this
+/// was, is written in time on a fast machine only). Whoever uses it holds
+/// its quoted price to more than the payer has (`cannot_be_paid_with`).
+const BIG_WRITE: u64 = 1_000_000;
+
+/// The service quotes [`BIG_WRITE`] at more than `fuel`.
+fn cannot_be_paid_with(chain: &Chain, fuel: u64) {
+    let reply: serde_json::Value = chain
+        .graphql(
+            Wrapper::SERVICE,
+            &format!("query {{ diskCost(bytes: {BIG_WRITE}) }}"),
+        )
+        .unwrap();
+    let quoted: u64 = reply["data"]["diskCost"]
+        .as_str()
+        .unwrap()
+        .replace('.', "")
+        .parse()
+        .unwrap();
+    assert!(quoted > fuel, "quoted {quoted}, fuel {fuel}");
+}
 
 /// How many times a transaction was settled.
 fn settlements(trace: &TransactionTrace) -> usize {
@@ -151,11 +172,14 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
         "{}",
         row.fuel
     );
-    // The row is the system account's: the one thing that transaction
-    // wrote on it.
+    // The row is the system account's: what that transaction wrote on
+    // it, with the log entry of the one transfer that took the escrow.
     assert_eq!(
         system_writes(&before, &chain, &first.trace),
-        vec![account_row_bytes(&chain, &row)]
+        vec![
+            account_row_bytes(&chain, &row),
+            super::helpers::TRANSFER_LOG
+        ]
     );
     println!(
         "an account row: {} billed bytes ({} of value)",
@@ -418,6 +442,7 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     // cannot pay for is refused there, and nothing of it stays.
     let floor = 1_000_0000u64;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, floor).get()?;
+    cannot_be_paid_with(&chain, floor + 1);
     let big = super::helpers::store(&chain, alice, 1, BIG_WRITE);
     assert_eq!(refused_at(&big), "finishtx");
     assert!(
@@ -450,7 +475,16 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let auth_bob = chain.login(bob, Wrapper::SERVICE)?;
     send(&chain, token, alice, bob, 1).get()?;
     send(&chain, token, bob, alice, 1).get()?;
-    billing_events(&chain);
+    // (WHAT ALICE HAS PAID FOR SO FAR: the log entry of each transfer she
+    // sent, in bytes and at the curve's price then.)
+    let (mut paid_bytes, mut paid_cost) = (0u64, 0i64);
+    for (_, told) in &billing_events(&chain).ui {
+        if told.account == alice {
+            paid_bytes += told.disk_added;
+            paid_cost += told.disk_cost;
+        }
+    }
+    assert_eq!(paid_bytes as i64, super::helpers::TRANSFER_LOG);
 
     // BY DEFAULT: one UI event for each transaction, to its payer and
     // nobody else, and it says what the credit row says. No history event.
@@ -469,15 +503,23 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
         assert_eq!(told.credit, now);
         assert_eq!(told.cost, (credit - now) as i64);
         assert!(told.cost > 0 && told.net_bytes > 0 && told.cpu_ns > 0);
-        // A transfer between rows that exist stores nothing of the
-        // payer's: the transaction's record is the system's
+        // A transfer between rows that exist stores ONE THING of the
+        // payer's: its entry in the token service's history log (316
+        // billed bytes). The transaction's record is the system's
         // (gofractally/psibase#2437).
+        let entry = super::helpers::TRANSFER_LOG;
         assert_eq!(
-            (told.disk_bytes, told.disk_added, told.disk_removed),
-            (0, 0, 0)
+            (
+                told.disk_bytes as i64,
+                told.disk_added as i64,
+                told.disk_removed
+            ),
+            (entry, entry, 0)
         );
         // What each resource cost, and nothing besides.
-        assert!(told.net_cost > 0 && told.cpu_cost > 0 && told.disk_cost == 0);
+        assert!(told.net_cost > 0 && told.cpu_cost > 0 && told.disk_cost > 0);
+        paid_bytes += told.disk_added;
+        paid_cost += told.disk_cost;
         assert_eq!(
             told.cost,
             (told.net_cost + told.cpu_cost) as i64 + told.disk_cost
@@ -542,7 +584,8 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
             wrote.cost_basis,
             wrote.cost_in_use
         ),
-        (0, row, 0, wrote.disk_curve)
+        // (with the log entries of the four transfers she sent before)
+        (0, row + paid_bytes, 0, wrote.disk_curve + paid_cost as u64)
     );
     Wrapper::push_from(&chain, alice).conf_buffer(None).get()?;
     let freed = billing_events(&chain).ui[0].1;
@@ -564,7 +607,13 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
             freed.cost_basis,
             freed.cost_in_use
         ),
-        (row, 0, wrote.disk_curve, 0)
+        // (The freed row's share of what her paid bytes cost goes with
+        // it to her reserve; the log entries of her transfers stay paid.)
+        {
+            let in_use = wrote.disk_curve + paid_cost as u64;
+            let basis = in_use * row / (row + paid_bytes);
+            (row, paid_bytes, basis, in_use - basis)
+        }
     );
     // She stores a large row, and then removes it: the removal costs her
     // its bytes and its time, and her credit falls by that.
@@ -615,6 +664,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let events = billing_events(&chain);
     assert_eq!((events.ui.len(), events.history), (1, 1));
     let mut told = vec![events.ui[0].1];
+    // (What a transfer costs bob, who buys the bytes of its log entry at
+    // the market; alice's come out of the disk she has in reserve.)
+    let mut bobs = 0u64;
     for _ in 0..2 {
         send(&chain, token, alice, bob, 1).get()?;
         send(&chain, token, bob, alice, 1).get()?;
@@ -624,6 +676,7 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
         assert_eq!(events.ui[0].0, vec![alice]);
         assert_eq!(events.ui[1].0, vec![bob]);
         told.push(events.ui[0].1);
+        bobs = events.ui[1].1.cost as u64;
     }
     let kept = get_billed_history(&chain, alice, &auth_alice);
     assert_eq!(kept.len(), told.len());
@@ -684,7 +737,10 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     // Bob, whose billing is not kept, pays what he paid.
     send(&chain, token, bob, alice, 1).get()?;
     let without = billing_events(&chain).ui[0].1.cost as u64;
-    assert!(without < 2 * plain, "{without}");
+    assert!(
+        without < 2 * bobs,
+        "{without} where a transfer cost him {bobs}"
+    );
 
     // ALICE ASKS FOR NO EVENT AT ALL: none of either kind. Her credit is
     // charged all the same.
@@ -782,10 +838,10 @@ fn the_choice_of_events_is_kept_in_the_account_row(chain: Chain) -> Result<(), p
     let sent = send(&chain, token, alice, account!("bob"), 1);
     sent.get()?;
     // (Her row was there: taking her escrow wrote nothing on the system
-    // account.)
+    // account but the log entry of the transfer that took it.)
     assert_eq!(
         system_writes(&before, &chain, &sent.trace),
-        Vec::<i64>::new()
+        vec![super::helpers::TRANSFER_LOG]
     );
     let row = account_row(&chain, alice).unwrap();
     assert!(row.fuel > 0);

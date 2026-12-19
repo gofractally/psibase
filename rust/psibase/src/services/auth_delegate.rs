@@ -63,10 +63,16 @@ mod service {
     /// * `authorizers`: The set of accounts that have already authorized the execution of the transaction.
     ///
     /// Returns:
-    /// * `true`: If the sender's owner is among the authorizers
+    /// * `true`: If the sender's owner is among the authorizers; or the
+    ///   sender itself is, and its owner's auth service says that the owner
+    ///   alone is enough for `method`
     /// * `false`: Otherwise
     #[action]
-    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+    fn isAuthSys(
+        sender: AccountNumber,
+        authorizers: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         unimplemented!()
     }
 
@@ -126,6 +132,12 @@ mod service {
     /// on, at most `most` of them and at most 64.
     #[action]
     fn ownedBy(owner: AccountNumber, from: AccountNumber, most: u16) -> Vec<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// Create a hash-backed primary account with its full spelling.
+    #[action]
+    fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
         unimplemented!()
     }
 }

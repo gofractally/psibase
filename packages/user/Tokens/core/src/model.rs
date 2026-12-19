@@ -54,6 +54,9 @@ pub struct State {
     pub by_token: BTreeSet<(Tid, Seq)>,
     /// A token's totals at the close of each day on which it moved.
     pub days: BTreeMap<(Tid, u16), DayTotals>,
+    /// The heads of the pairs' chains: (a, b) with a < b, and the number
+    /// of the pair's newest transfer.
+    pub heads: BTreeMap<(Account, Account), Seq>,
 }
 
 /// A merkle event: (token, from, to, amount, memo, data).
@@ -68,6 +71,7 @@ impl State {
             by_account_token: BTreeSet::new(),
             by_token: BTreeSet::new(),
             days: BTreeMap::new(),
+            heads: BTreeMap::new(),
             ..self.clone()
         }
     }
@@ -630,6 +634,12 @@ impl Ledger for MemLedger {
         let retention = self.retention;
         log::record(self, seq, entry, for_issuer, retention);
     }
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq> {
+        LogStore::head(self, a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        LogStore::set_head(self, a, b, head)
+    }
     fn clean_log(&mut self, now: u32, n: u32) -> u32 {
         let retention = self.retention;
         log::prune(self, now, n, retention)
@@ -735,6 +745,15 @@ impl LogStore for MemLedger {
             self.state.by_account_token.remove(&(account, token, seq));
         }
         self.state.by_token.remove(&(token, seq));
+    }
+    fn head(&self, a: Account, b: Account) -> Option<Seq> {
+        self.state.heads.get(&(a, b)).copied()
+    }
+    fn set_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        match head {
+            Some(seq) => self.state.heads.insert((a, b), seq),
+            None => self.state.heads.remove(&(a, b)),
+        };
     }
 }
 
@@ -862,7 +881,7 @@ pub mod fuzz {
     /// The kind the model's exchange offers, and its terms: both
     /// parties withdraw, kept at zero.
     pub const TRADING: u8 = kind::FIRST_FREE;
-    pub const EXCHANGE_TERMS: u8 = terms::DEFAULT | terms::KEEP_ZERO;
+    pub const EXCHANGE_TERMS: u8 = terms::DEFAULT | terms::KEEP_ZERO | terms::LINKS;
     /// The kind the model's resource service offers, and its terms: only
     /// the trustee withdraws, anyone deposits, kept at zero. (A caller's
     /// kind like any other: the rules know nothing of fuel.)

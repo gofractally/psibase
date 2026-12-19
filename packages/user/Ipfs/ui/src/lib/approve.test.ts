@@ -23,8 +23,9 @@ describe("the approval page's address", () => {
         expect(asked("?request=<script>&user=Alice")).toEqual({ id: undefined, hinted: undefined });
         expect(asked(`?request=${"a".repeat(65)}`).id).toBeUndefined();
         expect(asked(`?request=${"a".repeat(64)}`).id).toBe("a".repeat(64));
-        expect(asked("?request=r1&user=9lives").hinted).toBeUndefined();
-        expect(asked("?request=r1&user=a-very-long-account-name").hinted).toBeUndefined();
+        expect(asked("?request=r1&user=9lives").hinted).toBe("9lives");
+        expect(asked("?request=r1&user=a-very-long-account-name").hinted).toBe("a-very-long-account-name");
+        expect(asked("?request=r1&user=a-very-long-account-name1").hinted).toBeUndefined();
     });
 });
 

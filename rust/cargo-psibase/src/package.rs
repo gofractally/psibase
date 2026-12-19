@@ -542,6 +542,7 @@ impl<'a> PackageBuilder<'a> {
     fn finish(
         self,
         service_wasms: Vec<(AccountNumber, ServiceSchema, PathBuf)>,
+        names: HashMap<AccountNumber, psibase::AccountName>,
         // The UI-events document of each service that declares UI events.
         ui_events: Vec<(AccountNumber, PathBuf)>,
         // The schema of the GraphQL queries of each service that declares
@@ -678,8 +679,22 @@ impl<'a> PackageBuilder<'a> {
             );
             let options = SimpleFileOptions::DEFAULT;
             out.start_file("meta.json", options)?;
-            write!(out, "{}", psio::to_ijson(&meta))?;
+            let name = |id: AccountNumber| names.get(&id).copied().unwrap_or_else(|| id.into());
+            if names.is_empty() {
+                write!(out, "{}", psio::to_ijson(&meta))?;
+            } else {
+                let mut document = serde_json::to_value(&meta)?;
+                let full_names = |ids: &[AccountNumber]| {
+                    ids.iter()
+                        .map(|&id| name(id).to_string())
+                        .collect::<Vec<_>>()
+                };
+                document["accounts"] = json!(full_names(&meta.accounts));
+                document["services"] = json!(full_names(&meta.services));
+                serde_json::to_writer(&mut out, &document)?;
+            }
             for (service, info, path) in service_wasms {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.wasm", service).replace("+", "/"),
                     options,
@@ -694,6 +709,7 @@ impl<'a> PackageBuilder<'a> {
             // Beside each service's schema, the document of its UI events
             // (`psibase::UiEventsSchema`): what a client plugin decodes by.
             for (service, path) in ui_events {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.ui-events.json", service).replace("+", "/"),
                     options,
@@ -702,6 +718,7 @@ impl<'a> PackageBuilder<'a> {
             }
             // And the schema of its GraphQL queries, as text.
             for (service, path) in queries {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.query.graphql", service).replace("+", "/"),
                     options,
@@ -709,6 +726,7 @@ impl<'a> PackageBuilder<'a> {
                 std::io::copy(&mut File::open(path)?, &mut out)?;
             }
             for (service, dest, src) in data_files {
+                let full_name = name(service);
                 // `site/`: an account's site, kept in Files. `data/`: in `sites`.
                 if in_files.contains(&service) {
                     // A site in Files is stored compressed where that
@@ -722,18 +740,18 @@ impl<'a> PackageBuilder<'a> {
                     match compress::stored_form(&dest, &bytes, compress::BEST) {
                         Some(compressed) => {
                             out.start_file(
-                                format!("site/{}{}{}", service, dest, BR_ENDING),
+                                format!("site/{}{}{}", full_name, dest, BR_ENDING),
                                 options,
                             )?;
                             out.write_all(&compressed)?;
                         }
                         None => {
-                            out.start_file(format!("site/{}{}", service, dest), options)?;
+                            out.start_file(format!("site/{}{}", full_name, dest), options)?;
                             out.write_all(&bytes)?;
                         }
                     }
                 } else {
-                    out.start_file(format!("data/{}{}", service, dest), options)?;
+                    out.start_file(format!("data/{}{}", full_name, dest), options)?;
                     std::io::copy(&mut File::open(src)?, &mut out)?;
                 }
             }
@@ -941,12 +959,26 @@ async fn build_packages_together(
     let mut result = Vec::new();
     for ((builder, paths), root) in builders.into_iter().zip(paths).zip(roots) {
         let mut service_wasms = Vec::new();
+        let mut names = HashMap::new();
         let mut ui_events = Vec::new();
         let mut queries = Vec::new();
         for paths in paths {
-            let schema: ServiceSchema =
-                psio::from_ijson(&std::io::read_to_string(File::open(paths.schema)?)?)?;
-            let service = schema.service.clone();
+            let text = std::fs::read_to_string(&paths.schema)?;
+            let schema: ServiceSchema = psio::from_ijson(&text)?;
+            let service = schema.service;
+            if service.is_hashed() {
+                #[derive(Deserialize)]
+                struct Declared {
+                    service: String,
+                }
+                let declared: Declared = serde_json::from_str(&text)?;
+                let name = declared.service.parse::<psibase::AccountName>()?;
+                if name.number() != service
+                    || names.insert(service, name).is_some_and(|old| old != name)
+                {
+                    return Err(anyhow!("conflicting service spellings for {service}"));
+                }
+            }
             if std::fs::metadata(&paths.ui_events)?.len() != 0 {
                 ui_events.push((service, paths.ui_events));
             }
@@ -955,7 +987,15 @@ async fn build_packages_together(
             }
             service_wasms.push((service, schema, paths.service));
         }
-        result.push(builder.finish(service_wasms, ui_events, queries, args, metadata, root)?)
+        result.push(builder.finish(
+            service_wasms,
+            names,
+            ui_events,
+            queries,
+            args,
+            metadata,
+            root,
+        )?)
     }
     Ok(result)
 }

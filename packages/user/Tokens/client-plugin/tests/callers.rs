@@ -18,6 +18,8 @@
 //! what matters is the combination: a plugin the wallet calls while it
 //! serves its own view runs on a chain that began in tokens.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::{self, testing as broker};
@@ -58,7 +60,7 @@ fn left(out: &[Envelope]) -> Vec<&str> {
 fn serve(store: &mut Store) -> Vec<Envelope> {
     let mut rest = Vec::new();
     for _ in 0..500 {
-        let out = broker::sent();
+        let out = played::sent_where_every_name_is_registered(plugin);
         if out.is_empty() {
             return rest;
         }
@@ -106,6 +108,7 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
 /// Alice's wallet, started and current.
 fn wallet_of_alice() -> Store {
     broker::reset();
+    played::reset();
     let mut store = Store::default();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     serve(&mut store);
@@ -1109,7 +1112,11 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
         // The wallet's own view.
         ("tokens", VIEW, &[Caller::OwnView, Caller::Live]),
         // Another app's plugin, for its own page.
-        ("shop", "shop", &[Caller::OtherApp, Caller::OwnData, Caller::Live]),
+        (
+            "shop",
+            "shop",
+            &[Caller::OtherApp, Caller::OwnData, Caller::Live],
+        ),
         // A plugin the wallet called while serving its own view.
         ("tokens", "profiles", &[Caller::OwnData, Caller::Live]),
         // A plugin another app's plugin called.
@@ -1188,7 +1195,7 @@ mod through_the_broker {
     impl ModuleIo for Wallet {
         fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
             rt::deliver(envelope.clone(), plugin);
-            Ok(broker::sent())
+            Ok(played::sent_where_every_name_is_registered(plugin))
         }
     }
 
@@ -1305,6 +1312,7 @@ mod through_the_broker {
     /// Alice's broker with the wallet's real plugin, current.
     fn started() -> (Broker, Store) {
         broker::reset();
+        played::reset();
         let mut store = Store::default();
         let mut broker = Broker::new("alice", "c0ffee");
         assert!(broker.add_plugin("tokens", Box::new(Wallet)));

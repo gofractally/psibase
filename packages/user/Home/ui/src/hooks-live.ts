@@ -2,9 +2,10 @@
 // supervisor (carry.ts), as that app's own view.
 //
 // AS IT IS ANSWERED TODAY, behind a watch. The values a plugin answers live (the account's fuel, its balance, its
-// apps, the store's lists and cards, whether an account is a contact, where an account is reached: `lively`, below)
-// are live queries of that app's own view. Each other value is a question put when the watch is opened and put again
-// when the plugin's event says so (or, where it has none, when whoever watches opens it again). The line marked LIVE
+// apps, the store's lists and cards, where an account is reached: `lively`, below) are live queries of that app's
+// own view. Each other value (whether an account is a contact among them) is a question put when the watch is opened
+// and put again when the plugin's event says so (or, where it has none, when whoever watches opens it again), for who
+// is signed in then: such an answer does not say whose it is, and the session does (`read`). The line marked LIVE
 // over each of those says which live query of the app's own view takes its place; a value then goes over to it here
 // and nowhere else. A value answered by a question hands `followed: false`.
 //
@@ -23,6 +24,7 @@
 // Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
 // live list however many watch it.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
@@ -33,6 +35,8 @@ import { STORE_APP, type StoreCard, cardOf, cardsOf, categoriesOf } from "./stor
 
 /** How many cards of the store's list are asked for. */
 export const STORE_PAGE = 24;
+/** What Contacts' plugin tells of when a contact was added, changed or removed (its `contacts.events`). */
+const CONTACTS_CHANGED = "contacts_changed";
 
 /** A live query as the build prepared it: the bytes of a request with its values, and the reader of its answers' bytes (psio's `loadPrepared`). */
 export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Data>, "request" | "read">;
@@ -52,8 +56,6 @@ export type Queries = {
     categories: Prepared<object, { categories: unknown[] | null }>;
     apps: Prepared<{ first: number; category: string; search: string }, { apps: { edges: ({ node?: unknown } | null)[]; hasNextPage: boolean } | null }>;
     app: Prepared<{ account: string }, { app: { card?: unknown } | null }>;
-    /** contacts' own view (queries/contacts/isContact.graphql): whose answer it is, and whether the account asked about is in that account's list on this device. */
-    isContact: Prepared<{ account: string }, { user: string; isContact: boolean | null }>;
 };
 export type FuelAnswer = { user: string; fuel: { enabled: boolean; token: number; balance: string; capacity: string } | null };
 export type MoneyAnswer = { user: string | null; balancesOf: ({ text: string } | null)[] | null; tokens: ({ id: number; label: string; precision: number } | null)[] | null };
@@ -67,17 +69,20 @@ const PREPARED = (): Promise<Queries> => import("./prepared").then((part) => par
 const wordsOf = (why: unknown): string => String((why as Error | null)?.message ?? why);
 
 const FINGERPRINT = /^[0-9a-f]{4}(?: [0-9a-f]{4}){3}$/;
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
-/** The directory's answer, held to its shape: at most 128 keys, each an account, an app ("": the account's own key) and two fingerprints. */
+/**
+ * The directory's answer, held to its shape: at most 128 keys, each an account, an app ("": the account's own key)
+ * and two fingerprints. An account's name and an app's are held to the tree's shared rules for each
+ * (packages/shared-ui/lib/account-form.ts), whatever their length there.
+ */
 const changedOf = (said: unknown): ChangedKeys => {
     const answer = said as { keys?: unknown; more?: unknown; full?: unknown } | undefined;
     const keys = Array.isArray(answer?.keys)
         ? (answer.keys as ChangedKey[])
-              .filter((k) => typeof k?.account === "string" && NAME.test(k.account) && typeof k.app === "string" && (k.app === "" || NAME.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
+              .filter((k) => typeof k?.account === "string" && accountNamePattern.test(k.account) && typeof k.app === "string" && (k.app === "" || appNamePattern.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
               .slice(0, 128)
               .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now, answer: k.answer === true && k.app !== "" }))
         : [];
-    const full = Array.isArray(answer?.full) ? answer.full.filter((app): app is string => typeof app === "string" && NAME.test(app)).slice(0, 16) : [];
+    const full = Array.isArray(answer?.full) ? answer.full.filter((app): app is string => typeof app === "string" && appNamePattern.test(app)).slice(0, 16) : [];
     return { keys, more: answer?.more === true, full };
 };
 
@@ -156,11 +161,15 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     };
 
     /**
-     * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes and when its
-     * failure's `retry` is pressed. Only the newest asking's answer is handed on.
+     * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes, when its failure's
+     * `retry` is pressed, and when `hears` says so (`again`; `say` hands an item first, for a value whose old answer
+     * must not stand meanwhile). Only the newest asking's answer is handed on.
+     * WHOSE THE ANSWER IS, IS THE SESSION'S TO SAY: a plugin answers for who is signed in where it runs, and names
+     * nobody. The dock's page says who that is (`began`): an answer on its way when that changes is nobody's, and
+     * nothing is asked while nobody is signed in.
      */
     const read =
-        <T>(what: () => Promise<T>): Watch<T> =>
+        <T>(what: () => Promise<T>, hears?: (again: () => void, say: (now: Live<T>) => void) => () => void): Watch<T> =>
         (onItem) => {
             let stopped = false;
             let asking = 0;
@@ -184,10 +193,13 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 if (account !== null) go();
             };
             opened.add(anew);
+            // (What the plugin tells of is asked for whoever is signed in: for nobody, nothing.)
+            const unheard = hears?.(() => void (account !== null && go()), (now) => void (stopped || account === null || onItem(now)));
             go();
             return () => {
                 stopped = true;
                 opened.delete(anew);
+                unheard?.();
             };
         };
 
@@ -524,9 +536,22 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         // LIVE: home's own view, `settings { bytes }`, once its plugin follows the Files event (which must name the path).
         settingsFile: read(() => ask(DOCK, "settings_read").then((said) => (typeof said === "string" ? fromHex(said) : null))),
 
-        // LIVE, AND IT IS: contacts' own view, `isContact` (queries/contacts/isContact.graphql). The list is on this
-        // device; the plugin answers again when it changes in any view here.
-        isContact: (other) => fetched((queries) => lively(CONTACTS_APP, queries.isContact, { account: other }, ofMine(["isContact"], (data) => data.isContact === true))),
+        // LIVE: contacts' own view, `contact(account) { account }` (its schema keeps that field for the Contacts app's
+        // own pages today, and has no word for whose list it is).
+        // ASKED, AND ASKED AGAIN WHEN THE PLUGIN SAYS ITS LIST CHANGED: contacts' call `contact(account)` and its event
+        // `contacts_changed`, the dock's own way to the list (Contacts' client-plugin/api/src/lib.rs: "dock only").
+        // Yes only where the plugin answers that very account. The list is on this device and the answer names
+        // nobody: whose list it is, is who is signed in (`read`).
+        // (`contacts_changed`: the answer handed before holds no longer, said at once; and it is asked again.)
+        isContact: (other) =>
+            read(
+                () => ask(CONTACTS_APP, "contact", { account: other }).then((found) => !!found && (found as { account?: unknown }).account === other),
+                (again, say) =>
+                    hear(CONTACTS_APP, CONTACTS_CHANGED, () => {
+                        say({ pending: false, followed: false });
+                        again();
+                    }),
+            ),
         // LIVE, AND IT IS: profiles' own view, `provider(account)` (queries/profiles/provider.graphql). The plugin
         // follows the service's event of a profile's change and answers again when the account names another node.
         provider: (other) =>

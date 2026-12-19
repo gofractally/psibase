@@ -4,7 +4,7 @@
     "version": "0.0.0",
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../if-build-needed.mjs ../../Profiles/client-plugin/api/schema.bin ../../Tokens/client-plugin/api/schema.bin ../../../system/VirtualServer/client-plugin/schema.bin ../../AppStore/client-plugin/api/schema.bin ../../Contacts/client-plugin/api/schema.bin 'tsc -b --noEmit && yarn lint && vite build'",
+        "build": "node ../../../if-build-needed.mjs ../../../../external/psio/js/src ../../Profiles/client-plugin/api/schema.bin ../../Tokens/client-plugin/api/schema.bin ../../../system/VirtualServer/client-plugin/schema.bin ../../AppStore/client-plugin/api/schema.bin 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
         "mock": "vite build --config vite.mock.config.mts",
         "preview": "vite preview",
