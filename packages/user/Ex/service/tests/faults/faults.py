@@ -3,7 +3,7 @@
 (tests/run.sh <filter>: one build and one filtered run of psitest) and writes whether the test went red and
 with what words. The faults are fault_list.py's.
 
-  faults.py --check          plants nothing: says which faults' texts are not in the tree as it is
+  faults.py --check          plants nothing: says which faults' texts are not in the tree EXACTLY ONCE
   faults.py --list           the ids, in the order they run
   faults.py                  every fault
   faults.py Q17 MV3          those named
@@ -13,6 +13,12 @@ with what words. The faults are fault_list.py's.
                    of the tree; build/ is not tracked)
   --nice N         the niceness of a build and its test (default 10)
   --max-load X     before a fault: wait while the 1-minute load is over X, at most 20 minutes (default: no wait)
+
+EVERY PLANT IS FOUND EXACTLY ONCE, OR NOTHING RUNS. Before the first fault the whole list is looked at
+(fault_list.FAULTS, also when only some are named, and the changes kept as EQUIVALENT): the text a fault names
+must be in its file exactly once, each edit in the file as the edits before it left it. A text that is not
+there, or is there twice, is a FAILURE of the run, never a fault passed over: its line says PLANT NOT FOUND or
+PLANT FOUND n TIMES, the last line says FAILED, the script exits 2 and no fault has been planted.
 
 THE TREE MUST BE COMMITTED where a fault writes: the script refuses a fault whose file differs from HEAD. Every
 file is put back as it was read, also when the script is stopped (SIGTERM, SIGINT), and the last line says
@@ -31,7 +37,10 @@ their line says TEST DID NOT RUN, never GREEN.
 
 A RESULT LINE:  id | RED or GREEN (NOT CAUGHT) or DID NOT BUILD or TEST DID NOT RUN or NOT PLANTED |
                 tests run | seconds | what the fault is | the filter | the first failure's words
+                (NOT PLANTED: the fault's file is not as committed.)
 The last line:  DONE n faults: ... | git status of packages/user/Ex: clean
+IT EXITS 0 only when every fault it ran is RED and the tree is clean after it; 1 otherwise; 2 for a plant
+that is not found exactly once.
 """
 import os, re, signal, subprocess, sys, time
 
@@ -92,21 +101,36 @@ def suite(only, nice):
 
 
 def planted_texts(edits):
-    """(every file as it is, every file as planted or None, why not)."""
+    """(every file as it is, every file as planted or None, why not). A text is planted where it is found
+    EXACTLY ONCE: in its file as the fault's edits before it left it."""
     texts, planted = {}, {}
     for edit in edits:
         full = os.path.join(EX, edit[0])
         if full not in texts:
             texts[full] = open(full).read()
     for edit in edits:
+        if len(edit) != 3:
+            return texts, None, f'PLANT OF {len(edit)} PARTS, not (file, the text there, the text planted)'
         old, new = edit[1], edit[2]
-        want = edit[3] if len(edit) > 3 else 1
         full = os.path.join(EX, edit[0])
         now = planted.get(full, texts[full])
-        if now.count(old) != want:
-            return texts, None, f'the text is there {now.count(old)} times, not {want}: {old[:80]!r}'
+        if now.count(old) != 1:
+            found = 'NOT FOUND' if now.count(old) == 0 else f'FOUND {now.count(old)} TIMES'
+            return texts, None, f'PLANT {found} in {edit[0]}: {old[:80]!r}'
+        if old == new:
+            return texts, None, f'PLANT CHANGES NOTHING in {edit[0]}: {old[:80]!r}'
         planted[full] = now.replace(old, new)
     return texts, planted, None
+
+
+def unsound():
+    """The plants of the whole list that are not found exactly once: (id, why)."""
+    bad = []
+    for fault in list(fault_list.FAULTS) + list(fault_list.EQUIVALENT):
+        _, planted, why = planted_texts(fault[2])
+        if planted is None:
+            bad.append((fault[0], why))
+    return bad
 
 
 def stopped(signum, frame):
@@ -141,15 +165,12 @@ def main():
     if mode == '--list':
         print(' '.join(f[0] for f in faults))
         return
+    bad = unsound()
     if mode == '--check':
-        bad = 0
-        for ident, name, edits, test in faults:
-            _, planted, why = planted_texts(edits)
-            if planted is None:
-                bad += 1
-                print(ident, 'NOT THERE:', why)
-        print(len(faults), 'faults;', bad, 'whose text is not there')
-        sys.exit(1 if bad else 0)
+        for ident, why in bad:
+            print(ident, why)
+        print(len(fault_list.FAULTS), 'faults and', len(fault_list.EQUIVALENT), 'equivalent changes;', len(bad), 'whose text is not there exactly once')
+        sys.exit(2 if bad else 0)
 
     signal.signal(signal.SIGTERM, stopped)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -158,6 +179,12 @@ def main():
     def say(*parts):
         print(' | '.join(str(p) for p in parts), file=out)
         out.flush()
+
+    if bad:
+        for ident, why in bad:
+            say(ident, why)
+        say(f'FAILED: {len(bad)} of the list\'s plants not found exactly once; no fault was planted')
+        sys.exit(2)
 
     tally = {}
     try:
@@ -185,6 +212,7 @@ def main():
     status = git('status', '--porcelain', '--', EX).stdout.strip()
     say('DONE ' + str(sum(tally.values())) + ' faults: ' + ', '.join(f'{n} {what}' for what, n in sorted(tally.items())),
         'git status of packages/user/Ex: ' + ('clean' if not status else 'NOT CLEAN: ' + ' '.join(status.split())))
+    sys.exit(0 if set(tally) <= {'RED'} and tally and not status else 1)
 
 
 main()
