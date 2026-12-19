@@ -374,8 +374,10 @@ impl Home {
                 offset += past;
             }
         }
-        let shown =
-            |(start, len): &(usize, usize)| *start < offset + height && start + len > offset;
+        // An app is shown where its NAME is on the screen (its card's first
+        // line). A list that begins inside a card shows that card's last
+        // lines without its name: that app is above, and is not counted.
+        let shown = |(start, _): &(usize, usize)| *start >= offset && *start < offset + height;
 
         let mut lines = top;
         if let Some(heading) = heading {
@@ -911,6 +913,69 @@ mod tests {
         assert_eq!((h.past, h.rows().get(h.selected)), (0, Some(&Row::App(10))));
         h.step(false);
         assert!(h.rows().get(h.selected) == Some(&Row::App(9)));
+    }
+
+    /// The numbers of the apps whose NAME is on these lines of the screen
+    /// (a selected or plain mark, the number in its column, the name).
+    fn named(lines: &[String]) -> Vec<usize> {
+        lines
+            .iter()
+            .filter_map(|line| {
+                let mut chars = line.chars();
+                if !matches!(chars.next()?, '▸' | ' ') || chars.next()? != ' ' {
+                    return None;
+                }
+                let number: String = chars.by_ref().take(2).collect();
+                let rest: String = chars.collect();
+                if !rest.starts_with("  ") || rest.starts_with("   ") {
+                    return None;
+                }
+                number.trim().parse().ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_heading_counts_an_app_only_where_its_name_is_on_the_screen() {
+        // A card has up to four lines, so the list can begin inside one:
+        // its name is then scrolled off, and "1 to 11 of 11" beside "more
+        // above" would say an app is shown that a person cannot see.
+        let mut inside = 0;
+        for rows in 7u16..=24 {
+            let mut h = home(&ELEVEN);
+            let places: Vec<usize> = (0..11).chain((0..11).rev()).collect();
+            for place in places {
+                h.select_app(place);
+                let drawn = h.compose(80, rows);
+                h.offset = drawn.offset;
+                let lines = text(&drawn);
+                let screen = lines.join("\n");
+                let heading = lines
+                    .iter()
+                    .find(|line| line.contains("Your apps"))
+                    .unwrap_or_else(|| panic!("{screen}"));
+                if !heading.contains(" of 11") {
+                    continue;
+                }
+                let seen = named(&lines);
+                let (first, last) = (seen[0], seen[seen.len() - 1]);
+                assert!(
+                    heading.contains(&format!("   {first} to {last} of 11")),
+                    "{rows} rows, app {}: the names on the screen are {first} to {last}:\n{screen}",
+                    place + 1
+                );
+                // The list begins with a line of a card whose name is above it.
+                let at = lines.iter().position(|line| line == heading).unwrap();
+                if named(&lines[at + 1..at + 2]).is_empty() {
+                    inside += 1;
+                    assert!(heading.contains("↑ more above"), "{screen}");
+                }
+            }
+        }
+        assert!(
+            inside > 0,
+            "no list began inside a card: the case is not met"
+        );
     }
 
     #[test]
