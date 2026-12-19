@@ -5,6 +5,7 @@
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node wallet.mjs <port> [nameA] [nameB]
+//   HASHED_USER=1 RESOLVER=1 node wallet.mjs <port>   (the signed-in user's own name is hashed)
 //
 // (run where it lies in the tree: the way through a sign-up is
 // Supervisor/ui/e2e/signup-steps.mjs's.)
@@ -58,7 +59,12 @@ if (!/^\d+$/.test(port ?? "")) {
 // issuers made below have names whose numbers read back as the names. ONE account, the hashed keeper of the
 // group N near the end, has a hashed name on purpose. A name given on the command line is taken as it is and its
 // kind is said.
-const A = process.argv[3] ?? readableName("tka");
+// THE RUN WHOSE SIGNED-IN USER HAS A HASHED NAME: with HASHED_USER=1 the first person, A, whose wallet most steps
+// walk, is given a hashed name on purpose (B and the custodian stay readable). Nothing else changes: every step
+// that reads what is A's own (the balance, "Yours", what is held for A, A's sends and their history) is then the
+// test that the wallet knows its user by number. Run it as the group N is run, with the resolver held to:
+//   HASHED_USER=1 RESOLVER=1 node wallet.mjs <port>
+const A = process.argv[3] ?? (process.env.HASHED_USER === "1" ? hashedName("tka") : readableName("tka"));
 const B = process.argv[4] ?? readableName("tkb");
 const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
 // The window the run is made in: a desk's, or with VIEW=phone a phone's.
