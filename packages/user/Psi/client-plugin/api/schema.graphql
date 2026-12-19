@@ -229,13 +229,26 @@ type Mine {
   "There are more than those."
   moreBtcBids: Boolean!
   """
-  What the person holds at psi: of psi, of btc, and of each bond
-  whose token an open query selects (`bonds`). Only tokens of which
-  there is a row. Null until the wallet has answered. From the wallet.
+  What the person holds at psi, by token: of psi, of btc, and of
+  each bond (as `bonds` below says them with their maturity). Only
+  tokens of which there is a row. Null until the wallet has
+  answered. From the wallet.
   """
   held: [Held!]
   "Why the wallet could not say, in its words; empty otherwise."
   heldFailed: String!
+  """
+  The bond tokens the person holds at psi, by maturity: every bond
+  psi has made a token for and of which the person holds some there.
+  Null until the wallet has answered. (Bond tokens moved out into
+  the person's own balance are the wallet's to show.)
+  """
+  bonds: [HeldBond!]
+  """
+  Psi has made tokens for more bonds than are looked at here (the
+  first 64 by maturity): one after those is not among `bonds`.
+  """
+  moreBonds: Boolean!
 }
 
 """
@@ -277,5 +290,23 @@ type BtcBid {
 "What the person holds at psi of one token. From the wallet."
 type Held {
   token: Int!
+  amount: UInt64!
+}
+
+"""
+A bond's tokens the person holds at psi: `amount` from the wallet,
+`token` from the service, the rest derived.
+"""
+type HeldBond {
+  "The closing at which it matures."
+  maturity: Int!
+  token: Int!
+  "The token's name as psi names it: `b271213`."
+  name: String!
+  """
+  When it matures, in seconds since 1970: from then on each is
+  redeemed for one psi (`redeem_bonds`).
+  """
+  maturesAt: UInt64!
   amount: UInt64!
 }

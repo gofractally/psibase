@@ -135,6 +135,14 @@ mod service {
         token: u32,
     }
 
+    /// A page of the bonds that have a token, by maturity. `more`: there
+    /// are others after the last.
+    #[derive(psio::GraphqlObject)]
+    struct BondPage {
+        rows: Vec<Bond>,
+        more: bool,
+    }
+
     /// What an account paid into a pool and has not taken, with the
     /// pool's own totals: the account's bonds are `poolBonds` times
     /// `paid` over `poolPaid`, rounded down.
@@ -318,6 +326,30 @@ mod service {
                     })
                 })
                 .collect())
+        }
+
+        /// Every bond that has a token, by maturity, from after the
+        /// maturity `after` where one is given: at most 64, and whether
+        /// there are more. A token is never unmade: the list only grows,
+        /// by `claim` (event `Bond`).
+        fn all_bonds(&self, after: Option<u32>) -> BondPage {
+            let table = tables::BondTable::with_service(PSI);
+            let from = match after {
+                Some(maturity) => std::ops::Bound::Excluded(maturity),
+                None => std::ops::Bound::Unbounded,
+            };
+            let mut rows: Vec<Bond> = table
+                .get_index_pk()
+                .range((from, std::ops::Bound::Unbounded))
+                .take(MAX_ROWS + 1)
+                .map(|b| Bond {
+                    maturity: b.maturity,
+                    token: b.token,
+                })
+                .collect();
+            let more = rows.len() > MAX_ROWS;
+            rows.truncate(MAX_ROWS);
+            BondPage { rows, more }
         }
 
         /// What `account` paid into pools and has not taken as tokens or

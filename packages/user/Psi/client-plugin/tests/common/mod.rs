@@ -336,6 +336,18 @@ impl Host {
                 .collect();
             data.insert(alias, json!(rows));
         }
+        if query.contains(" allBonds {") {
+            let rows: Vec<Value> = node
+                .bonds
+                .iter()
+                .take(64)
+                .map(|(maturity, token)| json!({ "maturity": maturity, "token": token }))
+                .collect();
+            data.insert(
+                "allBonds".into(),
+                json!({ "rows": rows, "more": node.bonds.len() > 64 }),
+            );
+        }
         if let Some(list) = after(query, "bonds(maturities: [", ']') {
             let rows: Vec<Value> = list
                 .split(", ")

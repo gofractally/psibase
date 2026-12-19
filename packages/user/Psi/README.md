@@ -50,9 +50,10 @@ A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
 Each says whole values, so one heard twice changes nothing.
 
 **Queries** (`psi+1`): `config`, `totals`, `pools(from, to)` (at most 12
-closings), `days(from, to)` (31), `lines`, `bonds(maturities)` (64), and,
-for the account itself, signed in, `bids(account, …)` and
-`btcBids(account, …)` (64 rows a page).
+closings), `days(from, to)` (31), `lines`, `bonds(maturities)` (64),
+`allBonds(after)` (every bond that has a token, 64 a page), and, for the
+account itself, signed in, `bids(account, …)` and `btcBids(account, …)`
+(64 rows a page).
 
 ## The client plugin
 
@@ -60,7 +61,10 @@ Its schema is `client-plugin/api/schema.graphql` (written by the schema
 test). Beside what the service says it derives: when a pool closes and
 matures, a bond's name, what is owed, a payer's bonds in a pool, the psi of
 a day's payment. `me` is the person's own: their payments, and what they
-hold at psi, which it asks of the wallet's plugin, live.
+hold at psi, which it asks of the wallet's plugin, live. `me.bonds` is the
+bond tokens they hold there, each with its maturity and name: the plugin
+lists the bonds psi has made tokens for and asks the wallet about each, so
+no view has to know a maturity to show a bond.
 
 The plugin reads no clock for a query and reads nothing because time
 passed. Where an answer is of a time, the asker says the time it means:
@@ -87,8 +91,9 @@ Every method is for psi's own view.
   the query service in GraphQL text).
 - `bid` always moves the whole amount in from the person's balance: psi
   already held there is not used first.
-- `me.held` lists psi, btc and the bonds whose maturities a query of the
-  same view selects (`bonds(maturities)`).
+- `me.bonds` looks at the first 64 bonds by maturity that have a token
+  (`me.moreBonds` says when psi has made more); the wallet is asked about
+  at most 100 tokens at once.
 - In no default set of packages: a chain has psi when somebody installs
   `Psi`.
 - A scenario for the client-state audit's dynamic checks (D1 to D10). The

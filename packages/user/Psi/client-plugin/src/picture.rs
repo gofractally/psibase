@@ -65,6 +65,8 @@ pub enum Part {
     Day(u32),
     /// The token of the bond that matures at a closing.
     Bond(u32),
+    /// The bonds that have a token: the first [`MAX_ROWS`] by maturity.
+    Bonds,
     /// The signed-in person's own payments.
     Mine,
 }
@@ -226,6 +228,10 @@ struct State {
     days: BTreeMap<u32, (u64, u64)>,
     /// maturity -> token.
     bonds: BTreeMap<u32, u32>,
+    /// `Part::Bonds`: maturity -> token of the first [`MAX_ROWS`] bonds
+    /// that have one, and whether there are others after them.
+    listed: BTreeMap<u32, u32>,
+    more_listed: bool,
     mine: Mine,
     /// Why the person's own could not be read, in the service's words.
     mine_failed: Option<String>,
@@ -332,6 +338,12 @@ pub fn days(from: u32, to: u32) -> BTreeMap<u32, (u64, u64)> {
 
 pub fn bond(maturity: u32) -> Option<u32> {
     with(|s| s.bonds.get(&maturity).copied())
+}
+
+/// The bonds that have a token, as far as they are listed (maturity ->
+/// token), and whether psi has made others after them.
+pub fn bonds_listed() -> (BTreeMap<u32, u32>, bool) {
+    with(|s| (s.listed.clone(), s.more_listed))
 }
 
 /// The person's own payments as held; the service's words where they
@@ -905,13 +917,32 @@ impl State {
                 changed || said
             }
             PsiUi::Bond { maturity, token } => {
-                if !self.open_to(Part::Bond(maturity), block)
-                    || self.bonds.insert(maturity, token) == Some(token)
+                let mut changed = false;
+                if self.open_to(Part::Bond(maturity), block)
+                    && self.bonds.insert(maturity, token) != Some(token)
                 {
-                    return false;
+                    self.took(Part::Bond(maturity), block);
+                    changed = true;
                 }
-                self.took(Part::Bond(maturity), block);
-                true
+                // The list is the first bonds by maturity: one past the
+                // last of a full list is among the others, as it would be
+                // had the list been read now.
+                let listed = self.open_to(Part::Bonds, block)
+                    && (!self.more_listed
+                        || self
+                            .listed
+                            .keys()
+                            .next_back()
+                            .is_some_and(|last| maturity < *last));
+                if listed && self.listed.insert(maturity, token) != Some(token) {
+                    if self.listed.len() > MAX_ROWS {
+                        self.listed.pop_last();
+                        self.more_listed = true;
+                    }
+                    self.took(Part::Bonds, block);
+                    changed = true;
+                }
+                changed
             }
         }
     }
@@ -959,6 +990,8 @@ struct Plan {
     days: Vec<(u32, u32)>,
     /// `bonds`: these maturities, in this order.
     bonds: Vec<u32>,
+    /// `allBonds`: the first page of the bonds that have a token.
+    listed: bool,
     mine: bool,
 }
 
@@ -973,6 +1006,7 @@ impl Plan {
                 Part::Closing(c) => closings.push(c),
                 Part::Day(d) => days.push(d),
                 Part::Bond(m) => plan.bonds.push(m),
+                Part::Bonds => plan.listed = true,
                 Part::Mine => plan.mine = true,
             }
         }
@@ -1003,6 +1037,9 @@ impl Plan {
                 " bonds(maturities: [{}]) {{ maturity token }}",
                 list.join(", ")
             ));
+        }
+        if self.listed {
+            text.push_str(" allBonds { rows { maturity token } more }");
         }
         if self.mine {
             text.push_str(&format!(
@@ -1177,6 +1214,14 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
                 Some(b) => s.bonds.insert(*maturity, n(&b["token"]) as u32),
                 None => s.bonds.remove(maturity),
             };
+        }
+        if plan.listed && takes(s, Part::Bonds) {
+            let all = &data["allBonds"];
+            s.listed = rows(&all["rows"])
+                .iter()
+                .map(|b| (n(&b["maturity"]) as u32, n(&b["token"]) as u32))
+                .collect();
+            s.more_listed = all["more"].as_bool().unwrap_or(false);
         }
         if plan.mine && takes(s, Part::Mine) {
             s.mine_failed = mine_failed;
@@ -1356,13 +1401,15 @@ impl Drop for Reader {
 // -------------------------------------------------- the wallet's live query
 
 /// The tokens the person may hold at psi, as far as the picture knows
-/// them: psi, btc, and the bonds whose tokens are held.
+/// them: psi, btc, and the bonds whose tokens are held (those a query
+/// named by their maturity, and those listed).
 fn wallet_tokens() -> Vec<u32> {
     with(|s| {
         let Some(c) = s.config else {
             return Vec::new();
         };
-        let mut tokens: BTreeSet<u32> = s.bonds.values().copied().collect();
+        let mut tokens: BTreeSet<u32> =
+            s.bonds.values().chain(s.listed.values()).copied().collect();
         tokens.insert(c.token);
         tokens.insert(c.btc);
         tokens.remove(&0);

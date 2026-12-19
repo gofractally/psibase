@@ -673,6 +673,63 @@ fn what_the_wallet_said_is_not_kept_past_its_query() {
 }
 
 #[test]
+fn the_bonds_a_person_holds_are_listed_without_a_view_naming_one() {
+    let mut host = Host::start();
+    // Psi has made tokens for two bonds. The person holds some of one, and a row kept at nothing of the other.
+    host.node.bonds.extend([(3, 9), (5, 11)]);
+    host.wallet.held = Some([(PSI, 5 * UNIT), (9, 20 * UNIT), (11, 0)].into());
+    let query =
+        Prepared::new("{ me { bonds { maturity token name maturesAt amount } moreBonds } }");
+    let page = host.open(&query);
+    let items = host.items(page);
+    // Before the wallet has answered, nothing is said: null, not "none".
+    assert_eq!(query.data(&items[0])["me"]["bonds"], json!(null));
+    let third = json!({ "maturity": 3, "token": 9, "name": "b7001010336", "maturesAt": ANCHOR + 3 * PERIOD, "amount": 20 * UNIT });
+    assert_eq!(
+        query.data(items.last().unwrap())["me"],
+        json!({ "bonds": [third], "moreBonds": false })
+    );
+    // The list of bonds came from psi with what it runs by, in one query (the person's own payments
+    // are a query of their own); the wallet was asked for psi, btc and each listed bond's token.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    assert!(
+        host.reads[0].contains("allBonds { rows { maturity token } more }")
+            && host.reads[1].contains("bids(account"),
+        "{:?}",
+        host.reads
+    );
+    assert_eq!(host.wallet.opened.last().unwrap(), &vec![PSI, BTC, 9, 11]);
+    let reads = host.reads.len();
+
+    // Somebody takes bonds of another maturity as tokens: the token is made, and its event lists it.
+    // The wallet is asked anew with it; the person is paid some, and it shows.
+    host.next_block(vec![PsiUi::Bond {
+        maturity: 4,
+        token: 12,
+    }]);
+    assert_eq!(
+        host.wallet.opened.last().unwrap(),
+        &vec![PSI, BTC, 9, 11, 12]
+    );
+    host.wallet.held = Some([(PSI, 5 * UNIT), (9, 20 * UNIT), (11, 0), (12, 7 * UNIT)].into());
+    host.wallet_says();
+    let fourth = json!({ "maturity": 4, "token": 12, "name": "b7001010353", "maturesAt": ANCHOR + 4 * PERIOD, "amount": 7 * UNIT });
+    assert_eq!(
+        query.data(&host.shown(page))["me"]["bonds"],
+        json!([third, fourth])
+    );
+    // All of a bond redeemed: it is not among them any more.
+    host.wallet.held = Some([(9, 0), (12, 7 * UNIT)].into());
+    host.wallet_says();
+    assert_eq!(
+        query.data(&host.shown(page))["me"]["bonds"],
+        json!([fourth])
+    );
+    // Psi's node was asked nothing more.
+    assert_eq!(host.reads.len(), reads);
+}
+
+#[test]
 fn what_the_person_holds_at_psi_is_the_wallets_to_say() {
     let mut host = Host::start();
     host.wallet.held = Some([(PSI, 5 * UNIT), (9, 20 * UNIT)].into());

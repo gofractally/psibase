@@ -950,19 +950,30 @@ const PUBLIC: &str = "config { token btc anchor period day forSale btcRate preci
 
 impl Seen {
     fn read(t: &T, user: AccountNumber, first_day: u32) -> Seen {
-        let public = t.query(&format!("query {{ {PUBLIC} days(from: {first_day}, to: {}) {{ day btc psi }} bonds(maturities: [1, 3]) {{ maturity token }} }}", first_day + 30));
+        let public = t.query(&format!("query {{ {PUBLIC} days(from: {first_day}, to: {}) {{ day btc psi }} bonds(maturities: [1, 3]) {{ maturity token }} allBonds {{ rows {{ maturity token }} more }} }}", first_day + 30));
         let mine = t.query_as(user, &format!("query {{ bids(account: \"{user}\") {{ rows {{ closing term paid poolPaid poolBonds }} more }} btcBids(account: \"{user}\") {{ rows {{ day paid dayBtc dayPsi }} more }} }}"));
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        // The list of every bond that has a token says what the lookups by maturity say.
+        assert_eq!(
+            (
+                list(&public["allBonds"]["rows"]),
+                &public["allBonds"]["more"]
+            ),
+            (
+                list(&public["bonds"])
+                    .into_iter()
+                    .filter(|b| !b.is_null())
+                    .collect(),
+                &json!(false)
+            )
+        );
         Seen {
             config: public["config"].clone(),
             totals: public["totals"].clone(),
             pools: list(&public["pools"]),
             days: list(&public["days"]),
             lines: list(&public["lines"]),
-            bonds: list(&public["bonds"])
-                .into_iter()
-                .filter(|b| !b.is_null())
-                .collect(),
+            bonds: list(&public["allBonds"]["rows"]),
             bids: list(&mine["data"]["bids"]["rows"]),
             btc_bids: list(&mine["data"]["btcBids"]["rows"]),
         }

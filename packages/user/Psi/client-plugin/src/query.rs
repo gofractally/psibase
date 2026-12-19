@@ -10,7 +10,7 @@
 //! the answer then says so ([`Root::pending`]).
 
 use crate::api::live::{
-    self, Bid, Bond, BtcBid, Config, Day, Held, Line, Mine, Open, Pool, Totals,
+    self, Bid, Bond, BtcBid, Config, Day, Held, HeldBond, Line, Mine, Open, Pool, Totals,
 };
 use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads};
 use psi_core::share;
@@ -323,6 +323,7 @@ impl Root {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
         self.note(Part::Mine);
+        self.note(Part::Bonds);
         self.wallet.set(true);
         let config = self.config_held();
         let mut mine = picture::mine()?;
@@ -379,6 +380,23 @@ impl Root {
         let time_of = |closing: u32| calendar.map_or(0, |c| c.time_of(closing));
         let day_length = config.map_or(0, |c| u64::from(c.day));
         let (held, held_failed) = picture::held_at_psi();
+        let (listed, more_bonds) = picture::bonds_listed();
+        let bonds = held.as_ref().map(|rows| {
+            listed
+                .iter()
+                .filter_map(|(&maturity, &token)| {
+                    let amount = rows.get(&token).copied().filter(|amount| *amount > 0)?;
+                    let matures_at = time_of(maturity);
+                    Some(HeldBond {
+                        maturity,
+                        token,
+                        name: psi_core::bond_name(matures_at, config.map_or(0, |c| c.period)),
+                        matures_at,
+                        amount,
+                    })
+                })
+                .collect()
+        });
         Ok(Mine {
             account: self.user.clone(),
             bids: mine
@@ -415,6 +433,8 @@ impl Root {
                     .collect()
             }),
             held_failed,
+            bonds,
+            more_bonds,
         })
     }
 }

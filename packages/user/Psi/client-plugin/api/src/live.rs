@@ -238,6 +238,23 @@ pub struct Held {
     pub amount: u64,
 }
 
+/// A bond's tokens the person holds at psi: `amount` from the wallet,
+/// `token` from the service, the rest derived.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct HeldBond {
+    /// The closing at which it matures.
+    pub maturity: u32,
+    pub token: u32,
+    /// The token's name as psi names it: `b271213`.
+    pub name: String,
+    /// When it matures, in seconds since 1970: from then on each is
+    /// redeemed for one psi (`redeem_bonds`).
+    pub matures_at: u64,
+    pub amount: u64,
+}
+
 /// The signed-in person's own.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
@@ -254,10 +271,19 @@ pub struct Mine {
     pub btc_bids: Vec<BtcBid>,
     /// There are more than those.
     pub more_btc_bids: bool,
-    /// What the person holds at psi: of psi, of btc, and of each bond
-    /// whose token an open query selects (`bonds`). Only tokens of which
-    /// there is a row. Null until the wallet has answered. From the wallet.
+    /// What the person holds at psi, by token: of psi, of btc, and of
+    /// each bond (as `bonds` below says them with their maturity). Only
+    /// tokens of which there is a row. Null until the wallet has
+    /// answered. From the wallet.
     pub held: Option<Vec<Held>>,
     /// Why the wallet could not say, in its words; empty otherwise.
     pub held_failed: String,
+    /// The bond tokens the person holds at psi, by maturity: every bond
+    /// psi has made a token for and of which the person holds some there.
+    /// Null until the wallet has answered. (Bond tokens moved out into
+    /// the person's own balance are the wallet's to show.)
+    pub bonds: Option<Vec<HeldBond>>,
+    /// Psi has made tokens for more bonds than are looked at here (the
+    /// first 64 by maturity): one after those is not among `bonds`.
+    pub more_bonds: bool,
 }
