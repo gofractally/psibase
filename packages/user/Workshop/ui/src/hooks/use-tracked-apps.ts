@@ -57,10 +57,12 @@ export const useTrackedApps = () => {
                 });
             }
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- left as written: the setter is the stored list's own and is not a reason to run again
     }, [currentApp, apps]);
 
     useEffect(() => {
         cacheApps(apps.map((app) => app.account));
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the hook is first used: as written
     }, []);
 
     const addApp = (newApp: Account): void => {
