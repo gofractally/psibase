@@ -69,6 +69,7 @@ fn pay(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Err
             Terms::NONE,
         )
         .get()
+        .map(|_| ())
 }
 /// A deposit: the ONE transfer of the user's from its own balance into its
 /// trading balance, stating the terms the exchange offers (what a wallet
@@ -86,6 +87,7 @@ fn deposit(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(),
             FUNDS_TERMS,
         )
         .get()
+        .map(|_| ())
 }
 /// Gives `user` `n` of a token in its trading balance: the exchange comes
 /// to hold the token (`offer`), the issuer pays the user's wallet, and the
@@ -110,6 +112,7 @@ fn withdraw(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<()
             Terms::NONE,
         )
         .get()
+        .map(|_| ())
 }
 /// The issuer takes `n` of its token out of an address by its right (what
 /// was `recall`): an ordinary transfer to the token's retired address.
@@ -128,6 +131,7 @@ fn recall(chain: &Chain, token: u32, from: Address, n: u64) -> Result<(), Error>
             Terms::NONE,
         )
         .get()
+        .map(|_| ())
 }
 /// What a book owes `user` in a token and did not pay (OwedTable): (kept
 /// to be paid, written down).
