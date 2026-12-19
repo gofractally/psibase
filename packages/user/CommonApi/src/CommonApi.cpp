@@ -659,7 +659,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                   continue;
                auto slot = name.substr(prefix.size());
                // A name, or a kind and an app (`otk-tokens`)
-               if (!slot.empty() && slot.size() <= 25 &&
+               if (!slot.empty() && slot.size() <= 31 &&
                    std::ranges::all_of(slot, [](char c)
                                        { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }) &&
                    names.size() < 24)
@@ -769,7 +769,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          {
             auto app   = rest.substr(slash + 1);
             auto which = std::ranges::find(kinds, rest.substr(0, slash), &Kind::name);
-            if (which == std::end(kinds) || app.empty() || app.size() > 18 ||
+            if (which == std::end(kinds) || app.empty() || app.size() > 24 ||
                 !std::ranges::all_of(app, [](char c)
                                      { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
                return plain(HttpStatus::notFound, "No such slot");

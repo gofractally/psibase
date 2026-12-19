@@ -27,8 +27,8 @@ describe("a statement that an app is entered as an account", () => {
         expect(signedBy(key, await digestOf(back.signed), back.signature)).toBe(true);
         expect(signedBy(other, await digestOf(back.signed), back.signature)).toBe(false);
         // The longest names: within what an address fragment and the node's slot carry.
-        const long = await make({ ...stated, app: "a".repeat(18), account: "b".repeat(18) });
-        expect(long.length).toBe(3 + 238);
+        const long = await make({ ...stated, app: "a".repeat(24), account: "b".repeat(24) });
+        expect(long.length).toBe(3 + 254);
         expect(await transitOf(long)).toMatch(/^s1\.[A-Za-z0-9_-]{43}$/);
     });
     it("ANOTHER ACCOUNT PUT IN ITS PLACE is still read, and is not signed by the key: the account is inside what is signed", async () => {

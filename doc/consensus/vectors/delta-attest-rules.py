@@ -21,6 +21,7 @@ import sys
 
 root = sys.argv[1]
 sys.path.insert(0, os.path.join(root, 'programs', 'psinode', 'tests'))
+sys.path.insert(0, os.path.join(root, 'external', 'psio', 'python', 'src'))
 from name import account_to_number  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec, utils  # noqa: E402
 from cryptography.hazmat.primitives.hashes import SHA256  # noqa: E402
@@ -322,12 +323,13 @@ refused('C5: fewer than two thirds', 'one producer: a reveal of another set than
 
 # A service's writes to the two tables: written here, not by the node. The
 # keys and rows are those of delta-attest.json (`native`).
-COMMIT_KEY = '001900000000ff04dfae831b2ab800'
-COMMIT_ROW = '00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f'
-ATTEST_KEY = '001a00'
-ATTEST_ROW = ('140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9a'
-              'ff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000')
-OTHER_COMMIT_ROW = COMMIT_ROW[:-2] + '5e'
+with open(os.path.join(os.path.dirname(PATH), 'delta-attest.json')) as f:
+    native = json.load(f)['native']
+COMMIT_KEY = native['commitKey']
+COMMIT_ROW = native['commitRow']
+ATTEST_KEY = native['attestKey']
+ATTEST_ROW = native['attestRow']
+OTHER_COMMIT_ROW = COMMIT_ROW[:-2] + f'{int(COMMIT_ROW[-2:], 16) ^ 1:02x}'
 REFUSAL = 'Unrecognized key in nativeConstrained'
 def service_write(name, op, key, before, value=None, refused=True):
     return {'name': name, 'op': op, 'key': key, 'value': value, 'rowBefore': before,

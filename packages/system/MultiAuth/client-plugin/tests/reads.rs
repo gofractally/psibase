@@ -484,13 +484,18 @@ fn a_viewer_and_a_stranger_are_refused_before_anybody_is_asked() {
 
 #[test]
 fn an_action_is_asked_about_by_the_hash_of_service_method_and_arguments() {
-    // The same pinned value as the page-side plugin's test: sha256 over
-    // "tokens" and "credit" as their numbers (least significant byte first)
-    // and the arguments 01 02 03, worked out apart from this code.
+    // A pinned value, the same as the page-side plugin's test has (../plugin/tests/logic.rs, PINNED_HASH),
+    // worked out apart from this code (Python's hashlib): sha256 over these 19 bytes,
+    //   00 00 00 00 f4 6a a6 1f   "tokens" as its number 0x1fa66af400000000, least significant byte first
+    //                             (doc/consensus/vectors/account-names.json, the row of `tokens`)
+    //   00 00 00 00 00 00 48 3b   "credit" as its number 0x3b48000000000000, least significant byte first
+    //                             (psio's Python coder: external/psio/python/src/psio/_names.py,
+    //                             `method_to_number`)
+    //   01 02 03                  the arguments
     let pay = act("larimerllc", "tokens", "credit", &[1, 2, 3]);
     assert_eq!(
         action_hash(&pay).unwrap(),
-        "cfa3a30f9f8932102eb27975998518787ae4f3e5c767e7e26eeb80fe09e995e7"
+        "d9d2398cd6835e6efdfb0d4c0fc3715e11626c514bc1b2107ebbb8d1edea7ef2"
     );
     assert_eq!(
         action_hash(&act("alice", "tokens", "credit", &[1, 2, 3])).unwrap(),

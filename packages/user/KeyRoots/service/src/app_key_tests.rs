@@ -391,7 +391,7 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
     Ok(())
 }
 
-const VECTOR_FIRST: &str = "03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139";
+const VECTOR_FIRST: &str = "026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba0881";
 
 #[psibase::test_case(packages("KeyRoots"))]
 fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
@@ -402,15 +402,15 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     let packed = psio::to_pssz(&record);
     assert_eq!(hex(&packed), format!("050000000205000000{VECTOR_FIRST}"));
     let alice = account!("alice");
-    assert_eq!(alice.value, 351191174077921280);
+    assert_eq!(alice.value, 655149500968468480);
     assert_eq!(
         hex(&psio::to_pssz(&(alice, record.clone()))),
-        format!("0c00000000b82a1b83aedf040c000000050000000205000000{VECTOR_FIRST}")
+        format!("0c00000000000000008f17090c000000050000000205000000{VECTOR_FIRST}")
     );
     // An optional argument that is not there is not packed at all: a caller that hands over no keys sends what it always sent.
     assert_eq!(
         hex(&psio::to_pssz(&(alice, None::<InitKeys>))),
-        "0800000000b82a1b83aedf04"
+        "0800000000000000008f1709"
     );
     assert_eq!(
         psio::to_pssz(&(alice, Some(record.clone()))),
@@ -437,7 +437,7 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     };
     assert_eq!(
         hex(&psio::to_pssz(&with)),
-        "0900000002090000004a00000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
+        "0900000002090000004a000000026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba088101020202020202020202020202020202020202020202020202020202020202020202"
     );
     assert_eq!(
         psio::from_pssz::<InitKeys>(&psio::to_pssz(&with)).unwrap(),
@@ -473,7 +473,7 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     assert_eq!(psio::to_pssz(&row), psio::to_pssz(&row_before));
     assert_eq!(
         hex(&psio::to_pssz(&row)),
-        "1100000000b82a1b83aedf0401000000021100000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139"
+        "1100000000000000008f1709010000000211000000026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba0881"
     );
     assert_eq!(
         psio::from_pssz::<Account>(&psio::to_pssz(&row_before)).unwrap(),
@@ -485,7 +485,7 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     };
     assert_eq!(
         hex(&psio::to_pssz(&filled)),
-        "1500000000b82a1b83aedf040100000002150000005600000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
+        "1500000000000000008f170901000000021500000056000000026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba088101020202020202020202020202020202020202020202020202020202020202020202"
     );
     assert_eq!(
         psio::from_pssz::<RowBefore>(&psio::to_pssz(&filled)).unwrap(),
@@ -511,11 +511,11 @@ fn the_publish_actions_arguments_are_these_bytes(chain: psibase::Chain) -> Outco
     );
     assert_eq!(
         hex(&psio::to_pssz(&(shop, KIND_PLAIN, vec![0x22u8; 33]))),
-        format!("0d000000001ebe0e3f85180d010d000000{}", "22".repeat(33))
+        format!("0d000000000000000098062a010d000000{}", "22".repeat(33))
     );
     assert_eq!(
         hex(&psio::to_pssz(&(shop, KIND_EXTENDED, vec![0x33u8; 65]))),
-        format!("0d000000001ebe0e3f85180d020d000000{}", "33".repeat(65))
+        format!("0d000000000000000098062a020d000000{}", "33".repeat(65))
     );
     Ok(())
 }
@@ -649,7 +649,7 @@ fn an_app_has_one_row_an_account_whatever_is_sent_and_a_publication_over_it_does
             .iter()
             .map(|row| (row.account, row.app))
             .collect::<Vec<_>>(),
-        vec![(alice, CHAT), (alice, NOTES), (bob, NOTES)]
+        vec![(alice, NOTES), (alice, CHAT), (bob, NOTES)]
     );
     // No row of first contact is needed for it, and none was made.
     assert_eq!(account_rows(&chain), vec![]);
@@ -691,6 +691,9 @@ fn a_key_is_of_its_kind_and_a_point_of_the_curve(chain: psibase::Chain) -> Outco
             hex(&bad)
         );
     }
+    let unregistered = account!("abcdefghijklmnopqrstuvwx");
+    assert!(unregistered.is_hashed());
+    assert!(publish(unregistered, KIND_PLAIN, short.clone()).contains(NOT_AN_APP));
     assert!(publish(AccountNumber::new(0), KIND_PLAIN, short).contains(NOT_AN_APP));
     assert_eq!(key_rows(&chain), vec![]);
     Ok(())
@@ -717,7 +720,7 @@ fn an_account_removes_its_own_row_for_an_app_and_may_publish_again(
             .iter()
             .map(|row| (row.account, row.app))
             .collect::<Vec<_>>(),
-        vec![(alice, CHAT), (alice, NOTES)]
+        vec![(alice, NOTES), (alice, CHAT)]
     );
     // No row: nothing is done, and it does not abort.
     Wrapper::push_from(&chain, bob).removeAppKey(NOTES).get()?;
@@ -970,8 +973,8 @@ fn an_account_is_told_its_own_published_keys_and_nobody_elses(chain: psibase::Ch
     assert_eq!(
         mine(alice),
         vec![
-            ("chat".to_string(), 2, extended(1, alice, CHAT)),
-            ("notes-x".to_string(), 1, plain(1, alice, NOTES))
+            ("notes-x".to_string(), 1, plain(1, alice, NOTES)),
+            ("chat".to_string(), 2, extended(1, alice, CHAT))
         ]
     );
     assert_eq!(

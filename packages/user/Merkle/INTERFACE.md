@@ -36,12 +36,12 @@ The bytes: [`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md).
 
    ```
    pssz(Leaf) = 10000000                 fixed part is 16 bytes
-                00342d8afa07a40d         emitter (tokens), u64 little-endian
+                00000000f46aa61f         emitter (tokens), u64 little-endian
                 10000000                 where key starts, from the end of the first word
                 16000000                 where value starts
                 70726f76656e             key
                 010203                   value
-   leaf hash  = 85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd
+   leaf hash  = dd3f9641a068e8cfbc78f253e6b8a8df4be33881701adc63a964885720144eb4
    ```
 
    (`merkle-core`'s test `the_worked_example` pins both.)

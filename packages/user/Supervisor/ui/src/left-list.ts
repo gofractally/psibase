@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // APPS THE VISITOR LOGGED OUT OF WHERE THE SIGN-IN PAGES' RECORDS COULD NOT
 // BE WRITTEN (gofractally/psibase#2390). An app's own "Log out" is done by
 // the supervisor's frame under the app's page (host/sign-out.ts), with no
@@ -16,7 +17,7 @@
 const secure = window.location.protocol === "https:";
 const NAME = secure ? "__Host-LEFT" : "LEFT";
 const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 const MOST = 16;
 const KEPT_SECONDS = 30 * 24 * 3600;
 
