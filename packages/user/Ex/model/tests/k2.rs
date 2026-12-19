@@ -1646,7 +1646,13 @@ const WALKS_NOW: [(u32, WalkNow, WalkNow); 4] = [
 /// asserted). What B still brings: her own sale covers her first, and then goes on.
 #[test]
 fn the_walkers_own_position_now() {
-    let passes = less("B planted off  ", Fault::K1PassesOwn);
+    // (19 Dec 01:20: the clock's K1 covers the sender's own position too; "B planted off" is
+    // the rule before both: no K1 of her own action, the take's or the clock's, covers her.)
+    let passes = Rules {
+        name: "B planted off  ",
+        faults: Faults::one(Fault::K1PassesOwn).with(Fault::ClockPassesOwn),
+        worst: CoverWorst::Off,
+    };
     let mut got = vec![];
     for blocks in [3u32, 6, 10, 20] {
         for arbitrageur in [false, true] {
@@ -1688,7 +1694,9 @@ fn the_walkers_own_position_now() {
     // leave a position that cannot be covered in full.
     let both = Rules {
         name: "B, K1a off     ",
-        faults: Faults::one(Fault::K1PassesOwn).with(Fault::LegsPastBacklog),
+        faults: Faults::one(Fault::K1PassesOwn)
+            .with(Fault::ClockPassesOwn)
+            .with(Fault::LegsPastBacklog),
         worst: CoverWorst::Off,
     };
     let r = walks_her_own_position(both, 10, false);

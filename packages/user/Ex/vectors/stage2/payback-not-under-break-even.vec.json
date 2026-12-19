@@ -2,7 +2,7 @@
   "v": 1,
   "name": "payback-not-under-break-even",
   "rules": ["15", "9b", "I17"],
-  "note": "Rule 15, run 5 (the coordinator's word on rule 15, 19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION. `payBack` sells collateral only at a price that, with the fee, is not under the position's own break-even (debt over collateral), and after every leg `C' * D >= C * D'`, exact. Bob owes 501,086,550 quote against 5,369,071 base (his collateral is set so): break-even 93.328, with the fee of 0.1% 93.422. Carol sells into the pool to the band's edge (97.5; `stopped = 3`). Dave rests three bids: 200,000 base at 96 (over bob's break-even), 500,000 at 93.375 (over his break-even, UNDER it once the fee is counted) and 3,000,000 at 93 (under it). (1) Bob's `payBack` of ONE atom: one base atom would raise 97 quote and its fee is one more base atom, two atoms of collateral for 97 of debt where his collateral is worth 93.3 an atom: the exact test does not make the leg and nothing is sold, `nothing done` (planted: the exact test not asked: accepted, an atom weaker). (2) His `payBack` of everything: the pool leg takes the 106,485 base the band lets it (10,381,239 quote), the bid at 96 is filled whole (200,000 base, 19,200,000 quote), and the sale STOPS at the bid at 93.375: 93.375 * 5,369,071 * 1,000,000 < 501,086,555 * 1,001,000 (what he owes at that second). `stopped = 3` (the band left pool trade undone); 29,581,239 repaid, fee 307; he owes 471,505,317 against 5,062,279, and both bids under his break-even are untouched. (Planted, the break-even taken without the fee: the bid at 93.375 is taken too. Planted, the rule before, any price: all three bids are taken and he is left WEAKER, break-even 93.33 before and 93.55 after; the model's checker says so.) (3) The same `payBack` again, in the same block: his position is stronger now (break-even 93.141, with the fee 93.234), so the bid at 93.375 is over it and is filled, 500,000 base for 46,687,500; the bid at 93 is still under it and stays. The break-even is taken ONCE, when a `payBack`'s sale begins.",
+  "note": "Rule 15, run 5 (the coordinator's word on rule 15, 19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION. `payBack` sells collateral only at a price that, with the fee, is not under the position's own break-even (debt over collateral), and after every leg `C' * D >= C * D'`, exact. Bob owes 501,086,550 quote against 5,369,071 base (his collateral is set so): break-even 93.328, with the fee of 0.1% 93.422. Carol sells into the pool to the band's edge (97.5; `stopped = 3`). Dave rests three bids: 200,000 base at 96 (over bob's break-even), 500,000 at 93.375 (over his break-even, UNDER it once the fee is counted) and 3,000,000 at 93 (under it). (1) Bob's `payBack` of ONE atom: one base atom would raise 97 quote and its fee is one more base atom, two atoms of collateral for 97 of debt where his collateral is worth 93.3 an atom: the exact test does not make the leg and nothing is sold: ACCEPTED, `stopped` = 4, his own break-even (the coordinator's readings at rule 15, 19 Dec: nothing sold is accepted, and the own break-even has a code of its own; planted: `nothing done`; planted: `stopped` 0; planted, the exact test not asked: an atom is sold and he is an atom weaker). (2) His `payBack` of everything: the pool leg takes the 106,485 base the band lets it (10,381,239 quote), the bid at 96 is filled whole (200,000 base, 19,200,000 quote), and the sale STOPS at the bid at 93.375: 93.375 * 5,369,071 * 1,000,000 < 501,086,555 * 1,001,000 (what he owes at that second). `stopped = 3` (the band left pool trade undone: where the band did and the own break-even ended the sale too, 3 is said, not 4, since a later block lets the pool take more; planted: 4); 29,581,239 repaid, fee 307; he owes 471,505,317 against 5,062,279, and both bids under his break-even are untouched. (Planted, the break-even taken without the fee: the bid at 93.375 is taken too. Planted, the rule before, any price: all three bids are taken and he is left WEAKER, break-even 93.33 before and 93.55 after; the model's checker says so.) (3) The same `payBack` again, in the same block: his position is stronger now (break-even 93.141, with the fee 93.234), so the bid at 93.375 is over it and is filled, 500,000 base for 46,687,500; the bid at 93 is still under it and stays. The break-even is taken ONCE, when a `payBack`'s sale begins.",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -66,7 +66,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 2,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -403,7 +402,25 @@
       "sender": "bob",
       "action": "payBack",
       "args": { "market": 1, "amount": "1", "worstPrice": { "quote": "1", "base": "18446744073709551615" } },
-      "expect": { "refused": "nothing done" }
+      "expect": {
+        "refused": null,
+        "result": { "base": "0", "quote": "0", "fee": "0", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 4 },
+        "transfers": [],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870012586234725", 1011]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1012737259", "98742293830", "1000000000", "13362", "500591", 1011]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "501086554", "2152150344715468800", 50000, 1000, 0, "0", "0", "0", 0, 0, "5369071", "2152150344715468800", 1011]
+          }
+        ]
+      }
     },
     {
       "time": 1012,
@@ -421,7 +438,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1869995564985536", 1012]
+            "fields": [1, "1869995564985535", 1012]
           },
           {
             "name": "poolChanged",
@@ -624,7 +641,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1012, "slow": "1869995564985536", "referenceReserves": { "base": "1000103064", "quote": "99989694568" } }
+              "clock": { "time": 1012, "slow": "1869995564985535", "referenceReserves": { "base": "1000103064", "quote": "99989694568" } }
             }
           }
         }

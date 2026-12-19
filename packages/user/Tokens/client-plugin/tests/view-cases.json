@@ -23,7 +23,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -165,7 +166,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -308,7 +310,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -367,7 +370,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "Token #3",
         "address": {
@@ -509,7 +513,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -651,7 +656,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -752,7 +758,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -894,7 +901,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -1080,7 +1088,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -1225,7 +1234,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -1329,7 +1339,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -1433,7 +1444,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -1537,7 +1549,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "address": {
@@ -31726,7 +31739,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -32134,7 +32148,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -32251,7 +32266,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -32997,7 +33013,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -33241,7 +33258,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -33440,7 +33458,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -33801,7 +33820,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -33997,7 +34017,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -34242,7 +34263,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -34847,7 +34869,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -35867,7 +35890,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -36213,7 +36237,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 1800000000
+          "cancelled": 1800000000,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -36459,7 +36484,8 @@
           "uncancellable": false,
           "proxies": 9,
           "may_proxy": 15,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "bookkeeper.books",
         "title": "bookkeeper.books",
@@ -36575,7 +36601,8 @@
           "uncancellable": false,
           "proxies": 8,
           "may_proxy": 15,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "bookkeeper.books",
         "title": "bookkeeper.books",
@@ -36691,7 +36718,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "alice.#3",
         "title": "alice.#3",
@@ -37309,7 +37337,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "title": "psi",
@@ -37432,7 +37461,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37496,7 +37526,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37557,7 +37588,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37618,7 +37650,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37679,7 +37712,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37743,7 +37777,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37805,7 +37840,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37866,7 +37902,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37927,7 +37964,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -37988,7 +38026,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -38049,7 +38088,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -38110,7 +38150,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 1800000000
+          "cancelled": 1800000000,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",
@@ -38172,7 +38213,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "alice.#3",
         "route": "/token/3",
@@ -38233,7 +38275,8 @@
           "uncancellable": false,
           "proxies": 0,
           "may_proxy": 0,
-          "cancelled": 0
+          "cancelled": 0,
+          "keeps_history": false
         },
         "token_name": "psi",
         "route": "/token/1",

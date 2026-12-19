@@ -107,6 +107,9 @@ pub fn setup(v: &Value, m: &mut Model) -> R<()> {
             return Err("`config.params`: bad params".into());
         }
         m.s2.defaults = params;
+        // `config.noBooking` (run 5, the 22:30 decision, H): THE SERVICE'S RULE in such a
+        // state: a position K1 cannot cover in full is left outside; K6 books nothing.
+        m.s2.no_booking = c.get("noBooking").and_then(Value::as_bool) == Some(true);
     } else if let Some(p) = c.get("params") {
         let params = params(p, MarginParams::default(), false)?;
         m.apply(
@@ -399,6 +402,12 @@ pub fn event2(e: &Event2) -> Value {
             amount,
             to_lost,
         } => ("lossBooked", json!([market, token, s(amount), s(to_lost)])),
+        Event2::CoverShort {
+            market,
+            token,
+            short,
+            time,
+        } => ("coverShort", json!([market, token, s(short), time])),
         Event2::CoverTraded(_) => {
             unreachable!("a cover's event 3 is written as stage 1's `traded`")
         }
@@ -407,6 +416,17 @@ pub fn event2(e: &Event2) -> Value {
             built,
             borrow_since,
         } => ("openChanged", json!([open, built, borrow_since])),
+        Event2::CoversFirst {
+            account,
+            market,
+            action,
+            token,
+            amount,
+            order,
+        } => (
+            "coversFirst",
+            json!([account, market, action, token, s(amount), s(order)]),
+        ),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -644,7 +664,6 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("payBack", "margin not open"),
     ("payBack", "bad price"),
     ("payBack", "nothing owed"),
-    ("payBack", "nothing done"),
     ("cover", "no market"),
     ("cover", "not open"),
     ("cover", "bad number"),
@@ -676,9 +695,6 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take(margin)", "too little to repay"),
     ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
-    ("cancel", "covers come first"),
-    ("toSpot", "covers come first"),
-    ("withdrawMargin", "covers come first"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),
     ("giveNotice", "not lendable"),

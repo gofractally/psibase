@@ -128,8 +128,9 @@ await step(a, `${A} signs up: the provider first, then the invite's own page, wh
     // which account it is to see.)
     page = a.page;
     check(did.filter((d) => d !== "provider-page").join() === "how,name,to-app,continue", `the visitor had to: ${did.join(", ")}`);
-    // The name is chosen on the invite's own page, which says who invites; its button makes the passkey.
-    check(/has invited you to/.test(a.nameForm.said), `the invite's page said "${a.nameForm.said}"`);
+    // The name is chosen on the invite's own page; its button makes the passkey. A HOST'S invite (the sign-up service
+    // made this one) welcomes the visitor to the network and names no account (Invite/ui/src/rows.ts, `headOf`).
+    check(/^Welcome to \S/.test(a.nameForm.said) && !a.nameForm.said.includes("@"), `the invite's page said "${a.nameForm.said}"`);
     check(a.nameForm.button === "Create passkey", `the button said "${a.nameForm.button}"`);
     const made = prompts(a);
     check(made.create === 1, `${made.create} passkeys were created`);

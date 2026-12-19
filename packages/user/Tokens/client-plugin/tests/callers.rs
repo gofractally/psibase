@@ -1109,7 +1109,11 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
         // The wallet's own view.
         ("tokens", VIEW, &[Caller::OwnView, Caller::Live]),
         // Another app's plugin, for its own page.
-        ("shop", "shop", &[Caller::OtherApp, Caller::OwnData, Caller::Live]),
+        (
+            "shop",
+            "shop",
+            &[Caller::OtherApp, Caller::OwnData, Caller::Live],
+        ),
         // A plugin the wallet called while serving its own view.
         ("tokens", "profiles", &[Caller::OwnData, Caller::Live]),
         // A plugin another app's plugin called.

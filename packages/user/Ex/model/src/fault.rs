@@ -97,6 +97,7 @@ faults! {
     ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
     ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
     ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
+    ClockTwice = "proportion", "an action's clock step is made again in the instant of an earlier one, as if an hour had passed: an entry that follows a poke in the same block charges the interest a second time, and the answer of the read between them is no longer exact";
     ProportionHeld = "hold", "K1a: the read inProportion is stopped while a weakest position is not inside";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
@@ -108,6 +109,7 @@ faults! {
     TieBandOff = "tie", "rule 21's tie: accepting the band off where borrowing is possible";
     TieInterest = "tie", "rule 21's tie: accepting a clock step whose interest at the ceiling is over a tenth of the cushion";
     LeastUnderFloor = "least", "rule 21: a least position under its floor is taken";
+    CoversNone = "tie", "rule 21: `coversPerAction` 0 is taken (a market whose actions and clock steps make no cover step)";
     LeastOff = "least", "M4: a position may be opened or left under the least position";
     CoverLeavesDust = "least", "K3: a cover step may leave a position under the least position";
     CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
@@ -162,13 +164,11 @@ faults! {
     // Stage 2, run 2: the rate (C3) and its gate.
     RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
-    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` and
-    // `K2aOff` are held by tests/k2.rs, the others by their vector family.
-    // `LossFromOwed` waits for a vector ("later:"): nothing is owed to
-    // lenders before 2e; until then a hand test on a state set by hand
-    // holds it (tests/hand2.rs).
+    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` is held by
+    // tests/k2.rs, the others by their vector family.
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
-    K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
+    K2aOff = "payback", "K2a not applied: a sale takes lendable levels while the weakest position is outside its line (since run 5 the one sale it can end is `payBack`'s; in the rule sets of earlier times, a trade's)";
+    HoldSkipped = "", "K1a and K1b's last resort both skipped on the rules as they stand: a trade's legs begin while a weakest position is outside (it trips the check at K2a: held by tests/hand2.rs)";
     K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
     PayBackCoversOwn = "payback", "payBack's K1 covers the sender's own position too";
     OwnCoverOverwritten = "cover-before", "a margin take writes back the position it read before K1 covered it (the cover of the sender's own position is lost)";
@@ -186,11 +186,14 @@ faults! {
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "hold", "K1 without its limit";
     // Run 5, the coordinator's 21:00 decisions, points 1 and 2 (K3's least cover; K1a).
-    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (`cover_step_ppm`), not the least that leaves the position inside";
+    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (the rule before run 5; its parameter `cover_step_ppm` is struck), not the least that leaves the position inside";
     CoverOneShort = "cover", "K3: the search's last failing amount is taken, not the least that passed (rounded away from inside)";
     LegsPastBacklog = "hold", "K1a: a trade's own legs go on while a weakest position is not inside after K1";
     TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
     PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
+    ShortBooked = "hold", "H of 22:30, the service's rule in a state made by hand: a position K1 cannot cover in full is covered all the same, and K6 books (the service builds no such path)";
+    AheadFromPot = "", "a cover made ahead of an action's legs pays that action's sender the pool's whole fee pot of the collateral token: a third party pays for the push (made for tests/adv.rs, `adv_weakest_nobody_else_below`)";
+    TakeOutRefused = "hold", "K1a as it was before the 22:30 decision, E: `toSpot`, `withdrawMargin` and a lend order's `cancel` make no cover step and are refused `covers come first` while somebody is outside (a refusal undoes the covers: no press gets through)";
     BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
@@ -202,7 +205,6 @@ faults! {
     RewardInTwo = "", "K5: a cover's reward sent in two transfers (one more than section 6 allows a cover step; held by tests/hand2.rs)";
     WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
-    LossFromOwed = "later:loss", "the loss taken from OWED";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
     LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
     LostUnanswered = "loss", "the query answers `lost` as 0";
@@ -254,14 +256,19 @@ faults! {
     FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
     // Run 5, the coordinator's 22:30 decisions A, B, C.
     ClockNoCover = "clock", "a clock step that charged interest is not followed by K1 (the rule before run 5's 22:30 decision): a position the interest put outside waits for an action that takes";
+    ClockPassesOwn = "clock", "K1c passes over the sender's own position (the rule before the coordinator's 19 Dec 01:20 decision): a sender the clock step's interest put outside is not covered by his own action";
     InterestBoundOff = "interest", "a clock step charges its interest in full, also past what the weakest position can pay (the rule between 21:00 and 22:30)";
     InterestBoundAtLine = "interest", "the interest's bound is read at the weakest position's line (M3), not at what covers it in full: a position at its line stops the interest of everybody";
     InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
     InterestBoundExact = "interest", "C4b: the interest's bound asks I16's own test of the weakest, without the ppm more that covers the rounding of the positions beside it (the rule before 19 Dec 01:20)";
+    InterestBoundOfOne = "interest", "C4b: the ppm more of the interest's bound is taken of 1,000,000, `ceil(1,000,000 / (min_position - 1))`, not of FF0 (the form before run 5's derivation, R1): 101 where 111 is needed at a penalty of 10%";
     SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
     // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
     RepayAnyPrice = "payback", "rule 15 as it was before run 5's word on it: `payBack` sells collateral at any price `worstPrice` lets it, under the position's own break-even too, and may leave its sender weaker";
     EvenWithoutFee = "payback", "rule 15's break-even is taken without the fee: the pool leg of a `payBack` runs on to the bare break-even";
+    NothingSoldRefused = "payback", "rule 15 before the coordinator's readings of 19 Dec: a `payBack` whose sale sells nothing is refused `nothing done`, and its clock step and the covers that step made go with the refusal";
+    EvenCodeOff = "payback", "a `payBack` its sender's own break-even ended says `stopped` 0, not 4";
+    EvenCodeFirst = "payback", "where the band left pool trade undone and the own break-even ended the sale too, `stopped` says 4, not 3";
     EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
     ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";

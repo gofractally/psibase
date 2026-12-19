@@ -1397,7 +1397,7 @@ impl Run {
                 break;
             }
             // K2 (stage 2): a trade does not take what the weakest position needs.
-            if self.k2_ends2(key, g, delivers) {
+            if self.k2_ends2(key, g, delivers, false) {
                 l.k2_cut = true;
                 break;
             }
@@ -1875,7 +1875,10 @@ impl Run {
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
         // 7L (stage 2): a lendable order leaves only when free; it is paid as stage 1 plus its interest.
-        self.leave2(id)?;
+        // K1a and E of 22:30: K1 first; held while somebody is still outside: nothing moved.
+        if !self.leave2(id)? {
+            return Ok(());
+        }
         let interest = self.interest_due2(id)?;
         self.settle(id, true)?;
         if !self.f().has(Fault::CancelKeepsInterest) {
@@ -1891,6 +1894,9 @@ impl Run {
         }
         let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
         self.lenders_clock2(mk)?;
+        // E of 22:30: K1 first where the sender has a lend order in the market; a lend order
+        // that is free but held (somebody is still outside) stays, and event 18 names it.
+        let held = self.hold_all2(mk)?;
         let mine: Vec<u64> = self
             .m
             .orders
@@ -1905,7 +1911,7 @@ impl Run {
             .map(|(id, _)| *id)
             .take(most)
             .collect();
-        if mine.is_empty() {
+        if mine.is_empty() && held == 0 {
             return no("nothing done");
         }
         for id in &mine {
@@ -2089,7 +2095,7 @@ impl Run {
                 // Nothing fits, or it would pay nothing (H2).
                 break;
             }
-            if self.k2_ends2(key, g, delivers) {
+            if self.k2_ends2(key, g, delivers, false) {
                 break;
             }
             let fe = fee(gives, ppm);

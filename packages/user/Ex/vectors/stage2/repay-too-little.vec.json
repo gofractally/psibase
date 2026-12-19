@@ -2,7 +2,7 @@
   "v": 1,
   "name": "repay-too-little",
   "rules": ["M2", "12", "9m", "15", "23", "M1"],
-  "note": "M2 with run 5's refusal (the coordinator's (xiv)): a repayment that would lower the debt by nothing is refused, `too little to repay`. Bob borrows quote; in the block of his borrow a share is one atom's worth and a deposit of ONE atom repays one atom. Dave sells borrowed base. An hour later interest has been charged on both debts: ONE atom burns shares worth a little under an atom and would lower `SD` by nothing. It is refused where the action ITSELF brings what repays: bob's `toMargin` of one quote atom; dave's margin buy of one base atom (what the trade delivers repays, rule 9m step 4); dave's `payBack` of one atom. Two atoms are accepted (bob's `toMargin`, dave's buy): `SD` falls by one and the other atom goes to the pot. It is NOT refused where the action only FOUND the atom in the margin row (M1): carol sends one quote atom into bob's margin row, twice; bob's `credit` counts it and it repays, lowering nothing (the atom goes to the pot), and so does his `toMargin` of BASE, the token he does not owe. Nobody's action is refused by an atom somebody else sent (actions-2.md, M2, the run 5 line). (Planted: the repayment that lowers nothing is accepted where the action brought it.)",
+  "note": "M2 with run 5's refusal (the coordinator's (xiv)): a repayment that would lower the debt by nothing is refused, `too little to repay`. Bob borrows quote; in the block of his borrow a share is one atom's worth and a deposit of ONE atom repays one atom. Dave sells borrowed base. An hour later interest has been charged on both debts: ONE atom burns shares worth a little under an atom and would lower `SD` by nothing. It is refused where the action ITSELF brings what repays: bob's `toMargin` of one quote atom; dave's margin buy of one base atom (what the trade delivers repays, rule 9m step 4); dave's `payBack` of one atom. Two atoms are accepted (bob's `toMargin`, dave's buy): `SD` falls by one and the other atom goes to the pot. It is NOT refused where the action only FOUND the atom in the margin row (M1): carol sends one quote atom into bob's margin row, twice; bob's `credit` counts it and it repays, lowering nothing (the atom goes to the pot), and so does his `toMargin` of BASE, the token he does not owe (the second atom and that `toMargin` in the block of his `credit`: no clock step looks at his row before it). Nobody's action is refused by an atom somebody else sent (actions-2.md, M2, the run 5 line). (Planted: the repayment that lowers nothing is accepted where the action brought it.)",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -67,7 +67,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 2,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -494,7 +493,7 @@
       }
     },
     {
-      "time": 4616,
+      "time": 4615,
       "sender": "carol",
       "action": "tokens.transfer",
       "args": { "token": 2, "from": "carol.carol.0.0", "to": "ex.bob.17.1", "amount": "1" },
@@ -506,7 +505,7 @@
       }
     },
     {
-      "time": 4617,
+      "time": 4615,
       "sender": "bob",
       "action": "toMargin",
       "args": { "market": 1, "token": 1, "amount": "1000" },
@@ -519,20 +518,16 @@
         ],
         "events": [
           {
-            "name": "clockChanged",
-            "fields": [1, "1870079332110496", 4617]
-          },
-          {
             "name": "poolChanged",
-            "fields": [1, "999999998", "100000000202", "1000000000", "5029", "505398", 4617]
+            "fields": [1, "999999998", "100000000202", "1000000000", "5029", "505396", 4615]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "503017955", "2160433279340216320", 47500, 4600, 0, "0", "0", "0", 0, 0, "15001000", "2160433279340216320", 4617]
+            "fields": [1, 2, "503017953", "2160433279340216303", 47500, 4600, 0, "0", "0", "0", 0, 0, "15001000", "2160433279340216303", 4615]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15001000", "0", "0", "2160433279340216320", 0]
+            "fields": ["bob", 1, "15001000", "0", "0", "2160433279340216303", 0]
           }
         ]
       }
@@ -561,7 +556,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999999998", "quote": "100000000202", "feeBase": "5029", "feeQuote": "505398", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999999998", "quote": "100000000202", "feeBase": "5029", "feeQuote": "505396", "shares": "1000000000" } }
           }
         }
       },
@@ -592,7 +587,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 4617, "slow": "1870079332110496", "referenceReserves": { "base": "999999919", "quote": "100000008097" } }
+              "clock": { "time": 4615, "slow": "1870079332325077", "referenceReserves": { "base": "999999918", "quote": "100000008129" } }
             }
           }
         }
@@ -604,7 +599,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "5005027", "shares": "21496302726593464", "ratePpm": 47500, "stepped": 4600, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "1502512360", "shares": "21496302726593464" } },
-                { "token": 2, "debt": "503017955", "shares": "2160433279340216320", "ratePpm": 47500, "stepped": 4600, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15001000", "shares": "2160433279340216320" } }
+                { "token": 2, "debt": "503017953", "shares": "2160433279340216303", "ratePpm": 47500, "stepped": 4600, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15001000", "shares": "2160433279340216303" } }
               ]
             }
           }
@@ -632,7 +627,7 @@
           "me": {
             "position": {
               "held": { "base": "15001000", "quote": "0" },
-              "debtShares": ["0", "2160433279340216320"],
+              "debtShares": ["0", "2160433279340216303"],
               "lendOrders": 0
             }
           }
