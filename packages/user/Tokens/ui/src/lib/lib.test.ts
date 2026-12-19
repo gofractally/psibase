@@ -15,7 +15,7 @@ import {
     sumAmounts,
     toUnits,
 } from "./decimal";
-import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
+import { mergeHead } from "./history-merge";
 import {
     FROM_WALLET,
     buildRequestLink,
@@ -320,16 +320,16 @@ describe("describeActivity", () => {
     it("says fuel is fuel: bought, given, and paid from", () => {
         const hers: Place = ["vserver", "alice"];
         expect(say("fueled", "alice", hers, "outgoing")).toEqual({
-            title: "Bought fuel",
+            title: "Fuel refill",
             effect: "out",
         });
         expect(say("fueled", "genesis", hers)).toEqual({
-            title: "genesis gave you fuel",
+            title: "Fuel refill from genesis",
             effect: "none",
         });
         // Not from a balance: who paid is not known.
         expect(title("fueled", ["exchange", "alice"], hers)).toBe(
-            "Fuel was added for you",
+            "Fuel refill",
         );
         const bobs: Place = ["vserver", "bob"];
         expect(title("fueled", "alice", bobs, "outgoing")).toBe(
@@ -537,38 +537,6 @@ describe("mergeHead", () => {
     });
 });
 
-describe("activityChanged", () => {
-    const wallet = (since: number, moves: number, more: object = {}) => ({
-        since,
-        moves,
-        ...more,
-    });
-
-    it("sees a movement the view took, whatever it did to what is shown", () => {
-        expect(activityChanged(wallet(40, 3), wallet(40, 4))).toBe(true);
-        // Funds moved between two holdings of one trustee: every figure
-        // the wallet shows is as it was, and history has a new entry.
-        const shown = { balances: [{ tokenId: 1, amount: "5" }] };
-        expect(activityChanged(wallet(40, 3, shown), wallet(40, 4, shown))).toBe(
-            true,
-        );
-    });
-
-    it("ignores what is not a movement: a setting, a token's details", () => {
-        expect(
-            activityChanged(
-                wallet(40, 3, { balances: [{ tokenId: 1, state: "ask" }] }),
-                wallet(40, 3, { balances: [{ tokenId: 1, state: "accept" }] }),
-            ),
-        ).toBe(false);
-    });
-
-    it("takes a view that was read anew as moved: anything may have happened in between", () => {
-        expect(activityChanged(wallet(40, 3), wallet(55, 0))).toBe(true);
-        expect(activityChanged(wallet(40, 0), wallet(55, 0))).toBe(true);
-    });
-});
-
 describe("the wallet a plugin answers with", () => {
     const token = (id: number, name: string) => ({
         id,
@@ -605,8 +573,6 @@ describe("the wallet a plugin answers with", () => {
     const answer = (balances: unknown[]) => ({
         user: "alice",
         block: 7,
-        since: 5,
-        moves: 0,
         tokens: [token(1, "cfe"), token(2, "")],
         balances,
         pending: [],
@@ -1174,65 +1140,6 @@ describe("an app's request to take payments without asking", () => {
     });
 });
 
-describe("a history list catching up with what the wallet showed", () => {
-    const WAITS = [400, 400, 600];
-    /** Reads that answer as of the given blocks, one after another. */
-    const run = async (
-        answers: (number | undefined)[],
-        block: number,
-        stillCurrent: () => boolean = () => true,
-    ) => {
-        const waited: number[] = [];
-        let i = 0;
-        const reads = await readUntilAt(
-            async () => answers[i++],
-            block,
-            stillCurrent,
-            WAITS,
-            async (ms) => void waited.push(ms),
-        );
-        return { reads, waited };
-    };
-
-    it("reads again while the answer is of a block before the one the wallet has come to, and no longer", async () => {
-        // The event came while block 12 was being built: the first answer
-        // is as of 11, the next as of 12.
-        expect(await run([11, 12], 12)).toEqual({ reads: 2, waited: [400] });
-        // Already there (the read came after the block was done): one read.
-        expect(await run([12], 12)).toEqual({ reads: 1, waited: [] });
-        expect(await run([15], 12)).toEqual({ reads: 1, waited: [] });
-        // A node that is slow to finish the block: it goes on asking.
-        expect(await run([11, 11, 11, 12], 12)).toEqual({
-            reads: 4,
-            waited: [400, 400, 600],
-        });
-    });
-
-    it("gives up after the last wait, and has nothing to wait for when no list is shown", async () => {
-        expect(await run([11, 11, 11, 11, 11], 12)).toEqual({
-            reads: 4,
-            waited: [400, 400, 600],
-        });
-        expect(await run([undefined], 12)).toEqual({ reads: 1, waited: [] });
-    });
-
-    it("stops when a later change has taken over", async () => {
-        let current = true;
-        const waited: number[] = [];
-        const reads = await readUntilAt(
-            async () => 11,
-            12,
-            () => current,
-            WAITS,
-            async (ms) => {
-                waited.push(ms);
-                current = false;
-            },
-        );
-        expect({ reads, waited }).toEqual({ reads: 1, waited: [400] });
-    });
-});
-
 describe("a deposit with a custodian, or a withdrawal from one", () => {
     const ROOT = "psibase.localhost:8080";
     const read = (query: string) =>
@@ -1358,8 +1265,6 @@ describe("the fuel the billing service holds", () => {
     const base: Wallet = {
         user: "alice",
         block: 7,
-        since: 5,
-        moves: 0,
         tokens: [],
         balances: [],
         pending: [],

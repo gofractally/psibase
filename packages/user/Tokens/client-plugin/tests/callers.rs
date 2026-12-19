@@ -227,7 +227,7 @@ fn private_reads() -> Vec<(&'static str, Vec<u8>)> {
         ("waiting_rows", psio::to_pssz(&(page(), false))),
         (
             "activity",
-            psio::to_pssz(&(0u32, None::<api::Address>, false, page())),
+            psio::to_pssz(&(0u32, None::<api::Address>, page())),
         ),
         ("issued_tokens", psio::to_pssz(&(page(),))),
         ("acceptance_state", psio::to_pssz(&(1u32,))),
@@ -1049,6 +1049,10 @@ const FOR_ANYONE: &[&str] = &[
 fn expected(method: &str) -> Caller {
     if method == "login" {
         Caller::Host
+    } else if method == "live" {
+        // Opened by the wallet's own view or by another app's plugin;
+        // what each field then answers is `tests/live_apps.rs`'s to hold.
+        Caller::Live
     } else if FOR_OTHER_APPS.contains(&method) {
         Caller::OtherApp
     } else if FOR_AN_APPS_OWN_DATA.contains(&method) {
@@ -1103,13 +1107,17 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
     // (origin, sender) and the classes it is of, beside "anyone".
     let stamps: &[(&str, &str, &[Caller])] = &[
         // The wallet's own view.
-        ("tokens", VIEW, &[Caller::OwnView]),
+        ("tokens", VIEW, &[Caller::OwnView, Caller::Live]),
         // Another app's plugin, for its own page.
-        ("shop", "shop", &[Caller::OtherApp, Caller::OwnData]),
+        (
+            "shop",
+            "shop",
+            &[Caller::OtherApp, Caller::OwnData, Caller::Live],
+        ),
         // A plugin the wallet called while serving its own view.
-        ("tokens", "profiles", &[Caller::OwnData]),
+        ("tokens", "profiles", &[Caller::OwnData, Caller::Live]),
         // A plugin another app's plugin called.
-        ("shop", "bank", &[Caller::OwnData]),
+        ("shop", "bank", &[Caller::OwnData, Caller::Live]),
         // The wallet's own plugin.
         ("tokens", "tokens", &[]),
         ("shop", "tokens", &[]),
@@ -1131,6 +1139,19 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
         for (origin, from, is) in stamps {
             let mut store = wallet_of_alice();
             let (outcome, out) = stamped(&mut store, origin, from, method, Vec::new());
+            // THE BROKER'S `cancel` IS NOT THE WALLET'S: a module that
+            // answers live queries (contract 2) is told with that word, by
+            // the broker alone, that the asker of a request it serves let
+            // go (`psibase_client_plugin::live::withdrawn`). The wallet's
+            // own `cancel` (a waiting transfer taken back) is never run
+            // for it: nothing is sent, and above all no transaction.
+            if method == "cancel" && *from == HOST {
+                assert!(
+                    out.iter().all(|e| e.in_reply_to.is_some()),
+                    "the broker's cancel does nothing of the wallet's: {out:?}"
+                );
+                continue;
+            }
             let admitted = class == Caller::Anyone || is.contains(&class);
             assert_eq!(
                 !outcome.refused(),

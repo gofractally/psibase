@@ -5745,20 +5745,20 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2246`;
 
 ##### `activity` (plugin method)
 
-`activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) ->
+`activity(token: u32, address: Option<Address>, page: Page) ->
 Connection<ActivityRow>`
 
 The user's movements as sentences, newest first.
 
 Each row has a title ("Sent to @bob"), the memo, the figure with its sign, and the time. The
 service is asked for the user's history with no filter (of the token, where one is named).
-With `address`, the plugin keeps the movements in and out of that address; with the fuel's
-own use left out, it drops what the billing service did by itself with the user's fuel. So
-a page can show fewer rows than were asked for, or none, and still have a next page: it
-goes on from the last entry the service read.
+With `address`, the plugin keeps the movements in and out of that address, so a page can show
+fewer rows than were asked for, or none, and still have a next page: it goes on from the last
+entry the service read. Nothing else is left out: a movement of the user's fuel is a row as
+any other.
 
 - Arguments: `token` one token, or 0 for all; `address` one address, or none for everything;
-  `fuel_use` true includes what the user's own fuel was used for; `page` with `first` and `after`.
+  `page` with `first` and `after`.
 - Caller: the wallet's own view. Class `OwnView` (`callers.rs:95`).
 - On chain: nothing; queries of the node as `history`.
 - Emits: nothing.
@@ -9430,7 +9430,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:692`; the kinds are a
 
 One movement as a view shows it: the sentence, the figures and the time, ready to draw.
 
-Used by: `activity(token, address, fuel_use, page)` lists it. For the wallet's own view.
+Used by: `activity(token, address, page)` lists it. For the wallet's own view.
 
 | Member | Type | Meaning |
 |---|---|---|

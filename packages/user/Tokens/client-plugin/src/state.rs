@@ -14,6 +14,7 @@
 use crate::api::{self, events, sync};
 use crate::logic::{self, WalletData};
 use crate::picture;
+use crate::plugin::{read_as_of, AsOf};
 use psibase_client_plugin::{self as pcp, host, table, Batch, Notify, Page, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -328,6 +329,14 @@ struct State {
     issued_read: bool,
     /// The user issues more tokens than the first page, which the table holds.
     issued_more: bool,
+    /// The block the read of the tokens the user issues is for, from when
+    /// it is first asked until the node answers it at that block or later
+    /// ([`refresh_issued`]). `None`: no read of it is owed.
+    issued_for: Option<u32>,
+    /// The tokens the service said the user created whose details the
+    /// node has not answered as of their block yet: each with the block
+    /// of its event ([`issued_set`]).
+    issued_owed: Vec<(u32, u32)>,
     /// The highest block the subscription brought, and when it last
     /// brought anything, by this device's clock (ms; 0: never).
     head: u32,
@@ -362,8 +371,33 @@ pub fn as_new() {
     });
 }
 
+/// What the views are told. Whatever is said here is also why an open
+/// live query is answered again (`live::announce`): something of the
+/// chain or of the user's settings changed.
 fn emit() -> events::api::Proxy<Notify> {
+    crate::live::announce(true);
+    tell()
+}
+
+/// The views, told what is no change of the chain's or of the user's
+/// settings (the block the tables came to, how current they are): an open
+/// live query is evaluated again for it and makes no read.
+fn tell() -> events::api::Proxy<Notify> {
+    crate::live::announce(false);
     events::api::Proxy(Notify::views())
+}
+
+/// Whether the wallet's subscription has been answered a first time: what
+/// `ready` waits for, asked without waiting. Fails as `ready` does where
+/// the node refused the wallet's query and nothing was ever read.
+pub fn answered() -> Result<bool> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        if s.shown.is_none() && s.status == sync::FAILED {
+            return Err(pcp::Error::of(pcp::kind::REFUSED, s.reason.clone()));
+        }
+        Ok(s.shown.is_some())
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -421,6 +455,11 @@ pub fn applied(block: Option<u32>) {
             .unwrap_or_else(|| s.head.saturating_add(1));
         s.floor = s.floor.max(at);
     });
+    // What the command changed may be something no event tells this
+    // account (another account's balance the issuer froze, a holder it
+    // recorded): what an open live query read of the node is read again,
+    // once, now that the command is applied.
+    crate::live::announce(true);
 }
 
 /// Tells the views the liveness if its state is not the one they were
@@ -433,7 +472,9 @@ fn tell_liveness() {
         std::mem::replace(&mut s.told, state) != state
     });
     if changed {
-        emit().liveness_changed(now);
+        // (How current the wallet is, and nothing of the chain: an open
+        // live query is evaluated again and makes no read for it.)
+        tell().liveness_changed(now);
     }
 }
 
@@ -698,7 +739,10 @@ async fn publish(block: u32) -> Result<()> {
     }
     let _ = moved;
     if moved && old.block != 0 {
-        emit().history_changed(new.since, new.moves);
+        // (An open live query's newest page of history is read again;
+        // nothing else a query selects changed by this alone.)
+        crate::live::announce_moves();
+        tell().history_changed(new.since, new.moves);
     }
     for token in tokens_changed {
         emit().token_changed(token.info);
@@ -732,7 +776,10 @@ async fn publish(block: u32) -> Result<()> {
         s.reason.clear();
         s.synced.clone()
     });
-    emit().synced(block);
+    // (The tables and the view are whole now: an open live query that
+    // was answered while they were being written is answered once more.)
+    crate::live::settled();
+    tell().synced(block);
     tell_liveness();
     synced.notify_all();
     Ok(())
@@ -837,7 +884,11 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     };
                     s.view = Some(view);
                     s.memos = memos;
+                    // (The list of the tokens the user issues is stale as
+                    // of THIS answer: a read of it still owed for an
+                    // answer before is now for this one's block.)
                     s.issued_stale = true;
+                    s.issued_for = None;
                 });
             }
             None => {
@@ -910,6 +961,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                                     if to.kind == tokens_core::kind::WAITING))
                         })
                         .collect();
+                    // (The number of the last transfer at each address,
+                    // for a live query that says it: `live::last_change`.)
+                    crate::live::note_transfers(&events);
                     let complete = view.apply_block(update.block, &events);
                     // (The same events for the tokens a query asked for:
                     // a view of nobody's takes what is public.)
@@ -940,12 +994,19 @@ async fn follow(answered: &mut bool) -> Result<String> {
             // a task of its own, so that the events that follow are not
             // kept waiting for it. A failure is tried again at the next
             // change and does not end the subscription.
+            // (Nor does an answer of before the block the tables are at:
+            // it is not taken, and the read is made again, for the same
+            // block, with the next update.)
             pcp::spawn(async {
-                if let Err(error) = refresh_issued().await {
-                    pcp::log(&format!(
-                        "the tokens the user issues could not be read: {error}"
-                    ));
-                    STATE.with(|s| s.borrow_mut().issued_stale = true);
+                match refresh_issued().await {
+                    Ok(AsOf::Taken(_)) => {}
+                    Ok(AsOf::Behind) => STATE.with(|s| s.borrow_mut().issued_stale = true),
+                    Err(error) => {
+                        pcp::log(&format!(
+                            "the tokens the user issues could not be read: {error}"
+                        ));
+                        STATE.with(|s| s.borrow_mut().issued_stale = true);
+                    }
                 }
                 Ok(())
             });
@@ -1175,6 +1236,18 @@ pub fn block() -> u32 {
     STATE.with(|s| s.borrow().view.as_ref().map_or(0, |v| v.block))
 }
 
+/// THE FLOOR OF A READ OF THE NODE made because something changed: the
+/// block its answer must be of, or later. The block of the last event the
+/// tables took (what they are current as of), or of the user's own last
+/// applied command where that is later (`applied`): an answer of before
+/// it does not have the change the read was made for. 0: none.
+pub fn read_floor() -> u32 {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.view.as_ref().map_or(0, |v| v.block).max(s.floor)
+    })
+}
+
 /// Shows a token though none is held, from now on and after a restart.
 pub async fn watch(token: u32, on: bool) -> Result<()> {
     if on {
@@ -1266,7 +1339,8 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request.clone());
+    // (A command was given: nothing a live query selects changed yet.)
+    tell().request_changed(request.clone());
     Ok(request)
 }
 
@@ -1293,7 +1367,7 @@ pub async fn request_done(
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request);
+    tell().request_changed(request);
     Ok(())
 }
 
@@ -1315,20 +1389,37 @@ async fn all_rows<R: pcp::Row + Clone>() -> Result<Vec<R>> {
 
 /// Reads the tokens the user issues from the node and brings the `Issued`
 /// table to it. True if anything changed (and the views were told).
-pub async fn refresh_issued() -> Result<bool> {
+///
+/// THE BLOCK IT IS READ FOR: the block the tables are at when the read is
+/// first asked ([`read_floor`]: the block the wallet's subscription was
+/// answered at, which is what makes the list stale), kept until the node
+/// answers at that block or later (`plugin::read_as_of`). An answer of
+/// before it is not taken ([`AsOf::Behind`]): the table stays as it is,
+/// the list does not count as read, and whoever asked makes the read
+/// again, for the same block, when the plugin is next told something.
+pub(crate) async fn refresh_issued() -> Result<AsOf<bool>> {
     let user = host::user();
     if user.is_empty() {
-        return Ok(false);
+        return Ok(AsOf::Taken(false));
     }
+    let floor = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let at = s.view.as_ref().map_or(0, |v| v.block).max(s.floor);
+        *s.issued_for.get_or_insert(at)
+    });
     // The first page: what the table holds. What is after it is read
     // from the node when a view asks for it (`issued_page`).
-    let answer = host::query(logic::issued_tokens_query(&user)?).await?;
+    let AsOf::Taken((answer, _)) = read_as_of(logic::issued_tokens_query(&user)?, floor).await?
+    else {
+        return Ok(AsOf::Behind);
+    };
     let page = logic::issued_page_from_json(&answer)?;
     let new = keyed(page.tokens.into_iter().map(issued_row));
     let old = keyed(all_rows::<Issued>().await?.into_iter());
     let more_changed = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.issued_read = true;
+        s.issued_for = None;
         std::mem::replace(&mut s.issued_more, page.more) != page.more
     });
     let (batch, changed, gone) = changes(Batch::new(), &old, &new);
@@ -1336,11 +1427,11 @@ pub async fn refresh_issued() -> Result<bool> {
         if more_changed {
             emit().issued_changed();
         }
-        return Ok(false);
+        return Ok(AsOf::Taken(false));
     }
     batch.commit().await?;
     emit().issued_changed();
-    Ok(true)
+    Ok(AsOf::Taken(true))
 }
 
 fn issued_row((token_id, info): (u32, tokens_core::view::TokenInfo)) -> Issued {
@@ -1401,18 +1492,6 @@ pub fn permission_changed(app: &str, token: u32) {
     emit().permission_changed(app.to_string(), token);
 }
 
-/// Puts the tokens the service said the user created (`TokenCreated`
-/// with the user as the issuer) into the table of the tokens the user
-/// issues. Nothing else changes that list: a token's issuer is the account
-/// that created it, for good, so no row ever leaves it and nothing is read
-/// again on a timer. (Before the list was read a first time there is
-/// nothing to keep current: the first read will have it.)
-///
-/// `block`: the block the events are of. The new token is asked of the
-/// node for its details BECAUSE of that event, so the read is of that
-/// block or later (`host::read_at`): an answer of an earlier block, which
-/// would not know a token made in this one, is asked for again by the
-/// client.
 /// Takes removed tokens out of the list of the tokens the user issues,
 /// where they are in it, and tells the views.
 async fn issued_gone(removed: Vec<u32>) -> Result<()> {
@@ -1433,30 +1512,51 @@ async fn issued_gone(removed: Vec<u32>) -> Result<()> {
     Ok(())
 }
 
+/// Puts the tokens the service said the user created (`TokenCreated`
+/// with the user as the issuer) into the table of the tokens the user
+/// issues. Nothing else changes that list: a token's issuer is the account
+/// that created it, for good, so no row ever leaves it and nothing is read
+/// again on a timer.
+///
+/// `block`: the block the events are of. Each new token is asked of the
+/// node for its details BECAUSE of that event, so the read is for that
+/// block (`plugin::read_as_of`). An answer of an earlier block, which does
+/// not know a token made in this one, is not taken: the token stays OWED
+/// with its block, and is asked for again, for that block, with the next
+/// update of the subscription (this is called with every one). Before the
+/// list was read a first time the tokens are owed too: its first read may
+/// be of before their block.
 async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
-    if created.is_empty() || !STATE.with(|s| s.borrow().issued_read) {
-        return Ok(());
-    }
+    let owed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.issued_owed
+            .extend(created.into_iter().map(|token| (token, block)));
+        match s.issued_read {
+            true => std::mem::take(&mut s.issued_owed),
+            false => Vec::new(),
+        }
+    });
     let table = Table::<Issued>::new();
-    let mut changed = false;
-    for token_id in created {
+    let (mut changed, mut still) = (false, Vec::new());
+    for (token_id, of) in owed {
         if table.get(&token_id).await?.is_some() {
             continue;
         }
-        let answer = match host::read_at(logic::token_query(token_id), block).await {
-            Ok(answer) => String::from_utf8(answer.body)
-                .map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
-            // (A client without that service: the plain read.)
-            Err(_) => host::query(logic::token_query(token_id)).await?,
+        let AsOf::Taken((answer, _)) = read_as_of(logic::token_query(token_id), of).await? else {
+            still.push((token_id, of));
+            continue;
         };
         match logic::token_from_json(&answer)? {
             Some((id, info)) => table.put(&issued_row((id, info))).await?,
             None => {
-                pcp::log(&format!("token {token_id} was created by the user in block {block}, and the node does not know it"));
+                pcp::log(&format!("token {token_id} was created by the user in block {of}, and the node does not know it as of that block"));
                 continue;
             }
         }
         changed = true;
+    }
+    if !still.is_empty() {
+        STATE.with(|s| s.borrow_mut().issued_owed.extend(still));
     }
     if changed {
         emit().issued_changed();
@@ -1465,9 +1565,11 @@ async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
 }
 
 /// The tokens the user issues, read a first time if they were not yet.
-pub async fn issued_ready() -> Result<()> {
+/// [`AsOf::Behind`]: the node answered that read from before the block
+/// it is for ([`refresh_issued`]).
+pub(crate) async fn issued_ready() -> Result<AsOf<()>> {
     if !STATE.with(|s| s.borrow().issued_read) {
-        refresh_issued().await?;
+        return Ok(refresh_issued().await?.map(|_| ()));
     }
-    Ok(())
+    Ok(AsOf::Taken(()))
 }

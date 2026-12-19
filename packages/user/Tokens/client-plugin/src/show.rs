@@ -501,11 +501,11 @@ pub fn activity_title(
             let payer = if fh == fo { fh } else { "" };
             if to_ == me {
                 if payer == me {
-                    "Bought fuel".to_string()
+                    "Fuel refill".to_string()
                 } else if !payer.is_empty() {
-                    format!("{} gave you fuel", n(payer))
+                    format!("Fuel refill from {}", n(payer))
                 } else {
-                    "Fuel was added for you".to_string()
+                    "Fuel refill".to_string()
                 }
             } else if payer == me {
                 format!("Bought fuel for {}", n(to_))

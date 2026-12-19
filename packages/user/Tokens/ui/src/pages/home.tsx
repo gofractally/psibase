@@ -64,11 +64,11 @@ const IssuerKept = ({ kept }: { kept: KeptBalance[] }) =>
  * until another is chosen.
  */
 export const Home = () => {
-    const { user, wallet, fuel, stamp } = useWallet();
+    const { user, wallet } = useWallet();
     const desktop = useIsDesktop();
     // The user's tokens, each with its three figures: the client
     // plugin's answer (the same list the terminal view shows).
-    const figures = useFigures(user, fuel, stamp);
+    const figures = useFigures(user);
     const rows = figures.data?.rows;
     const kept = useIssuerKept(user);
 

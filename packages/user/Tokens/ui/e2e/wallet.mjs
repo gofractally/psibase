@@ -61,7 +61,9 @@ const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
 // this is.
 const DESK = { width: 1280, height: 1000 };
 const PHONE = { width: 390, height: 844 };
-const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
+// (VIEW=<width>x<height>: a window of that size, e.g. 1280x800.)
+const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
+const VIEW = sized ? { width: Number(sized[1]), height: Number(sized[2]) } : process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 // The command line, for what no page does: the set-up (the network's
 // token, fuel for the two accounts) and the custodian's steps. Without it
@@ -164,13 +166,20 @@ const person = async (label) => {
     // WebSocket it constructs, and each message of the supervisor's event
     // relay it is sent. `main` says whether it was the page itself or a
     // frame inside it (the supervisor).
-    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [], saidNobody: [] };
+    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [], saidNobody: [], asked: [] };
     // Told by a page that is being logged out (`logOut`): what the wallet's service answered the page itself at
     // the moment it drew "Log in".
     await context.exposeBinding("__e2eSaidNobody", (_, answer) => p.saidNobody.push(String(answer)));
     await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
         const from = { main: frame === page.mainFrame(), host: new URL(frame.url()).host, t: Date.now() };
         if (note.ws) p.opened.push({ ...from, url: note.ws });
+        // What a page ASKED of its app's client plugin, as the supervisor's host frame was sent it:
+        // a call of a method, or a live query opened (`asked`: the message's action).
+        // (`by`: the document the host frame is in, which is the page that asked, or the dock that carried it.)
+        else if (note.asked) {
+            const by = new URL(frame.parentFrame()?.url() || page.url());
+            p.asked.push({ ...from, asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
+        }
         else p.relayed.push({ ...from, ...note });
     });
     await context.addInitScript(() => {
@@ -185,6 +194,22 @@ const person = async (label) => {
             const { kind, block, status, bodies } = e.data.payload;
             window.__e2eNote?.({ kind, block, status, bodies: bodies?.length, origin: e.origin });
         });
+        // THE SUPERVISOR'S HOST FRAME (the one frame a page reaches its client plugin through):
+        if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) {
+            // what the page asks of its plugin (a call's method; a live query opened or let go of),
+            window.addEventListener("message", (e) => {
+                const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
+                if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "" });
+            });
+            // and, for a step that says so (`hostInFrame`), the host in the frame itself, as in a
+            // browser with no SharedWorker (Supervisor host/frame.ts): what THAT host asks of the node
+            // is this page's own request, which the walk can answer in the node's place.
+            try {
+                if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
+            } catch {
+                // No storage here: the frame is left as it is.
+            }
+        }
     });
     const page = await context.newPage();
     p.page = page;
@@ -565,6 +590,36 @@ await step("4a", "the wallet's page is live through the host: the page itself op
     return `supervisor frames of the page: ${frames.join(", ") || "none yet"}`;
 });
 
+// WHAT THE WALLET SHOWS IS ASKED AS LIVE QUERIES (gofractally/psibase#2583): the page says what it shows,
+// the plugin answers and answers again. These are the plugin's reads a page of the wallet made with a CALL
+// before (and then made again after each of the plugin's events): none of them is called any more.
+const READ_BY_CALL = new Set([
+    "balances", "waiting", "held_for_me", "figures", "groups", "history", "address_history", "issued_tokens",
+    "acceptance_state", "token", "find_token", "token_stats", "custody", "address_at", "permissions", "readers",
+    "liveness", "summary", "request",
+]);
+/**
+ * The reads `p`'s pages made with a call, and how many live queries they opened. THE WALLET'S PAGE at its own
+ * address, which is the one document every place of the wallet is drawn in, AND the approval page
+ * (`/approve.html`, a document of its own that another app's request brings up, at the wallet's host or in the
+ * dock's panel, where the dock carries what it asks: `/@tokens/`): it reads the request, its token and the balance
+ * as live queries too (`request(id)`, `tokens`, `balancesOf`) and calls none of `request`, `token`, `balances`.
+ */
+const askedOf = (p) => {
+    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}`);
+    return {
+        calls: wallets.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => `${x.method} (by ${x.by})`),
+        live: wallets.filter((x) => x.asked === "live").length,
+    };
+};
+await step("4L.1", "what the wallet shows is asked as live queries: the page opened them, and read none of its lists with a call", a, async (page) => {
+    await main(page).locator('[data-testid="your-tokens"]').first().waitFor({ timeout: T });
+    const { calls, live } = askedOf(a);
+    if (!live) throw new Error("the page opened no live query");
+    if (calls.length) throw new Error(`the page read with a call: ${[...new Set(calls)].join(", ")}`);
+    return `${live} live queries opened so far; 0 reads by a call`;
+});
+
 /**
  * A creates a token on the issuer's page and gives its number. Whoever
  * creates a token is its issuer at once, for good: there is no ownership
@@ -578,6 +633,8 @@ const tn = (id) => called.get(Number(id)) ?? `Token #${id}`;
 const createToken = async (page, precision, max) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
+    // (The list of what the account issues, once it is there: the tokens already listed are not the new one.)
+    await main(page).locator('[data-testid="owned-token"]').first().or(main(page).getByText("You issue no tokens")).first().waitFor({ timeout: T });
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
     // (Small letters, as a name is stored; nothing is put in capitals.)
@@ -1031,11 +1088,15 @@ if (HISTORY_N > 0) {
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
         // rest. On a network that bills, four before them: the welcome
         // payment a new account is sent (which waits) and B's claim of it
-        // (step 0d), its fuel, and the fuel this script added. (What the
-        // fuel paid for is not listed. NOT RUN since the welcome payment
-        // waits: on the run before, this count was already off.)
-        const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
-        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
+        // (step 0d), its fuel, and the fuel this script added. AND WHAT
+        // THE BILLING SERVICE DID WITH B'S FUEL: a movement of the fuel
+        // is listed as any other (nothing is left out of a page), so each
+        // time the service took B's fuel into its credit is one more
+        // entry, and on a network that bills there is at least one.
+        const fuelUse = await list.locator("li", { hasText: "took your fuel into your credit" }).count();
+        if (PSI && fuelUse < 1) throw new Error("no entry says that the billing service took B's fuel: is it left out?");
+        const expected = HISTORY_N + 3 + (PSI ? 4 : 0) + fuelUse;
+        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected} (${fuelUse} of the fuel's own)`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
         if (new Set(texts.filter((t) => /^n\d+$/.test(t))).size !== HISTORY_N) throw new Error("an entry is missing or shown twice");
@@ -2029,6 +2090,65 @@ await step("3g.3", "after B signed out, A's page still follows the chain with no
     // (As a person reads B's tab: nobody signed in, no part of a wallet, none of B's figures or memos.)
     await showsSignedOut(b.page, B, [amount(bal.b), "after sign-out", "lunch on friday"], 0);
     return "A's page followed the transfer with no reload; B's tab opened no socket and shows nothing of B's";
+});
+
+await step("4L.2", "over the whole run, with everything each of the two was shown of what the other did (a payment that arrived, what waits, the newest entry of Activity) and of what they did themselves, neither page read a list, a history or a token with a call: every such answer came by a live query", null, async () => {
+    const told = [];
+    for (const p of [a, b]) {
+        const { calls, live } = askedOf(p);
+        if (!live) throw new Error(`${p.label}'s pages opened no live query`);
+        if (calls.length) throw new Error(`${p.label}'s pages read with a call ${calls.length} time(s): ${[...new Set(calls)].join(", ")}`);
+        told.push(`${p.label}: ${live} live queries, ${p.asked.filter((x) => x.asked === "call").length} calls (commands, forms, the issuer's lists), none of them a read of the wallet's`);
+    }
+    return told.join("; ");
+});
+
+/** The supervisor's host frame of a page. */
+const hostFrameOf = (page) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`https://supervisor.${root}/host.html`));
+/** Says where the host of `p`'s pages lives from the next load on: in the frame (`true`), or where it does by itself. */
+const hostInFrame = async (p, on) => {
+    const frame = hostFrameOf(p.page);
+    if (!frame) throw new Error("the page has no host frame of the supervisor's");
+    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+};
+await step("4L.3", "the wallet's client plugin cannot be had (the node does not give its file): the page says that the wallet could not be loaded, why, and offers Try again; it is not blank and not an endless skeleton. Once the node gives the file, Try again shows the wallet, live, with no reload", a, async (page) => {
+    let refuse = true;
+    const asked = [];
+    const answer = async (route) => {
+        asked.push(refuse ? 503 : 200);
+        return refuse ? route.fulfill({ status: 503, contentType: "text/plain", body: "not now" }) : route.continue();
+    };
+    const file = `https://tokens.${root}/client/client-plugin.wasm`;
+    await a.context.route(file, answer);
+    await hostInFrame(a, true);
+    try {
+        await page.reload();
+        a.loads = 0;
+        const failed = main(page).locator('[data-testid="wallet-failed"]');
+        await failed.waitFor({ timeout: 60000 });
+        if (!asked.length) throw new Error("the plugin's file was not asked for where the walk could answer");
+        const said = (await failed.innerText()).replace(/\s+/g, " ");
+        if (!said.includes("Your wallet could not be loaded.")) throw new Error(`the page says: ${said}`);
+        if (!/client plugin|503/.test(said)) throw new Error(`the page does not say why: ${said}`);
+        // (A page of the wallet is drawn only once there is a wallet: the place they are all drawn in.)
+        if (await main(page).locator('[data-testid="page"]').count()) throw new Error("a wallet is shown beside the failure");
+        const shot = await snap(a, "wallet-failed");
+        // The node gives the file again: the person presses, and the wallet is there.
+        refuse = false;
+        await failed.getByRole("button", { name: "Try again" }).click();
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
+        await main(page).locator('[data-testid="page"]').waitFor({ timeout: T });
+        await failed.waitFor({ state: "detached", timeout: T });
+        if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+        return `"${said.slice(0, 160)}"; then the wallet, live, after Try again (the file was asked for ${asked.length} time(s)); ${shot}`;
+    } finally {
+        await a.context.unroute(file, answer).catch(() => undefined);
+        await hostInFrame(a, false).catch(() => undefined);
+        // (Back to the host every other step has: the page is loaded again.)
+        await page.reload();
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
+        a.loads = 0;
+    }
 });
 
 await step("4e", "over the whole run no page opened a WebSocket to x-events itself; the supervisor's frame opened each one", null, async () => {

@@ -19,12 +19,16 @@ export const zTag = z.union([z.number(), z.string(), z.bigint()]).transform((wri
 });
 
 /**
- * A TOKEN'S ICON, as the plugin writes it (the 36 bytes of the image's
- * content id, in hex; empty for none) and as the page holds it: the
+ * A TOKEN'S ICON, as the plugin gives it (the 36 bytes of the image's
+ * content id: as bytes in a live query's answer, in hex in a call's
+ * answer; empty for none) and as the page holds it: the
  * content id's text, which is the image's name in the Files app
  * (lib/host.ts, `iconAddress`); empty for none.
  */
-export const zIcon = z.string().default("").transform(iconOf);
+export const zIcon = z
+    .union([z.string(), z.array(z.number().int()), z.instanceof(Uint8Array)])
+    .default("")
+    .transform(iconOf);
 
 export const zTokenInfo = z.object({
     id: z.number().int(),
@@ -309,10 +313,6 @@ export type HolderPage = z.infer<typeof zHolderPage>;
 export type Wallet = {
     user: string;
     block: number;
-    /** The block the view was read at. */
-    since: number;
-    /** Movements naming the user that the view has taken since then. */
-    moves: number;
     tokens: TokenInfo[];
     balances: Balance[];
     /** Transfers that wait, either way. */

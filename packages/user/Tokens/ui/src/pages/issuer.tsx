@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
 
@@ -74,26 +74,7 @@ import { Switch } from "@shared/shadcn/ui/switch";
 
 const ICON_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
-/**
- * Reads again what is not part of the live wallet: the list of tokens the
- * user issues and one token's public details.
- */
-const useRefreshOwned = (user: string) => {
-    const queryClient = useQueryClient();
-    return (tokenId?: number) => {
-        void queryClient.invalidateQueries({
-            queryKey: QueryKey.issuedTokens(user),
-        });
-        if (tokenId !== undefined) {
-            void queryClient.invalidateQueries({
-                queryKey: QueryKey.token(tokenId),
-            });
-        }
-    };
-};
-
 const CreateToken = ({ user }: { user: string }) => {
-    const refresh = useRefreshOwned(user);
     const [nameText, setNameText] = useState("");
     // Why the last one was not created, in the words it was refused
     // with (a text that is no name: the plugin's sentence), until the
@@ -123,8 +104,8 @@ const CreateToken = ({ user }: { user: string }) => {
             setMaxIssued("");
             setSeesAll(false);
             setMayProxy(0);
-            // The new token is listed below: its creator is its issuer.
-            refresh();
+            // (The new token is listed below when the plugin says so: the
+            // list is a live query.)
         },
     });
     // What the issuer calls the token, as typed (in small letters). The
@@ -340,17 +321,10 @@ const CreateToken = ({ user }: { user: string }) => {
  * own contract first, within what the token may proxy; and giving the
  * right up, group by group, for good.
  */
-const Overrides = ({
-    token,
-    onChanged,
-}: {
-    token: TokenInfo;
-    onChanged: () => void;
-}) => {
+const Overrides = ({ token }: { token: TokenInfo }) => {
     const [givingUp, setGivingUp] = useState<number | null>(null);
     const setProxies = useCommand(commands.setProxies, {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
-        onSuccess: onChanged,
     });
     const giveUp = useCommand(commands.giveUpProxy, {
         toast: {
@@ -358,10 +332,7 @@ const Overrides = ({
             success: "Given up for good",
             error: "Could not save",
         },
-        onSuccess: () => {
-            setGivingUp(null);
-            onChanged();
-        },
+        onSuccess: () => setGivingUp(null),
     });
     if (token.mayProxy === 0) {
         return (
@@ -475,11 +446,9 @@ const SWEEP = 32;
 const CancelIssuance = ({
     token,
     user,
-    onChanged,
 }: {
     token: TokenInfo;
     user: string;
-    onChanged: () => void;
 }) => {
     const [daysText, setDaysText] = useState("30");
     const [confirming, setConfirming] = useState(false);
@@ -493,10 +462,7 @@ const CancelIssuance = ({
             success: "Cancelled, for good",
             error: "Could not cancel",
         },
-        onSuccess: () => {
-            setConfirming(false);
-            onChanged();
-        },
+        onSuccess: () => setConfirming(false),
     });
     const sweep = useCommand(commands.sweep, {
         toast: {
@@ -504,7 +470,6 @@ const CancelIssuance = ({
             success: "Removed",
             error: "Could not remove",
         },
-        onSuccess: onChanged,
     });
     const holders = useQuery({
         queryKey: [...QueryKey.holders(user, token.id), "sweep"],
@@ -726,11 +691,9 @@ const STANDING: Record<HolderStanding, string> = {
  */
 const Holders = ({
     token,
-    onChanged,
     onOpen,
 }: {
     token: TokenInfo;
-    onChanged: () => void;
     /** Asks to open the token to all, which is confirmed first. */
     onOpen: () => void;
 }) => {
@@ -751,7 +714,6 @@ const Holders = ({
     });
     const setFlag = useCommand(commands.setApprovesHolders, {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
-        onSuccess: onChanged,
     });
     // Three commands, one for each thing an issuer says of an account.
     const saying = {
@@ -914,17 +876,15 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
                 }),
             ),
     });
-    const refreshOwned = useRefreshOwned(user);
+    // (Nothing is read again here: the token's details are a live query,
+    // answered again when the chain says the setting changed.)
     const keepRecord = useCommand(commands.setHistory, {
         toast: {
             loading: "Saving",
             success: "A record is kept from now on",
             error: "Could not turn the record on",
         },
-        onSuccess: () => {
-            setShowHistory(true);
-            refreshOwned(token.id);
-        },
+        onSuccess: () => setShowHistory(true),
     });
     // Kept, unless the token says it keeps none or the plugin answered so
     // (the token turned it off between what is drawn and the read).
@@ -1150,7 +1110,6 @@ const FreezeBalance = ({ token }: { token: TokenInfo }) => {
             success: "Saved",
             error: "Could not save",
         },
-        onSuccess: () => sees && void at.refetch(),
     });
     const frozen = at.data?.frozen ?? false;
     if (!sees || !named) {
@@ -1235,10 +1194,10 @@ const FreezeBalance = ({ token }: { token: TokenInfo }) => {
             <p className="text-muted-foreground text-sm" data-testid="freeze-state">
                 {!named
                     ? "Frozen, a balance takes nothing in and lets nothing out, for everybody but you."
-                    : at.isPending
-                      ? "Looking it up"
-                      : at.isError
-                        ? "That account's balance could not be read."
+                    : at.isError
+                      ? "That account's balance could not be read."
+                      : at.data === undefined
+                        ? "Looking it up"
                         : `${name} holds ${formatAmount(at.data.amount)}. ${
                               frozen
                                   ? "Its balance is frozen."
@@ -1251,13 +1210,7 @@ const FreezeBalance = ({ token }: { token: TokenInfo }) => {
     );
 };
 
-const IconUpload = ({
-    token,
-    onDone,
-}: {
-    token: TokenInfo;
-    onDone: () => void;
-}) => {
+const IconUpload = ({ token }: { token: TokenInfo }) => {
     const input = useRef<HTMLInputElement>(null);
     const [file, setFile] = useState<File | null>(null);
     // The Files app's question, where it must be answered first: the
@@ -1277,7 +1230,6 @@ const IconUpload = ({
         onSuccess: () => {
             setFile(null);
             if (input.current) input.current.value = "";
-            onDone();
         },
     });
     const removeIcon = useCommand(commands.removeIcon, {
@@ -1286,7 +1238,6 @@ const IconUpload = ({
             success: "Icon removed",
             error: "Could not remove the icon",
         },
-        onSuccess: onDone,
     });
 
     const problem = !file
@@ -1373,8 +1324,6 @@ const IconUpload = ({
 };
 
 const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
-    const refreshOwned = useRefreshOwned(user);
-    const refresh = () => refreshOwned(token.id);
     const [dialog, setDialog] = useState<
         "mint" | "take-back" | "destroy" | null
     >(null);
@@ -1386,10 +1335,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             success: "Minted into your balance",
             error: "Could not mint",
         },
-        onSuccess: () => {
-            setDialog(null);
-            refresh();
-        },
+        onSuccess: () => setDialog(null),
     });
     // What was "recall": the issuer's own transfer out of a holder's
     // balance, into its own balance (take back) or to the token's retired
@@ -1400,10 +1346,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             success: "Taken",
             error: "Could not take",
         },
-        onSuccess: () => {
-            setDialog(null);
-            refresh();
-        },
+        onSuccess: () => setDialog(null),
     });
     // Given up for good: there is nothing here that turns one off again.
     const giveUp = useCommand(commands.giveUp, {
@@ -1412,10 +1355,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             success: "Saved",
             error: "Could not save",
         },
-        onSuccess: () => {
-            setConfirming(null);
-            refresh();
-        },
+        onSuccess: () => setConfirming(null),
     });
 
     const issued = toUnits(token.issued, token.precision);
@@ -1505,21 +1445,20 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                     </p>
                 )}
 
-                <Overrides token={token} onChanged={refresh} />
+                <Overrides token={token} />
 
-                <CancelIssuance token={token} user={user} onChanged={refresh} />
+                <CancelIssuance token={token} user={user} />
 
                 <FreezeBalance token={token} />
 
                 <Holders
                     token={token}
-                    onChanged={refresh}
                     onOpen={() => setConfirming("open-to-all")}
                 />
 
                 <SeenByIssuer token={token} user={user} />
 
-                <IconUpload token={token} onDone={refresh} />
+                <IconUpload token={token} />
             </CardContent>
 
             <AmountDialog
@@ -1644,9 +1583,7 @@ export const Issuer = () => {
                             100+ tokens. The first hundred are listed.
                         </p>
                     )}
-                    {owned.isPending ? (
-                        <Skeleton className="h-40 w-full" />
-                    ) : owned.isError ? (
+                    {owned.isError ? (
                         <div className="text-sm">
                             <p>Your tokens could not be loaded.</p>
                             <Button
@@ -1657,6 +1594,8 @@ export const Issuer = () => {
                                 Try again
                             </Button>
                         </div>
+                    ) : owned.data === undefined ? (
+                        <Skeleton className="h-40 w-full" />
                     ) : owned.data.tokens.length === 0 ? (
                         <p className="text-muted-foreground text-sm">
                             You issue no tokens. Create one above.
