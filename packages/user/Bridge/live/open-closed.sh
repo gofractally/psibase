@@ -5,8 +5,8 @@
 #     open     https://open.localhost:8841
 #     closed   https://closed.localhost:8843
 #
-# each with the home page and its dock, the wallet, the bridge, the
-# exchange and the Terminal app (all of them are in the
+# each with the home page and its dock, the wallet, the bridge and the
+# Terminal app (all of them are in the
 # default packages; Merkle, Relay and Bridge are named beside them),
 # named "open-net" and "closed-net" (a network's name is an account's
 # name: eight characters or more; the bridge calls their tokens by the

@@ -1137,6 +1137,9 @@ impl Partition {
                             tc
                         }
                     };
+                    // (the context is the service's for the block: each
+                    // request has its own share of sequence numbers)
+                    tc.sequence_taken.set(0);
                     let (made_before, started_before) =
                         (tc.instantiate_time.get(), tc.start_time.get());
                     let event_began = Instant::now();
@@ -1297,6 +1300,7 @@ impl Partition {
                         tc
                     }
                 };
+                tc.sequence_taken.set(0);
                 let result = (|| -> Result<()> {
                     let session = block.db.start_write(writer.clone())?;
                     let action = Action {

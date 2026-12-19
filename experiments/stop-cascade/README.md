@@ -2,9 +2,9 @@
 
 This is a **design proposal experiment**, not production exchange code or a
 deployed-contract test. It does not access the chain, native database, or network.
-The exchange now implements a bounded atomic stop auction, documented in
-[CASCADE_AUCTION.md](../../docs/exchange/CASCADE_AUCTION.md). This experiment's
-augmented threshold tree is not used by that implementation.
+The exchange prototype it was written beside implemented a bounded atomic stop
+auction instead and has since left the tree. This experiment's augmented
+threshold tree was not used by that implementation.
 
 Run with Python 3.10 or later; no dependencies are required:
 

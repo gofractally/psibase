@@ -286,20 +286,27 @@ the count `legs`.
   history's failure, said once, and a history that held nothing does not
   go on saying "nothing". (Found red on the chain: the join's page test
   answered `history: []` where the token service had refused the read.)
-- OVER A REAL CHAIN THE HISTORY FAILS TODAY, in the token service's words.
-  `ex+1` answers `me.transfers` with the token service's own range read of
-  the pair (`transfersIn(ex, token?, the person, before, limit)`), and
-  step 3's token service refuses every read that names a counterparty
-  ("ex has not turned on its counterparty index": the links are not built
-  and nothing turns them on). The node answers that request 500; a host
-  fails the plugin's read with "the node refused the query (500): ..."
-  and the field `history` fails in those words. The terminal says them on
-  the History screen; THE PAGE SHOWS A FAILED LIST AS AN EMPTY ONE
-  ("No history": `ui/src/plugin-live.ts` hands on the hook's `nobody` for
-  a field that failed; not changed this round). The walk over pages, and
-  every line, are tested on the mock's token log, whose records the join
-  holds to the real token service's (the party's own read, without a
-  counterparty).
+- OVER A REAL CHAIN THE HISTORY READS EMPTY TODAY (OPEN, with the owner;
+  2026-12-19). `ex+1` answers `me.transfers` with the token service's own
+  range read of the pair (`transfersIn(ex, token?, the person, before,
+  limit)`), which walks the pair's chain: only the transfers of rows
+  opened with `Terms::LINKS` are on one, and a pair with no chain reads
+  empty; nothing is refused any more ("ex has not turned on its
+  counterparty index" is gone with Tokens' step 3). `ex` opens its rows
+  without the bit, so the field `history` answers `[]` for a person who
+  has transfers with the exchange, and the views say "No history" (the
+  join holds this to the chain: `tests/src/join`, `fold`, `wire`, `walk`;
+  it is red the day the rows are linked). The walk over pages, and every
+  line, are tested on the mock's token log with the exchange's rows
+  linked (`MockTokens::links`), whose records the join holds to the real
+  token service's (the party's own read, without a counterparty).
+- A HISTORY READ THAT FAILS is the history's failure whatever failed it
+  (`lib.rs`, `history_page`: one arm): the connection lost (the tests'
+  `fail_after`); the query service's own refusal of a reader who is not
+  the person, in a 200 body (`Host::no_session`; held to the chain by the
+  join's `wire`); a run of the query the node could not finish, 500
+  (`MockTokens::ends`: no service of today ends this read, the tests'
+  own words). Nothing reads the words.
 
 ## 5. The balances: the wallet's live `heldBy` (switched, H2 2026-12-18)
 

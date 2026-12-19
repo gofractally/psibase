@@ -563,9 +563,23 @@ namespace SystemService
    };
    boost::container::flat_map<RunAsKey, uint32_t> runAsMap;
 
+   // Who stands behind an account is asked FOR ONE ACTION all the way down:
+   // the accounts an auth service names as its delegates are asked about
+   // the action their root was asked about, as an auth service that
+   // forwards a top-level question passes it on. A service with two
+   // thresholds of its own (auth-sig's keys, auth-multi's numbers) tells
+   // them by the action (gofractally/psibase#2666). So a vertex is an
+   // account for one root's action (by its place: one root, one action),
+   // or an account asked about with no action.
+   struct AuthKey
+   {
+      psibase::AccountNumber account;
+      const ServiceMethod*   action = nullptr;
+      friend auto            operator<=>(const AuthKey&, const AuthKey&) = default;
+   };
    struct AuthVertex;
-   using AuthItem = std::pair<const psibase::AccountNumber, AuthVertex>;
-   using AuthMap  = std::map<psibase::AccountNumber, AuthVertex>;
+   using AuthItem = std::pair<const AuthKey, AuthVertex>;
+   using AuthMap  = std::map<AuthKey, AuthVertex>;
    struct AuthVertex
    {
       psibase::AccountNumber authService = {};
@@ -585,7 +599,7 @@ namespace SystemService
          {
             if (child->second.authorized)
             {
-               out.push_back(child->first);
+               out.push_back(child->first.account);
             }
          }
       }
@@ -603,11 +617,13 @@ namespace SystemService
       std::vector<psibase::AccountNumber> accounts;
       std::vector<AuthItem*>              stack;
       AuthMap                             authorized;
+      // The accounts that stand as they are, whatever the action
+      std::vector<psibase::AccountNumber> direct;
 
       // Safe to call multiple times
       AuthItem* addRoot(AccountNumber account)
       {
-         auto [iter, _] = authorized.try_emplace(account);
+         auto [iter, _] = authorized.try_emplace(AuthKey{account});
          ++iter->second.refs;
          if (!iter->second.queued && !iter->second.authorized)
          {
@@ -627,7 +643,9 @@ namespace SystemService
 
       void setAuthorized(psibase::AccountNumber account)
       {
-         auto [iter, _] = authorized.try_emplace(account);
+         if (!std::ranges::contains(direct, account))
+            direct.push_back(account);
+         auto [iter, _] = authorized.try_emplace(AuthKey{account});
          if (!iter->second.authorized)
          {
             // The queue isn't set up for removing arbitrary items
@@ -678,10 +696,15 @@ namespace SystemService
       void getDelegates(AuthItem& self)
       {
          auto delegates = to<AuthInterface>(self.second.authService)
-                              .getDlgsSys(self.first, self.second.getAction());
+                              .getDlgsSys(self.first.account, self.second.getAction());
          for (auto child : delegates)
          {
-            auto [iter, inserted] = authorized.try_emplace(child);
+            auto [iter, inserted] = authorized.try_emplace(AuthKey{child, self.second.action});
+            if (inserted && self.second.action)
+            {
+               iter->second.action     = self.second.action;
+               iter->second.authorized = std::ranges::contains(direct, child);
+            }
             if (!iter->second.queued && !iter->second.authorized)
             {
                stack.push_back(&*iter);
@@ -699,7 +722,7 @@ namespace SystemService
       {
          self.second.getArgs(accounts);
          if (to<AuthInterface>(self.second.authService)
-                 .isAuthSys(self.first, accounts, self.second.getAction()))
+                 .isAuthSys(self.first.account, accounts, self.second.getAction()))
          {
             setAuthorized(self);
          }
@@ -715,7 +738,7 @@ namespace SystemService
             {
                if (item->second.authService == psibase::AccountNumber{})
                {
-                  item->second.authService = to<Accounts>().getAuthOf(item->first);
+                  item->second.authService = to<Accounts>().getAuthOf(item->first.account);
                   getDelegates(*item);
                }
                checkAuth(*item);
@@ -735,13 +758,13 @@ namespace SystemService
       roots.reserve(allowedActions.size() + 1);
       if (!matched)
       {
-         roots.emplace_back(sender, AuthVertex{});
+         roots.emplace_back(AuthKey{sender, &action}, AuthVertex{});
          roots.back().second.action = &action;
          state.addRoot(&roots.back());
       }
       for (ServiceMethod& act : allowedActions)
       {
-         roots.emplace_back(sender, AuthVertex{});
+         roots.emplace_back(AuthKey{sender, &act}, AuthVertex{});
          roots.back().second.action = &act;
          state.addRoot(&roots.back());
       }
@@ -841,7 +864,8 @@ namespace SystemService
          }
          else if (target.action)
          {
-            auto& item         = actionRoots.emplace_back(target.sender, AuthVertex{});
+            auto& item =
+                actionRoots.emplace_back(AuthKey{target.sender, &*target.action}, AuthVertex{});
             item.second.action = &*target.action;
             state.addRoot(&item);
             roots.push_back(&item);

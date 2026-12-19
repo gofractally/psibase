@@ -122,10 +122,10 @@ fn fresh(host: &Host, chain_time: u32) -> Picture {
     .unwrap();
     let (mine, _): (Mine, _) = wire::mine(
         chain
-            .answer(Some("alice"), &wire::mine_query("alice"))
+            .answer(Some("alice"), &wire::mine_query(number("alice")))
             .as_bytes(),
         block,
-        "alice",
+        number("alice"),
     )
     .unwrap();
     Picture {

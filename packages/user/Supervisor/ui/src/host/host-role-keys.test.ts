@@ -67,14 +67,14 @@ const made = (told: string | undefined) => {
         answer(id: number, method: string, json: string): void;
     };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
-    const channel: Channel = { app: "bitcoin", send: () => undefined };
+    const channel: Channel = { app: "btc", send: () => undefined };
     inner.channels.add(channel);
     inner.open.set(7, { channel, id: 1 });
     let last = 100;
     /** The plugin of `app` asks, in a call the wallet's own page began. */
     const ask = async (app: string, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), from: app, app, origin: "bitcoin", root: 7, own: true } as unknown as HostCall);
+        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), from: app, app, origin: "btc", root: 7, own: true } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
@@ -87,23 +87,23 @@ const made = (told: string | undefined) => {
  * person's key in the app to ride their next transaction; `app_seal` and `app_open` this host does not have yet.
  */
 const NO_DOOR_CALLS: [string, string, object][] = [
-    ["bitcoin", "app_publish", { kind: 1 }],
-    ["bitcoin", "app_seal", { name: "prefs", data: "00" }],
-    ["bitcoin", "app_open", { name: "prefs", sealed: "00".repeat(40) }],
+    ["btc", "app_publish", { kind: 1 }],
+    ["btc", "app_seal", { name: "prefs", data: "00" }],
+    ["btc", "app_open", { name: "prefs", sealed: "00".repeat(40) }],
 ];
 /** Every host call of a plugin that has the vault use the person's keys: [the plugin's app, the call, its arguments]. */
 const SECRET_CALLS: [string, string, object][] = [
-    ["bitcoin", "vault_xpub", { key: { ...KEY, path: KEY.path.slice(0, 3) } }],
-    ["bitcoin", "vault_sign", { items: [{ kind: 0, key: KEY, digest: DIGEST }] }],
-    ["bitcoin", "vault_names", {}],
-    ["bitcoin", "vault_ticket", { kind: 1, seed: "bitcoin" }],
-    ["bitcoin", "vault_ticket", { kind: 2, seed: "imported/2" }],
-    ["bitcoin", "app_pub", { label: "enc" }],
-    ["bitcoin", "app_xpub", { label: "room" }],
-    ["bitcoin", "app_sign", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }],
-    ["bitcoin", "app_decap", { key: { kind: 0, label: "", child: 0 }, expected: "", items: [{ eph: "02" + "22".repeat(32), context: CONTEXT }] }],
+    ["btc", "vault_xpub", { key: { ...KEY, path: KEY.path.slice(0, 3) } }],
+    ["btc", "vault_sign", { items: [{ kind: 0, key: KEY, digest: DIGEST }] }],
+    ["btc", "vault_names", {}],
+    ["btc", "vault_ticket", { kind: 1, seed: "bitcoin" }],
+    ["btc", "vault_ticket", { kind: 2, seed: "imported/2" }],
+    ["btc", "app_pub", { label: "enc" }],
+    ["btc", "app_xpub", { label: "room" }],
+    ["btc", "app_sign", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }],
+    ["btc", "app_decap", { key: { kind: 0, label: "", child: 0 }, expected: "", items: [{ eph: "02" + "22".repeat(32), context: CONTEXT }] }],
     ["key-roots", "key_ask", { to: "bob", app: "chat" }],
-    ["key-roots", "key_answer", { to: "bob", app: "bitcoin", ask: "00".repeat(49) }],
+    ["key-roots", "key_answer", { to: "bob", app: "btc", ask: "00".repeat(49) }],
     ["key-roots", "key_answer_open", { from: "bob", app: "chat", answer: "00".repeat(66) }],
     ...NO_DOOR_CALLS,
 ];
@@ -126,16 +126,16 @@ describe("a plugin that is told a role (the host's `told`) and the person's vaul
     // more of the vault's answer than the state: the person's name, or the address of their vault's page.
     it("vault_status is answered: the state as a number and nothing else of what the vault said", async () => {
         const h = made("team");
-        const said = await h.ask("bitcoin", "vault_status");
+        const said = await h.ask("btc", "vault_status");
         expect(said).toEqual({ method: "ok", value: 2 });
         expect(JSON.stringify(said)).not.toContain("alice");
-        expect(h.asked).toEqual([{ op: "ks/own", app: "bitcoin", request: { op: "status" } }]);
+        expect(h.asked).toEqual([{ op: "ks/own", app: "btc", request: { op: "status" } }]);
     });
 
     // FAULT CAUGHT: the refusal does not depend on the role (the person's own wallet stops working).
     it("as the person (no role told) the same calls reach the vault", async () => {
         const h = made(undefined);
-        const reach = SECRET_CALLS.filter(([a, m]) => a === "bitcoin" && !NO_DOOR_CALLS.some(([, n]) => n === m));
+        const reach = SECRET_CALLS.filter(([a, m]) => a === "btc" && !NO_DOOR_CALLS.some(([, n]) => n === m));
         for (const [app, method, args] of reach) {
             const said = await h.ask(app, method, args);
             expect(said?.method, `${method}: ${JSON.stringify(said?.value)}`).toBe("ok");
@@ -147,8 +147,8 @@ describe("a plugin that is told a role (the host's `told`) and the person's vaul
     // fall back on "no such method" as the person), or `app_publish` is refused to the person.
     it("as the person app_seal and app_open are answered as a host without them is, and app_publish is not refused for a role", async () => {
         const h = made(undefined);
-        expect(await h.ask("bitcoin", "app_seal", { name: "prefs", data: "00" })).toEqual({ method: "error", value: "no such method: app_seal" });
-        expect(await h.ask("bitcoin", "app_open", { name: "prefs", sealed: "00" })).toEqual({ method: "error", value: "no such method: app_open" });
-        expect(JSON.stringify(await h.ask("bitcoin", "app_publish", { kind: 1 }))).not.toContain("Keys are not available");
+        expect(await h.ask("btc", "app_seal", { name: "prefs", data: "00" })).toEqual({ method: "error", value: "no such method: app_seal" });
+        expect(await h.ask("btc", "app_open", { name: "prefs", sealed: "00" })).toEqual({ method: "error", value: "no such method: app_open" });
+        expect(JSON.stringify(await h.ask("btc", "app_publish", { kind: 1 }))).not.toContain("Keys are not available");
     });
 });

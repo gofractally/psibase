@@ -285,28 +285,51 @@ pub mod service {
     // The actions that change who controls the account, or could be used
     // to reach one that does. Only the owner key authorizes them (pause,
     // freeze and proposeRecovery also accept a replaced owner key).
-    fn is_control_action(action: &ServiceMethod) -> bool {
+    //
+    // What is asked about may be a PATTERN (a consent: the allowedActions
+    // of transact::runAs), in which no service is any service and no
+    // method any method. A pattern that can match a control action is one
+    // (gofractally/psibase#2666).
+    //
+    // (A pattern is put to isAuthSys only. checkAuthSys is asked about an
+    // action that is sent, or, for a login, about no action at all: that
+    // is not a pattern.)
+    fn is_control_pattern(action: &ServiceMethod) -> bool {
+        if action.service.value == 0 {
+            return true;
+        }
+        let any = action.method.value == 0;
         if action.service == get_service() {
-            return [
-                "setActive",
-                "requestOwnerChange",
-                "requestPartnerChange",
-                "requestDelays",
-                "setKeys",
-                "pause",
-                "freeze",
-                "proposeRecovery",
-            ]
-            .iter()
-            .any(|name| action.method == method(name));
+            return any
+                || [
+                    "setActive",
+                    "requestOwnerChange",
+                    "requestPartnerChange",
+                    "requestDelays",
+                    "setKeys",
+                    "pause",
+                    "freeze",
+                    "proposeRecovery",
+                ]
+                .iter()
+                .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
-            return action.method == method("setAuthServ");
+            return any || action.method == method("setAuthServ");
         }
         if action.service == TRANSACT {
-            return action.method == method("runAs");
+            return any || action.method == method("runAs");
+        }
+        // Who owns an account under auth-delg: sent as an account this
+        // one owns, it is put to this account.
+        if action.service == account!("auth-delg") {
+            return any || action.method == method("setOwner");
         }
         false
+    }
+
+    fn is_control_action(action: &ServiceMethod) -> bool {
+        action.service.value != 0 && action.method.value != 0 && is_control_pattern(action)
     }
 
     fn is_method(action: &ServiceMethod, name: &str) -> bool {
@@ -362,17 +385,34 @@ pub mod service {
         now: TimePointSec,
     }
 
+    // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another action
+    // (gofractally/psibase#2671): what was approved with the account's
+    // authority before does not carry over. Services that remember
+    // approvals (staged-tx) count one only while the account's authSequence
+    // is what it was. Accounts acts on this only for an account whose auth
+    // service this is; for any other it does nothing, and the change of the
+    // keys goes on.
+    fn keys_changed(account: AccountNumber) {
+        accounts::Wrapper::call().incAuthSeq(account);
+    }
+    fn same_keys(a: &AuthRecord, b: &AuthRecord) -> bool {
+        a.owner == b.owner && a.active == b.active
+    }
+
     fn load(account: AccountNumber) -> Loaded {
         let table = AuthTable::read_write();
         let Some(row) = table.get_index_pk().get(&account) else {
             abort_message("account has no keys")
         };
         let now = current_time();
-        Loaded {
-            table,
-            record: effective(row, now),
-            now,
+        let record = effective(row.clone(), now);
+        // An owner key change took effect by time, and this is the first
+        // action to see it: it is written here, and counted.
+        if !same_keys(&row, &record) {
+            table.put(&record).unwrap();
+            keys_changed(account);
         }
+        Loaded { table, record, now }
     }
 
     // The sender's record and the key the transaction was signed with
@@ -417,9 +457,15 @@ pub mod service {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
+        let new_keys = change.kind == ChangeKind::OwnerKeys;
         own.record.pending = Some(change);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        // The owner key decided the change now, and no action runs when it
+        // takes effect: what was approved before ends here.
+        if new_keys {
+            keys_changed(own.record.account);
+        }
     }
 
     fn change(kind: ChangeKind) -> PendingChange {
@@ -445,6 +491,7 @@ pub mod service {
         r.stateUntil = None;
         account.table.put(r).unwrap();
         erase_recovery_requests(r.account);
+        keys_changed(r.account);
     }
 
     #[action]
@@ -492,6 +539,28 @@ pub mod service {
         active: KeySpec,
         partner: Option<AccountNumber>,
     ) {
+        create_account(name, None, owner, active, partner);
+    }
+
+    #[action]
+    fn newNamed(name: String, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
+        let Ok(id) = AccountNumber::from_exact(&name) else {
+            abort_message("expected a hashed account name")
+        };
+        check(
+            psibase::is_account_name(&name) && id.is_hashed(),
+            "expected a hashed account name",
+        );
+        create_account(id, Some(name), owner, active, partner);
+    }
+
+    fn create_account(
+        name: AccountNumber,
+        spelling: Option<String>,
+        owner: KeySpec,
+        active: KeySpec,
+        partner: Option<AccountNumber>,
+    ) {
         // The partner is who the caller names: the rules of requestPartnerChange.
         if let Some(partner) = partner {
             check(
@@ -510,7 +579,11 @@ pub mod service {
             .put(&AuthRecord::new(name, owner, active, partner))
             .unwrap();
         // Aborts, and with it the record above, if the account exists.
-        accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
+        if let Some(spelling) = spelling {
+            accounts::Wrapper::call().newNamed(spelling, get_service(), NewAccountMode::RequireNew);
+        } else {
+            accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
+        }
         erase_recovery_requests(name);
     }
 
@@ -539,6 +612,7 @@ pub mod service {
         require_normal(&own.record);
         own.record.active = resolve(active);
         own.table.put(&own.record).unwrap();
+        keys_changed(own.record.account);
     }
 
     #[action]
@@ -680,9 +754,13 @@ pub mod service {
             a.record.state == AccountState::Paused && a.record.pending.is_some(),
             "account has no pending change",
         );
+        let before = a.record.clone();
         apply_pending(&mut a.record, a.now, true);
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        if !same_keys(&before, &a.record) {
+            keys_changed(account);
+        }
     }
 
     #[action]
@@ -784,7 +862,7 @@ pub mod service {
         // The sender approved, but through a route that does not say with
         // which key. That is enough for what the active key may do, and
         // for nothing else.
-        if method.as_ref().is_some_and(is_control_action) {
+        if method.as_ref().is_some_and(is_control_pattern) {
             return false;
         }
         let Some(row) = AuthTable::read().get_index_pk().get(&sender) else {

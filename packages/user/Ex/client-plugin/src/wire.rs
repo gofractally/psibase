@@ -184,7 +184,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
         index::ORDER_CHANGED => {
             let e = psio::from_pssz::<OrderChanged>(data).ok()?;
             Ev::OrderChanged {
-                account: e.account.to_string(),
+                account: e.account.value,
                 order: e.order,
                 market: e.market,
                 side: e.side,
@@ -329,18 +329,22 @@ pub fn points_query(market: u32, interval: u32, before: Option<u32>) -> String {
 }
 
 /// The person's subscription: their orders. (Their balances are the
-/// wallet's to say: `seam_held`.)
-pub fn mine_query(user: &str) -> String {
+/// wallet's to say: `seam_held`.) `user`: the person's NUMBER, asked for
+/// by its text ([`crate::names::text`]), here and below.
+pub fn mine_query(user: u64) -> String {
+    let user = crate::names::text(user);
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100) {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
 }
 
 /// A further page of the person's orders.
-pub fn orders_query(user: &str, after: &str) -> String {
+pub fn orders_query(user: u64, after: &str) -> String {
+    let user = crate::names::text(user);
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100, after: \"{after}\") {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
 }
 
 /// One page of the person's transfers with `ex`, newest first.
-pub fn transfers_query(user: &str, before: Option<u64>) -> String {
+pub fn transfers_query(user: u64, before: Option<u64>) -> String {
+    let user = crate::names::text(user);
     let before = before
         .map(|seq| format!("before: {seq}, "))
         .unwrap_or_default();
@@ -634,10 +638,19 @@ struct JPoint {
     fee_quote: u64,
 }
 
+/// An account as an answer writes it (the text of its number), read as
+/// its NUMBER; 0 for text that is no account's.
+fn account<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    Ok(crate::names::number(&String::deserialize(d)?))
+}
+
+/// An address of the token service: its two accounts as their NUMBERS.
 #[derive(Deserialize)]
 pub struct JAddress {
-    pub trustee: String,
-    pub beneficiary: String,
+    #[serde(deserialize_with = "account")]
+    pub trustee: u64,
+    #[serde(deserialize_with = "account")]
+    pub beneficiary: u64,
     pub kind: u8,
     #[serde(deserialize_with = "u64_any")]
     pub tag: u64,
@@ -887,7 +900,7 @@ pub fn points(body: &[u8]) -> Result<(u32, Vec<Point>), String> {
 
 /// The answer of [`mine_query`], read at `block`: the part, and the cursor
 /// of a further page of orders if there is one.
-pub fn mine(body: &[u8], block: u32, user: &str) -> Result<(Mine, Option<String>), String> {
+pub fn mine(body: &[u8], block: u32, user: u64) -> Result<(Mine, Option<String>), String> {
     let me = me(body)?;
     let orders = me.orders.ok_or_else(|| missing("orders"))?;
     let next = orders
@@ -898,7 +911,7 @@ pub fn mine(body: &[u8], block: u32, user: &str) -> Result<(Mine, Option<String>
     let mine = Mine {
         block,
         followed: true,
-        user: user.to_string(),
+        user,
         orders: orders
             .edges
             .iter()

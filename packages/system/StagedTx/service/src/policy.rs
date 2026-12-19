@@ -64,7 +64,70 @@ fn is_reject_sys(
 
 type CheckFn = fn(&ServiceCaller, AccountNumber, Vec<AccountNumber>, Option<ServiceMethod>) -> bool;
 
-/// A single account in the method-wiped delegation graph that still needs
+/// The most accounts that may stand behind a responder (see
+/// [`standing_behind`]).
+pub const MAX_BACKERS: usize = 64;
+
+/// The accounts that stand behind `account`: those its auth service names as
+/// its delegates, whatever the action, and theirs in turn. A response to a
+/// staged transaction is kept with the auth sequence of each (what the
+/// account sends may be signed with their keys), so there is a bound: an
+/// account with more than [`MAX_BACKERS`] behind it gives no response.
+pub fn standing_behind(account: AccountNumber) -> Vec<AccountNumber> {
+    let mut found: Vec<AccountNumber> = Vec::new();
+    let mut pending = vec![account];
+    while let Some(next) = pending.pop() {
+        let Some(auth_service) = get_auth_service(next) else {
+            continue;
+        };
+        for delegate in get_delegations(&auth_caller(auth_service), next, None) {
+            if delegate != account && !found.contains(&delegate) {
+                if found.len() == MAX_BACKERS {
+                    psibase::abort_message(&format!(
+                        "more than {MAX_BACKERS} accounts stand behind {account}: it cannot respond to a staged transaction"
+                    ));
+                }
+                found.push(delegate);
+                pending.push(delegate);
+            }
+        }
+    }
+    found
+}
+
+/// The accounts that responded. An accepter does not stand for other accounts
+/// by having accepted (gofractally/psibase#2666): whoever accepted did so with
+/// whatever its own auth service asks for a routine action, and that service
+/// may ask more for the action staged (auth-sig's owner key, auth-multi's
+/// `control` number). So where the walk reaches an account that accepted, the
+/// account's OWN service is asked whether its acceptance is enough for the
+/// method: the account is put among its own authorizers, and counts for the
+/// accounts that name it only if its service says yes. An account that accepted
+/// and is not along the sender's chain is never asked.
+///
+/// A rejecter stands as it is (`own_word` unset): a rejection takes nothing an
+/// account's lower level may not take.
+struct Responders {
+    accounts: HashSet<AccountNumber>,
+    own_word: bool,
+}
+
+impl Responders {
+    /// Who is put to `account`'s auth service as standing behind it
+    fn authorizers(
+        &self,
+        account: AccountNumber,
+        backed: &HashSet<AccountNumber>,
+    ) -> Vec<AccountNumber> {
+        let mut result: Vec<AccountNumber> = backed.iter().copied().collect();
+        if self.own_word && self.accounts.contains(&account) && !backed.contains(&account) {
+            result.push(account);
+        }
+        result
+    }
+}
+
+/// A single account in the delegation graph that still needs
 /// delegate-based resolution: its auth service and the deduplicated set of
 /// accounts it delegates authority to.
 struct Delegation {
@@ -84,13 +147,14 @@ fn deduped_delegations(
 }
 
 /// Resolves the delegation graph reachable from `seeds`, inserting every account
-/// that comes out authorized into `backed`. `backed` starts as the responders,
-/// so it ends as `responders ∪ authorized` — the set of accounts that can act as
-/// authorizers for whoever delegates to them.
+/// that comes out authorized into `backed`: the set of accounts that can act as
+/// authorizers for whoever delegates to them. (For rejections `backed` starts as
+/// the rejecters; for acceptances it starts empty, see [`Responders`].)
 ///
-/// Every account here is queried and checked with the method wiped (`None`),
-/// because staged-tx drops the method as authority propagates down the chain;
-/// the originating, method-bearing account is handled separately by the caller.
+/// Every account here is queried and checked WITH THE METHOD of the
+/// originating action (gofractally/psibase#2666): an auth service that has two
+/// thresholds of its own tells them by the action, wherever along the chain it
+/// is asked. The originating account is handled separately by the caller.
 ///
 /// The graph is explored top-down while authority is resolved bottom-up. Several
 /// optimizations keep the number of (cross-service) auth queries small:
@@ -112,6 +176,8 @@ fn deduped_delegations(
 fn resolve_authorizations(
     seeds: &HashSet<AccountNumber>,
     backed: &mut HashSet<AccountNumber>,
+    responders: &Responders,
+    method: Option<ServiceMethod>,
     check_fn: CheckFn,
 ) {
     enum Frame {
@@ -154,12 +220,17 @@ fn resolve_authorizations(
 
         // Short-circuit: already authorized by the backed accounts, so its
         // delegates can't change that and we never even fetch them.
-        if check_fn(&caller, account, backed.iter().copied().collect(), None) {
+        if check_fn(
+            &caller,
+            account,
+            responders.authorizers(account, backed),
+            method,
+        ) {
             backed.insert(account);
             continue;
         }
 
-        let delegates = deduped_delegations(&caller, account, None);
+        let delegates = deduped_delegations(&caller, account, method);
         if delegates.is_empty() {
             // A leaf the backed accounts don't satisfy can never be authorized.
             failed.insert(account);
@@ -193,8 +264,8 @@ fn resolve_authorizations(
             if check_fn(
                 &caller,
                 delegation.account,
-                backed.iter().copied().collect(),
-                None,
+                responders.authorizers(delegation.account, backed),
+                method,
             ) {
                 backed.insert(delegation.account);
                 changed = true;
@@ -219,32 +290,39 @@ fn resolve_authorizations(
 /// accounts satisfy its auth service. Otherwise authority is derived from the
 /// delegated accounts that are themselves authorized.
 ///
-/// The requested `method` is only applied to the originating `user`; every
-/// account reached through a delegation is checked with the method wiped. Since
-/// nothing delegates *to* the originating invocation (delegate edges always lead
-/// to method-wiped nodes), `user` is the single special node: it is resolved
-/// here directly, while [`resolve_authorizations`] handles the uniform,
-/// method-wiped remainder of the graph. A method-wiped `user` reached through a
-/// delegation cycle is therefore resolved independently of this check.
+/// The requested `method` is put to `user` and to every account reached through
+/// a delegation alike. `user` is resolved here directly, while
+/// [`resolve_authorizations`] handles the remainder of the graph; a `user`
+/// reached again through a delegation cycle is resolved there independently of
+/// this check.
 fn check_delegation_auth(
     user: AccountNumber,
     method: ServiceMethod,
     responders: &[AccountNumber],
+    own_word: bool,
     check_fn: CheckFn,
 ) -> bool {
     let method = Some(method);
+    let responders = Responders {
+        accounts: responders.iter().copied().collect(),
+        own_word,
+    };
 
     let Some(auth_service) = get_auth_service(user) else {
         return false;
     };
     let caller = auth_caller(auth_service);
 
-    // `backed` starts as the responders and grows as accounts are authorized.
-    let mut backed: HashSet<AccountNumber> = responders.iter().copied().collect();
+    // `backed` grows as accounts are authorized.
+    let mut backed: HashSet<AccountNumber> = if own_word {
+        HashSet::new()
+    } else {
+        responders.accounts.clone()
+    };
 
-    // Short-circuit: already authorized by the accounts that responded, without
-    // ever fetching `user`'s delegations.
-    if check_fn(&caller, user, backed.iter().copied().collect(), method) {
+    // Short-circuit: already authorized by its own response, without ever
+    // fetching `user`'s delegations.
+    if check_fn(&caller, user, responders.authorizers(user, &backed), method) {
         return true;
     }
 
@@ -255,10 +333,10 @@ fn check_delegation_auth(
     }
 
     // Otherwise authority must flow up from `user`'s delegates. Resolve them (and
-    // the rest of the graph) with the method wiped, then re-check `user` against
-    // the requested method with whichever accounts came out backed.
-    resolve_authorizations(&delegates, &mut backed, check_fn);
-    check_fn(&caller, user, backed.iter().copied().collect(), method)
+    // the rest of the graph) for the same method, then re-check `user` with
+    // whichever accounts came out backed.
+    resolve_authorizations(&delegates, &mut backed, &responders, method, check_fn);
+    check_fn(&caller, user, responders.authorizers(user, &backed), method)
 }
 
 pub struct StagedTxPolicy {
@@ -270,10 +348,10 @@ impl StagedTxPolicy {
     }
 
     pub fn does_auth(&self, accepters: Vec<AccountNumber>, method: ServiceMethod) -> bool {
-        check_delegation_auth(self.user, method, &accepters, is_auth_sys)
+        check_delegation_auth(self.user, method, &accepters, true, is_auth_sys)
     }
 
     pub fn does_reject(&self, rejecters: Vec<AccountNumber>, method: ServiceMethod) -> bool {
-        check_delegation_auth(self.user, method, &rejecters, is_reject_sys)
+        check_delegation_auth(self.user, method, &rejecters, false, is_reject_sys)
     }
 }

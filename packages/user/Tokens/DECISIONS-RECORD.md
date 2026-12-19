@@ -185,8 +185,8 @@ callers' use of it), **large** (the storage layout or every caller).
     *Left as they are, and why:* the boot's treasury payment still accepts the network's token as the
     first producer (entry 62): the producers and `root` are the network's own accounts,
     set up by the boot before anybody exists. `init_billing` (vserver), `Invite::
-    openDeposits`, the exchange's `list_token` and the escrow accept
-    for THEMSELVES, which is right. (The symbol service stood in this list; it is removed.)
+    openDeposits` and the escrow accept
+    for THEMSELVES, which is right. (The symbol service and the old exchange stood in this list; they are removed.)
     *Open question (not built):* genesis is the trustee of every unclaimed welcome row,
     and the rule lets a waiting transfer's sender take it back, whole, at any time until
     it is claimed. No action of genesis does. Whether the network should take back

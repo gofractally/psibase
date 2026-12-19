@@ -39,3 +39,10 @@
 # the bytes are in the module. Its error messages name the path, at compile
 # time only.
 2:external/psio/rust/psio-pql-macros/src/lib.rs
+
+# The whole file is a test module: lib.rs has `#[cfg(test)] mod tests;`, so
+# nothing of it is compiled into a service (the script only takes out test
+# modules written inline, with braces). The one use names the shared vector
+# file doc/consensus/vectors/account-names.json, which the test writes and
+# compares.
+1:rust/psibase_names/src/tests.rs

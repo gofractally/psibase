@@ -622,13 +622,16 @@ impl Rig {
                 .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                 .unwrap_or_else(|| panic!("a number: {v} in {said}"))
         };
+        // (An account is its NUMBER: the token service writes one as the text of its number, which for a
+        // hashed name is not the spelling the person is named by here.)
+        let account = |v: &Value| v.as_str().map(acct);
         edges
             .iter()
             .map(|edge| &edge["node"])
             .filter(|row| {
                 row["tokenId"] == token
-                    && row["trustee"] == "ex"
-                    && row["beneficiary"] == user
+                    && account(&row["trustee"]) == Some(EX)
+                    && account(&row["beneficiary"]) == Some(acct(user))
                     && digits(&row["kind"]) != WAITING_KIND
             })
             .map(|row| HeldByRow {

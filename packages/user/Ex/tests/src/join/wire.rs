@@ -13,6 +13,7 @@
 //! The events are held by the rig at every block: the chain's bytes are the
 //! mock's (`Rig::roll`).
 
+use super::super::bench::acct;
 use super::rig::Rig;
 use super::*;
 use ex_client_plugin::wire;
@@ -192,8 +193,9 @@ fn ask_all(w: &mut World) -> usize {
     );
 
     for person in PEOPLE {
-        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(person), |b| {
-            wire::mine(b, block, person)
+        let number = played::number(person);
+        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(number), |b| {
+            wire::mine(b, block, number)
         });
         // THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part under its own name in one query. Both
         // answer it, and each part read out of the answer is what the part's own query is answered with.
@@ -201,7 +203,7 @@ fn ask_all(w: &mut World) -> usize {
             ("base", wire::base_query()),
             ("m1", wire::open_query(1, 100)),
             ("m2", wire::open_query(2, 100)),
-            ("mine", wire::mine_query(person)),
+            ("mine", wire::mine_query(number)),
         ]
         .map(|(name, text)| (name.to_string(), text));
         let together = read(
@@ -215,7 +217,7 @@ fn ask_all(w: &mut World) -> usize {
                     wire::base(&all.body("base", "public")?, block)?,
                     wire::open(&all.body("m1", "public")?, block)?,
                     wire::open(&all.body("m2", "public")?, block)?,
-                    wire::mine(&all.body("mine", "me")?, block, person)?.0,
+                    wire::mine(&all.body("mine", "me")?, block, number)?.0,
                 ))
             },
         );
@@ -241,7 +243,7 @@ fn ask_all(w: &mut World) -> usize {
                 rig,
                 "orders page",
                 Some(person),
-                &wire::orders_query(person, &first.to_string()),
+                &wire::orders_query(number, &first.to_string()),
                 wire::orders_page,
             ));
         }
@@ -256,30 +258,59 @@ fn asked_and_refused(w: &mut World) {
     rig.both(
         "mine, asked by another",
         Some(BOB),
-        &wire::mine_query(ALICE),
-    );
-    rig.both("mine, asked by nobody", None, &wire::mine_query(ALICE));
-    rig.both(
-        "transfers",
-        Some(ALICE),
-        &wire::transfers_query(ALICE, None),
+        &wire::mine_query(played::number(ALICE)),
     );
     rig.both(
-        "transfers before",
-        Some(ALICE),
-        &wire::transfers_query(ALICE, Some(7 << 32)),
+        "mine, asked by nobody",
+        None,
+        &wire::mine_query(played::number(ALICE)),
     );
+    // The person's transfers with the exchange are the person's too: the same refusal, before the token
+    // service is asked anything.
+    rig.both(
+        "transfers, asked by another",
+        Some(BOB),
+        &wire::transfers_query(played::number(ALICE), None),
+    );
+    rig.both(
+        "transfers, asked by nobody",
+        None,
+        &wire::transfers_query(played::number(ALICE), None),
+    );
+    // Asked by the person: both ANSWER, and answer NO ROW (`PAIR_READS_EMPTY`), newest and before a time.
+    for (what, before) in [("transfers", None), ("transfers before", Some(7 << 32))] {
+        let (service, mock) = rig.both(
+            what,
+            Some(ALICE),
+            &wire::transfers_query(played::number(ALICE), before),
+        );
+        for (who, body) in [("the service", service), ("the mock", mock)] {
+            let said: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                said["data"]["me"]["transfers"],
+                serde_json::json!({ "rows": [], "upTo": 0, "more": false }),
+                "{what}: {who}: {PAIR_READS_EMPTY}: {body}"
+            );
+        }
+    }
 }
 
 /// Where the real query service and the mock part, and what is said there:
 /// nowhere. (`me.transfers` is the token service's range read of the pair
-/// on both; the token service of today refuses it, and so does the mock's,
-/// in the same words: `asked_and_refused`.)
+/// on both: `PAIR_READS_EMPTY`.)
 const EXPECTED: [(&str, &str); 0] = [];
 
-/// What the token service refuses a read of one pair's transfers with, for
-/// every party: its links per pair are not built.
-pub const NO_PAIR_READ: &str = "ex has not turned on its counterparty index";
+/// OPEN (2026-12-19, with the owner). The token service answers one pair's
+/// transfers from the pair's chain, which holds only the transfers of rows
+/// opened with `Terms::LINKS`; a pair with no chain reads EMPTY and
+/// nothing is refused (Tokens/query-service, `transfersIn`). `ex` opens
+/// its rows without the bit (service/src/rules.rs, `TERMS_SPOT`), so the
+/// read of a person's transfers with the exchange answers no row on a
+/// chain, though the person has them
+/// ([`the_token_services_log_is_the_mocks`]: the party's own read holds
+/// them). The mock's token service answers the same where no trustee
+/// links (`MockTokens::links`). Red the day the rows are linked.
+pub const PAIR_READS_EMPTY: &str = "the pair (ex, a person) has no chain: ex's rows are not linked";
 
 /// THE TOKEN SERVICE'S LOG OF THE EXCHANGE'S TRANSFERS WITH PEOPLE against
 /// the mock's: the newest pages `ex` is a party of, read by the token
@@ -293,13 +324,19 @@ pub const NO_PAIR_READ: &str = "ex has not turned on its counterparty index";
 /// every person, and must be the mock's record read the same way: the
 /// token, the amount, the memo, the time, the kinds of both rows, and
 /// every figure of the data. (A seq's low half is the token service's own
-/// count; the mock's is its own.) How many were held.
-fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
+/// count; the mock's is its own.) The rows that were held, as the plugin
+/// reads the token service's, newest first.
+pub(super) fn the_token_services_log_is_the_mocks(
+    rig: &mut Rig,
+    people: &[&str],
+) -> Vec<wire::JTransfer> {
     use ex_client_plugin::memo;
     use psibase::services::tokens::Seq;
-    let rig = &mut w.rig;
     let ex = crate::Wrapper::SERVICE;
-    let persons = |accounts: [String; 4]| accounts.iter().any(|a| PEOPLE.contains(&a.as_str()));
+    // (Whose a transfer is, is held by NUMBER: the token service's record has the accounts' numbers, the
+    // mock's the model's names.)
+    let people_are: Vec<AccountNumber> = people.iter().map(|person| acct(person)).collect();
+    let persons = |accounts: [AccountNumber; 4]| accounts.iter().any(|a| people_are.contains(a));
     let (mut real, mut before) = (Vec::new(), Seq::NONE);
     for _ in 0..4 {
         let page = r_tokens::Wrapper::push_from(&rig.b.chain, ex)
@@ -310,14 +347,7 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
             page.transfers
                 .iter()
                 .map(ex_pkg::r_ex::transfer_row)
-                .filter(|r| {
-                    persons([
-                        r.from.0.to_string(),
-                        r.from.1.to_string(),
-                        r.to.0.to_string(),
-                        r.to.1.to_string(),
-                    ])
-                }),
+                .filter(|r| persons([r.from.0, r.from.1, r.to.0, r.to.1])),
         );
         before = page.last;
         if !page.more {
@@ -336,10 +366,10 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
                 .iter()
                 .filter(|r| {
                     persons([
-                        r.from.trustee.clone(),
-                        r.from.beneficiary.clone(),
-                        r.to.trustee.clone(),
-                        r.to.beneficiary.clone(),
+                        acct(&r.from.trustee),
+                        acct(&r.from.beneficiary),
+                        acct(&r.to.trustee),
+                        acct(&r.to.beneficiary),
                     ])
                 })
                 .cloned(),
@@ -350,7 +380,7 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
         }
     }
     let address = |trustee: String, beneficiary: String, kind: u8, tag: u64| serde_json::json!({ "trustee": trustee, "beneficiary": beneficiary, "kind": kind, "tag": tag.to_string() });
-    let held = real.len().min(mock.len());
+    let mut held = Vec::new();
     for (row, mocked) in real.iter().zip(&mock) {
         let of = |a: (AccountNumber, AccountNumber, u8, u64)| {
             address(a.0.to_string(), a.1.to_string(), a.2, a.3)
@@ -360,13 +390,14 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
             |a: &model::Address| address(a.trustee.clone(), a.beneficiary.clone(), a.kind, a.tag);
         let other: wire::JTransfer = serde_json::from_value(serde_json::json!({ "seq": 0, "time": mocked.time(), "tokenId": mocked.token, "from": at(&mocked.from), "to": at(&mocked.to), "amount": mocked.amount, "memo": mocked.memo, "data": mocked.data })).unwrap();
         assert_eq!(row.flags, mocked.flags, "{row:?} != {mocked:?}");
-        for person in PEOPLE {
+        for person in people {
             assert_eq!(
-                memo::decode(&service, person, "ex"),
-                memo::decode(&other, person, "ex"),
+                memo::decode(&service, played::number(person), played::number("ex")),
+                memo::decode(&other, played::number(person), played::number("ex")),
                 "for {person}: the token service's {row:?} != the mock's {mocked:?}"
             );
         }
+        held.push(service);
     }
     held
 }
@@ -419,30 +450,25 @@ fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(
     for (what, service, mock) in &w.rig.refusals {
         eprintln!("NOTE join wire: both refuse {what}: the service {service:?}, the mock {mock:?}");
     }
-    // The person's root is the person's: asked by another or by nobody, both refuse. And the person's
-    // transfers with the exchange: `ex+1` asks the token service for the pair's, which it refuses
-    // today whoever asks; the mock's token service says the same words.
+    // The person's root is the person's: asked by another or by nobody, both refuse, the orders and the
+    // transfers alike, in the same words.
     let refused: Vec<&str> = w.rig.refusals.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         refused,
         [
             "mine, asked by another",
             "mine, asked by nobody",
-            "transfers",
-            "transfers before"
+            "transfers, asked by another",
+            "transfers, asked by nobody"
         ]
     );
     assert!(
-        w.rig.refusals[..2]
+        w.rig
+            .refusals
             .iter()
-            .all(|(_, service, mock)| service == mock && service.starts_with("permission denied")),
-        "{:?}",
-        w.rig.refusals
-    );
-    assert!(
-        w.rig.refusals[2..]
-            .iter()
-            .all(|(_, service, mock)| service == mock && service == NO_PAIR_READ),
+            .all(|(_, service, mock)| service == mock
+                && service
+                    == "permission denied: this is answered to 'alice1' only, signed in to ex"),
         "{:?}",
         w.rig.refusals
     );
@@ -461,7 +487,7 @@ fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(
     );
     w.rig.b.sound();
     // (Last: the read is a transaction of `ex`'s, in a block of its own.)
-    let held = the_token_services_log_is_the_mocks(&mut w);
+    let held = the_token_services_log_is_the_mocks(&mut w.rig, &PEOPLE).len();
     assert!(
         held >= 100,
         "too few of the exchange's transfers with people were held to the mock's: {held}"

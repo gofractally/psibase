@@ -38,9 +38,10 @@ fn fresh(rig: &mut Rig) -> Picture {
         .unwrap()
         .unwrap();
     let (mine, _) = wire::mine(
-        rig.ask(Some(ALICE), &wire::mine_query(ALICE)).as_bytes(),
+        rig.ask(Some(ALICE), &wire::mine_query(played::number(ALICE)))
+            .as_bytes(),
         block,
-        ALICE,
+        played::number(ALICE),
     )
     .unwrap();
     Picture {
@@ -805,12 +806,24 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         );
         parted(name, chain, mock, &mut differences);
     }
-    // THE PERSON'S HISTORY: the token service of today answers no read of one pair's transfers, whoever
-    // asks; `ex+1`'s call ends the request, the node answers 500 with the token service's words, and the
-    // host fails the plugin's read with them. The mock's token service and the played host do the same.
-    let refused = format!(
-        "the node refused the query (500): {}",
-        super::wire::NO_PAIR_READ
+    // THE PERSON'S HISTORY, OPEN (2026-12-19, with the owner): alice HAS transfers with the exchange (the
+    // token service's log holds them; the mock's is held to it record by record in `wire`), and over the
+    // chain her history is answered NONE. The token service answers one pair's transfers from the pair's
+    // chain, which holds only the transfers of rows opened with `Terms::LINKS`, and a pair with no chain
+    // reads EMPTY: nothing is refused (Tokens/query-service, `transfersIn`). `ex` opens its rows without the
+    // bit (service/src/rules.rs, `TERMS_SPOT`). The mock's token service does the same where no trustee
+    // links (`MockTokens::links`: none here). This holds what is answered until that is decided, and is
+    // red the day the rows are linked.
+    let hers = rig
+        .mock
+        .tokens
+        .log
+        .iter()
+        .filter(|r| [&r.from, &r.to].contains(&&model::Address::spot(ALICE)))
+        .count();
+    assert!(
+        hers > 3,
+        "alice's exchange balance was moved by her three deposits and nothing since: {hers}"
     );
     for (over, history) in [
         ("the chain", over_chain.last().unwrap()),
@@ -821,7 +834,7 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
                 &history["data"]["history"],
                 history["errors"][0]["message"].as_str()
             ),
-            (&Value::Null, Some(refused.as_str())),
+            (&Value::Array(Vec::new()), None),
             "the history over {over}: {history}"
         );
     }

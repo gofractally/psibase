@@ -119,6 +119,11 @@ namespace SystemService
          emitPublicUiEvent(CodeChanged::eventBit, data);
       }
 
+      // The two structs below declare actions of other services and never
+      // define them: Actor<> reads the signatures and nothing calls them,
+      // which the compiler cannot know of functions in an unnamed namespace.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundefined-internal"
       // The `merkle` service's one action used here (packages/user/Merkle,
       // INTERFACE.md). Declared here, not included: `merkle` is a user
       // package, installed after this one, and may be absent.
@@ -140,6 +145,7 @@ namespace SystemService
          bool merkleOpen();
       };
       PSIO_REFLECT(EventsService, method(merkleOpen))
+#pragma clang diagnostic pop
       bool merkleEventsOpen()
       {
          return Actor<EventsService>{SetCode::service, AccountNumber{"events"}}.merkleOpen();

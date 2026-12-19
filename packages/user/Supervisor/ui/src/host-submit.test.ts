@@ -5,7 +5,9 @@ import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
+import { fakeIndexedDb } from "./host/idb-fake";
 import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
@@ -1556,5 +1558,139 @@ describe("what is left when a call is over", () => {
         expect(vault.signIn).toHaveBeenCalled();
         // A prompt.
         await run((s) => s.requestPrompt());
+    });
+});
+
+// A TRANSACTION SENT IN THE BACKGROUND (host/consent.ts BACKGROUND; ../BACKGROUND-SEND.md), where the key is reached:
+// the check is made here once more, and the person's switch is read from THIS origin's own record
+// (host/background-store.ts), whatever the host and the frame found. It is signed only for a page of the app that
+// the dock carries (the dock is where the person is told of it); and a failure says whether the signed transaction
+// had left for the node. (IndexedDB here is host/idb-fake.ts.)
+describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the background)", () => {
+    const kept = fakeIndexedDb();
+    const switches = idbBackground(kept.idb, () => undefined);
+    /** The dock's origin: its frame hands on what a page it carries sends (`view`: the app of that page). */
+    const HOME = "http://home.psibase.localhost:8080";
+    /** As the dock's frame hands it over: tokens' own plugin sent it with `submit_under`, of its own accord, with words, through a page of tokens that the dock carries. */
+    const background = () => ({ ...tx([action("tokens", "burn")], { under: "tokens" }), view: "tokens", background: { words: "burn what expired" } });
+    /** A plugin's failure as the glue throws it: what the legacy `transact` plugin says when the node refused what it pushed, and what any plugin says that fails. */
+    const pluginFailed = (message: string) => Object.assign(new Error("ComponentError"), { payload: { code: 0, message, producer: { service: "transact", plugin: "admin" } } });
+    /** What a submit failed with: its text, and whether it says the signed transaction had left for the node. */
+    const failedWith = (submit: Promise<unknown>) => submit.then(() => undefined, (e: Error & { sent?: unknown }) => [e.message, e.sent]);
+    beforeEach(() => {
+        node.status = 200;
+        node.headers = [];
+        node.reply = undefined;
+        node.uri = PUSH;
+        node.sentTo = [];
+        vi.clearAllMocks();
+        vault.request.mockReset();
+        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        sealed.users = {};
+        vi.stubGlobal("indexedDB", kept.idb);
+        // (The test's supervisor asks which services each plugin's names map to: answered here, "no map", so that
+        // nothing leaves this process.)
+        vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: { depsFor: null } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("is refused while the switch is not on for this account and this app in this origin's record (never asked; off; another account's; another app's; another network's)", async () => {
+        const refused = async () => {
+            const { supervisor, pushed } = supervisorWith("alice");
+            await expect(supervisor.hostSubmit(HOME, "alice", background())).rejects.toThrow('host: "Background transactions" is not switched on for tokens as alice on this device');
+            expect(pushed).toEqual([]);
+        };
+        await refused();
+        await switches.set("chain-id", "alice", "tokens", false, "Burn what expired");
+        await switches.set("chain-id", "bob", "tokens", true, "Burn what expired");
+        await switches.set("chain-id", "alice", "symbol", true, "Burn what expired");
+        await switches.set("another-chain", "alice", "tokens", true, "Burn what expired");
+        await refused();
+    });
+
+    it("is signed once the switch is on there; without the mark the same transaction is refused as it always was", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        const { supervisor, calls, pushed } = supervisorWith("alice");
+        await supervisor.hostSubmit(HOME, "alice", background());
+        expect(pushed).toHaveLength(1);
+        expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => [c.caller, c.params[0]])).toEqual([["tokens", "burn"]]);
+        const plain = supervisorWith("alice");
+        await expect(plain.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")], { under: "tokens" }))).rejects.toThrow(/a standing permission is another app's/);
+        expect(plain.pushed).toEqual([]);
+    });
+
+    it("THE LOG OF WHAT IS SENT is told it is one, with its host's words and the app it is for (`sendingFor`, which the push reads: plugin/plugin-host.ts); a transaction a page asked for is told neither", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        /** What the signer says at the moment each push passes the door. */
+        const saidAtPush = (supervisor: Supervisor) => {
+            const said: unknown[] = [];
+            const check = supervisor.checkOutgoing.bind(supervisor);
+            vi.spyOn(supervisor, "checkOutgoing").mockImplementation((request) => {
+                said.push(supervisor.sendingFor());
+                return check(request);
+            });
+            return said;
+        };
+        const unasked = supervisorWith("alice");
+        const said = saidAtPush(unasked.supervisor);
+        await unasked.supervisor.hostSubmit(HOME, "alice", background());
+        expect(said).toEqual([{ app: "tokens", shell: "home", background: true, words: "burn what expired" }]);
+        // (Over: nothing is being signed, and nothing is said.)
+        expect(unasked.supervisor.sendingFor()).toBeUndefined();
+        const asked = supervisorWith("alice");
+        const plain = saidAtPush(asked.supervisor);
+        await asked.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer")]));
+        expect(plain).toEqual([{ app: "tokens" }]);
+    });
+
+    it("is refused from the app's page AT ITS OWN ADDRESS, though the switch is on there: no dock is above that page to tell the person, and nothing is signed", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        const { supervisor, pushed } = supervisorWith("alice");
+        const { view: _carried, ...own } = background();
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", own)).rejects.toThrow("host: no page of tokens is open in Home, where the person is told of each transaction sent in the background");
+        expect(pushed).toEqual([]);
+    });
+
+    it("A FAILURE SAYS WHETHER THE SIGNED TRANSACTION HAD LEFT FOR THE NODE: marked `sent` when a push passed the door before it failed, whatever it failed with; unmarked when nothing left", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        const submitted = (finish?: Parameters<typeof supervisorWith>[2]) => {
+            const made = supervisorWith("alice", -1, finish);
+            return { ...made, failed: failedWith(made.supervisor.hostSubmit(HOME, "alice", background())) };
+        };
+        // The node refused what was pushed: the legacy plugin says so, and it reaches the host as the network's word.
+        const refused = submitted((added, push) => {
+            push(added);
+            throw pluginFailed("the order is gone");
+        });
+        expect(await refused.failed).toEqual(["chain: the order is gone", true]);
+        expect(refused.pushed).toHaveLength(1);
+        // It left, and what came back is no plugin's word (the answer could not be read).
+        const lost = submitted((added, push) => {
+            push(added);
+            throw new Error("the node's answer could not be read");
+        });
+        expect(await lost.failed).toEqual(["the node's answer could not be read", true]);
+        // It left, and then something asked for a question nobody can be asked here.
+        const asking: { supervisor?: Supervisor } = {};
+        const prompted = submitted((added, push) => {
+            push(added);
+            asking.supervisor!.requestPrompt();
+        });
+        asking.supervisor = prompted.supervisor;
+        expect(await prompted.failed).toEqual(["needs-user: this needs a question the supervisor cannot ask from here", true]);
+        // NOTHING LEFT: a plugin failed while the transaction was made (the same word of the network, and no mark).
+        const unmade = submitted(() => {
+            throw pluginFailed("the action could not be added");
+        });
+        expect(await unmade.failed).toEqual(["chain: the action could not be added", undefined]);
+        expect(unmade.pushed).toEqual([]);
+        // NOTHING LEFT: the check refused it (the switch, turned off in this origin's record).
+        await switches.set("chain-id", "alice", "tokens", false);
+        const off = submitted();
+        expect(await off.failed).toEqual(['host: "Background transactions" is not switched on for tokens as alice on this device', undefined]);
+        expect(off.pushed).toEqual([]);
     });
 });

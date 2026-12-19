@@ -483,6 +483,28 @@ describe("the page", () => {
         await until(() => !!doc.querySelector("#rests"));
         expect(said("#rests")).toMatch(/^0\.0000143\d*$/);
     });
+    // AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a name the coding does not hold is
+    // hashed, and the text of its number (`#` and 13 characters) is another text of the same account.
+    it("the person is one account under either text of its number: said by the other text, nothing of theirs is asked again; another account's is", async () => {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        let say: (session: { user: string | null }) => void = () => undefined;
+        hooks.session = (handler) => {
+            say = handler;
+            handler({ user: "tkbznonku" });
+            return () => undefined;
+        };
+        const opened = vi.spyOn(hooks, "orders");
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        await act(async () => say({ user: "#lahl5g6q6hxia" }));
+        expect(opened.mock.calls.length).toBe(1);
+        await act(async () => say({ user: "bob" }));
+        expect(opened.mock.calls.length).toBe(2);
+    });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");
         expect(doc.querySelector("#go")?.textContent).toBe("Sign in");

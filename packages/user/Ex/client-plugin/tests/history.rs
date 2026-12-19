@@ -236,11 +236,12 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
         all_of(&host),
         "all 100: no hole between the new and the held"
     );
-    // A token service that answers no read of one pair's transfers (today's, for every party): `ex+1`'s
-    // call into it ends the request, the node answers 500 with the token service's words, the host fails
-    // the plugin's read with them, and the view is told those words: no page of records, and no body read.
+    // A read of the person's transfers that the node could not finish (`MockTokens::ends`: no service of
+    // today ends it; a run cut short does): the node answers 500 with its words, the host fails the
+    // plugin's read with them, and the view is told those words: no page of records, and no body read.
+    let refused = format!("the node refused the query (500): {ENDED}");
     let mut host = Host::with_market();
-    host.chain.tokens.counterparty_index.clear();
+    host.chain.tokens.ends = Some(ENDED.into());
     let query = host.open(&history(None));
     let answer = host.answers(&query).pop().unwrap().2;
     assert_eq!(
@@ -248,10 +249,7 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
             &answer["data"]["history"],
             answer["errors"][0]["message"].as_str()
         ),
-        (
-            &Value::Null,
-            Some("the node refused the query (500): ex has not turned on its counterparty index")
-        ),
+        (&Value::Null, Some(refused.as_str())),
         "{answer}"
     );
     // THE SAME FOR A WALK BEGUN BESIDE THE VIEW (the wallet says her balance moved): a history that is
@@ -268,7 +266,7 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
         json!([]),
         "she has no transfer with the exchange yet: {shown}"
     );
-    host.chain.tokens.counterparty_index.clear();
+    host.chain.tokens.ends = Some(ENDED.into());
     let asked = host.chain.tokens.calls;
     host.chain
         .transfer(
@@ -291,14 +289,36 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
             &answer["data"]["history"],
             answer["errors"][0]["message"].as_str()
         ),
-        (
-            &Value::Null,
-            Some("the node refused the query (500): ex has not turned on its counterparty index")
-        ),
+        (&Value::Null, Some(refused.as_str())),
         "{answer}"
     );
     // Asked ONCE: what could not be read is the failure, and is not asked for again to say so.
     assert_eq!(host.chain.tokens.calls - asked, 1);
+}
+
+/// THE REFUSAL OF THIS READ THAT THE EXCHANGE'S OWN QUERY SERVICE STILL GIVES: the person's root is answered
+/// to the person's session and to nobody else (`query-service`, `me`). Where the node no longer knows the
+/// session, the read comes back 200 with the service's words in the body, and the history says it could not
+/// be read, in those words: never "none". (The words are held to the chain by the join: `tests/src/join/
+/// wire.rs`, "transfers, asked by nobody".)
+#[test]
+fn a_history_the_query_service_refuses_the_reader_is_not_read_and_says_the_services_words() {
+    let mut host = Host::with_market();
+    deposits(&mut host, 3);
+    host.no_session = true;
+    let query = host.open(&history(None));
+    let answer = host.answers(&query).pop().unwrap().2;
+    assert_eq!(answer["data"]["history"], Value::Null, "{answer}");
+    let words = answer["errors"][0]["message"].as_str().unwrap_or_default();
+    assert!(
+        words.contains("permission denied: this is answered to 'alice' only, signed in to ex"),
+        "{answer}"
+    );
+    // The session is known again: asked anew by the view, the records are there.
+    host.no_session = false;
+    host.close(query);
+    assert_eq!(paged(&mut host), all_of(&host));
+    assert_eq!(all_of(&host).len(), 3);
 }
 
 // ---------------------------------------------------------------- one line a trade
@@ -963,13 +983,14 @@ fn a_line_is_final_when_all_its_transfers_are() {
     assert!(line.is_final);
 }
 
-/// Met on a node: the token service refuses the pair's read, the history says so; then a balance of the
-/// person's moves, the walk for newer records begins beside the views, and WHILE ITS PAGE WAS OUT the
+/// Met on a node (2026-12-18, where the token service still refused the pair's read; here the read is one
+/// the node could not finish, `MockTokens::ends`): the history says it could not be read; then a balance of
+/// the person's moves, the walk for newer records begins beside the views, and WHILE ITS PAGE WAS OUT the
 /// history answered with the rows held, of which there are none: "No history" of what was never read.
 #[test]
 fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_empty() {
     let mut host = Host::with_market();
-    host.chain.tokens.counterparty_index.clear();
+    host.chain.tokens.ends = Some(ENDED.into());
     // (As a page has it: her balances are shown too, so the wallet is asked and says when one moves.)
     let balances = host.open("{ balances { token { id } spot } }");
     host.latest(&balances);
@@ -1034,7 +1055,7 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
 #[test]
 fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be_empty() {
     let mut host = Host::with_market();
-    host.chain.tokens.counterparty_index.clear();
+    host.chain.tokens.ends = Some(ENDED.into());
     let orders = host.open("{ orders { id } }");
     host.latest(&orders);
     let shown = host.open(&history(None));

@@ -15,7 +15,7 @@ import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./n
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
-import { takeLeft, takeSignedOut } from "../left-list";
+import { endLeft, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -63,6 +63,7 @@ import {
     NETWORK_KEY,
     type Network,
     accountFor,
+    appsEnteredAs,
     carryPasskey,
     choiceFor,
     claimByName,
@@ -1191,7 +1192,7 @@ const readStart = async (): Promise<{ name: string } | undefined> => {
         return undefined;
     }
     if (!ANY_NAME_RULE.test(name)) {
-        setNotice("A username is lowercase letters, digits and hyphens, starting with a letter.");
+        setNotice("Use lowercase letters, digits and single hyphens between them.");
         return undefined;
     }
     working("Checking that name");
@@ -1722,10 +1723,9 @@ const start = async () => {
     // page's records (a browser that keeps a framed origin's storage apart: left-list.ts): taken up before anything
     // is decided for an app, so that none of them is entered again by itself.
     // (The key store's part of each follows below, once the plugins can be called: `leftElsewhere`.)
-    const leftElsewhere = window.top === window ? takeLeft() : [];
-    for (const app of leftElsewhere) rememberChoice(app, undefined);
-    // (And the accounts that signed out of the dock there: each stays listed, and its passkey is what gets back in.)
-    if (window.top === window) for (const account of takeSignedOut()) markSignedOut(account, true);
+    // (And the accounts that signed out of the dock there: each stays listed, and its passkey is what gets back in;
+    // every app this record says is entered as one of them is left with it, the dock's sign-out being the person's.)
+    const leftElsewhere = window.top === window ? takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }) : [];
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     $("network").textContent = rootName;
@@ -1758,7 +1758,7 @@ const start = async () => {
     // to the page they were on.
     if (query.has("refresh")) {
         const locked = takeVaultLocked();
-        if (locked && ACCOUNT_NAME.test(locked)) {
+        if (locked && ANY_NAME_RULE.test(locked)) {
             const app = query.get("app") ?? "";
             const path = query.get("path") ?? "/";
             const safe = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
@@ -1897,7 +1897,10 @@ const start = async () => {
     let session = loadGuestSession();
     if (session) await nameForPlugins(session);
     // (Apps that were logged out of on their own pages, where this page's key store did not hear of it: left-list.ts.)
-    if (session) for (const app of leftElsewhere) await logoutFor(app).catch((e) => console.warn(e));
+    // (And each one's host is told to drop its session whatever this page's key store knew of it, as on the press
+    // of "Log out" below: an app the dock's sign-out left for this page to end, or could not end itself. One whose
+    // host kept its session is noted again for the next sign-in page: left-list.ts `endLeft`.)
+    await endLeft(leftElsewhere, { logout: session ? logoutFor : undefined, drop: async (app) => dropHostSession(await resolveAppOrigin(app)) });
     // A session with no account behind it is a sign-up in progress, or it
     // is left over: a sign-up that was abandoned, a passkey that turned out
     // not to be the account's, an earlier version of this page. Only the

@@ -12,7 +12,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { memoryBackground } from "./background-store";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import type { SubmitRequest } from "./host";
+import { createPql } from "./pql";
 import { memorySubscribed } from "./subscribed";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
@@ -31,8 +35,8 @@ const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const QUERY = new Uint8Array([0, 0xff, 0x80, 0xc3, 0x28]);
 const answerOf = (text: string) => new Uint8Array([...QUERY, ...new TextEncoder().encode(text)]);
 
-/** A host for nobody (no fuel, no socket) whose app `board` has the plugin at `plugin`. */
-const made = (plugin: string) => {
+/** A host for nobody (no fuel, no socket) whose app `board` has the plugin at `plugin`. `more`: what a test's host has besides. */
+const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     const host = new ClientHost({
         user: "",
         chain: "c0ffee",
@@ -45,6 +49,7 @@ const made = (plugin: string) => {
         setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
         clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
         log: () => undefined,
+        ...more,
     } as unknown as HostDeps);
     const page = async () => {
         const got: Payload[] = [];
@@ -232,6 +237,234 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
         h.host.call(board.channel, 3, "turned", JSON.stringify({ image: [0, 1, 255], name: "numbers" }));
         await turns();
         expect(board.of("reply").find((r) => r.id === 3)).toMatchObject({ ok: false, code: "bad-arguments" });
+        h.host.end();
+    });
+});
+
+// SENDING IN THE BACKGROUND THROUGH THE SAME TWO REAL MODULES (../../../BACKGROUND-SEND.md). The board's plugin asks
+// the person once (`host::background_ask`), asks for one wake (`host::wake_at`) and, when the wake comes, sends its
+// own action under its words with nobody's call behind it (`submit_under`). What the broker stamps on that
+// transaction and hands on beside it (`permission`: rust/psibase_broker/src/wasm.rs, `host_call`) is the real one
+// here, and so is the JSON of the three calls and of their answers. The dock is told of what was sent, once, in the
+// words the real plugin gave and the real broker handed on.
+// The clock and every wait of a second or more are the test's own; each wait here is for the thing itself.
+describe.skipIf(!built)("sending in the background through the real supervisor.wasm and a real plugin", () => {
+    /** The host's clock at the start (ms), and the board's time: an hour on (unix seconds). */
+    const T0 = 1_800_000_000_000;
+    const AT = T0 / 1000 + 3600;
+    const WORDS = "stamp the board at its time";
+    const REASON = "Stamp the board when its time comes";
+    const OFF = `host: no page asked for this transaction: "Background transactions" is not switched on for board as alice on this device`;
+    type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
+
+    /** A host for alice (no fuel app, no node) whose app `board` has the plugin, with a page of it open in the dock. */
+    const signedIn = async () => {
+        const clock = { now: T0 };
+        const timers: Timer[] = [];
+        const submitted: SubmitRequest[] = [];
+        const store = memoryBackground();
+        /** Looked at again each time the host says, sets or sends something. */
+        const looks: (() => void)[] = [];
+        const happened = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        const host = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => undefined,
+            session: 1,
+            broker: () => WebAssembly.compile(readFileSync(SUPERVISOR)),
+            loadPlugin: async (app: string) => (app === "board" ? WebAssembly.compile(readFileSync(PLUGIN)) : undefined),
+            subscribed: memorySubscribed(),
+            backgroundStore: store,
+            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { id: "tx1", block: 12 }),
+            headStamp: async () => 12,
+            query: async () => {
+                throw new Error("no node is asked here");
+            },
+            now: () => clock.now,
+            // A wait of a second or more is the test's to end (a wake); the host's own short turns run as they are.
+            setTimeout: (run: () => void, ms: number) => {
+                const timer: Timer = { run, ms, cleared: false };
+                if (ms < 1000) timer.real = setTimeout(run, ms);
+                timers.push(timer);
+                happened();
+                return timer;
+            },
+            clearTimeout: (handle: unknown) => {
+                const timer = handle as Timer | undefined;
+                if (!timer) return;
+                timer.cleared = true;
+                clearTimeout(timer.real);
+            },
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const got: Payload[] = [];
+        const channel: Channel = { app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) };
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
+        let last = 100;
+        /** A call of the board's page to the board's plugin, answered. */
+        const call = async (method: string, args: object = {}) => {
+            const id = ++last;
+            host.call(channel, id, method, JSON.stringify(args));
+            const reply = await until(() => of("reply").find((r) => r.id === id));
+            if (!reply.ok) throw new Error(`${method}: ${JSON.stringify(reply)}`);
+            return JSON.parse(reply.json) as unknown;
+        };
+        /** The waits of a second or more that are set and not ended. */
+        const waits = () => timers.filter((t) => !t.cleared && t.ms >= 1000);
+        return { host, clock, timers, waits, submitted, store, until, channel, of, call };
+    };
+
+    it("the board asks the person once, is woken at its time and not before, and what it then sends of its own accord is signed under its words; switched off, its next is refused and told why", async () => {
+        const h = await signedIn();
+        // Never asked: not on.
+        expect(await h.call("may")).toBe(false);
+        // The board's page has its plugin ask: the dock is asked on that page's channel, in the board's own words,
+        // and the dock's answer is the call's.
+        const asking = h.call("ask", { reason: REASON });
+        const asked = await h.until(() => h.of("dock-background-ask")[0]);
+        expect(asked).toEqual({ kind: "dock-background-ask", session: 1, ask: asked.ask, app: "board", reason: REASON });
+        h.host.backgroundAnswered(h.channel, asked.ask, "allow");
+        expect(await asking).toBe(true);
+        expect(await h.store.get("c0ffee", "alice", "board")).toMatchObject({ on: true, reason: REASON });
+        expect(await h.call("may")).toBe(true);
+        // One wake, an hour on: the call that asked for it is answered at once, and the host waits the hour.
+        await h.call("arm", { at: AT, words: WORDS });
+        const hour = await h.until(() => h.waits().find((t) => t.ms === 3_600_000));
+        expect(h.waits().filter((t) => t.ms === 3_600_000)).toEqual([hour]);
+        // The timer comes a second early: the board is not woken; the host waits the second that is left.
+        h.clock.now = AT * 1000 - 1000;
+        const before = h.timers.length;
+        hour.run();
+        expect(h.timers.slice(before).map((t) => t.ms)).toEqual([1000]);
+        expect(h.submitted).toEqual([]);
+        // At its time the board is woken, and sends.
+        const second = h.timers[before];
+        h.clock.now = AT * 1000;
+        second.run();
+        expect(await h.call("sent", { count: 1 })).toEqual(["applied tx1"]);
+        // THE DOCK IS TOLD, on the board's page's channel: the board, when, applied, no fuel figure, and the board's words as the board gave them.
+        const told = [{ kind: "dock-background-acted", session: 1, app: "board", at: AT * 1000, fuel: "", applied: true, words: WORDS }];
+        expect(h.of("dock-background-acted")).toEqual(told);
+        // What was signed: the board's own action, as the board's own (nobody's call at its root, nothing to
+        // confirm, no other app's part), through the board's open page, marked with the words it was sent under.
+        expect(h.submitted).toEqual([
+            {
+                actions: [{ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) }],
+                confirm: false,
+                app: "board",
+                origin: "board",
+                under: "board",
+                fuel: 0,
+                background: { words: WORDS },
+                channel: h.channel,
+            },
+        ]);
+        // The person switches it off: the board's next (its time is past: woken at once) is refused, and is told why.
+        await h.store.set("c0ffee", "alice", "board", false);
+        expect(await h.call("may")).toBe(false);
+        await h.call("arm", { at: AT - 60, words: WORDS });
+        expect(await h.call("sent", { count: 2 })).toEqual(["applied tx1", OFF]);
+        expect(h.submitted).toHaveLength(1);
+        // (Nothing was sent for it, and nothing more is told.)
+        expect(h.of("dock-background-acted")).toEqual(told);
+        h.host.end();
+    });
+
+    it("a wake that a later one replaces ends in words; and what the board sends without words is refused in words", async () => {
+        const h = await signedIn();
+        await h.store.set("c0ffee", "alice", "board", true, REASON);
+        await h.call("arm", { at: AT, words: WORDS });
+        const first = await h.until(() => h.waits().find((t) => t.ms === 3_600_000));
+        // A second wake, for a time that is past: the first ends, told so; the second comes at once, and its
+        // transaction (no words) is refused.
+        await h.call("arm", { at: AT - 7200, words: "" });
+        expect(await h.call("sent", { count: 2 })).toEqual([
+            "wake: host: wake_at: replaced by a later wake",
+            "host: no page asked for this transaction: the words it is sent under: no words",
+        ]);
+        expect(first.cleared).toBe(true);
+        expect([h.submitted, h.of("dock-background-acted")]).toEqual([[], []]);
+        h.host.end();
+    });
+});
+
+// WHAT ACCOUNTS ARE CALLED, THROUGH THE SAME TWO REAL MODULES: the plugin's `named(numbers)` asks the host
+// `account_names` and its `account(spelling)` asks `account_of` (psibase_client_plugin::host), as any plugin
+// does. The real broker stamps the asking app and writes 64-bit numbers as strings of digits both ways
+// (rust/psibase_broker/src/wasm.rs); the host (host.ts) answers from a played Accounts, through its own
+// resolver (pql.ts). The rule itself is account-names.test.ts's: here it is the wire between the two.
+describe.skipIf(!built)("a plugin's account_names and account_of through the real supervisor.wasm and a real plugin", () => {
+    const long = accountNumberFromString("a-very-long-account-name");
+    const alice = accountNumberFromString("alice");
+    const unregistered = accountNumberFromString("another-long-name-12345");
+    /** A host (of `user`; none: nobody's) whose Accounts has the one long name; every request to it, as the texts of the numbers asked. */
+    const named = (plugin: string, user = "") => {
+        const asked: string[][] = [];
+        const pql = createPql({
+            schema: async () => undefined,
+            post: async (app, _contentType, body) => {
+                expect(app).toBe("accounts");
+                const query = new TextDecoder().decode(body);
+                const list = JSON.parse(query.slice(query.indexOf("["), query.lastIndexOf("]") + 1)) as string[];
+                asked.push(list);
+                const said = list.map((text) => (text === accountName(long) ? "a-very-long-account-name" : null));
+                return { body: new TextEncoder().encode(JSON.stringify({ data: { accountNames: said } })), block: 0 };
+            },
+        });
+        return { ...made(plugin, { pql, user }), asked };
+    };
+
+    for (const [name, plugin] of [
+        ["of contract 2", PLUGIN],
+        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+    ] as const)
+        it(`a plugin ${name} is answered the names in the order it asked, and the number of a typed name, each 64 bits whole`, async () => {
+            const h = named(plugin);
+            const board = await h.page();
+            // (The numbers are above what a JSON number holds: a hop that made numbers of them would not give them back.)
+            expect(long > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
+            expect(await board.call("named", { numbers: [String(long | 2n), String(alice), String(unregistered)] })).toEqual([
+                "a-very-long-account-name+2",
+                "alice",
+                accountName(unregistered),
+            ]);
+            // One request for the two that are not readable, asked as the app the broker says: the same again asks only for the miss.
+            expect(h.asked).toEqual([[accountName(long), accountName(unregistered)]]);
+            expect(await board.call("named", { numbers: [String(long)] })).toEqual(["a-very-long-account-name"]);
+            expect(h.asked).toHaveLength(1);
+            // A number that fits a JSON number is written as one by the broker (`e` is 2^52, and nobody is 0): read all the same.
+            expect(await board.call("named", { numbers: [String(accountNumberFromString("e")), "0"] })).toEqual(["e", ""]);
+            expect(h.asked).toHaveLength(1);
+            // A typed name: its number in digits, whole; none where nobody registered it. Nobody is signed in: the user's number is 0
+            // (which the broker writes a page as the JSON number it fits).
+            expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: 0, mine: false });
+            expect(await board.call("account", { spelling: "another-long-name-12345" })).toEqual({ number: null, me: 0, mine: false });
+            expect(await board.call("account", { spelling: "Not A Name" })).toEqual({ number: null, me: 0, mine: false });
+            expect(h.asked.slice(1)).toEqual([[accountName(long)], [accountName(unregistered)]]);
+            // More than the host names at once: the host's refusal is the plugin's call's failure, in the host's words.
+            h.asked.length = 0;
+            const crowd = Array.from({ length: 65 }, (_, i) => String(long + (BigInt(i + 1) << 8n)));
+            await expect(board.call("named", { numbers: crowd })).rejects.toThrow(/at most 64 accounts are named at once: 65 were asked/);
+            expect(h.asked).toEqual([]);
+            h.host.end();
+        });
+
+    it("the signed-in user's number is the number of the name signed in with, where that name is not readable from it", async () => {
+        const h = named(PLUGIN, "a-very-long-account-name");
+        const board = await h.page();
+        expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: String(long), mine: true });
+        expect(await board.call("account", { spelling: "alice" })).toEqual({ number: null, me: String(long), mine: false });
         h.host.end();
     });
 });

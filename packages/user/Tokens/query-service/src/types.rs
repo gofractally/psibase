@@ -84,6 +84,15 @@ pub struct Token {
     /// token `psi` of the account `psi`); else `issuer.name`
     /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
     /// named it.
+    ///
+    /// THE ISSUER IN IT IS THE TEXT OF THE ISSUER'S NUMBER, as `issuer`
+    /// is: for an issuer whose name is hashed that is `#` and 13
+    /// characters ("#lahl5g6q6hxia.gold"), not its spelling, which only
+    /// the Accounts service keeps. This service reads no other
+    /// service's rows: a page that shows a token words the label itself
+    /// from `issuer`, `name` and the spelling it asks its host for (the
+    /// wallet's client plugin: `names::called`). The `#` form names the
+    /// same token where it is typed.
     // (The rule is `tokens_core::name::label`.)
     pub label: String,
 }

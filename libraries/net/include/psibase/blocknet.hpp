@@ -1340,7 +1340,7 @@ namespace psibase::net
          _peers.push_back(std::make_unique<peer_connection>(id));
          peer_connection& connection = get_connection(id);
          connection.state =
-             ConnectionStateStart{.hello = chain().get_head_state()->xid(), .hello_sent = false};
+             ConnectionStateStart{.hello = {chain().get_head_state()->xid()}, .hello_sent = false};
          async_send_next(connection);
       }
       auto send_handler(peer_connection& connection)

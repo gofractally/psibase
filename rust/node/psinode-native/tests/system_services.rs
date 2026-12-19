@@ -171,8 +171,12 @@ impl Chain {
                 VERIFY_BLS_WASM.to_vec(),
             ));
         }
+        // A caller providing a current build of a service replaces the
+        // stored module of the same name.
         for (name, flags, code) in more {
-            data.services.push(service(account(name), flags, code));
+            let id = account(name);
+            data.services.retain(|s| s.service != id);
+            data.services.push(service(id, flags, code));
         }
         let transaction = Transaction {
             tapos: Default::default(),
@@ -723,6 +727,288 @@ fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountN
     })
 }
 
+// Seed each side independently to model a pre-existing reservation, a
+// colliding ID, or a damaged index. No real colliding pair is necessary.
+fn check_unique_registration(chain: &mut Chain, name: &str, spelling: &[u8]) {
+    use NewAccountMode::*;
+    let id = account(name);
+    let primary = psio::to_key(&(account("accounts"), 1u16, 0u8, id));
+    let change = |chain: &mut Chain, key: &[u8], value: Option<&[u8]>| {
+        let bc = chain.block();
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        if let Some(value) = value {
+            bc.db.kv_put_raw(DbId::Service, key, value).unwrap();
+        } else {
+            bc.db.kv_remove_raw(DbId::Service, key).unwrap();
+        }
+        session.commit().unwrap();
+        chain.finish(bc);
+    };
+    let register = |chain: &mut Chain, mode: NewAccountMode| {
+        let data = psio::to_pssz(&(name.to_string(), account("auth-any"), mode));
+        acc(chain, "alice", "newNamed", data)
+    };
+    let reject = |chain: &mut Chain, message: &str| {
+        for mode in [RequireNew, MatchExisting, KeepExisting] {
+            refused_by("accounts", register(chain, mode), message);
+        }
+    };
+    change(chain, spelling, Some(&[]));
+    reject(chain, "account name already exists");
+    assert!(get_account(chain, name).is_none());
+    change(chain, spelling, None);
+    let mut existing = Account {
+        accountNum: id,
+        authService: account("auth-any"),
+        authSequence: 0,
+        txSequence: 0,
+        fullName: psibase::pack_account_name("someotherreservedname"),
+    };
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "account number collision");
+    existing.fullName = psibase::pack_account_name(name);
+    existing.accountNum = account("someoneelse");
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "account number collision");
+    existing.accountNum = id;
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "invalid account name index");
+    change(chain, spelling, Some(&[1]));
+    reject(chain, "invalid account name index");
+    change(chain, spelling, Some(&[]));
+    for mode in [KeepExisting, MatchExisting] {
+        assert_eq!(register(chain, mode).unwrap(), psio::to_pssz(&false));
+    }
+    refused_by(
+        "accounts",
+        register(chain, RequireNew),
+        "account already exists",
+    );
+    change(chain, &primary, None);
+    change(chain, spelling, None);
+}
+
+fn register_and_check_name(chain: &mut Chain) -> (&'static str, AccountNumber, String) {
+    use NewAccountMode::*;
+    acc(chain, "accounts", "init", Vec::new()).unwrap();
+    let name = "abcdefghijklmnopqrstuvwx";
+    let id = account(name);
+    assert!(id.is_hashed());
+    let mut key = psio::to_key(&(account("accounts"), 3u16, 0u8));
+    for first in (12u16..36).step_by(3) {
+        key.extend_from_slice(&(first * 38 * 38 + (first + 1) * 38 + first + 2).to_be_bytes());
+    }
+    check_unique_registration(chain, name, &key);
+    let args = |s: &str| psio::to_pssz(&(s.to_string(), account("auth-any"), RequireNew));
+    refused_by(
+        "accounts",
+        new_account(chain, "alice", name, "auth-any", RequireNew),
+        "invalid account name",
+    );
+    refused_by(
+        "accounts",
+        acc(chain, "alice", "newNamed", args(&id.to_string())),
+        "invalid account name",
+    );
+    refused_by(
+        "accounts",
+        acc(chain, "alice", "newNamed", args("x-abcdefghijklmnopqrstuv")),
+        "The 'x-' account prefix is reserved for infrastructure providers",
+    );
+    assert_eq!(
+        acc(chain, "alice", "newNamed", args(name)).unwrap(),
+        psio::to_pssz(&true)
+    );
+    // TWO REAL SPELLINGS OF ONE NUMBER. A hashed number keeps 55 bits of
+    // XXH64, and a second name with the same 55 bits is found in about a
+    // second (these two pairs were). The first spelling registered holds
+    // the number: the second is refused in every mode, and the row keeps
+    // the first spelling.
+    for (first, second) in [
+        (name, "76igmfir3jka7u8jv522o588"),
+        ("erlf0wfqr4zea2ig5j3dtmg6", "grryhn4d3x0"),
+    ] {
+        assert_ne!(first, second);
+        assert_eq!(account(first), account(second));
+        assert!(account(first).is_hashed());
+        if first != name {
+            assert_eq!(
+                acc(chain, "alice", "newNamed", args(first)).unwrap(),
+                psio::to_pssz(&true)
+            );
+        }
+        for mode in [RequireNew, MatchExisting, KeepExisting] {
+            let data = psio::to_pssz(&(second.to_string(), account("auth-any"), mode));
+            refused_by(
+                "accounts",
+                acc(chain, "alice", "newNamed", data),
+                "account number collision",
+            );
+        }
+        let data = acc(
+            chain,
+            "alice",
+            "getAccount",
+            psio::to_pssz(&(account(second),)),
+        )
+        .unwrap();
+        let row = psio::from_pssz::<Option<Account>>(&data).unwrap().unwrap();
+        assert_eq!(row.display_name(), first);
+        assert_eq!(row.fullName, psibase::pack_account_name(first));
+    }
+    let child = format!("{name}+255");
+    new_account(chain, name, &child, "auth-any", RequireNew).unwrap();
+    for spelling in [name, child.as_str()] {
+        let data = acc(
+            chain,
+            "alice",
+            "getAccount",
+            psio::to_pssz(&(account(spelling),)),
+        )
+        .unwrap();
+        let row = psio::from_pssz::<Option<Account>>(&data).unwrap().unwrap();
+        assert_eq!(row.display_name(), spelling);
+        assert_eq!(row.fullName, psibase::pack_account_name(name));
+    }
+    // A range query can reconstruct both account numbers from keys alone.
+    let bc = chain.block();
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Service, &key).unwrap(),
+        Some(Vec::new())
+    );
+    key.extend_from_slice(&[0, 255]);
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Service, &key).unwrap(),
+        Some(Vec::new())
+    );
+    drop(bc);
+    (name, id, child)
+}
+
+#[test]
+fn hashed_account_row_and_index() {
+    register_and_check_name(&mut Chain::new("accounts"));
+}
+
+/// Run the C++ services on the Rust node with Rust action and row codecs.
+#[test]
+#[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
+fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
+    let dir = std::path::PathBuf::from(std::env::var_os("PSIBASE_ACCOUNT_WASM").unwrap());
+    let wasm = |name: &str| std::fs::read(dir.join(format!("{name}.wasm"))).unwrap();
+    let mut chain = Chain::with_services(
+        "accounts",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![
+            ("db", CodeRow::IS_PRIVILEGED, wasm("Db")),
+            ("accounts", 0, wasm("Accounts")),
+            ("accounts+1", 0, wasm("RAccounts")),
+        ],
+        |_| {},
+    );
+    let (name, id, child) = register_and_check_name(&mut chain);
+    // The spelling index must go from a hashed primary and its child
+    // to a numerically smaller ID. Neither neighboring prefix belongs.
+    let later = "abcdezzz";
+    assert!(name < later && id > account(later));
+    for other in ["abcddzzz", later, "abcdface"] {
+        new_account(
+            &mut chain,
+            "alice",
+            other,
+            "auth-any",
+            NewAccountMode::RequireNew,
+        )
+        .unwrap();
+    }
+    acc(
+        &mut chain,
+        "accounts",
+        "freeze",
+        psio::to_pssz(&(vec![account(&child)], None::<String>)),
+    )
+    .unwrap();
+    let mut query = |text: &str| {
+        let request = psibase::HttpRequest {
+            host: "accounts.test".into(),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: "application/graphql".into(),
+            headers: vec![],
+            body: text.as_bytes().to_vec(),
+        };
+        let bytes = chain
+            .act(
+                DbMode::rpc(),
+                Action {
+                    sender: account("http-server"),
+                    service: account("accounts+1"),
+                    method: MethodNumber::from("serveSys"),
+                    rawData: psio::to_pssz(&(request,)),
+                },
+            )
+            .unwrap();
+        let reply = psio::from_pssz::<Option<psibase::HttpReply>>(&bytes)
+            .unwrap()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(reply.status, 200, "{response}");
+        assert!(response.get("errors").is_none(), "{response}");
+        response["data"].clone()
+    };
+    let result = query(&format!(
+        r#"{{accountNames(accountNames:["{id}","{id}+255","nobody"])
+        getAccount(accountName:"{name}"){{accountNum authService}}}}"#
+    ));
+    assert_eq!(
+        result["accountNames"],
+        serde_json::json!([name, child, null])
+    );
+    assert_eq!(result["getAccount"]["accountNum"], name);
+    let frozen = query(r#"{frozenAccounts(first:1){edges{node{account authService}}}}"#);
+    assert_eq!(
+        frozen["frozenAccounts"]["edges"][0]["node"],
+        serde_json::json!({"account":child, "authService":"auth-any"})
+    );
+    let mixed = query(&format!(
+        r#"{{getAccounts(accountNames:["db","{name}","{child}","nobody"]){{accountNum}}}}"#
+    ));
+    assert_eq!(
+        mixed["getAccounts"],
+        serde_json::json!([{"accountNum":"db"}, {"accountNum":name}, {"accountNum":child}, null])
+    );
+    let invalid = query(r#"{accountsByPre(prefix:"a--",first:1){edges{node{accountNum}}}}"#);
+    assert_eq!(invalid["accountsByPre"]["edges"], serde_json::json!([]));
+    let first = query(
+        r#"{accountsByPre(prefix:"abcde",first:1){edges{node{accountNum}} pageInfo{endCursor hasNextPage}}}"#,
+    );
+    let page = &first["accountsByPre"];
+    assert_eq!(page["edges"][0]["node"]["accountNum"], name);
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    let cursor = &page["pageInfo"]["endCursor"];
+    assert!(cursor.is_string());
+    let second = query(&format!(
+        r#"{{accountsByPre(prefix:"abcde",first:1,after:{cursor}){{edges{{node{{accountNum}}}} pageInfo{{endCursor hasNextPage}}}}}}"#
+    ));
+    assert_eq!(
+        second["accountsByPre"]["edges"][0]["node"]["accountNum"],
+        child
+    );
+    assert_eq!(second["accountsByPre"]["pageInfo"]["hasNextPage"], true);
+    let next_cursor = &second["accountsByPre"]["pageInfo"]["endCursor"];
+    assert!(next_cursor.is_string());
+    assert_ne!(cursor, next_cursor);
+    let third = query(&format!(
+        r#"{{accountsByPre(prefix:"abcde",first:1,after:{next_cursor}){{edges{{node{{accountNum}}}} pageInfo{{hasNextPage}}}}}}"#
+    ));
+    assert_eq!(
+        third["accountsByPre"]["edges"][0]["node"]["accountNum"],
+        later
+    );
+    assert_eq!(third["accountsByPre"]["pageInfo"]["hasNextPage"], false);
+}
+
 #[test]
 fn accounts_its_rows_checks_and_texts() {
     let mut chain = Chain::new("accounts");
@@ -774,7 +1060,15 @@ fn accounts_its_rows_checks_and_texts() {
     key.extend_from_slice(&account("db").value.to_be_bytes());
     assert_eq!(
         bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
-        Some(&psio::to_pssz(&(account("db"), account("auth-delg"), 0u64, 0u32))[..])
+        Some(
+            &psio::to_pssz(&(
+                account("db"),
+                account("auth-delg"),
+                0u64,
+                0u32,
+                psibase::pack_account_name("db")
+            ))[..]
+        )
     );
     drop(bc);
 

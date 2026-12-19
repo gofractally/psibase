@@ -41,13 +41,18 @@ pub struct Names(std::cell::RefCell<Vec<String>>);
 
 impl Names {
     /// `@account`, noted. An empty account is "someone" and no name.
+    /// `account` is the text a record holds the account as; what is
+    /// written and noted is its NAME (`names::written`: the spelling of a
+    /// hashed account, never the `#` text of its number once the host was
+    /// asked).
     pub fn at(&self, account: &str) -> String {
         if account.is_empty() {
             return "someone".to_string();
         }
+        let account = crate::names::written(account);
         let mut names = self.0.borrow_mut();
-        if !names.iter().any(|n| n == account) {
-            names.push(account.to_string());
+        if !names.iter().any(|n| *n == account) {
+            names.push(account.clone());
         }
         format!("@{account}")
     }
@@ -74,16 +79,12 @@ pub fn unknown_token(id: u32) -> String {
 }
 
 /// HOW A TOKEN IS CALLED: `api::TokenInfo::label` (its issuer's name of
-/// it, whole).
+/// it, whole). `token` is one made to be read (`names::called`: its
+/// label is of its issuer's spelling), never a row's own.
 pub fn name_of(token: &api::TokenInfo) -> String {
     if token.label.is_empty() {
         return unknown_token(token.id);
     }
-    token.label.clone()
-}
-
-/// The same for a token as the wallet's tables hold it.
-pub fn name_of_details(token: &crate::logic::TokenDetails) -> String {
     token.label.clone()
 }
 
@@ -127,13 +128,7 @@ pub fn is_token_name(text: &str) -> bool {
 
 /// An account name as a person may type it.
 pub fn is_account(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 18
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    psibase::is_account_name(text)
 }
 
 /// A receiver on ANOTHER network, as a person writes one
@@ -409,7 +404,7 @@ pub fn activity_title(
         // Into the issuer's retired address, by a party of the address
         // it left: the user's own, or (as the issuer reads it) a holder's.
         "burned" => {
-            if fh == me || fo == me {
+            if api::same_account(&fh, &me) || api::same_account(&fo, &me) {
                 "Burned".to_string()
             } else {
                 format!("Burned by {}", n(fh))
@@ -417,24 +412,24 @@ pub fn activity_title(
         }
         // Out of an address by the token's issuer, using its right.
         "taken" => {
-            if fh == fo {
-                if fh == me {
+            if api::same_account(&fh, &fo) {
+                if api::same_account(&fh, &me) {
                     "Taken by the issuer".to_string()
                 } else {
                     format!("Taken from {}", n(fh))
                 }
-            } else if fh == me {
+            } else if api::same_account(&fh, &me) {
                 // Not from a balance: from what one account held for
                 // another, or had sent and it was waiting.
                 format!("The issuer took {amount} you held for {}", n(fo))
-            } else if fo == me {
+            } else if api::same_account(&fo, &me) {
                 format!("The issuer took {amount} that {} held for you", n(fh))
             } else {
                 format!("Taken from what {} held for {}", n(fh), n(fo))
             }
         }
         "transferred" => {
-            if fh == me {
+            if api::same_account(&fh, &me) {
                 format!("Sent to {}", n(th))
             } else {
                 format!("Received from {}", n(fh))
@@ -442,7 +437,7 @@ pub fn activity_title(
         }
         // The issuer's own account of a movement in books it keeps.
         "reported" => {
-            if fh == me {
+            if api::same_account(&fh, &me) {
                 format!("Sent to {}, reported by the issuer's contract", n(th))
             } else {
                 format!("Received from {}, reported by the issuer's contract", n(fh))
@@ -452,22 +447,22 @@ pub fn activity_title(
         // receiver. An entry says what happened, not how things stand now.
         "credited" => {
             let (sender, receiver) = (th, to_);
-            if sender == me {
+            if api::same_account(&sender, &me) {
                 format!("Sent to {}, for them to accept", n(receiver))
-            } else if receiver == me {
+            } else if api::same_account(&receiver, &me) {
                 format!("{} sent this, for you to accept", n(sender))
             } else {
                 // Neither: it was paid out of an escrow the user is part of.
-                let holder = if fh == me {
+                let holder = if api::same_account(&fh, &me) {
                     "you".to_string()
-                } else if fh == sender {
+                } else if api::same_account(&fh, &sender) {
                     "it".to_string()
                 } else {
                     n(fh)
                 };
-                let owner = if fo == me {
+                let owner = if api::same_account(&fo, &me) {
                     "you".to_string()
-                } else if fo == sender {
+                } else if api::same_account(&fo, &sender) {
                     "them".to_string()
                 } else {
                     n(fo)
@@ -481,7 +476,7 @@ pub fn activity_title(
         }
         // Out of one, to its receiver.
         "debited" => {
-            if fh == me {
+            if api::same_account(&fh, &me) {
                 format!("{} accepted your transfer", n(fo))
             } else {
                 format!("Received from {}", n(fh))
@@ -489,7 +484,7 @@ pub fn activity_title(
         }
         // Out of one, back to its sender.
         "returned" => {
-            if fh == me {
+            if api::same_account(&fh, &me) {
                 format!("Transfer to {} came back", n(fo))
             } else {
                 format!("Transfer from {} went back", n(fh))
@@ -498,16 +493,16 @@ pub fn activity_title(
         // Into the fuel a network's resource service holds for an account.
         // Who paid is known when it came from a balance.
         "fueled" => {
-            let payer = if fh == fo { fh } else { "" };
-            if to_ == me {
-                if payer == me {
+            let payer = if api::same_account(&fh, &fo) { fh } else { "" };
+            if api::same_account(&to_, &me) {
+                if api::same_account(&payer, &me) {
                     "Fuel refill".to_string()
                 } else if !payer.is_empty() {
                     format!("Fuel refill from {}", n(payer))
                 } else {
                     "Fuel refill".to_string()
                 }
-            } else if payer == me {
+            } else if api::same_account(&payer, &me) {
                 format!("Bought fuel for {}", n(to_))
             } else if !payer.is_empty() {
                 format!("{} bought fuel for {}", n(payer), n(to_))
@@ -519,14 +514,14 @@ pub fn activity_title(
         // credit it charges the account's transactions to
         // (gofractally/psibase#2408): nothing was spent by this.
         "fuel-used" => {
-            if fo == me {
+            if api::same_account(&fo, &me) {
                 format!("{} took your fuel into your credit with it", n(th))
             } else {
                 format!("{} took the fuel of {} into its credit", n(th), n(fo))
             }
         }
         "fuel-returned" => {
-            if to_ == me {
+            if api::same_account(&to_, &me) {
                 format!("{} gave fuel back", n(th))
             } else {
                 format!("{} gave fuel back to {}", n(th), n(to_))
@@ -536,10 +531,10 @@ pub fn activity_title(
         // balance, so who paid is known.
         "held" => {
             let payer = fh;
-            if th == me {
-                if to_ == me {
+            if api::same_account(&th, &me) {
+                if api::same_account(&to_, &me) {
                     format!("You set aside {amount} for yourself")
-                } else if payer == me {
+                } else if api::same_account(&payer, &me) {
                     format!("You set aside {amount} as held for {}", n(to_))
                 } else if payer == to_ {
                     format!("{} deposited {amount} with you", n(to_))
@@ -550,8 +545,8 @@ pub fn activity_title(
                         n(to_)
                     )
                 }
-            } else if payer == me {
-                if to_ == me {
+            } else if api::same_account(&payer, &me) {
+                if api::same_account(&to_, &me) {
                     format!("Deposited with {}", n(th))
                 } else {
                     format!("Paid into what {} holds for {}", n(th), n(to_))
@@ -570,25 +565,25 @@ pub fn activity_title(
         // its owner: the record says only where it went.
         "released" => {
             let receiver = th;
-            if receiver == me {
-                if fh == me {
-                    if fo == me {
+            if api::same_account(&receiver, &me) {
+                if api::same_account(&fh, &me) {
+                    if api::same_account(&fo, &me) {
                         format!("{amount} you had set aside came back to your balance")
                     } else {
                         format!("{amount} you held for {} came back to your balance", n(fo))
                     }
-                } else if fo == me {
+                } else if api::same_account(&fo, &me) {
                     format!("Taken into your balance from {}", n(fh))
                 } else {
                     format!("Received from what {} held for {}", n(fh), n(fo))
                 }
-            } else if fh == me {
-                if receiver == fo {
+            } else if api::same_account(&fh, &me) {
+                if api::same_account(&receiver, &fo) {
                     format!("{amount} you held for {} went to their balance", n(fo))
                 } else {
                     format!("{amount} you held for {} went to {}", n(fo), n(receiver))
                 }
-            } else if receiver == fh {
+            } else if api::same_account(&receiver, &fh) {
                 format!(
                     "{amount} that {} held for you went to {}'s own balance",
                     n(fh),
@@ -606,14 +601,19 @@ pub fn activity_title(
         // An app moving what it holds FOR ITSELF into what it holds for
         // the user is, to the user, the app now holding that much for
         // them: where it lay before is the app's business.
-        "moved" if fh == fo && th == fh && to_ == me && fh != me => {
+        "moved"
+            if api::same_account(&fh, &fo)
+                && api::same_account(&th, &fh)
+                && api::same_account(&to_, &me)
+                && !api::same_account(&fh, &me) =>
+        {
             format!("{} now holds {amount} for you", n(th))
         }
         "moved" => {
-            let what = if fh == me {
+            let what = if api::same_account(&fh, &me) {
                 format!(
                     "{amount} you held for {}",
-                    if fo == me {
+                    if api::same_account(&fo, &me) {
                         "yourself".to_string()
                     } else {
                         n(fo)
@@ -623,20 +623,28 @@ pub fn activity_title(
                 format!(
                     "{amount} that {} held for {}",
                     n(fh),
-                    if fo == me { "you".to_string() } else { n(fo) }
+                    if api::same_account(&fo, &me) {
+                        "you".to_string()
+                    } else {
+                        n(fo)
+                    }
                 )
             };
-            let whom = if to_ == me { "you".to_string() } else { n(to_) };
-            if th == fh {
-                if to_ == fo {
+            let whom = if api::same_account(&to_, &me) {
+                "you".to_string()
+            } else {
+                n(to_)
+            };
+            if api::same_account(&th, &fh) {
+                if api::same_account(&to_, &fo) {
                     format!("{what} was moved between two escrows")
                 } else {
                     format!("{what} is now held for {whom}")
                 }
-            } else if th == me {
+            } else if api::same_account(&th, &me) {
                 format!(
                     "{what} is now held by you for {}",
-                    if to_ == me {
+                    if api::same_account(&to_, &me) {
                         "yourself".to_string()
                     } else {
                         n(to_)
@@ -1754,7 +1762,7 @@ pub fn asked_as(mut linked: api::Linked, me: &str) -> api::Linked {
         && linked.problem.is_empty()
         && !linked.user.is_empty()
         && !me.is_empty()
-        && linked.user != me
+        && !api::same_account(&linked.user, &me)
     {
         let names = Names(std::cell::RefCell::new(std::mem::take(&mut linked.names)));
         let (app, asked, mine) = (
@@ -1934,7 +1942,7 @@ struct Sums {
 }
 
 fn is_fuel_row(address: &api::Address, me: &str) -> bool {
-    address.beneficiary == me
+    api::same_account(&address.beneficiary, &me)
         && address.tag == 0
         && crate::logic::is_fuel(&address.trustee, address.kind)
 }
@@ -1977,15 +1985,16 @@ fn sums<'a>(
         } else {
             units(amount)
         };
-        if address.trustee == me && address.beneficiary == me {
+        if api::same_account(&address.trustee, &me) && api::same_account(&address.beneficiary, &me)
+        {
             s.yours = s.yours.saturating_add(amount);
-        } else if address.beneficiary == me {
+        } else if api::same_account(&address.beneficiary, &me) {
             s.for_you = s.for_you.saturating_add(amount);
             if address.kind == tokens_core::kind::WAITING {
                 s.waits = s.waits.saturating_add(amount);
                 s.senders.push(address.trustee.clone());
             }
-        } else if address.trustee == me {
+        } else if api::same_account(&address.trustee, &me) {
             s.by_you = s.by_you.saturating_add(amount);
         }
     }
@@ -2055,7 +2064,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     let token_text = token.id.to_string();
     let zero = from_units(0, precision);
     let cancelled = token.cancelled != 0;
-    let issuer = token.issuer == me && !me.is_empty();
+    let issuer = api::same_account(&token.issuer, &me) && !me.is_empty();
     let own = api::Address::own(me);
     let fuel = f.fuel.filter(|said| said.token == token.id);
 
@@ -2083,7 +2092,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         .collect();
     let own_line = lines
         .iter()
-        .find(|l| l.address.is_own() && l.address.trustee == me);
+        .find(|l| l.address.is_own() && api::same_account(&l.address.trustee, &me));
     // What the user can spend: the issuer's answer for a token whose
     // balances it keeps, else the own row's amount.
     let spend = match &f.kept {
@@ -2101,8 +2110,8 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         }
         let at = &line.address;
         if !waiting && !own_balance {
-            let placed = (at.trustee == me && line.trustee_proves)
-                || (at.beneficiary == me && line.beneficiary_proves);
+            let placed = (api::same_account(&at.trustee, &me) && line.trustee_proves)
+                || (api::same_account(&at.beneficiary, &me) && line.beneficiary_proves);
             let draft = api::Draft {
                 from: at.clone(),
                 option: if placed { "off" } else { "on" }.to_string(),
@@ -2165,7 +2174,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             ));
         } else {
             let who = |account: &str| {
-                if account == me {
+                if api::same_account(&account, &me) {
                     "you".to_string()
                 } else {
                     names.at(account)
@@ -2178,9 +2187,9 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 })
             };
             if t.trustee_withdraws && t.beneficiary_withdraws {
-                if at.trustee == at.beneficiary {
+                if api::same_account(&at.trustee, &at.beneficiary) {
                     marks.push(mark("You may withdraw", "plain"));
-                } else if at.trustee == me {
+                } else if api::same_account(&at.trustee, &me) {
                     marks.push(mark(
                         format!("You and {} may withdraw", who(&at.beneficiary)),
                         "plain",
@@ -2197,7 +2206,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 } else {
                     &at.beneficiary
                 };
-                if only == me || !said {
+                if api::same_account(&only, &me) || !said {
                     marks.push(mark(
                         capital(format!("only {} may withdraw", who(only))),
                         "plain",
@@ -2218,7 +2227,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         }
         let mut order = |account: &str| {
             marks.push(mark(
-                if account == me {
+                if api::same_account(&account, &me) {
                     "Your standing order".to_string()
                 } else {
                     format!("{}'s standing order", names.at(account))
@@ -2229,7 +2238,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         if line.trustee_proves {
             order(&at.trustee);
         }
-        if line.beneficiary_proves && at.beneficiary != at.trustee {
+        if line.beneficiary_proves && !api::same_account(&at.beneficiary, &at.trustee) {
             order(&at.beneficiary);
         }
         marks
@@ -2239,8 +2248,8 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         let names = Names::default();
         let at = &line.address;
         let waiting = at.kind == tokens_core::kind::WAITING;
-        let mine = at.trustee == me && at.beneficiary == me;
-        let for_me = at.beneficiary == me && !mine;
+        let mine = api::same_account(&at.trustee, &me) && api::same_account(&at.beneficiary, &me);
+        let for_me = api::same_account(&at.beneficiary, &me) && !mine;
         let party = if mine {
             String::new()
         } else if for_me {
@@ -2545,12 +2554,12 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         if at.is_own() {
             continue;
         }
-        if at.trustee == me && at.beneficiary == me {
+        if api::same_account(&at.trustee, &me) && api::same_account(&at.beneficiary, &me) {
             subs.push(row_of(line));
-        } else if at.beneficiary == me {
+        } else if api::same_account(&at.beneficiary, &me) {
             fuel_seen |= is_fuel_row(at, me);
             for_you.push(row_of(line));
-        } else if at.trustee == me {
+        } else if api::same_account(&at.trustee, &me) {
             by_you.push(row_of(line));
         }
     }

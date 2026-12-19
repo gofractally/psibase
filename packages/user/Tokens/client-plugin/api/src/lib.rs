@@ -185,6 +185,12 @@ pub struct TokenInfo {
     /// token `psi` of the account `psi`); else `issuer.name`
     /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
     /// named it. A view shows this and decides nothing.
+    ///
+    /// THE ISSUER IN IT IS THE ACCOUNT'S SPELLING wherever the plugin
+    /// answers or tells a token (an issuer whose name is hashed is asked
+    /// of the host). In a ROW of the plugin's tables it is the text of
+    /// the issuer's NUMBER (`#...` for a hashed issuer): nothing stored
+    /// holds a spelling.
     pub label: String,
     /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,
@@ -678,20 +684,29 @@ pub fn typed_tag(typed: &str, kind: u8, own_pocket: bool) -> std::result::Result
     tag_of_text(&text)
 }
 
+/// WHETHER TWO TEXTS NAME THE SAME ACCOUNT: by NUMBER, never by their
+/// letters (gofractally/psibase#2608). A record holds an account as the
+/// text of its number, which for a hashed account is `#...` and not the
+/// spelling a person is signed in under or types; both are the same
+/// number. Two empty texts are the same (no account); a text that is no
+/// account's is the same as nothing.
+pub fn same_account(a: impl AsRef<str>, b: impl AsRef<str>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    // (The number of a text: of a spelling, or of the `#` text of a number.)
+    match (
+        psibase_client_plugin::AccountNumber::from_text(a),
+        psibase_client_plugin::AccountNumber::from_text(b),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.is_empty() && b.is_empty(),
+    }
+}
+
 /// A tokens address, as text: the trustee holds for the beneficiary; an
-/// account's own balance is that account as both, type 0, no tag.
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    PsszPack,
-    PsszUnpack,
-    ToPsszSchema,
-    JsonText,
-    GraphqlObject,
-)]
+/// account's own balance is that account as both, type 0, no tag. Its
+/// accounts are the text of their numbers (a spelling, or `#...` for a
+/// hashed account), and two addresses are the same by those NUMBERS.
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject)]
 pub struct Address {
     /// The account that holds the amount: an account name.
     pub trustee: String,
@@ -710,6 +725,17 @@ pub struct Address {
     /// address.
     pub name: String,
 }
+
+impl PartialEq for Address {
+    fn eq(&self, other: &Address) -> bool {
+        same_account(&self.trustee, &other.trustee)
+            && same_account(&self.beneficiary, &other.beneficiary)
+            && self.kind == other.kind
+            && self.tag == other.tag
+            && self.name == other.name
+    }
+}
+impl Eq for Address {}
 
 impl Address {
     /// An account's own balance.
@@ -733,12 +759,12 @@ impl Address {
     /// Whether this is an account's own balance: the same account as
     /// trustee and beneficiary, type 0, no tag.
     pub fn is_own(&self) -> bool {
-        self.trustee == self.beneficiary && self.kind == 0 && self.tag == 0
+        same_account(&self.trustee, &self.beneficiary) && self.kind == 0 && self.tag == 0
     }
     /// Whether both of its accounts are `user`: a pocket of the user's
     /// own (their balance, or what they hold for themselves).
     pub fn is_pocket_of(&self, user: &str) -> bool {
-        self.trustee == user && self.beneficiary == user
+        same_account(&self.trustee, user) && same_account(&self.beneficiary, user)
     }
     /// The name its tag is shown as, to `user` ([`tag_name`]): `Some`
     /// only for one of that user's own sub-accounts.
@@ -768,7 +794,7 @@ impl Address {
         };
         if self.is_own() {
             self.trustee.clone()
-        } else if self.trustee == self.beneficiary {
+        } else if same_account(&self.trustee, &self.beneficiary) {
             format!("{}'s own holding of type {}{tag}", self.trustee, self.kind)
         } else {
             format!(

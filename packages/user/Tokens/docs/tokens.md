@@ -191,8 +191,13 @@ issued by the account of that name. A number written with an issuer names the to
 number only where that account is its issuer: `typed` gives the issuer with the number, the
 reader checks it against the token's record, and a number written with another account is
 refused: "bob.#7 is not a token: token 7 is alice.gold." The longest label a token can have, and so
-the longest text that names one, is 33 characters (`tokens_core::name::MAX_LABEL`): an
-account's name (10), a sub-account's suffix (`+255`, 4), the dot, and a name (18). Whatever
+the longest text that names one, is 47 characters (`tokens_core::name::MAX_LABEL`): an
+account's spelling (24), a sub-account's suffix (`+255`, 4), the dot, and a name (18). The
+issuer in a label a person is shown is the account's SPELLING: for an account whose name is
+hashed (the text of its number is `#` and 13 characters) the wallet's client plugin asks its
+host for the spelling and words the label itself, and the issuer a person types is the account
+stored under exactly that spelling. Accounts are compared by number, never by either text. The
+query service's `label` field is made of the text of the issuer's number. Whatever
 bounds a typed token's length bounds it by this, and refuses longer text: it is never cut. The wallet's plugin lower-cases what a person types before it reads it.
 
 **The network's token.** The account `psi` issues the network's token and names it `psi`, so
@@ -496,7 +501,6 @@ Who writes tags today, and what the number is:
 |---|---|---|
 | Tokens, for a transfer that waits | The transfer's own number, below | `core/src/actions.rs` (`arrive`), `service/src/chain.rs` (`sequence`) |
 | The wallet, for a pocket | The code of the pocket's name | `client-plugin/api/src/lib.rs:397` |
-| `Exchange`, for a market's book | The market's number | `packages/user/Exchange/service/src/custody.rs:49` |
 | `Hosts` | A host's account number | `packages/user/Hosts/service/src/lib.rs:675` |
 | `Escrow`, for a deal | The ticket's number, which Escrow counts itself (never 0, never given twice); the buyer's funding address is tagged with the buyer's own 32-bit seed | `packages/user/Escrow/core/src/lib.rs:397` (`take_number`), `:76` |
 
