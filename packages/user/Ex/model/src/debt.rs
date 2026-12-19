@@ -379,10 +379,14 @@ impl Model {
     /// THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position
     /// that owes `t` is OF SIZE when it owes at least `min_position` atoms of `t` and
     /// holds at least `min_position` atoms of its collateral. One that owes nothing is.
+    /// PLANTED (LeastWrongSide): the collateral is read on the row of the token owed.
     pub fn of_size(&self, mk: u32, p: &Position) -> bool {
         let least = self.s2.markets[&mk].params.min_position as u64;
-        (0..2)
-            .all(|t| p.ds[t] == 0 || (p.held[1 - t] >= least && self.debt(mk, t, p.ds[t]) >= least))
+        let wrong = self.faults.has(Fault::LeastWrongSide);
+        (0..2).all(|t| {
+            let held = if wrong { p.held[t] } else { p.held[1 - t] };
+            p.ds[t] == 0 || (held >= least && self.debt(mk, t, p.ds[t]) >= least)
+        })
     }
 
     /// M4 (point 5): the refusal of an owner's own action that would open his position,

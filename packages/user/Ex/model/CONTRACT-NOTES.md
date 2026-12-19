@@ -3889,6 +3889,13 @@ stand (as before, and as `cancelAll` passes it over); the other shape is K1a's t
    step and K1 as any action there would, the weakest owing its token is not inside its line
    without the order.)
 
+**Decided by the coordinator, 19 Dec (the question at L2 above).** "The reading at L2
+(somebody owing the order's token is still outside after the action's K1, and the order is
+under no notice): AS BUILT, `notice needed`, and the refused action's covers do not stand.
+Reason: pressing again cannot help there (the lender has to give notice), and a service that
+calls `cancel` must see the abort. Event 18's 'accepted with nothing moved' stays for the
+cases where another press goes on." Nothing changes in the model.
+
 ### 19 Dec: rule H's trial is the very step that is made (found by the stage 2 service's builder)
 
 The finding, in its words (the service's commit 5e0dd1d253, built against 76226001a9):
@@ -3953,6 +3960,85 @@ the step is made as searched and its K6 is asserted 0 after every step.
 raised (`min(raised, debt)` and K6's loss), and the vectors compare the service's figures to
 the model's to the atom, so the rig's looser bound (whom a cover covered) loses nothing the
 vectors do not hold.
+
+**Accepted as built by the coordinator, 19 Dec** (commit a9705fee5c).
+
+### 19 Dec: the streams and the coarse tokens (a seventh flavour on grown rows; counts per market)
+
+The coordinator's word: the streams hardly borrowed in market 2 and on market 3's quote
+side, so "no loss in 1,000 streams" said little about coarse tokens; measure per market,
+then make the streams borrow, cover and repay there too; the least position stays as it is.
+
+**Measured first, before any draw changed.** Flavour 5 (the borrowing streams) on the
+fixture as it stood, under the rules. Each cell: borrows of base / of quote; cover steps of
+a base debt / of a quote debt; repayments of base / of quote; `position too small`.
+
+| | market 1 | market 2 (base row 50,000 atoms, precision 0) | market 3 (quote row 90,000 atoms) |
+|---|---|---|---|
+| seeds 11 to 22 (always run) | 47 / 111; 46 / 164; 6 / 55; 1 | 0 / 169; 0 / 45; 0 / 37; 190 | 99 / 0; 0 / 0; 22 / 0; 55 |
+| seeds 11 to 210 (419 s here) | 662 / 1,790; 540 / 2,710; 122 / 858; 11 | 0 / 2,378; 0 / 687; 0 / 454; 2,781 | 1,487 / 0; 0 / 0; 235 / 0; 1,095 |
+
+The coarse token of each market (market 2's base, market 3's quote) was never borrowed, and
+market 3 made no cover step at all.
+
+**Why: the fixture, not the rule.** The least position is 10,000 atoms a side.
+
+| | the pool's row | room under the debt limit (half the row) | what one block's band lets through | can it be opened |
+|---|---|---|---|---|
+| market 2, owing base | 50,000 | 2 debts of the least size | about 620 atoms | no: the borrow is sold in the action that makes it, 10,000 at once |
+| market 2, owing quote | 7,000,000 | 350 | | yes, with 10,000 base atoms of collateral: a fifth of the pool's base row; near its line it owes about 19% of the quote row, so two such at once |
+| market 3, owing quote | 90,000 | 4 | about 1,100 atoms | no, for the same reason |
+| market 3, owing base | 4,000,000,000 | 200,000 | | yes, with 10,000 quote atoms of collateral: a ninth of the row; near its line it owes about 10.5% of the base row |
+
+**What was built.** A seventh flavour, 6: flavour 5's weights on a second fixture
+(`start_as(faults, bits, coarse)` in tests/fuzz2.rs) whose coarse rows are 10,000,000 atoms
+at the same prices: market 2 is 10,000,000 base and 1,400,000,000 quote (200 times the row),
+market 3 is 444,444,444,444 base and 10,000,000 quote (111 times). The least position is
+then a thousandth of the row and about a twelfth of what the band lets through in a block.
+Nine actions in ten are in markets 2 and 3 (one in ten in market 1). Nine borrowing draws in
+ten are counted in UNITS: a unit is the least position in both tokens (10,000 atoms of the
+coarse token, or their worth of the other at the pool's price); a margin take is of 1 to 4
+units, a `toMargin` of 2 to 10, a `payBack` of 1 to 5. The tenth draw is as flavour 5's.
+Flavours 0 to 5 draw as they did on the fixture they had: the whole of tests/fuzz2.rs
+passes with every pin as it was (the five rows of `the_streams_hold_no_default`, seed 155's
+three tests, the five raw cases); NO PIN MOVED.
+
+**After** (flavour 6; the same cells):
+
+| | market 1 | market 2 | market 3 |
+|---|---|---|---|
+| seeds 11 to 22 (always run) | 2 / 2; 4 / 9; 0 / 1; 0 | 58 / 93; 76 / 72; 10 / 29; 32 | 79 / 56; 110 / 37; 6 / 12; 23 |
+| seeds 11 to 210 (297 s here, with the build) | 19 / 21; 30 / 50; 1 / 5; 0 | 1,051 / 1,675; 1,264 / 1,882; 159 / 495; 591 | 1,265 / 807; 1,661 / 655; 146 / 163; 339 |
+
+In those 200 streams: 4,838 borrows, 5,542 cover steps, 941 of them of the whole debt; K6
+booked nothing; no step short, of dust or not ("no default" at the average and at the pool
+as it stands, asserted after every step); rule 15: no repayment left its sender weaker.
+NO DEFAULT HOLDS in the coarse streams by the rules as they are.
+
+**The floors, and the fault that turns them red.** `the_coarse_markets_borrow_cover_and_repay`
+(always run, seeds 11 to 22) asks of each coarse market: borrows at least 40, cover steps at
+least 10, repayments at least 5, borrows of the coarse token at least 10, cover steps of a
+debt in the coarse token at least 3 (measured: 151, 148, 39, 58, 76 in market 2 and 135,
+147, 18, 56, 37 in market 3).
+
+| planted | what it is | seen |
+|---|---|---|
+| `LeastWrongSide` (new, family `least`) | the least position reads the collateral on the row of the token OWED | red: the 12 coarse streams borrow, cover and repay nothing (`position too small` 172 and 140), the floors fail; red in the vector `least-position` |
+
+**The stream lines.** `the_streams_hold_no_default` and both long runs print one line
+`PER MARKET ...`: for each market the borrows of base and of quote, the cover steps of a
+base debt and of a quote debt, the repayments of base and of quote, and the refusals
+`position too small`. A printed figure is not an assertion; the floors above are.
+
+**The long runs** (another machine; about 2 s and about 1 s a seed here):
+`EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+and
+`EX_SEEDS=1000 cargo test --test fuzz2 the_coarse_streams_hold_no_default_long -- --ignored --nocapture`.
+
+**Not decided by the text** (at rule 21, nothing built): a market whose pool holds only a
+few least positions of a token has no borrowers of that token, and nothing says so at
+`create`; shapes: nothing more; the page says it from the pool's row and `minPosition`; a
+refusal of its own.
 
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 

@@ -111,6 +111,7 @@ faults! {
     LeastUnderFloor = "least", "rule 21: a least position under its floor is taken";
     CoversNone = "tie", "rule 21: `coversPerAction` 0 is taken (a market whose actions and clock steps make no cover step)";
     LeastOff = "least", "M4: a position may be opened or left under the least position";
+    LeastWrongSide = "least", "the least position counts the collateral on the wrong row (what the position holds of the token it OWES, which a repayment keeps at nothing): every position that would owe is refused `position too small`";
     CoverLeavesDust = "least", "K3: a cover step may leave a position under the least position";
     CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
     CausePastBound = "ahead", "K1b: the legs run although they leave somebody outside";
