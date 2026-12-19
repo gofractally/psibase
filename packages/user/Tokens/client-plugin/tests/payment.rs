@@ -71,6 +71,7 @@ fn enter(user: &str, store: &mut Store) {
 
 fn wallet_of_alice() -> Store {
     broker::reset();
+    broker::play_accounts(plugin);
     let mut store = Store::new();
     enter("alice", &mut store);
     store
@@ -535,6 +536,7 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     // one storage for both.
     let hers = recorded(&mut store, "shop", &buy("3", "carol"));
     broker::reset();
+    broker::play_accounts(plugin);
     enter("bob", &mut store);
     assert_eq!(request(&mut store, &hers).unwrap_err(), NO_REQUEST);
     assert_eq!(decide(&mut store, &hers, true).unwrap_err(), NO_REQUEST);

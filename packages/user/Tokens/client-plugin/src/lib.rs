@@ -33,6 +33,7 @@ pub mod standing;
 pub mod callers;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
+pub mod names;
 pub mod pages;
 pub mod picture;
 pub mod plugin;

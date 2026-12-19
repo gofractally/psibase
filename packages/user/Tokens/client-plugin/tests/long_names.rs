@@ -210,36 +210,41 @@ fn groups(user: &str, mine: &[String], held: &[String]) -> api::Groups {
         "groups",
         psio::to_pssz(&(1u32, none, 0u32)),
     );
-    let asked = one(sent(), "query");
-    let text = query_of(&asked);
-    assert!(
-        text.contains(&format!(
-            "mine(user: \"{}\", tokenId: 1, first: 100)",
-            id_text(user)
-        )),
-        "{text}"
-    );
     let rows = format!(
         r#"{{"data":{{"mine":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#,
         mine.join(","),
         held.join(","),
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
-    // Whatever else it asks of the node (the memo of what waits, whether
-    // the token is accepted) is not to be had: the rows are shown anyway.
+    let lists = format!("mine(user: \"{}\", tokenId: 1, first: 100)", id_text(user));
+    // The two lists are answered whenever they are asked for (a view that
+    // had a name to ask the host for is read once more). Whatever else is
+    // asked of the node (the memo of what waits, whether the token is
+    // accepted) is not to be had: the rows are shown anyway.
+    let mut asked_lists = 0;
     let reply = loop {
         let out = sent();
         if let Some(reply) = out.iter().find(|e| e.in_reply_to == Some(905)) {
             break reply.clone();
         }
         let asked = one(out, "query");
-        broker::reply(
-            plugin,
-            asked.request,
-            ERROR,
-            psio::to_pssz(&"refused: not now".to_string()),
-        );
+        if query_of(&asked).contains(&lists) {
+            asked_lists += 1;
+            broker::reply(
+                plugin,
+                asked.request,
+                OK,
+                psio::to_pssz(&rows.clone().into_bytes()),
+            );
+        } else {
+            broker::reply(
+                plugin,
+                asked.request,
+                ERROR,
+                psio::to_pssz(&"refused: not now".to_string()),
+            );
+        }
     };
+    assert!(asked_lists >= 1, "the token's two lists are asked for");
     assert_eq!(
         reply.method,
         OK,
@@ -254,8 +259,8 @@ fn groups(user: &str, mine: &[String], held: &[String]) -> api::Groups {
 
 #[test]
 fn a_user_whose_name_is_hashed_sees_what_is_theirs_as_yours() {
-    broker::store_account(HASHED);
     let subscription = start_as(HASHED);
+    broker::store_account(HASHED);
     // The node answers the user's own balance with the text of the user's
     // NUMBER, which is not the spelling the host signed them in with.
     let own = row(HASHED, HASHED, 0, 1_000_000, 3, true);
@@ -324,9 +329,9 @@ fn words_of_groups(g: &api::Groups) -> Vec<String> {
 
 #[test]
 fn a_keeper_whose_name_is_hashed_is_called_by_its_spelling() {
+    let subscription = start_as("alice");
     broker::store_account(HASHED);
     broker::store_account("alice");
-    let subscription = start_as("alice");
     let own = |token| row("alice", "alice", 0, 1_000_000, 3, token);
     // What the hashed account keeps for alice (the keeper alone moves it;
     // either may; alice alone), a payment of its that waits for her, and
@@ -454,8 +459,8 @@ fn send(request: u64, to: &str) {
 
 #[test]
 fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is() {
-    broker::store_account("alice");
     let subscription = start_as("alice");
+    broker::store_account("alice");
     answer(
         subscription,
         40,

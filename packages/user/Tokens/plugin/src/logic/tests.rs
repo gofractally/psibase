@@ -553,15 +553,15 @@ fn notices_tell_what_somebody_else_did() {
     };
     // Bob is told; alice, who did it, is not.
     assert_eq!(
-        notices(n("bob"), &places, &events),
+        notices(n("bob"), &places, &events, &account_name),
         vec![Notice {
             title: "alice sent you 25.50 CFE".into(),
             text: "rent".into(),
             link: "/".into()
         }]
     );
-    assert!(notices(n("alice"), &places, &events).is_empty());
-    assert!(notices(0, &places, &events).is_empty());
+    assert!(notices(n("alice"), &places, &events, &account_name).is_empty());
+    assert!(notices(0, &places, &events, &account_name).is_empty());
 
     // (Bob's own acceptance of the token tells nobody anything.)
     l.push(n("bob"), &Action::Accept { token: t }).unwrap();
@@ -581,10 +581,10 @@ fn notices_tell_what_somebody_else_did() {
     .unwrap();
     let events: Vec<Event> = l.take_events().into_iter().map(|(_, e)| e).collect();
     assert_eq!(
-        notices(n("alice"), &places, &events)[0].title,
+        notices(n("alice"), &places, &events, &account_name)[0].title,
         "bob accepted 25.50 CFE"
     );
-    assert!(notices(n("bob"), &places, &events).is_empty());
+    assert!(notices(n("bob"), &places, &events, &account_name).is_empty());
 
     // A direct transfer, fuel given by somebody else, and the issuer
     // destroying part of what bob holds: a transfer out of bob's own
@@ -621,7 +621,7 @@ fn notices_tell_what_somebody_else_did() {
     )
     .unwrap();
     let events: Vec<Event> = l.take_events().into_iter().map(|(_, e)| e).collect();
-    let told: Vec<String> = notices(n("bob"), &places, &events)
+    let told: Vec<String> = notices(n("bob"), &places, &events, &account_name)
         .into_iter()
         .map(|n| n.title)
         .collect();
@@ -635,7 +635,7 @@ fn notices_tell_what_somebody_else_did() {
     );
     // A token the reader's view has not got yet is written whole.
     assert_eq!(
-        notices(n("bob"), &BTreeMap::new(), &events)[0].title,
+        notices(n("bob"), &BTreeMap::new(), &events, &account_name)[0].title,
         "You received 100 of token #1 from alice"
     );
 }
@@ -2619,36 +2619,5 @@ fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
             None,
             None
         )
-    );
-}
-
-// A hashed number is the account of whoever registered it, under the name
-// it was registered with: a send names its recipient only when what was
-// typed is that name.
-#[test]
-fn a_hashed_recipient_is_the_registered_name_only() {
-    let direct = account("alice").unwrap();
-    assert!(!direct.is_hashed());
-    assert!(names_recipient("alice", direct, None));
-
-    let hashed = account("0ff1ciai").unwrap();
-    assert!(hashed.is_hashed());
-    assert_eq!(
-        registered_name_query(hashed),
-        "query { registeredName(account: \"#p2jzthkysj3aa\") }"
-    );
-    assert!(names_recipient("0ff1ciai", hashed, Some("0ff1ciai")));
-    // Nobody registered it, another name has it, or the number was typed.
-    assert!(!names_recipient("0ff1ciai", hashed, None));
-    assert!(!names_recipient("0ff1ciai", hashed, Some("another-name-1")));
-    assert!(!names_recipient("#p2jzthkysj3aa", hashed, Some("0ff1ciai")));
-
-    assert_eq!(
-        registered_name_from_json(r#"{"data":{"registeredName":"0ff1ciai"}}"#).unwrap(),
-        Some("0ff1ciai".to_string())
-    );
-    assert_eq!(
-        registered_name_from_json(r#"{"data":{"registeredName":null}}"#).unwrap(),
-        None
     );
 }

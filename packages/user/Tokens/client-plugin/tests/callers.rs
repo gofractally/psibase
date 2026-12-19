@@ -106,6 +106,7 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
 /// Alice's wallet, started and current.
 fn wallet_of_alice() -> Store {
     broker::reset();
+    broker::play_accounts(plugin);
     let mut store = Store::default();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     serve(&mut store);
@@ -1286,6 +1287,7 @@ mod through_the_broker {
     /// Alice's broker with the wallet's real plugin, current.
     fn started() -> (Broker, Store) {
         broker::reset();
+        broker::play_accounts(plugin);
         let mut store = Store::default();
         let mut broker = Broker::new("alice", "c0ffee");
         assert!(broker.add_plugin("tokens", Box::new(Wallet)));

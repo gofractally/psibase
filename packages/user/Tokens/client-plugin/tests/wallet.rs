@@ -73,6 +73,7 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 /// the subscription's request.
 fn start() -> u64 {
     broker::reset();
+    broker::play_accounts(plugin);
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
     let range = one(sent(), "table_range");
@@ -2076,6 +2077,7 @@ fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     // The wallet is entered as bob, on a host that keeps one storage for
     // the device: alice's row is there, and is not bob's.
     broker::reset();
+    broker::play_accounts(plugin);
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     assert!(
@@ -2203,6 +2205,7 @@ fn a_request_asked_of_another_account_is_refused_as_an_id_nothing_is_under() {
     let id = shop_asks(&mut store);
     // The wallet is entered as bob, on a host that keeps one storage.
     broker::reset();
+    broker::play_accounts(plugin);
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     // Nothing says whose it is, or that it is there at all: the refusal
@@ -3027,7 +3030,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
 }
 
 #[test]
-fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting() {
+fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it() {
     let subscription = start();
     answer(subscription, 40);
     let name = "abcdefghijklmnopqrstuvwx";
@@ -3041,36 +3044,26 @@ fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting()
     assert!(form.ready, "{form:?}");
     let body = psio::to_pssz(&(link.draft,));
 
-    for (request, registered) in [(31, "another-name-1"), (32, name)] {
-        broker::request(plugin, VIEW, request, "place", body.clone());
-        let out = sent();
-        assert!(out.iter().all(|e| e.method != "submit"));
-        let query = one(out, "query");
-        assert_eq!(
-            query_of(&query),
-            "query { registeredName(account: \"#ozfpdizuzqoya\") }"
-        );
-        let reply = format!(r#"{{"data":{{"registeredName":"{registered}"}}}}"#);
-        broker::reply(
-            plugin,
-            query.request,
-            OK,
-            psio::to_pssz(&reply.into_bytes()),
-        );
-        let out = sent();
-        if registered != name {
-            assert!(out.iter().all(|e| e.method != "submit"));
-            assert!(out
-                .iter()
-                .any(|e| e.in_reply_to == Some(request) && e.method == ERROR));
-        } else {
-            let submit = one(out, "submit");
-            let actions = psio::from_pssz::<args::submit>(&submit.body)
-                .unwrap()
-                .actions;
-            assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
-        }
-    }
+    // The host is asked whose the typed name is before anything is signed
+    // (here every spelling is an account: `play_accounts`; a name nothing
+    // is stored under is tests/long_names.rs), and the transfer is to the
+    // account it answers: the name's hashed number.
+    assert!(psibase::AccountNumber::new(account(name)).is_hashed());
+    broker::request(plugin, VIEW, 32, "place", body);
+    let submit = one(sent(), "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body)
+        .unwrap()
+        .actions;
+    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    let to = tokens::Address::own(psibase::AccountNumber::new(account(name)));
+    let packed = psio::to_pssz(&to);
+    assert!(
+        actions[0]
+            .data
+            .windows(packed.len())
+            .any(|bytes| bytes == packed),
+        "the transfer is to the typed account"
+    );
 }
 
 #[test]

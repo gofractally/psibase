@@ -38,6 +38,7 @@ impl Host {
     /// Signs alice in and answers the wallet query.
     fn start() -> Host {
         broker::reset();
+        broker::play_accounts(plugin);
         let mut host = Host::default();
         broker::login(plugin, "alice", "tokens", "c0ffee");
         host.serve(None);
