@@ -1213,6 +1213,133 @@ fn a_reader_who_applies_the_events_holds_what_the_queries_answer(
     Ok(())
 }
 
+/// The store's `listIfReady` as this package's install script sends it,
+/// sent by psi; the error it failed with, if any. (The store's own crate is
+/// not a dependency of the tests: it would bring the store's, the file
+/// store's and the relay's sources into what this package is built from.
+/// So the action is named and its arguments packed here: the record of its
+/// four texts, as packages/user/AppStore/service declares them.)
+fn list_if_ready(
+    chain: &Chain,
+    folder: &str,
+    name: &str,
+    line: &str,
+    category: &str,
+) -> Option<String> {
+    #[derive(psio::PsszPack)]
+    struct ListIfReady {
+        folder: String,
+        name: String,
+        line: String,
+        category: String,
+    }
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            sender: PSI,
+            service: account!("appstore"),
+            method: method!("listIfReady"),
+            rawData: psio::to_pssz(&ListIfReady {
+                folder: folder.into(),
+                name: name.into(),
+                line: line.into(),
+                category: category.into(),
+            })
+            .into(),
+        }],
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    chain.start_block();
+    trace.error_text()
+}
+
+/// The package brings the whole app: its site (the page, the client plugin
+/// and the store's listing), kept in Files and served by the query service,
+/// and its row in the store, which it asks for itself.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn the_package_brings_its_site_and_lists_itself_in_the_store(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    for (file, kind) in [
+        ("/", "text/html"),
+        ("/index.html", "text/html"),
+        ("/page.js", "text/javascript"),
+        ("/client/client-plugin.wasm", "application/wasm"),
+        ("/profile.json", "application/json"),
+        ("/appstore/listing.md", "text/markdown"),
+        ("/appstore/img/icon.svg", "image/svg+xml"),
+    ] {
+        // Files keeps them compressed, so they are asked for as a browser asks.
+        let reply = chain.http(&HttpRequest {
+            host: "psi.psibase.io".into(),
+            method: "GET".into(),
+            target: file.into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: vec![HttpHeader::new(
+                "Accept-Encoding",
+                "gzip, deflate, br, zstd",
+            )],
+        })?;
+        assert_eq!(reply.status, 200, "{file}");
+        assert_eq!(reply.contentType, kind, "{file}");
+    }
+    // A path that is no file of the site, and is not the service's own.
+    assert_eq!(chain.get(PSI, "/client/other.wasm")?.status, 404);
+    // The queries and the terms pages are still the query service's own.
+    assert_eq!(chain.get(PSI, "/pql-schema")?.status, 200);
+
+    // THE STORE. The package's scripts send `appstore.listIfReady` as psi,
+    // with the words of the listing's own profile.json. A chain made for a
+    // test installs the package after its boot and stores the site after
+    // the postinstall, so nothing is listed here yet; the same action sent
+    // now is what the install script sends where the site is there first.
+    let profile: Value = serde_json::from_str(include_str!("../../listing/profile.json")).unwrap();
+    let (name, line, category) = (
+        profile["name"].as_str().unwrap(),
+        profile["summary"].as_str().unwrap(),
+        profile["category"].as_str().unwrap(),
+    );
+    let script = format!(
+        r#"{{ sender = "psi", service = "appstore", method = "listIfReady", data = {{ folder = "/site", name = "{name}", line = "{line}", category = "{category}" }} }}"#
+    );
+    assert_eq!(
+        include_str!("../Cargo.toml").matches(&script).count(),
+        2,
+        "the postinstall and the postboot say the words of listing/profile.json: {script}"
+    );
+    let ask = r#"{ app(account: "psi") { card { account name line category icon } about } }"#;
+    let before: Value = chain.graphql(account!("appstore"), ask).unwrap();
+    assert_eq!(before["data"]["app"], Value::Null, "{before}");
+    assert_eq!(list_if_ready(&chain, "/site", name, line, category), None);
+    // (Words the store could never list are refused, so the action above
+    // was read as the store reads it.)
+    assert!(
+        list_if_ready(&chain, "/site", name, line, "no such category")
+            .is_some_and(|why| why.contains("not a category of the store"))
+    );
+    let listed: Value = chain.graphql(account!("appstore"), ask).unwrap();
+    let app = &listed["data"]["app"];
+    assert_eq!(
+        app["card"],
+        json!({ "account": "psi", "name": name, "line": line, "category": category, "icon": true }),
+        "{listed}"
+    );
+    // The store reads its words from the site's own listing, and that says
+    // the page is a mock for as long as it is one.
+    assert!(
+        app["about"].as_str().unwrap().contains("is a mock"),
+        "{listed}"
+    );
+    Ok(())
+}
+
 /// A bond's name is a token name for any date a closing can fall on.
 #[test]
 fn a_bonds_name_is_a_token_name() {

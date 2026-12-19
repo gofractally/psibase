@@ -2,9 +2,9 @@
 
 psi is the token of this network. This is its issuer's own app.
 
-**This release is a mock.** Every figure on it is sample data, and nothing
-you press reaches the chain. It is here to settle how the app should work
-before its service is written.
+**The page of this release is a mock.** Every figure on it is sample data,
+and nothing you press there reaches the chain. The service and the client
+plugin behind it are real; the page is not yet a view of them.
 
 ## What it shows
 

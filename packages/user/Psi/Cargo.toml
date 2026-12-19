@@ -17,6 +17,8 @@ Accounts = "0.29.0"
 HttpServer = "0.29.0"
 # Files: the app's site is the folder `site` of the `psi` account's files, which the query service serves.
 Ipfs = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 

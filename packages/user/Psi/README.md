@@ -5,8 +5,8 @@ daily pool for btc, and a budget. Everything psi pays comes out of its
 reserves first and is newly issued after.
 
 A first build of the service, its query service and its client plugin. The
-page is still the mock (`mock/`, canned figures): no view reads the plugin
-yet.
+page is still the mock (`mock/`, sample figures, and it says so on its
+face): no view reads the plugin yet.
 
 | Part | Crate | Where it runs |
 |---|---|---|
@@ -14,7 +14,12 @@ yet.
 | `query-service/` | `r-psi` | account `psi+1`; also serves the terms pages of psi's tokens and the app's site |
 | `core/` | `psi-core` | the calendar, the shares and the UI events, shared by the three |
 | `client-plugin/` | `psi-client-plugin`, interface `client-plugin/api` | `psi`'s `/client/client-plugin.wasm` |
-| `mock/` | an app folder | the page, the store listing, and (at its top, `client/client-plugin.wasm`) the built plugin |
+| `mock/` | the page: A MOCK on sample data | `psi`'s site, until a view of the plugin replaces it |
+| `listing/` | `profile.json` and `appstore/` | `psi`'s site: what the store shows |
+
+The package carries its site (kept in Files, served by the query service):
+the page, the built plugin from `client-plugin/dist`, and the listing. It
+lists itself in the store when it is installed.
 
 ## What the service does
 
@@ -75,8 +80,8 @@ Every method is for psi's own view.
   already held there is not used first.
 - `me.held` lists psi, btc and the bonds whose maturities a query of the
   same view selects (`bonds(maturities)`).
-- The package does not carry its site: the page and the plugin are put
-  there as the app folder `mock/`.
+- In no default set of packages: a chain has psi when somebody installs
+  `Psi`.
 - A scenario for the client-state audit.
 
 ## Known
@@ -101,15 +106,19 @@ cargo test -r --manifest-path packages/user/Cargo.toml \
     -p psi-client-plugin -p psi-client-api -p psi-core
 # (PSIO_WRITE_FIXTURES=1 with `--test schema` writes api/schema.bin and schema.graphql again.)
 
-# The service and query service, as a package, installed in place:
+# The package: the two services and the site (page, plugin, listing),
+# installed in place. The cmake build does both steps (`ninja Psi`); by
+# hand, the plugin is built first and put where the package takes it from:
+(cd packages/user && cargo build -r --target wasm32-wasip1 -p psi-client-plugin)
+mkdir -p packages/user/Psi/client-plugin/dist/client
+cp <target>/wasm32-wasip1/release/psi_client_plugin.wasm packages/user/Psi/client-plugin/dist/client/client-plugin.wasm
 cargo psibase package --manifest-path packages/user/Psi/Cargo.toml
 psibase install --reinstall <target>/wasm32-wasip1/release/packages/Psi.psi
-
-# The plugin, built and put where its host finds it, then the app folder:
-(cd packages/user && cargo build -r --target wasm32-wasip1 -p psi-client-plugin)
-cp <target>/wasm32-wasip1/release/psi_client_plugin.wasm packages/user/Psi/mock/client/client-plugin.wasm
-psibase files upload packages/user/Psi/mock -S psi && psibase files deploy packages/user/Psi/mock -S psi
 ```
+
+The chain tests pack the package too, so they need
+`client-plugin/dist` as well. In the cmake build they are `rs-test-Psi`,
+and the plugin's are `Psi-client-tests`.
 
 Once installed, psi itself starts it (`start`, then `setBtc`); nothing runs
 before. Where the token's whole supply is issued already (Genesis does so

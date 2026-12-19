@@ -103,6 +103,11 @@ if(DEFINED IS_WASM)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
     add_usr_cargo_psibase_test(Profiles)
+    # psi, the network's token as its issuer runs it, with the real token
+    # service: every action and who may send it, the reserves-then-issue
+    # order, the events against the queries, and the package's own site and
+    # store listing.
+    add_usr_cargo_psibase_test(Psi)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.
