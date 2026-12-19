@@ -908,7 +908,17 @@ impl Run {
                 if !known(self, market) {
                     return None;
                 }
-                self.clock_step(*market).err().map(Err)
+                // ONE RULE FOR BOTH ENTRIES (run 5, the coordinator's decision of 19 Dec):
+                // the clock step, then K1 by its turns, ALWAYS, and only then rule 4's
+                // entry on the rows they leave, exactly as rule 4c's entry does
+                // (`enter_first2`). Whether the entry converts is read after them
+                // (`k1_enter2`).
+                // PLANTED (EnterPoolNoCovers): the clock step alone; K1 only before a
+                // conversion's legs (the rule before). PLANTED (CoversAfterLegs): no K1
+                // before the legs at all.
+                let f = self.f();
+                let none = f.has(Fault::EnterPoolNoCovers) || f.has(Fault::CoversAfterLegs);
+                self.enter_first2(*market, none).err().map(Err)
             }
             Action::Cancel { order } | Action::Claim { order } => {
                 // 7L: an order of kind LEND does C1 first.
@@ -942,13 +952,18 @@ impl Run {
     /// entry has no legs: K1a ends nothing of it and K1b has nothing to cover ahead of;
     /// it is never stopped. Its K1's transfers and steps are counted apart from its own
     /// row of section 6, as before a taking out (`More::out`).
-    /// PLANTED (EnterNoCovers): the clock step alone.
-    pub(crate) fn enter_first2(&mut self, mk: u32) -> R<()> {
+    /// RULE 4 TOO (the coordinator's decision of 19 Dec, one rule for both entries):
+    /// `enterPool` begins with the same two, whatever its amounts; whether it converts is
+    /// read from the rows they leave, and a conversion's own rules (K1a, K1b, K2) follow
+    /// with no second K1 (`k1_enter2`).
+    /// `none`: the caller's planted fault (EnterNoCovers, rule 4c's; EnterPoolNoCovers,
+    /// rule 4's): the clock step alone.
+    pub(crate) fn enter_first2(&mut self, mk: u32, none: bool) -> R<()> {
         if !self.m.markets.contains_key(&mk) || !self.m.s2.markets.contains_key(&mk) {
             return Ok(());
         }
         self.clock_step(mk)?;
-        if self.x2.trial || self.f().has(Fault::EnterNoCovers) {
+        if self.x2.trial || none {
             return Ok(());
         }
         self.k1_out(mk)?;

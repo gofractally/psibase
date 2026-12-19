@@ -2160,6 +2160,45 @@ fn lent_out(v: V, fee: u32) -> V {
     )
 }
 
+/// THE CROWD: each of `who` is long 5,000,000 base bought on borrowed quote
+/// beside 10,000,000 of collateral, taken back to the line; alice sells the
+/// pool down and a day passes: all of them are outside their line.
+fn crowd(v: V, who: &[&'static str]) -> V {
+    let mut v = v.usual().step("alice", post(1, SELL, 100_000_000, p(801)));
+    for a in who {
+        if !["alice", "bob", "carol", "dave"].contains(a) {
+            v = v
+                .fund(a, 1, 10_000_000_000_000)
+                .fund(a, 2, 10_000_000_000_000);
+        }
+        v = long(v, a, 10_000_000, 5_000_000);
+    }
+    for a in who {
+        v = v
+            .then(|v| {
+                let n = v.most(a, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(*a, to_spot(1, 1, n))]
+            })
+            .same();
+    }
+    v.step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+}
+
+/// Two amounts EXACTLY in the proportion of market 1's rows as they stand
+/// (`base * RY == quote * RX`, rule 4's own test): the rows' ratio in lowest
+/// terms, the least whole number of times that brings `least` base or more.
+fn exact(v: &V, least: u64) -> Step {
+    let (rx, ry) = v.model().markets[&1].totals();
+    let (mut a, mut b) = (rx, ry);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (x, y) = (rx / a, ry / a);
+    let k = (least as u128).div_ceil(x).max(1);
+    enter(1, (x * k) as u64, (y * k) as u64, 0)
+}
+
 fn covers() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
@@ -2167,6 +2206,29 @@ fn covers() -> Vec<(String, Value)> {
             .step("dave", enter(1, 1_000_000, 0, 0))
             .step("dave", enter(1, 1_000_000, 0, 0))
             .step("dave", cover(1, 1))
+            .done(),
+    );
+    // Run 5, the coordinator's decision of 19 Dec (one rule for both entries).
+    out.push(
+        crowd(s2("cover-before-enter-exact", &["4", "K1", "K3", "K5", "C1"], "ONE RULE FOR BOTH ENTRIES (run 5, the coordinator's decision of 19 Dec): `enterPool` makes its clock step and then K1 by the turns FIRST, whatever its amounts, exactly as `enterInProportion` does; whether it converts is read from the rows they leave. Here the two amounts are EXACTLY in the pool's proportion as the action finds it (`base * RY == quote * RX`: the pool's own two rows, the one pair that is surely so). Bob, carol and dave are long at their line; alice sells the pool down and a day passes: all three are outside. Alice's `poke`: the clock step charges the interest and its K1 covers two (carol, dave); bob is still outside. Her entry with the rows as they stand, 1,005,510,446 base and 99,454,147,781 quote, same block (no clock step): K1 covers bob first (576,321 base sold into the pool for 56,970,260 quote; the reward, 288, is hers; the cover's events 13 and 3 come before the entry's own). The cover raised the base row and lowered the quote row, so amounts that were exact are a CONVERSION now, with too much quote: nobody is outside any more, so its legs run: 28,488,090 quote sold for 288,273 base, fee 28,489; 999,999,363 shares for (1,005,798,719, 99,425,630,768), 434 quote returned. No second K1 in the action. Her second entry with the rows as they stand then, same block: nobody outside, nothing converted, three transfers. `cover` is `nothing to cover`. (Planted, the rule before: K1 only where the rows as the action found them say a conversion: the exact entry covers nobody and converts nothing; bob is never covered.)", DEBT), &["bob", "carol", "dave"])
+            .step("alice", poke(1))
+            .same()
+            .then(|v| vec![("alice", exact(v, 1_000_000))])
+            .same()
+            .then(|v| vec![("alice", exact(v, 1_000_000))])
+            .same()
+            .step("erin", cover(1, 1))
+            .done(),
+    );
+    out.push(
+        crowd(s2("cover-before-enter-exact-crowd", &["4", "K1", "K1a", "K3", "K5", "C1"], "ONE RULE FOR BOTH ENTRIES, PAST THE COVER BOUND (run 5, the coordinator's decision of 19 Dec): more are outside than one action covers (`coversPerAction`, 2). Bob, carol, dave, erin and frank are long at their line; alice sells the pool down and a day passes: all five are outside. Alice's `poke`: the clock step's K1 covers two (carol, dave); three are still outside. Her entry with amounts EXACTLY in the pool's proportion (its two rows as they stand, 1,005,304,033 base and 99,475,544,247 quote), same block: K1 covers two more first (erin: 467,601 base for 46,247,060 quote; frank: 472,152 for 46,653,555; both rewards hers), and somebody is STILL outside: bob, whom no step has reached (and those covered before him are a hair outside again: a cover leaves its position nothing to spare, and the next cover's sale moves the pool). The covers moved the rows, so the amounts are a conversion now (too much quote), and K1a ends a conversion's legs before their first while somebody is outside: the entry GOES IN WITH NO LEG. Nothing is sold or bought (every trade field 0, no event 3 of its own); it is given the shares its amounts pay for on the rows the covers left, 999,064,676 for (1,005,304,033, 99,289,688,663), and the 185,855,584 quote that are over never leave her (`returned`). An entry's result has no `stopped` and it sends no event 18: `returned` says it. The pool is twice as deep after her entry and everybody is inside the line without a further cover: `cover` right after is `nothing to cover`, and her next exact entry, same block, covers nobody and converts nothing. (Planted, the rule before: the exact entry makes no cover at all. Planted, K1a skipped: its legs run while somebody is outside.)", DEBT), &["bob", "carol", "dave", "erin", "frank"])
+            .step("alice", poke(1))
+            .same()
+            .then(|v| vec![("alice", exact(v, 1_000_000))])
+            .same()
+            .step("gail", cover(1, 1))
+            .same()
+            .then(|v| vec![("alice", exact(v, 1_000_000))])
             .done(),
     );
     out.push(

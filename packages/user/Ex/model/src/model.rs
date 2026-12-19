@@ -2377,7 +2377,7 @@ impl Run {
         let stale = f
             .has(Fault::EnterFigureStale)
             .then(|| self.m.proportion(read, mk, token, amount));
-        self.enter_first2(mk)?;
+        self.enter_first2(mk, f.has(Fault::EnterNoCovers))?;
         // 4, 5. Rule 4b's figure, by its own function.
         let other = match stale {
             Some(figure) => figure?,
@@ -2470,7 +2470,7 @@ impl Run {
     ) -> R<Answer> {
         self.x2.action = Some(action.clone());
         self.lend_start();
-        self.enter_first2(mk)?;
+        self.enter_first2(mk, false)?;
         let Some((base, quote)) = amounts else {
             return Ok(Answer::None);
         };

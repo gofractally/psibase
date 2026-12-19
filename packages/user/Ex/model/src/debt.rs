@@ -1376,8 +1376,13 @@ impl Run {
             && self.somebody_outside(mk);
     }
 
-    /// Rule 4: K1 and K2 before a conversion's legs (an entry whose amounts
-    /// are not in the proportion of the pool's rows).
+    /// Rule 4: what comes before a conversion's legs (an entry whose amounts are not in the
+    /// proportion of the pool's rows): K1b, K2 and K1a's test. K1 ITSELF HAS BEEN MADE
+    /// (run 5, the coordinator's decision of 19 Dec: one rule for both entries; `before2`,
+    /// `enter_first2`): the proportion is read here from the rows the clock step and K1
+    /// left, the state the entry is made in, and no second K1 follows.
+    /// PLANTED (EnterPoolNoCovers, the rule before): K1 is made HERE, only where the rows
+    /// as the action found them say "a conversion".
     pub(crate) fn k1_enter2(&mut self, mk: u32, base: u64, quote: u64) -> R<()> {
         if !self.m.s2.is_open(bit::COVER) || !self.m.s2.markets.contains_key(&mk) {
             return Ok(());
@@ -1396,7 +1401,9 @@ impl Run {
             }
             let mut ahead = false;
             if !self.f().has(Fault::CoversAfterLegs) {
-                self.k1(mk, true)?;
+                if self.f().has(Fault::EnterPoolNoCovers) {
+                    self.k1(mk, true)?;
+                }
                 ahead = self.k1b(mk)?.1;
             }
             // Too much base: the conversion sells it, into the bids.
