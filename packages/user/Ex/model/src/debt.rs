@@ -329,6 +329,41 @@ impl Model {
         line.inside(c, d, b.saturating_sub(mine))
     }
 
+    /// (THE LEAVER'S-WAIT TRIAL only.) The pool's two reserves with `n` of its `T` shares
+    /// gone, as a slice takes them (`part`).
+    pub fn reserves_less(&self, mk: u32, n: u64) -> [u64; 2] {
+        let m = &self.markets[&mk];
+        let part = |v: u64| mul_div_floor(v, n.min(m.t), m.t.max(1)) as u64;
+        [m.x - part(m.x), m.y - part(m.y)]
+    }
+
+    /// (THE LEAVER'S-WAIT TRIAL only.) M3 WITH `n` POOL SHARES GONE: whether `p` is inside
+    /// its line for every token it owes when the reference reserves are read from the pool
+    /// less the part `n` shares take; `SD`, the levels and the average as they stand.
+    pub fn inside_reserve_less(&self, mk: u32, p: &Position, n: u64) -> bool {
+        let [x, y] = self.reserves_less(mk, n);
+        let rr = self.s2.reference_reserves(mk, x, y);
+        (0..2).all(|t| {
+            if p.ds[t] == 0 {
+                return true;
+            }
+            let (c, d) = (p.held[1 - t], self.debt(mk, t, p.ds[t]));
+            let mut line = self.line(mk, t);
+            line.rr = rr[t];
+            line.kr = w(rr[0]).mul(w(rr[1]));
+            let (_, b) = self.reached(&line, mk, c, d);
+            line.inside(c, d, b)
+        })
+    }
+
+    /// (THE LEAVER'S-WAIT TRIAL only.) The debt limit of token `t` with `n` pool shares
+    /// gone: `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]`, as rule 18's slice reads it.
+    pub fn limit_fits_less(&self, mk: u32, t: usize, n: u64) -> bool {
+        let m2 = &self.s2.markets[&mk];
+        let r = self.reserves_less(mk, n)[t];
+        m2.debt[t].sd as u128 * PPM as u128 <= m2.params.debt_limit_ppm as u128 * r as u128
+    }
+
     /// C4's bound, the test (run 5, the 22:30 decision, B): whether a position owing `t`
     /// could be covered IN FULL once `extra` more interest of `t` is charged: M3's test with
     /// the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm + penalty_ppm`, I16's),
@@ -379,10 +414,14 @@ impl Model {
     /// THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position
     /// that owes `t` is OF SIZE when it owes at least `min_position` atoms of `t` and
     /// holds at least `min_position` atoms of its collateral. One that owes nothing is.
+    /// PLANTED (LeastWrongSide): the collateral is read on the row of the token owed.
     pub fn of_size(&self, mk: u32, p: &Position) -> bool {
         let least = self.s2.markets[&mk].params.min_position as u64;
-        (0..2)
-            .all(|t| p.ds[t] == 0 || (p.held[1 - t] >= least && self.debt(mk, t, p.ds[t]) >= least))
+        let wrong = self.faults.has(Fault::LeastWrongSide);
+        (0..2).all(|t| {
+            let held = if wrong { p.held[t] } else { p.held[1 - t] };
+            p.ds[t] == 0 || (held >= least && self.debt(mk, t, p.ds[t]) >= least)
+        })
     }
 
     /// M4 (point 5): the refusal of an owner's own action that would open his position,
@@ -845,15 +884,27 @@ impl Run {
     /// this position would reach K5's cap or K6 is found by a trial of the step; if so no
     /// step is made, and event 19 says what the sale of all its collateral would leave
     /// unpaid. PLANTED (ShortBooked): the step is made, and K6 books.
+    /// THE TRIAL IS THE VERY STEP THAT IS MADE (19 Dec, found by the stage 2 service's
+    /// builder): its amount is `cover_amount`, the one function the step itself asks, with
+    /// the action that follows (K1b's `ahead`) and the order that leaves (rule 16b's), on
+    /// the state the step is made on. PLANTED (TrialWithoutAction): the trial as it was,
+    /// its amount searched WITHOUT the action that follows; where K1b's step is larger the
+    /// trial says "can be covered in full" and the step then books.
     fn left_outside(&mut self, who: &str, mk: u32, t: usize, p: &Position) -> bool {
         if !self.m.s2.no_booking || self.f().has(Fault::ShortBooked) {
             return false;
         }
+        let ahead = if self.f().has(Fault::TrialWithoutAction) {
+            None
+        } else {
+            self.x2.ahead.clone()
+        };
+        let amount = self.cover_amount(who, mk, t, p, ahead);
         let mut trial = self.m.run(self.time, &self.sender);
         trial.x2.trial = true;
         trial.x2.covering = Some((who.to_string(), mk));
         trial.x2.to_pot = self.x2.to_pot;
-        trial.x2.leaving = self.x2.leaving;
+        trial.x2.cover_target = Some(amount);
         if !matches!(trial.cover_step(who, mk, t, p.clone()), Ok(true)) {
             return false;
         }
@@ -1104,6 +1155,157 @@ impl Run {
             }
             self.x2.k1_covers += 1;
         }
+    }
+
+    /// (THE LEAVER'S-WAIT TRIAL only; `s2.leaver`, off by default: nothing here runs.) A
+    /// PRESS for the requests of market `mk` whose notice has ended, the earliest end first
+    /// (then by account): each leaves as a lender's order does under rule 16b. A press that
+    /// runs out of cover steps stops there: the next press goes on.
+    pub(crate) fn exit_leavings(&mut self, mk: u32) -> R<()> {
+        use crate::stage2::LeaverTrial;
+        if self.m.s2.leaver == LeaverTrial::Off || self.x2.trial {
+            return Ok(());
+        }
+        let now = self.time;
+        let mut due: Vec<(u32, String)> = self
+            .m
+            .s2
+            .exit_ends
+            .iter()
+            .filter(|((_, m), ends)| *m == mk && **ends <= now)
+            .map(|((who, _), ends)| (*ends, who.clone()))
+            .collect();
+        due.sort();
+        for (_, who) in due {
+            if !self.exit_leaves(mk, &who)? {
+                self.x2.leaver.kept += 1;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// One request at or after its notice's end. K1 first, as before anything is taken out
+    /// (the sender's own position covered like any other); if somebody is still outside,
+    /// nothing moves (K1a). Then THE COVERS ITS LEAVING CAUSES, at the state before it
+    /// leaves: while `weakest(t)` (the token whose turn it is first) would not be inside its
+    /// line with the leaving shares' part of both reserves gone (B2: or `SD[t]` would be
+    /// over the debt limit of what is left), that position gets one cover step of the least
+    /// amount after which it is (the whole debt if no amount does), penalty to the fee pot,
+    /// nobody rewarded; no step left in the action: nothing of the request moves. Then the
+    /// shares leave by a slice of their own generation, as many as the floors and the debt
+    /// limit allow. B1 and B2 ask the covers for all of the request the floors allow; B0
+    /// for the shares the debt limit allows as the state stands. Answers false when the
+    /// cover steps ran out.
+    fn exit_leaves(&mut self, mk: u32, who: &str) -> R<bool> {
+        use crate::stage2::LeaverTrial;
+        let to_limit = self.m.s2.leaver == LeaverTrial::ToLimit;
+        let key = (who.to_string(), mk);
+        let waiting = |run: &Run| -> (u32, u64) {
+            let Some(e) = run.m.s2.exits.get(&key) else {
+                return (0, 0);
+            };
+            let shares = run
+                .m
+                .s2
+                .exit_figures(who, mk)
+                .map_or(0, |(shares, _)| shares);
+            (e.g, shares)
+        };
+        let (g, back) = waiting(self);
+        if back == 0 {
+            return Ok(true);
+        }
+        // What the floors allow of it, and (B1, and the slice itself) the debt limit.
+        let fits = |run: &Run, n: u64, limit: bool| -> bool {
+            let m = &run.m.markets[&mk];
+            let [x, y] = run.m.reserves_less(mk, n);
+            x as u128 >= min_x(m.bp)
+                && y >= MIN_Y
+                && (!limit || (0..2).all(|t| run.m.limit_fits_less(mk, t, n)))
+        };
+        let within = self.m.s2.leaver == LeaverTrial::WithinLimit;
+        let n = largest(back, |n| fits(self, n, within));
+        if n == 0 {
+            // (B0: the debt limit holds it all; the wait goes on.)
+            return Ok(true);
+        }
+        if !self.m.s2.is_open(bit::COVER) {
+            return self.exit_slice(mk, g, largest(n, |n| fits(self, n, true)));
+        }
+        // K1, then K1a's test.
+        let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
+        self.k1(mk, true)?;
+        let most = self.par(mk).covers_per_action;
+        let mut leaves = !self.somebody_outside(mk);
+        while leaves {
+            let needs = self.cover_order(mk).into_iter().find_map(|t| {
+                self.m
+                    .s2
+                    .weakest(mk, t, None)
+                    .filter(|(_, p)| {
+                        !self.m.inside_reserve_less(mk, p, n)
+                            || (to_limit && !self.m.limit_fits_less(mk, t, n))
+                    })
+                    .map(|(who, _)| (who.clone(), t))
+            });
+            let Some((weak, t)) = needs else {
+                break;
+            };
+            if self.x2.k1_covers >= most {
+                leaves = false;
+                break;
+            }
+            // M1 first, as K1 does.
+            self.x2.covering = Some((weak.clone(), mk));
+            if !self.x2.looked.contains(&(weak.clone(), mk)) {
+                self.x2.looked.push((weak.clone(), mk));
+            }
+            let p = self.count_of(&weak, mk)?;
+            if p.ds[t] == 0
+                || (self.m.inside_reserve_less(mk, &p, n)
+                    && !(to_limit && !self.m.limit_fits_less(mk, t, n)))
+            {
+                self.x2.covering = None;
+                continue;
+            }
+            let inside = self.m.inside_position(mk, &p);
+            self.x2.leaving_shares = Some(n);
+            self.x2.to_pot = true;
+            let covered =
+                !self.left_outside(&weak, mk, t, &p) && self.cover_step(&weak, mk, t, p)?;
+            self.x2.leaving_shares = None;
+            self.x2.to_pot = false;
+            self.x2.covering = None;
+            if !covered {
+                leaves = false;
+                break;
+            }
+            self.x2.k1_covers += 1;
+            self.x2.leaver.covers += 1;
+            self.x2.leaver.covers_inside += inside as u32;
+        }
+        self.x2.out_k1.0 += self.transfers.len() - sent;
+        self.x2.out_k1.1 += self.x2.covers.len() - steps;
+        if !leaves {
+            return Ok(false);
+        }
+        // The covers moved the pool: what the floors and the debt limit allow now.
+        let (g, back) = waiting(self);
+        let n = largest(n.min(back), |n| fits(self, n, true));
+        self.exit_slice(mk, g, n)
+    }
+
+    fn exit_slice(&mut self, mk: u32, g: u32, n: u64) -> R<bool> {
+        if n > 0 {
+            self.x2.only_gen = Some(g);
+            let left = self.slice(mk, Some(n));
+            self.x2.only_gen = None;
+            let left = left?;
+            self.x2.leaver.left += (left > 0) as u32;
+            self.x2.leaver.shares += left;
+        }
+        Ok(true)
     }
 
     /// C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4, "interest is
@@ -1655,6 +1857,9 @@ impl Run {
         ahead: Option<crate::model::Action>,
         leaving: Option<u64>,
     ) -> u64 {
+        // (The leaver's-wait trial only.)
+        let gone = self.x2.leaving_shares;
+        let to_limit = self.m.s2.leaver == crate::stage2::LeaverTrial::ToLimit;
         // (inside or no debt, of size or no debt) after a trial step of `target`.
         let tried =
             |target: u64| {
@@ -1681,6 +1886,13 @@ impl Run {
                                             // leaving causes: inside WITHOUT the order.
                                             && leaving.map_or(true, |id| {
                                                 trial.m.inside_without(mk, after, id)
+                                            })
+                                            // (The leaver's-wait trial only: the step is
+                                            // one a pool request's leaving causes.)
+                                            && gone.map_or(true, |n| {
+                                                trial.m.inside_reserve_less(mk, after, n)
+                                                    && (!to_limit
+                                                        || trial.m.limit_fits_less(mk, t, n))
                                             })),
                                     trial.m.of_size(mk, after),
                                 )
@@ -1719,6 +1931,33 @@ impl Run {
         whole(fit(hi))
     }
 
+    /// K3, THE AMOUNT OF A COVER STEP of this position on the state as it stands: ONE
+    /// function, asked by the step that is made and by rule H's trial of it (`left_outside`)
+    /// with the same `ahead` (K1b: the action whose legs follow the step) and the same
+    /// leaving order (`x2.leaving`, rule 16b), so that the step tried is the step made.
+    fn cover_amount(
+        &self,
+        who: &str,
+        mk: u32,
+        t: usize,
+        p: &Position,
+        ahead: Option<crate::model::Action>,
+    ) -> u64 {
+        let par = self.par(mk);
+        let m = &self.m.markets[&mk];
+        let d = self.m.debt(mk, t, p.ds[t]);
+        let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
+        // PLANTED (CoverNotToInside): the amount of the rule before run 5, a tenth of the
+        // debt (its parameter is struck).
+        if self.f().has(Fault::CoverNotToInside) {
+            let old_step = self.m.s2.old_cover_step_ppm as u64;
+            let target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
+            return if d - target < least { d } else { target };
+        }
+        // Run 5: the least that leaves it inside (`least_cover`).
+        self.least_cover(who, mk, t, p, d, least, ahead, self.x2.leaving)
+    }
+
     /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
     /// step that could sell nothing within its worst price is not made and waits.)
 
@@ -1729,23 +1968,11 @@ impl Run {
         let m = self.m.markets[&mk].clone();
         let tokens = [m.base, m.quote];
         let d = self.m.debt(mk, t, p.ds[t]);
-        // K3.
-        let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
-        // The amount of the rule before run 5 (a tenth of the debt; its parameter is struck):
-        // read below only with `CoverNotToInside` planted.
-        let old_step = self.m.s2.old_cover_step_ppm as u64;
-        let mut target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
-        if d - target < least {
-            target = d;
-        }
-        // Run 5: the least that leaves it inside (`least_cover`).
-        // PLANTED (CoverNotToInside): the amount above, a tenth of the debt.
-        if let Some(set) = self.x2.cover_target.take() {
-            target = set;
-        } else if !f.has(Fault::CoverNotToInside) {
-            let (ahead, leaving) = (self.x2.ahead.clone(), self.x2.leaving);
-            target = self.least_cover(who, mk, t, &p, d, least, ahead, leaving);
-        }
+        // K3: the amount a trial was told to try, or `cover_amount`.
+        let target = match self.x2.cover_target.take() {
+            Some(set) => set,
+            None => self.cover_amount(who, mk, t, &p, self.x2.ahead.clone()),
+        };
         // K4.
         let lq0 = clock::lq(m.x, m.y);
         let worst = self.cover_worst(mk);

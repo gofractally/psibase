@@ -2570,6 +2570,40 @@ fn covers() -> Vec<(String, Value)> {
         .step("bob", pay_back(1, 0, ANY_SELL))
         .done(),
     );
+    // 19 Dec (found by the stage 2 service's builder): rule H's trial is the very step made.
+    out.push(
+        margins(
+            long(
+                no_booking(by_hand(s2(
+                    "hold-cannot-cover-ahead",
+                    &["K6", "K5", "K1", "K3", "9m", "14"],
+                    "THE SERVICE'S RULE (H of 22:30) WHERE THE STEP IS ONE AN ACTION CAUSES (K1b): THE TRIAL IS THE VERY STEP THAT IS MADE (19 Dec, found by the stage 2 service's builder). A state no action can make: the band OFF by hand (`config.byHand`), and `config.noBooking`, the model's switch for the service's rule. Bob owes 10,022,473,504 quote against 131,852,130 base, a million base atoms inside his line. Carol's sale of 1,500,000,000 base leaves the pool's price a sixth of what it was; in that block the average has not moved, so bob is still INSIDE his line, but the sale of all his base at the pool as it stands would leave 8,021,354,514 quote unpaid. In the same block dave's margin buy of 280,000,000 base would borrow 3,576,280,363 quote, and with that much more owed bob would be outside: the cover his action causes (K1b) is the least after which bob is inside AFTER dave's legs, and no amount is: the whole debt. That step cannot be covered in full, so NO STEP IS MADE: bob is left outside, event 19 (`coverShort`: market 1, token 2, 8,021,354,514) says so, and dave's legs END before their first: accepted, `stopped` 2, nothing borrowed, nothing bought, nothing booked. `cover` is `nothing to cover` (bob is inside as the state stands). A buy of 1,000,000 base, which leaves bob inside, is taken. (Planted, `TrialWithoutAction`: the trial as it was, its amount searched WITHOUT the action that follows: bob is inside as the state stands, so it tries a least step, which can be covered in full; the step then made is the whole debt: all 131,852,130 base are taken, 131,588,953 sold for 2,001,118,991, and K6 BOOKS 8,021,354,514 under the rule that books nothing; dave's legs run. The checker names it: rule H.)",
+                    DEBT,
+                )))
+                .defaults(&[("speedPpm", 0)])
+                .people()
+                .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+                .step("alice", post(1, SELL, 400_000_000, p(801))),
+                "bob",
+                1_000_000_000,
+                100_000_000,
+            )
+            .then(|v| {
+                let n = v.most("bob", 1, 1_100_000_000, |n| to_spot(1, 1, n));
+                vec![("bob", to_spot(1, 1, n - 1_000_000))]
+            }),
+            "dave",
+        )
+        .step("dave", to_margin(1, 1, 3_000_000_000))
+        .step("carol", take(1, SELL, 1_500_000_000, ANY_SELL, 0))
+        .same()
+        .step("dave", take_m(1, BUY, 280_000_000, ANY_BUY, 0))
+        .same()
+        .step("dave", cover(1, 1))
+        .same()
+        .step("dave", take_m(1, BUY, 1_000_000, ANY_BUY, 0))
+        .done(),
+    );
     out.push(
         lend_build(long(
             long(
@@ -2810,6 +2844,34 @@ fn lenders() -> Vec<(String, Value)> {
         .step("dave", cancel(2))
         .done(),
     );
+    // 19 Dec, the coordinator's answer on rule C's shapes, (a): L2 for `cancel` is read after
+    // the action's clock step and K1.
+    out.push({
+        let mut v = needed(lend_build(s2("lend-leave-after-covers", &["L2", "7L", "7", "K1", "K3", "M3"], "L2 IS READ AFTER THE ACTION'S CLOCK STEP AND K1 (19 Dec, the coordinator's answer on rule C's shapes, (a)): `notice needed` is decided from the state the `cancel` is made in, as `cancelAll` decides it for each order. Dave lends a bid at 99 (order 2) and one at 80 (order 3); bob, erin and frank each stand at their line on the bid at 99; none reaches the one at 80; no notice is given. An hour passes: its interest puts all three outside. Carol's `poke` charges it and the clock's K1 covers two (an action has two cover steps); the third is still outside. In the same block (no clock step, so the action's two steps are its own): dave's `cancel` of the bid at 99 makes K1's cover of the third, and with nobody outside the bid is still NEEDED: `notice needed`, and as a refused action changes nothing the cover does not stand. His `cancel` of the bid at 80 makes the same cover, and with nobody outside the bid at 80 is free: it leaves and is paid, and the cover stands. The bid at 99 is `notice needed` again. Planted (`LeaveReadsFirst`: L2 read before K1, as until 19 Dec): the `cancel` of the bid at 80 is `notice needed` while the third is outside, though the action's own cover would have freed it.", LENDS)), 0);
+        for who in ["erin", "frank"] {
+            v = long(v.fund(who, 1, 1_000_000_000_000), who, 10_000_000, 5_000_000).then(|v| {
+                let n = v.most(who, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(who, to_spot(1, 1, n))]
+            });
+        }
+        // A day: the average has come to the pool's price; each takes back to its line again.
+        v = v.wait(86_400).step("carol", poke(1));
+        for who in ["bob", "erin", "frank"] {
+            v = v.same().then(|v| {
+                let n = v.most(who, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(who, to_spot(1, 1, n))]
+            });
+        }
+        v.wait(3_600)
+            .step("carol", poke(1))
+            .same()
+            .step("dave", cancel(2))
+            .same()
+            .step("dave", cancel(3))
+            .same()
+            .step("dave", cancel(2))
+            .done()
+    });
     // Run 5, the coordinator's 21:50 decision, C: NO THINNING. (`notice-thins`, the vector of
     // the thinning commitment, is retired with the rule; commit 4954408f82 has it.)
     out.push(

@@ -3602,3 +3602,350 @@ fn adv_crowd_long() {
         .unwrap_or_else(|| vec![300, 400]);
     println!("{:?}", crowd_report(&sizes, true));
 }
+
+// ---------------------------------------------------------------------------
+// THE LEAVER'S-WAIT TRIAL (run 5, 19 Dec): MEASURED, NOT A RULE. The founder of a pool asks
+// to leave while borrowers owe a large part of its reserve. A: the rules as built (rule 18:
+// the queue's rate, within the floors and the debt limit; no bound in time). B0, B1, B2: the
+// request stands as a notice as a lender's does (`s2.leaver`, a model-only switch no rule,
+// vector or default sets). Printed; nothing of the other shapes is promised.
+
+use ex_model::stage2::LeaverTrial;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Walk {
+    /// `adv_drain`: ann owes a tenth of the quote reserve, mal the most the rules let him
+    /// (the debt limit, half the reserve); a poke and a keeper's cover every 600 s, 20 days.
+    Drain { arbitrageur: bool, asked_ppm: u64 },
+    /// "Drained by pokes": ann owes 40% of the quote reserve; a poke every 600 s, 30 days.
+    /// (Under the rules as they stand: the clock's K1 is NOT held back here.)
+    Pokes { asked_ppm: u64 },
+}
+
+#[derive(Debug, Default, Clone)]
+struct Wait {
+    days: u32,
+    /// At the request: what is lent of quote, the quote reserve, the reserve his shares
+    /// would leave behind, what his shares were worth (at the price outside), the quote rate.
+    sd: u64,
+    reserve: u64,
+    reserve_without: u64,
+    worth: i128,
+    rate: u32,
+    /// The wait: seconds from the request to the first action after which no more of it
+    /// waited than the pool's floors keep (under a ten-thousandth of it); the part of the
+    /// request, and the shares, still waiting at the walk's end; presses that moved shares
+    /// or were kept (the trial); those kept.
+    left_after: Option<u32>,
+    waiting_ppm: u64,
+    waiting: u64,
+    presses: u32,
+    kept: u32,
+    by_press: u64,
+    /// What reached his spot rows (base, quote) by `claimExit` at the end; what he is
+    /// better off by, at the price outside, with the shares he got back.
+    got: (i128, i128),
+    lp: i128,
+    /// What the fee pots (base, quote) grew by while he waited, with what slices put aside
+    /// for him out of them.
+    pots: (i128, i128),
+    /// The borrowers: interest charged of quote; cover steps, those a leaving caused, and
+    /// of them those of a position inside its own line as the state stood; collateral sold
+    /// (without fees), penalties, of them to the fee pot; what mal, ann, the keeper and
+    /// the arbitrageur are better off by; the highest quote rate.
+    interest: u64,
+    covers: u32,
+    caused: u32,
+    caused_inside: u32,
+    sold: u64,
+    penalty: u64,
+    to_pot: u64,
+    mal: i128,
+    ann: i128,
+    keeper: i128,
+    arbitrageur: i128,
+    rate_most: u32,
+    /// No default: steps after which I16 did not hold, the first; K6's books; steps after
+    /// which I16 at the pool as it stands did not hold; leavings after which somebody was
+    /// outside their line.
+    defaults: u32,
+    first_default: Option<String>,
+    booked: u64,
+    at_pool: u32,
+    outside_after: u32,
+}
+
+fn leavers_wait(shape: LeaverTrial, walk: Walk) -> Wait {
+    let mut w = market(ADOPTED, 80_000_000);
+    w.quick = true;
+    let (days, asked_ppm) = match walk {
+        Walk::Drain { asked_ppm, .. } => (20, asked_ppm),
+        Walk::Pokes { asked_ppm } => (30, asked_ppm),
+    };
+    match walk {
+        Walk::Drain { .. } => {
+            w.long("ann", 40_000_000, 10_000_000);
+            w.ok(
+                "mal",
+                Action::ToMargin {
+                    market: MK,
+                    token: BASE,
+                    amount: 400_000_000,
+                },
+            );
+            let (mut lo, mut hi) = (0u64, 70_000_000u64);
+            while lo < hi {
+                let mid = lo + (hi - lo + 1) / 2;
+                let take = Action::Take {
+                    market: MK,
+                    mode: 1,
+                    side: BUY,
+                    amount: mid,
+                    worst_price: px(1025),
+                    at_least: mid,
+                };
+                if w.m.step(w.now, "mal", &take).is_ok() {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            borrow(&mut w, "mal", lo).expect("the most");
+        }
+        Walk::Pokes { .. } => w.long("ann", 400_000_000, 40_000_000),
+    }
+    // The trial's switch; a world under it is not HELD to "no default": what breaks is a
+    // result, counted here.
+    w.m.s2.leaver = shape;
+    if shape != LeaverTrial::Off {
+        w.held = false;
+    }
+    let mut r = Wait {
+        days,
+        ..Wait::default()
+    };
+    let share = w.m.markets[&MK].share_token;
+    let shares = (w.m.ledger.balance(&Address::spot("lp"), share) as u128 * asked_ppm as u128
+        / 1_000_000) as u64;
+    let figures = |w: &World| (w.m.s2.markets[&MK].debt[1].sd, w.m.markets[&MK].y);
+    let pots = |w: &World| {
+        let (m, d) = (&w.m.markets[&MK], &w.m.s2.markets[&MK].debt);
+        (
+            m.fx as i128 + d[0].exit_due as i128,
+            m.fy as i128 + d[1].exit_due as i128,
+        )
+    };
+    (r.sd, r.reserve) = figures(&w);
+    r.reserve_without = w.m.reserves_less(MK, shares)[1];
+    r.rate = w.m.s2.markets[&MK].debt[1].rate;
+    let total = w.m.markets[&MK].t;
+    // (He holds every share of the pool; what he gains is read against all of them.)
+    let _ = total;
+    r.worth = w.equity();
+    let worth = |w: &World| {
+        (
+            w.worth("lp"),
+            w.worth("mal"),
+            w.worth("ann"),
+            w.worth("kee"),
+            w.worth("tak"),
+        )
+    };
+    let (before, pots0) = (worth(&w), pots(&w));
+    let rows = |w: &World| {
+        (
+            row(w, &Address::spot("lp"), BASE),
+            row(w, &Address::spot("lp"), QUOTE),
+        )
+    };
+    let rows0 = rows(&w);
+    let asked = w.now;
+    // (`asked_ppm` 0: THE CONTROL, no request at all: what a share earns here anyway.)
+    if shares > 0 {
+        w.ok(
+            "lp",
+            Action::ExitPool {
+                market: MK,
+                shares,
+                at_least: Pair::default(),
+            },
+        );
+    }
+    let mut repaid = 0u64;
+    let mut tally = |r: &mut Wait, w: &World, out: &Outcome| {
+        let n = out.more.covers.len();
+        let caused = out.more.leaver.covers as usize;
+        for (i, c) in out.more.covers.iter().enumerate() {
+            r.covers += 1;
+            r.sold += c.sold;
+            r.penalty += c.penalty;
+            r.to_pot += c.penalty - c.reward;
+            if c.t == 1 {
+                repaid += c.raised.min(c.debt);
+            }
+            let _ = i >= n - caused;
+        }
+        r.caused += out.more.leaver.covers;
+        r.caused_inside += out.more.leaver.covers_inside;
+        r.kept += out.more.leaver.kept;
+        r.by_press += out.more.leaver.shares;
+        r.presses += (out.more.leaver.kept > 0 || out.more.leaver.left > 0) as u32;
+        if out.more.leaver.left > 0 && !weakest_inside(w) {
+            r.outside_after += 1;
+        }
+        if ex_model::check2::no_default_at(&w.m, true).is_err() {
+            r.at_pool += 1;
+        }
+        r.rate_most = r.rate_most.max(w.m.s2.markets[&MK].debt[1].rate);
+        let waiting =
+            w.m.s2
+                .exit_figures("lp", MK)
+                .map_or(0, |(shares, _)| shares);
+        if shares > 0 && waiting as u128 * 10_000 <= shares as u128 && r.left_after.is_none() {
+            r.left_after = Some(w.now - asked);
+        }
+    };
+    for _ in 0..days * (DAY / 600) {
+        w.wait(600);
+        let out = w.ok("kee", Action::Two(Action2::Poke { market: MK }));
+        tally(&mut r, &w, &out);
+        if let Walk::Drain { arbitrageur, .. } = walk {
+            if let Ok(out) = cover(&mut w, "kee", 8) {
+                tally(&mut r, &w, &out);
+            }
+            if arbitrageur {
+                w.toward_outside("tak");
+            }
+        }
+    }
+    let (sd_end, _) = figures(&w);
+    r.interest = (sd_end + repaid).saturating_sub(r.sd);
+    let pots1 = pots(&w);
+    r.pots = (pots1.0 - pots0.0, pots1.1 - pots0.1);
+    r.waiting =
+        w.m.s2
+            .exit_figures("lp", MK)
+            .map_or(0, |(waiting, _)| waiting);
+    r.waiting_ppm = (r.waiting as u128 * 1_000_000 / shares.max(1) as u128) as u64;
+    let _ = w.act("lp", Action::Two(Action2::ClaimExit { market: MK }));
+    let rows1 = rows(&w);
+    r.got = (rows1.0 - rows0.0, rows1.1 - rows0.1);
+    let _ = w.act("lp", Action::Two(Action2::CancelExit { market: MK }));
+    w.back_to_outside("tak");
+    let after = worth(&w);
+    r.lp = after.0 - before.0;
+    r.mal = after.1 - before.1;
+    r.ann = after.2 - before.2;
+    r.keeper = after.3 - before.3;
+    r.arbitrageur = after.4 - before.4;
+    r.defaults = w.defaults;
+    r.first_default = w.first_default.as_ref().map(|(step, at, t)| {
+        format!(
+            "step {step} at {at}: {}",
+            t.chars().take(160).collect::<String>()
+        )
+    });
+    r.booked = w.booked;
+    r
+}
+
+/// The trial's report: every walk under every shape, printed.
+#[test]
+#[ignore]
+fn adv_leavers_wait() {
+    let walks = [
+        (
+            "adv-drain, nobody else trades (20 days)",
+            Walk::Drain {
+                arbitrageur: false,
+                asked_ppm: 1_000_000,
+            },
+        ),
+        (
+            "adv-drain, an arbitrageur after every cover (20 days)",
+            Walk::Drain {
+                arbitrageur: true,
+                asked_ppm: 1_000_000,
+            },
+        ),
+        (
+            "drained by pokes (30 days)",
+            Walk::Pokes {
+                asked_ppm: 1_000_000,
+            },
+        ),
+        (
+            "adv-drain, the founder asks for 30% of his shares (20 days)",
+            Walk::Drain {
+                arbitrageur: false,
+                asked_ppm: 300_000,
+            },
+        ),
+    ];
+    let shapes = [
+        ("A  as built", LeaverTrial::Off),
+        ("B0 within the limit", LeaverTrial::WithinLimit),
+        ("B1 a lender's notice", LeaverTrial::Notice),
+        ("B2 to the debt limit", LeaverTrial::ToLimit),
+    ];
+    let line = |shape: &str, r: &Wait| {
+        println!(
+            "  {shape}: THE WAIT: {}; {:.2}% of the request ({} shares) still waits after {} days; presses {} (kept {}), shares that left by a press {}. THE LEAVER: got {} base and {} quote; better off by {:+} ({:+.2}% a year of the {} all his shares were worth, over the {} days); the fee pots and what was put aside for him grew by {} base and {} quote. THE BORROWERS: interest charged {} quote (the highest rate {} ppm a year); cover steps {}, of them caused by the leaving {}, of those {} of a position inside its own line; collateral sold {}, penalties {} ({} to the fee pot); mal {:+}, ann {:+}, the keeper {:+}, the arbitrageur {:+}. NO DEFAULT: I16 broken after {} steps ({}), at the pool as it stands {}, K6 booked {}, somebody outside after a leaving {}.",
+            r.left_after.map_or("it never left".to_string(), |s| format!("all of it but the floors' remainder had left {s} s after the request")),
+            r.waiting_ppm as f64 / 10_000.0,
+            r.waiting,
+            r.days,
+            r.presses,
+            r.kept,
+            r.by_press,
+            r.got.0,
+            r.got.1,
+            r.lp,
+            r.lp as f64 / r.worth as f64 * 365.0 / r.days as f64 * 100.0,
+            r.worth,
+            r.days,
+            r.pots.0,
+            r.pots.1,
+            r.interest,
+            r.rate_most,
+            r.covers,
+            r.caused,
+            r.caused_inside,
+            r.sold,
+            r.penalty,
+            r.to_pot,
+            r.mal,
+            r.ann,
+            r.keeper,
+            r.arbitrageur,
+            r.defaults,
+            r.first_default.clone().unwrap_or_else(|| "none".into()),
+            r.at_pool,
+            r.booked,
+            r.outside_after
+        );
+    };
+    for (name, walk) in walks {
+        println!("THE LEAVER'S-WAIT TRIAL, {name}:");
+        let a = leavers_wait(LeaverTrial::Off, walk);
+        println!(
+            "  at the request: SD {} of quote against R {} (the limit is half: R must stay at or over {}); without his shares R would be {}; the quote rate {} ppm a year",
+            a.sd, a.reserve, a.sd as u128 * 2, a.reserve_without, a.rate
+        );
+        // The control: the same walk with no request at all.
+        let control = match walk {
+            Walk::Drain { arbitrageur, .. } => Walk::Drain {
+                arbitrageur,
+                asked_ppm: 0,
+            },
+            Walk::Pokes { .. } => Walk::Pokes { asked_ppm: 0 },
+        };
+        line(
+            "0  nobody asks to leave",
+            &leavers_wait(LeaverTrial::Off, control),
+        );
+        for (shape, switch) in shapes {
+            line(shape, &leavers_wait(switch, walk));
+        }
+    }
+}

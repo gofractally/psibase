@@ -174,6 +174,46 @@ pub enum CoverWorst {
     Plain,
 }
 
+/// (Model only.) THE LEAVER'S-WAIT TRIAL (run 5, 19 Dec): MEASURED, NOT A RULE. `Off` is
+/// the contract (rule 18: a request to leave a pool waits in the exit queue and is paid by
+/// the queue's rate, within the floors and the debt limit; no bound in time). The others are
+/// the shapes `tests/adv.rs` (`adv_leavers_wait`) and the streams measure; no vector, no rule
+/// text and no default sets them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LeaverTrial {
+    #[default]
+    Off,
+    /// B1, the literal transfer of a lender's notice: a request stands as a notice of
+    /// `notice_secs` (the rate of both tokens climbs, `notice_until`); at or after its end
+    /// a press (anybody's `poke`, the leaver's `claimExit`) makes the covers its leaving
+    /// causes first, as rule 16b's (weakest first, the least cover after which the weakest
+    /// is inside its line WITHOUT the reserve of the WHOLE request, penalty to the fee pot,
+    /// counted in `covers_per_action`), and then what the floors AND THE DEBT LIMIT allow
+    /// of it leaves; the rest waits on.
+    Notice,
+    /// B2: the same, and the covers go on (weakest first, the least amount) until the whole
+    /// request fits the debt limit too. This covers positions inside their own line.
+    ToLimit,
+    /// B0: as B1, but the covers are asked only for the shares the debt limit lets leave as
+    /// the state stands: nobody is covered for reserve that then stays.
+    WithinLimit,
+}
+
+/// (Model only; the trial's.) What a press did for requests whose notice had ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Leaving {
+    /// The cover steps a leaving caused (the LAST of the action's cover steps), and of them
+    /// those of a position that was inside its own line as the state stood.
+    pub covers: u32,
+    pub covers_inside: u32,
+    /// Requests the press did not move because the action's cover steps ran out (or
+    /// somebody was still outside after K1): the next press goes on.
+    pub kept: u32,
+    /// Requests of which shares left by the press, and the shares.
+    pub left: u32,
+    pub shares: u64,
+}
+
 /// actions-2.md section 2, "In `ex`".
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct State {
@@ -217,6 +257,10 @@ pub struct State {
     /// model's K6 books: the detector the tests read ("K6 books nothing").
     pub no_booking: bool,
     pub opening: BTreeMap<u32, i64>,
+    /// (Model only; not the contract.) The leaver's-wait trial's switch, and, kept only
+    /// while it is on, the end of each waiting request's notice, by (account, market).
+    pub leaver: LeaverTrial,
+    pub exit_ends: BTreeMap<(String, u32), u32>,
 }
 
 /// What a level's OPEN generation gains (section 2). Kept while an order of
@@ -277,6 +321,8 @@ impl State {
             old_cover_step_ppm: 100_000,
             no_booking: false,
             opening: BTreeMap::new(),
+            leaver: LeaverTrial::Off,
+            exit_ends: BTreeMap::new(),
         }
     }
 
@@ -667,6 +713,8 @@ pub struct More {
     /// a lend order (`toSpot`, `withdrawMargin`, a lend order's `cancel`, `cancelAll`), and
     /// the cover steps it made: counted apart like the clock's, they follow the clock's.
     pub out: (usize, usize),
+    /// (Model only; the leaver's-wait trial, all 0 while it is off.)
+    pub leaver: Leaving,
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -730,6 +778,11 @@ pub struct Scratch {
     pub(crate) ahead: Option<crate::model::Action>,
     /// C of 21:50: the lend order whose leaving follows the cover step being worked out.
     pub(crate) leaving: Option<u64>,
+    /// (The leaver's-wait trial only.) The pool shares whose leaving follows the cover step
+    /// being worked out; the one generation a slice is taken from; what the press did.
+    pub(crate) leaving_shares: Option<u64>,
+    pub(crate) only_gen: Option<u32>,
+    pub(crate) leaver: Leaving,
     /// K1b: the action as it was sent.
     pub(crate) action: Option<crate::model::Action>,
     /// K1b (run 5, the coordinator's 19 Dec 00:10 decision): the cover step being made is
@@ -1258,18 +1311,26 @@ impl Run {
     /// paid from the pool as it stood before the slice. Answers the shares
     /// it retired. Figures only: no transfer, and both reserves fall by the
     /// same part.
-    fn slice(&mut self, mk: u32, net: Option<u64>) -> R<u64> {
+    pub(crate) fn slice(&mut self, mk: u32, net: Option<u64>) -> R<u64> {
         let f = self.f();
         let now = self.time;
         let m = self.m.markets[&mk].clone();
+        // (The leaver's-wait trial only: a slice of ONE generation, a request that leaves.)
+        let only = self.x2.only_gen;
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else {
             return Ok(0);
         };
-        let live = m2.queue.live();
+        let mut live = m2.queue.live();
+        if let Some(g) = only {
+            live.retain(|(gen, _)| *gen == g);
+        }
         if live.is_empty() {
             return Ok(0);
         }
-        let waiting = m2.queue.waiting();
+        let waiting = match only {
+            Some(_) => live.iter().map(|(_, qr)| *qr as u128).sum(),
+            None => m2.queue.waiting(),
+        };
         let p = m2.params;
         let mut n = match net {
             Some(shares) => (shares as u128).min(waiting) as u64,
@@ -1582,6 +1643,8 @@ impl Run {
                     return no("no market");
                 }
                 self.clock_step(*market)?;
+                // (The leaver's-wait trial only: anybody's press, as `endNotice`.)
+                self.exit_leavings(*market)?;
                 Ok(Answer::None)
             }
             Action2::SetOpen { bits } => self.set_open(*bits).map(|_| Answer::None),
@@ -1864,6 +1927,16 @@ impl Run {
         let f = self.f();
         let key = (self.sender.clone(), mk);
         let had = self.m.s2.exits.remove(&key);
+        let trial = self.m.s2.leaver;
+        if trial != LeaverTrial::Off {
+            // (The trial.) The request stands as a notice: its end, and the rate of both
+            // tokens climbs until then, as under a lender's notice (rule 16).
+            let ends = now.saturating_add(self.m.s2.markets[&mk].params.notice_secs);
+            self.m.s2.exit_ends.insert(key.clone(), ends);
+            for d in &mut self.m.s2.markets.get_mut(&mk).expect("market").debt {
+                d.notice_until = d.notice_until.max(ends);
+            }
+        }
         let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
         let most = m2.params.exit_generations_max;
         let q = &mut m2.queue;
@@ -1897,7 +1970,17 @@ impl Run {
                     .is_some_and(|u| u > 0 && gen.qs.checked_add(u).is_some_and(|s| s < QS_LIMIT))
         };
         let newest = |q: &Queue| q.gens.get(&q.qg).filter(|g| g.qr > 0).cloned();
-        let stays = e.g != 0 && e.g == q.qg && newest(q).is_some_and(|gen| takes(&gen, shares));
+        // (The leaver's-wait trial only: every request waits in a generation of its own, so
+        // that it can leave by itself at its notice's end; `exit_generations_max` is not asked.)
+        let alone = trial != LeaverTrial::Off;
+        let stays = if alone {
+            e.g != 0
+                && q.gens
+                    .get(&e.g)
+                    .is_some_and(|gen| gen.qr > 0 && takes(gen, shares))
+        } else {
+            e.g != 0 && e.g == q.qg && newest(q).is_some_and(|gen| takes(&gen, shares))
+        };
         let mut brings = shares;
         if e.g != 0 && !stays {
             // 3. The row leaves its generation. The shares of it that still
@@ -1932,11 +2015,11 @@ impl Run {
         }
         let target = match newest(q) {
             _ if stays => e.g,
-            Some(gen) if takes(&gen, brings) => q.qg,
+            Some(gen) if !alone && takes(&gen, brings) => q.qg,
             _ => {
                 // A new generation; never more than `exit_generations_max` with shares waiting.
                 let live = q.live().len();
-                if live as u32 >= most && !f.has(Fault::ExitBusyIgnored) {
+                if live as u32 >= most && !f.has(Fault::ExitBusyIgnored) && !alone {
                     return no("exit queue busy");
                 }
                 if live == 0 {
@@ -2032,6 +2115,10 @@ impl Run {
             return no("no exit");
         }
         self.clock_step(mk)?;
+        if !cancel {
+            // (The leaver's-wait trial only: the leaver's own press.)
+            self.exit_leavings(mk)?;
+        }
         let f = self.f();
         let mut e = self.m.s2.exits[&key].clone();
         let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
@@ -2119,6 +2206,7 @@ impl Run {
                 swept = q.gens.remove(&g);
             }
             self.m.s2.exits.remove(&key);
+            self.m.s2.exit_ends.remove(&key);
         } else {
             self.m.s2.exits.insert(key, e);
         }
@@ -2565,6 +2653,7 @@ impl Run {
             forgone: std::mem::take(&mut self.x2.forgone),
             clock: self.x2.clock_k1,
             out: self.x2.out_k1,
+            leaver: self.x2.leaver,
         }
     }
 }

@@ -111,6 +111,7 @@ faults! {
     LeastUnderFloor = "least", "rule 21: a least position under its floor is taken";
     CoversNone = "tie", "rule 21: `coversPerAction` 0 is taken (a market whose actions and clock steps make no cover step)";
     LeastOff = "least", "M4: a position may be opened or left under the least position";
+    LeastWrongSide = "least", "the least position counts the collateral on the wrong row (what the position holds of the token it OWES, which a repayment keeps at nothing): every position that would owe is refused `position too small`";
     CoverLeavesDust = "least", "K3: a cover step may leave a position under the least position";
     CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
     CausePastBound = "ahead", "K1b: the legs run although they leave somebody outside";
@@ -196,6 +197,7 @@ faults! {
     TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
     PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
     ShortBooked = "hold", "H of 22:30, the service's rule in a state made by hand: a position K1 cannot cover in full is covered all the same, and K6 books (the service builds no such path)";
+    TrialWithoutAction = "hold", "H of 22:30, the trial of a cover step as it was until 19 Dec: its amount is searched WITHOUT the action that follows (K1b), so where the step made ahead of an action is larger the trial says it can be covered in full and the step then books";
     AheadFromPot = "", "a cover made ahead of an action's legs pays that action's sender the pool's whole fee pot of the collateral token: a third party pays for the push (made for tests/adv.rs, `adv_weakest_nobody_else_below`)";
     TakeOutRefused = "hold", "K1a as it was before the 22:30 decision, E: `toSpot`, `withdrawMargin` and a lend order's `cancel` make no cover step and are refused `covers come first` while somebody is outside (a refusal undoes the covers: no press gets through)";
     BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
@@ -237,6 +239,7 @@ faults! {
     LeaveNotFree = "lend-leave", "a cancel accepted when not free";
     CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
     CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
+    LeaveReadsFirst = "lend-leave", "a `cancel` reads L2 (free to leave) before the action's K1, as it did until 19 Dec: a lend order nobody needs once the action's covers are made is refused `notice needed`";
     // Run 5, the coordinator's 21:50 decision, C and D: NO THINNING. RETIRED with the two
     // batches of notices (commit 4954408f82, the measured alternative): NoticeNotThinned
     // (it is the rule now), NoRebase, RebaseWhenAllOut, RebaseEarly, RebaseWrongSide,

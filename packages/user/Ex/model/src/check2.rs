@@ -208,6 +208,8 @@ pub struct Leavers {
     /// The waits that ended, and the longest of them.
     pub ended: u32,
     pub worst: u32,
+    /// The seconds of all the waits that ended, together (for their mean).
+    pub total: u64,
 }
 
 impl Leavers {
@@ -216,17 +218,19 @@ impl Leavers {
             m.s2.exit_figures(&key.0, key.1)
                 .is_some_and(|(shares, _)| shares > 0)
         };
-        let (mut ended, mut worst) = (0, self.worst);
+        let (mut ended, mut worst, mut total) = (0, self.worst, 0u64);
         self.since.retain(|key, since| {
             if waiting(key) {
                 return true;
             }
             ended += 1;
             worst = worst.max(now.saturating_sub(*since));
+            total += now.saturating_sub(*since) as u64;
             false
         });
         self.ended += ended;
         self.worst = worst;
+        self.total += total;
         for key in m.s2.exits.keys() {
             if waiting(key) {
                 self.since.entry(key.clone()).or_insert(now);
@@ -998,6 +1002,15 @@ pub fn check_step(
     never_weaker(before, sender, action, after, out)?;
     // I18 (run 5, C of 21:50): a lend order's leaving leaves nobody outside.
     leaving_leaves_inside(before, after)?;
+    // H of 22:30, THE SERVICE'S RULE (a state made by hand, `config.noBooking`): NOTHING IS
+    // BOOKED. A position K1 cannot cover in full is left outside; no cover step reaches K6.
+    if after.s2.no_booking {
+        if let Some((mk, t, loss, _)) = out.more.losses.first() {
+            return fail(format!(
+                "H: under the service's rule nothing is booked, and K6 booked a loss of {loss} of token {t} of market {mk}"
+            ));
+        }
+    }
     // S2, I10: by the transfers.
     // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
     let looked = |a: &Address| {
@@ -1484,7 +1497,10 @@ pub fn check_step(
                     / (p.exit_day as u128 * PPM as u128);
                 (by_rate + (gap > 0) as u128 + minted.min(waiting) as u128).min(waiting as u128)
             };
-            if !stage1_exit && left > most {
+            // (Not asked under the leaver's-wait trial, a model-only switch: there a request
+            // leaves whole at its notice's end.)
+            let trial = before.s2.leaver != crate::stage2::LeaverTrial::Off;
+            if !stage1_exit && left > most && !trial {
                 return fail(format!("I12: market {id}: {left} shares left the pool by slices in one step; the rate allows {most}"));
             }
             // 18s, worked again: what a slice does not pay as a whole share
@@ -1734,9 +1750,15 @@ fn queue_step(
             {
                 end += 1;
             }
+            // (Under the leaver's-wait trial, a model-only switch, a request leaves by a
+            // slice of its own generation alone: the leg says so by what it found waiting.)
+            let alone = before.s2.leaver != crate::stage2::LeaverTrial::Off
+                && first.net
+                && end == at + 1
+                && first.waiting == first.qr as u128;
             let live: Vec<(u32, u64)> = gens
                 .iter()
-                .filter(|(_, g)| g.qr > 0)
+                .filter(|(g, gen)| gen.qr > 0 && (!alone || **g == first.generation))
                 .map(|(g, gen)| (*g, gen.qr))
                 .collect();
             let waiting: u128 = live.iter().map(|(_, qr)| *qr as u128).sum();
@@ -1920,7 +1942,9 @@ fn queue_step(
                     "rule 18: market {id}: the new generation {g} starts with something put aside"
                 ));
             }
-            if a2.queue.live().len() as u32 > b2.params.exit_generations_max {
+            if a2.queue.live().len() as u32 > b2.params.exit_generations_max
+                && before.s2.leaver == crate::stage2::LeaverTrial::Off
+            {
                 return fail(format!("rule 18: market {id}: {} generations hold waiting shares; `exit_generations_max` is {}", a2.queue.live().len(), b2.params.exit_generations_max));
             }
         }
