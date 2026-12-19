@@ -8,7 +8,8 @@
 //
 // WALK_STOP=1: each part of the walk ends at its first check that fails, and the next part is walked (the planted-fault
 // runs, launcher-faults.mjs: what follows a failed check in the same browser says nothing more of the fault).
-// PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
+// PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded); not set, it
+// is looked for from the folder the walk is started in, as live.mjs looks for it.
 //
 // WHAT THIS CANNOT SHOW: how the wiggle and the drag feel; a real finger (Chromium's here is an injected one; WebKit
 // takes none); real Safari (Playwright's WebKit is not Safari); anything of a network: this page has none.
@@ -31,7 +32,7 @@ if (!existsSync(file)) {
 }
 const shots = shotsArg === "none" ? null : path.resolve(shotsArg);
 if (shots) mkdirSync(shots, { recursive: true });
-const pw = createRequire(path.join(process.env.PLAYWRIGHT_CORE ?? "/Users/dlarimer/agents/social/demo/e2e", "/"))("playwright-core");
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const address = pathToFileURL(path.resolve(file)).href;
 const STOP = process.env.WALK_STOP === "1";
 
