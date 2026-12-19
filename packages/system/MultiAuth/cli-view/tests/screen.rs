@@ -215,6 +215,22 @@ fn a_role_through_another_says_so_and_what_was_done_is_said() {
     assert!(all.contains("! You approved proposal 9. It still needs others."));
 }
 
+/// A method is a number, and the plugin answers the text of it: `#` and 16
+/// digits for a method with a long name (gofractally/psibase#2718 item 8).
+/// That is no name: the line says the service alone, and the number is
+/// said where the action is shown whole, behind Details.
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    let mut p = proposal(9, "alice", &["alice"], &["bob"], false);
+    p.actions[0].method = "#jnt2tw77jegaz".to_string();
+    assert_eq!(what(&p), "union-vote");
+    p.actions.push(p.actions[0].clone());
+    assert_eq!(what(&p), "union-vote and 1 more");
+    let mut m = model(vec![p]);
+    m.details = true;
+    assert!(text(&m).contains("action union-vote::#jnt2tw77jegaz sent by larimerllc"));
+}
+
 #[test]
 fn several_actions_are_counted_and_none_is_said() {
     let mut p = proposal(1, "alice", &["alice"], &["bob"], false);
@@ -349,4 +365,29 @@ fn s_and_its_line_are_for_who_may_propose_or_approve_and_not_for_who_may_only_lo
         );
         assert_eq!(text(&two).matches(SEND_HINT).count(), 0);
     }
+}
+
+/// The person is the member with their NUMBER (gofractally/psibase#2718
+/// item 8): the host says who is signed in by name, and the service says a
+/// member whose name does not fit the number as the text of the number
+/// (`#` and 13 characters). They are one account.
+#[test]
+fn a_person_whose_name_the_service_says_as_a_number_is_that_member() {
+    // tkbznonku, as the service says them.
+    let (person, said) = ("tkbznonku", "#lahl5g6q6hxia");
+    let waiting = proposal(9, "alice", &["alice"], &[said, "carol"], false);
+    let mut theirs = proposal(7, said, &[said], &["alice"], false);
+    theirs.reason = "rent for May".to_string();
+    let mut m = model(vec![theirs, waiting]);
+    m.user = person.to_string();
+    // What they may still approve is for them, first; their own approval is not asked again.
+    assert_eq!(shown(&m).iter().map(|p| p.id).collect::<Vec<_>>(), [9, 7]);
+    // What they proposed is said as theirs.
+    assert!(text(&m).contains("proposed by you"), "{}", text(&m));
+    // `a` on the one they approved says so.
+    m.selected = 1;
+    assert_eq!(
+        to_approve(&m),
+        Err("You have approved proposal 7 already.".to_string())
+    );
 }

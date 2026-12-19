@@ -1,13 +1,17 @@
-// Which app a page is, from its origin. This file imports nothing: the
-// host-only frame (../host-entry.ts) must not load the legacy supervisor's
-// utilities (../utils.ts), which start its network queries when they are
-// imported. That file takes `serviceFromOrigin` from here.
+// Which app a page is, from its origin. This file imports nothing but the
+// one rule of an app's name (shared-ui account-form.ts, which itself
+// imports nothing): the host-only frame (../host-entry.ts) must not load
+// the legacy supervisor's utilities (../utils.ts), which start its network
+// queries when they are imported. That file takes `serviceFromOrigin` from
+// here.
 //
 // THE SCHEME IS PART OF IT. An origin of another scheme is not of this
 // network, whatever its host: on a network served over https the one
 // origin somebody on the path can produce is `http://<app>.<root>`, and a
 // page there must not be taken for the app. (A chain served over plain
 // http has both sides http, and passes.)
+
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 const rootOf = (origin: string): { scheme: string; root: string; first: string } | undefined => {
     try {
@@ -39,10 +43,16 @@ export const serviceFromOrigin = (callerOrigin: string, mine: string = window.or
  * What `serviceFromOrigin` reads back as `app`. Undefined for what is not an
  * app's name, or where this document's origin is none. (`mine` is given only
  * by tests.)
+ *
+ * AN APP'S NAME is what the one shared rule says (`appNamePattern`): 1 to 24
+ * characters, a letter first, then letters and digits, with single hyphens
+ * only between them. The origin is made of the NAME: an account whose number
+ * does not give its name back (a hashed one, written `#...`) has no other
+ * address, and the text of a number is no name.
  */
 export const originOfApp = (app: string, mine: string = window.origin): string | undefined => {
     const me = rootOf(mine);
-    if (!me || !me.root || !/^[a-z][a-z0-9-]{0,17}$/.test(app)) return undefined;
+    if (!me || !me.root || !appNamePattern.test(app)) return undefined;
     return `${me.scheme}//${app}.${me.root}`;
 };
 
@@ -99,7 +109,7 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // that does not list ancestors (Firefox) admits nothing here: an app's
 // page in the dock is refused there, as before.
 
-/** The dock's account. The same name as common-lib's `DOCK_APP` (dock.ts): this file imports nothing, so it is said again, and origin.test.ts holds the two equal. */
+/** The dock's account. The same name as common-lib's `DOCK_APP` (dock.ts): this file imports none of the library, so it is said again, and origin.test.ts holds the two equal. */
 export const DOCK_APP = "home";
 
 /**

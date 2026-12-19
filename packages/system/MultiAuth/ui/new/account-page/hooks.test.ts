@@ -80,6 +80,13 @@ describe("what an action would do", () => {
         expect((await hooks.describe(ACTION)).compared).toBe(false);
     });
 
+    it("is said by the service alone where the method's number gives no name (`#...`), when the plugin gives no answer", async () => {
+        world.functionCall = async () => {
+            throw new Error("the plugin is not there");
+        };
+        expect((await hooks.describe({ ...ACTION, service: "tokens", method: "#jnt2tw77jegaz" })).title).toBe("tokens");
+    });
+
     it("is unknown, by service and method, when the plugin gives no answer: nothing is made up", async () => {
         const plain = { title: "auth-multi: setRecord", unknown: true, sections: [], cautions: [], compared: true };
         world.functionCall = async () => {

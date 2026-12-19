@@ -304,6 +304,56 @@ fn a_send_is_wrapped_for_the_host() {
     assert_eq!((seen.queries, seen.presented), (2, 1));
 }
 
+/// An account with a hashed name has two texts: its name, and the text of
+/// its number (gofractally/psibase#2718 item 8). The actions of a send are
+/// the account's own by its NUMBER, whichever text each names it by: the
+/// service is asked and the person is asked, as for any send.
+#[test]
+fn a_send_whose_actions_name_the_account_by_its_other_text_is_the_accounts_own() {
+    signed_in();
+    let team = "our-team-of-2026-treasur";
+    let said = psibase::AccountNumber::from_exact(team)
+        .unwrap()
+        .to_string();
+    let args = psio::to_pssz(&(
+        team.to_string(),
+        String::new(),
+        vec![Act {
+            sender: said,
+            ..act()
+        }],
+    ));
+    let (answer, _) = call(HOST, "home", 11, "wrap", args);
+    assert!(
+        answer
+            .as_ref()
+            .is_err_and(|said| said.starts_with("needs-user: auth-multi ")),
+        "{answer:?}"
+    );
+    // Another account's action is not the account's, whatever its name is like.
+    let args = psio::to_pssz(&(
+        team.to_string(),
+        String::new(),
+        vec![Act {
+            sender: "tkbznonku".to_string(),
+            ..act()
+        }],
+    ));
+    let (answer, _) = call(HOST, "home", 12, "wrap", args);
+    let refused = answer
+        .ok()
+        .and_then(|bytes| psio::from_pssz::<auth_multi_client_plugin::api::Wrapped>(&bytes).ok())
+        .map(|wrapped| (wrapped.kind, wrapped.reason));
+    assert_eq!(
+        refused,
+        Some((
+            "refused".to_string(),
+            "Every action must be sent by our-team-of-2026-treasur; one is sent by tkbznonku."
+                .to_string()
+        ))
+    );
+}
+
 #[test]
 fn only_the_host_signs_the_plugin_in() {
     signed_in();

@@ -76,7 +76,7 @@ import "./roles.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { ENTER_ACCOUNT, enterAsked, enterHeard, makeLoadNotes } from "./enter-ask";
+import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 import { MAX_CLAIMANTS, type OutsideLine, allowStep, claimantsOf, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
@@ -2699,7 +2699,8 @@ const enterRole = (account: string) => {
 };
 /** THE STEP INTO A ROLE, from the registry's answer of NOW for the account in use: the menu's row, and a page's ask. */
 const enterListed = (as: string, of: string, account: string, now: readonly Role[]) => {
-    const fresh = now.find((r) => r.account === account);
+    // (By number: a page asks by the account's name, and the registry may say an account as the text of its number.)
+    const fresh = listedRow(now, account);
     if (!fresh) return readRoles();
     // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
     const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));

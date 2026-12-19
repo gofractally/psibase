@@ -87,7 +87,13 @@ pub fn unsendable(account: &str, actions: &[Act]) -> Option<String> {
             actions.len()
         ));
     }
-    if let Some(other) = actions.iter().find(|a| a.sender != account) {
+    // (By number: the account and an action's sender may each be said by name or as the text of the number,
+    // which for an account with a hashed name are two texts. gofractally/psibase#2718 item 8.)
+    let own = account_number(account);
+    if let Some(other) = actions
+        .iter()
+        .find(|a| own.is_none() || account_number(&a.sender) != own)
+    {
         return Some(format!(
             "Every action must be sent by {account}; one is sent by {}.",
             other.sender
@@ -420,16 +426,50 @@ fn short(text: String) -> String {
     }
 }
 
+/// THE METHOD OF AN ACTION AS A LINE MAY SAY IT (gofractally/psibase#2718
+/// item 8). A METHOD IS A NUMBER: the text of the number is the name in
+/// small letters where the name fits the number, and `#` and the digits of
+/// a hash where it does not, which is no name. This service's own method
+/// is said by its own spelling ([`method_name`]); another's by the text of
+/// its number, and where that is no name there is NONE to say: nothing
+/// gives a plugin another service's spelling of its method.
+pub fn method_said(service: &str, method: &str) -> Option<String> {
+    let method = if service == SERVICE_NAME {
+        method_name(method)
+    } else {
+        method.to_string()
+    };
+    (!method.starts_with('#')).then_some(method)
+}
+
+/// The plain "service: method" of an action nothing more is said of; the
+/// service alone where the method has no name to say ([`method_said`]).
+pub fn plain_title(service: &str, method: &str) -> String {
+    match method_said(service, method) {
+        Some(method) => format!("{service}: {method}"),
+        None => service.to_string(),
+    }
+}
+
+/// The line of an action a proposal holds, in a headline: its service and
+/// its method, under the same rule ([`method_said`]).
+pub fn sends_line(action: &Action) -> String {
+    let service = action.service.to_string();
+    match method_said(&service, &action.method.to_string()) {
+        Some(method) => format!("{service} · {method}"),
+        None => service,
+    }
+}
+
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
     short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
-                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
-                    "Propose to {role}: {} · {}",
-                    actions[0].service, actions[0].method
-                ),
+                Ok((role, actions, _, _)) if actions.len() == 1 => {
+                    format!("Propose to {role}: {}", sends_line(&actions[0]))
+                }
                 Ok((role, actions, _, _)) => {
                     format!("Propose to {role}: {} actions", actions.len())
                 }
@@ -900,16 +940,12 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
     ]
 }
 
-/// The plain line of an action this decoder cannot say anything about: its service and its method, by name.
+/// The plain line of an action this decoder cannot say anything about: its service and its method, by name
+/// (the service alone where the method's number gives no name: `plain_title`).
 fn cannot_say(act: &Act) -> Described {
-    let method = if act.service == SERVICE_NAME {
-        method_name(&act.method)
-    } else {
-        act.method.clone()
-    };
     Described {
         known: false,
-        title: format!("{}: {method}", act.service),
+        title: plain_title(&act.service, &act.method),
         ..Described::default()
     }
 }
@@ -1002,7 +1038,10 @@ pub fn describe(act: &Act, now: Option<&RecordNow>) -> Described {
                     let mut lines: Vec<Line> = actions
                         .iter()
                         .map(|inner| Line {
-                            name: format!("{}: {}", inner.service, inner.method),
+                            name: plain_title(
+                                &inner.service.to_string(),
+                                &inner.method.to_string(),
+                            ),
                             ..Line::default()
                         })
                         .collect();

@@ -40,6 +40,7 @@
 
 pub use auth_multi_client_api as api;
 
+pub mod names;
 pub mod picture;
 pub mod query;
 
@@ -78,6 +79,14 @@ pub fn account(name: &str) -> Result<AccountNumber> {
         .ok()
         .filter(|number| number.value != 0)
         .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+}
+
+/// Whether two texts are of ONE ACCOUNT: by number (gofractally/psibase#2718
+/// item 8). An account is said by its name (the host, a person) or as the
+/// text of its number (the service), which for an account with a hashed
+/// name are two texts. Text that is no account's is nobody's.
+pub fn same_account(one: &str, other: &str) -> bool {
+    matches!((account(one), account(other)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn quoted(name: &str) -> Result<String> {
@@ -331,13 +340,20 @@ pub fn packed_member(member: &Member) -> Result<PackedMember> {
 
 /// THE RULE OF A NEW SHARED ACCOUNT'S NAME, as the services enforce it on
 /// `auth-multi::newAccount` -> `accounts::newAccount` (the sender there is
-/// a service, and the name is not preapproved): what auth-delg's plugin
-/// says of `auth-delg::newAccount`, for the same reasons
-/// (packages/system/AuthDelegate/client-plugin, `name_rule`).
+/// a service, and the name is not preapproved): a name of 8 characters at
+/// least and 24 at most, of these characters, not `x-...`
+/// (packages/system/Accounts/service-rs, `create_account`).
+///
+/// ONE THING OF THAT RULE IS NO FACT OF THIS LIST: `newAccount` takes the
+/// account's NUMBER, and `accounts` makes the account by the text of that
+/// number, so a name its number does not give back (a hashed name: `#...`,
+/// "invalid account name" there) cannot be made this way, whatever its
+/// length. `new_account_args` refuses it before anything is sent
+/// ([`name_is_given_back`]). Most names of 11 characters or more are such.
 pub fn name_rule() -> NameRule {
     NameRule {
         min: 8,
-        max: 10,
+        max: 24,
         allowed: "abcdefghijklmnopqrstuvwxyz0123456789-".to_string(),
         firstLetter: false,
         lastHyphen: false,
@@ -358,6 +374,14 @@ pub fn name_fits(rule: &NameRule, name: &str) -> bool {
         && (rule.lastHyphen || !name.ends_with('-'))
         && (rule.doubleHyphen || !name.contains("--"))
         && (!rule.digit || name.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether the number of the account `name` gives the name back: what
+/// `accounts::newAccount(number)` can make. (A hashed name is kept whole
+/// only by `accounts::newNamed`, which `auth-multi::newAccount` does not
+/// call.)
+pub fn name_is_given_back(name: &str) -> bool {
+    account(name).is_ok_and(|number| number.to_string() == name)
 }
 
 /// One person a new account invites, as `newAccount` takes it.
@@ -383,10 +407,17 @@ pub fn new_account_args(
             "{name:?} cannot be a new account's name"
         )));
     }
+    if !name_is_given_back(name) {
+        return Err(Error::new(format!(
+            "A shared account cannot be named {name} yet. Try a shorter or simpler name."
+        )));
+    }
+    // (By number: the maker is who is signed in, said by name; somebody invited may be said as the text of a number.)
+    let (maker, made) = (account(maker)?, account(name)?);
     let mut packed: Vec<PackedInvited> = Vec::new();
     for one in invited {
         let person = account(&one.person)?;
-        if one.person == maker || one.person == name || packed.iter().any(|p| p.person == person) {
+        if person == maker || person == made || packed.iter().any(|p| p.person == person) {
             return Err(Error::new(format!("{} is named twice", one.person)));
         }
         packed.push(PackedInvited {
@@ -400,7 +431,7 @@ pub fn new_account_args(
             "the approvals needed are from 1 to the number who may approve",
         ));
     }
-    Ok(psio::to_pssz(&(account(name)?, needed, control, packed)))
+    Ok(psio::to_pssz(&(made, needed, control, packed)))
 }
 
 /// One person an account invites, as `inviteMembers` takes it.
@@ -417,10 +448,11 @@ pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec
     if invites.is_empty() {
         return Err(Error::new("nobody is invited"));
     }
+    let role = account(account_name)?;
     let mut packed: Vec<PackedInvite> = Vec::new();
     for one in invites {
         let person = account(&one.person)?;
-        if one.person == account_name || packed.iter().any(|p| p.person == person) {
+        if person == role || packed.iter().any(|p| p.person == person) {
             return Err(Error::new(format!("{} is named twice", one.person)));
         }
         packed.push(PackedInvite {
@@ -429,7 +461,7 @@ pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec
             label: String::new(),
         });
     }
-    Ok(psio::to_pssz(&(account(account_name)?, packed)))
+    Ok(psio::to_pssz(&(role, packed)))
 }
 
 /// An action as the chain keeps one.
@@ -452,7 +484,8 @@ pub fn propose_args(
     let role = account(account_name)?;
     let mut list = Vec::new();
     for act in actions {
-        if act.sender != account_name {
+        // (By number: the account and an action's sender may each be said by name or as the text of a number.)
+        if account(&act.sender)? != role {
             return Err(Error::new(format!(
                 "a proposal's actions are sent by the account: {} is not {account_name}",
                 act.sender
@@ -523,6 +556,20 @@ pub fn method_name(method: &str) -> String {
         .find(|known| MethodNumber::from(**known) == number)
         .map_or_else(|| method.to_string(), |known| known.to_string())
 }
+/// The line of an action a proposal holds: its service and its method
+/// (`api::plain_line`). The method is said by this service's own spelling
+/// where it is this service's ([`method_name`]), and by the text of its
+/// number otherwise; where that text is no name, the service alone.
+pub fn sends_line(action: &Action) -> String {
+    let service = action.service.to_string();
+    let method = action.method.to_string();
+    if service == api::SERVICE {
+        api::plain_line(&service, &method_name(&method))
+    } else {
+        api::plain_line(&service, &method)
+    }
+}
+
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let short = |text: String| -> String {
@@ -537,10 +584,9 @@ pub fn headline(act: &Act) -> String {
     short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
-                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
-                    "Propose to {role}: {} · {}",
-                    actions[0].service, actions[0].method
-                ),
+                Ok((role, actions, _, _)) if actions.len() == 1 => {
+                    format!("Propose to {role}: {}", sends_line(&actions[0]))
+                }
                 Ok((role, actions, _, _)) => {
                     format!("Propose to {role}: {} actions", actions.len())
                 }
@@ -778,9 +824,11 @@ pub fn chain_refused(error: &Error) -> bool {
 
 /// The person's answer to the invite of `account`: one action, theirs.
 async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
-    let user = signed_in()?;
-    let data = psio::to_pssz(&(account(account_name)?,));
-    let change = picture::begin_answer(account_name, accepted);
+    signed_in()?;
+    // (The account as the page names it, a name or the text of a number: held and sent as its number.)
+    let role = account(account_name)?;
+    let data = psio::to_pssz(&(role,));
+    let change = picture::begin_answer(role.value, accepted);
     match one(
         if accepted {
             "acceptInvite"
@@ -793,9 +841,9 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     {
         Ok(applied) => picture::confirm_answer(
             change,
-            account_name,
+            role.value,
             accepted,
-            &user,
+            names::me(),
             applied.block.map(|block| block.number),
         ),
         Err(e) => {
@@ -812,26 +860,30 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
 /// (`auth-multi`'s `Event::MembersChanged`).
 pub const MEMBERS_CHANGED_EVENT: u8 = 6;
 
-/// An event's body as a subscriber is sent it: the account whose members
-/// changed, if it is `service`'s member-change event. Who was added or
-/// removed is not read: the event is told for every change that arrives,
-/// whoever it concerns and whoever is signed in.
-pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
+/// An event's body as a subscriber is sent it: the NUMBER of the account
+/// whose members changed, if it is `service`'s member-change event. Who was
+/// added or removed is not read: the event is told for every change that
+/// arrives, whoever it concerns and whoever is signed in.
+pub fn members_changed(body: &[u8], service: u64) -> Option<u64> {
     let (emitter, index, data) = event_wire::unpack_body(body)?;
     if emitter != service || index != MEMBERS_CHANGED_EVENT {
         return None;
     }
-    let account = event_wire::bytes::Reader(data).u64()?;
-    Some(AccountNumber::new(account).to_string())
+    event_wire::bytes::Reader(data).u64()
 }
 
 /// What the plugin tells its views for the events of one update: one
-/// `roles_members_changed` per member change in it, in order.
+/// `roles_members_changed` per member change in it, in order. The account
+/// is told by its NAME (`names::written`: for an account whose number does
+/// not give its name back, the spelling the host gave; whoever tells has it
+/// asked first, `picture::follow`).
 pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
     events
         .iter()
         .filter_map(|body| members_changed(body, service))
-        .map(|account| api::events::MembersChanged { account })
+        .map(|account| api::events::MembersChanged {
+            account: names::written(account),
+        })
         .collect()
 }
 
@@ -978,14 +1030,17 @@ impl ApiHandler for AuthMulti {
 
     async fn approve(&self, id: u64) -> Result<bool> {
         own_view_only()?;
-        let user = signed_in()?;
+        signed_in()?;
         // It shows at once, as not yet confirmed; the chain's word (the
         // service's event, the transaction's outcome) replaces that.
         let change = picture::begin_approve(id);
         match one("approve", psio::to_pssz(&(id,))).await {
-            Ok(applied) => {
-                picture::confirm(change, id, &user, applied.block.map(|block| block.number))
-            }
+            Ok(applied) => picture::confirm(
+                change,
+                id,
+                names::me(),
+                applied.block.map(|block| block.number),
+            ),
             Err(e) => {
                 picture::drop_pending(change);
                 return Err(e);
@@ -1000,7 +1055,9 @@ impl ApiHandler for AuthMulti {
 
     async fn approve_and_send(&self, id: u64) -> Result<Approved> {
         own_view_only()?;
-        let user = signed_in()?;
+        signed_in()?;
+        // (The person by their number, as the picture holds them.)
+        let user = names::me();
         let change = picture::begin_approve(id);
         // ONE TRANSACTION: the approval and the send, both the person's.
         let mut both = host::transaction();
@@ -1009,7 +1066,7 @@ impl ApiHandler for AuthMulti {
         }
         let refused = match both.submit().await {
             Ok(applied) => {
-                picture::confirm_sent(change, id, &user, applied.block.map(|block| block.number));
+                picture::confirm_sent(change, id, user, applied.block.map(|block| block.number));
                 return Ok(Approved {
                     sent: true,
                     complete: true,
@@ -1026,7 +1083,7 @@ impl ApiHandler for AuthMulti {
         // SEND THAT FAILS DOES NOT COST THE APPROVAL: it is sent alone.
         match one("approve", psio::to_pssz(&(id,))).await {
             Ok(applied) => {
-                picture::confirm(change, id, &user, applied.block.map(|block| block.number))
+                picture::confirm(change, id, user, applied.block.map(|block| block.number))
             }
             Err(e) => {
                 picture::drop_pending(change);
@@ -1050,9 +1107,10 @@ impl ApiHandler for AuthMulti {
 
     async fn send(&self, id: u64) -> Result<()> {
         own_view_only()?;
-        let user = signed_in()?;
+        signed_in()?;
+        let user = names::me();
         let applied = one("sendPreApproved", psio::to_pssz(&(id,))).await?;
-        picture::sent(id, &user, applied.block.map(|block| block.number));
+        picture::sent(id, user, applied.block.map(|block| block.number));
         Ok(())
     }
 
@@ -1097,7 +1155,9 @@ impl ApiHandler for AuthMulti {
         let mine = self.proposed_by(person).await?;
         mine.iter()
             .filter(|p| {
-                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+                same_account(&p.account, &account)
+                    && p.actions.len() == 1
+                    && p.actions[0].data == change.data
             })
             .map(|p| p.id)
             .max()
@@ -1127,7 +1187,9 @@ impl ApiHandler for AuthMulti {
         let mine = self.proposed_by(person).await?;
         mine.iter()
             .filter(|p| {
-                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+                same_account(&p.account, &account)
+                    && p.actions.len() == 1
+                    && p.actions[0].data == change.data
             })
             .map(|p| p.id)
             .max()
@@ -1153,7 +1215,7 @@ impl ApiHandler for AuthMulti {
         let change = picture::begin_making(&name);
         match one("newAccount", data).await {
             Ok(applied) => {
-                picture::confirm_making(change, &user);
+                picture::confirm_making(change, names::me());
                 Ok(applied.id)
             }
             Err(e) => {
@@ -1189,7 +1251,8 @@ impl ApiHandler for AuthMulti {
         if actions.is_empty() {
             return Ok(refused("There is nothing to send."));
         }
-        if let Some(other) = actions.iter().find(|a| a.sender != account) {
+        // (By number: the account and an action's sender may each be said by name or as the text of a number.)
+        if let Some(other) = actions.iter().find(|a| !same_account(&a.sender, &account)) {
             return Ok(refused(format!(
                 "Every action must be sent by {account}; one is sent by {}.",
                 other.sender
@@ -1381,16 +1444,27 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
 
 /// One answer of a live query: the query run over what is held, after
 /// what is held was read if it was not.
+///
+/// THE ACCOUNTS OF THE ANSWER ARE NAMED TOGETHER (`names::worded_now`): the
+/// answer is made, and where it had to write an account whose number does
+/// not give its name back and whose spelling is not known yet, the host is
+/// asked for all of those in one call and the answer is made again. The
+/// node is not asked, and what is held is not changed by it.
 async fn evaluate(query: &[u8]) -> Result<Live> {
     let user = host::user();
     if !user.is_empty() {
         picture::ensure().await?;
     }
-    let root = query::Root::new(user);
-    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    let (answer, pending) = names::worded_now(|| {
+        let root = query::Root::new(user.clone());
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        (answer, root.pending.get())
+    })
+    .await?;
     Ok(Live {
         block: picture::as_of(),
-        pending: root.pending.get(),
+        pending,
         // (False: the answer is as of when it was read, and is read again
         // only when a query is opened.)
         followed: picture::followed(),

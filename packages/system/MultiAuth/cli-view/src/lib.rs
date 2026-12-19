@@ -83,10 +83,24 @@ pub fn last_approval(p: &Proposal) -> bool {
     p.approvals + 1 >= p.approvals_needed
 }
 
+/// Whether two texts are of ONE ACCOUNT: by number. The host says who is
+/// signed in by name; the service says an account whose name does not fit
+/// its number as the text of the number (`#...`). Text that is no
+/// account's is nobody's.
+pub fn same(one: &str, other: &str) -> bool {
+    match (
+        pcp::AccountNumber::from_text(one),
+        pcp::AccountNumber::from_text(other),
+    ) {
+        (Some(a), Some(b)) => a.value == b.value,
+        _ => false,
+    }
+}
+
 pub fn group(p: &Proposal, user: &str) -> Group {
     if p.complete {
         Group::Ready
-    } else if p.can_still_approve.iter().any(|m| m == user) {
+    } else if p.can_still_approve.iter().any(|m| same(m, user)) {
         Group::ForYou
     } else {
         Group::ForOthers
@@ -106,15 +120,15 @@ pub fn shown(m: &Model) -> Vec<&Proposal> {
     out
 }
 
-/// What a proposal would send, in a line.
+/// What a proposal would send, in a line. (A method whose number gives no
+/// name is not said here: `api::plain_line`. Details says the number.)
 pub fn what(p: &Proposal) -> String {
     match p.actions.as_slice() {
         [] => "nothing".to_string(),
-        [one] => format!("{} · {}", one.service, one.method),
+        [one] => api::plain_line(&one.service, &one.method),
         [first, rest @ ..] => format!(
-            "{} · {} and {} more",
-            first.service,
-            first.method,
+            "{} and {} more",
+            api::plain_line(&first.service, &first.method),
             rest.len()
         ),
     }
@@ -146,7 +160,7 @@ fn level_words(level: &str) -> &'static str {
 }
 
 fn proposal_lines(p: &Proposal, user: &str, selected: bool, details: bool) -> Vec<String> {
-    let by = if p.proposer == user {
+    let by = if same(&p.proposer, user) {
         "you".to_string()
     } else {
         p.proposer.clone()
@@ -313,7 +327,7 @@ pub fn to_approve(m: &Model) -> std::result::Result<(u64, bool), String> {
             "Proposal {} has the approvals it needs: s sends it.",
             p.id
         )),
-        Group::ForOthers if p.approved.iter().any(|a| a.member == m.user) => {
+        Group::ForOthers if p.approved.iter().any(|a| same(&a.member, &m.user)) => {
             Err(format!("You have approved proposal {} already.", p.id))
         }
         Group::ForOthers => Err(format!("Proposal {} is not yours to approve.", p.id)),
