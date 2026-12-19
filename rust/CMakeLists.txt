@@ -217,6 +217,18 @@ add_test(
     COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
+# The terminal's own tests (clpsi: its driver, vault process, hand-over, views' host) and the crates the keys
+# and names come from: the vault module, the app keys, the account names, the reserved names, the load tool.
+# NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
+# key code by the drivers (clpsi-drivers) and the walks alone. In the same target folder as `rs-tests`.
+# clpsi's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
+# `rust` step of the top CMakeLists.txt). On Linux that one test is red today: gofractally/psibase#2716.
+add_test(
+    NAME rs-test-terminal
+    COMMAND env CLPSI_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p clpsi -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
+)
+set_tests_properties(rs-test-terminal PROPERTIES TIMEOUT 1800)
+
 # The signer module of the verify-384 key type (gofractally/psibase#2554)
 # and the loader of signer modules outside a browser:
 # - the module's code against its published vectors, natively;
@@ -465,7 +477,7 @@ endif()
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # The client plugins' own tests, each with a played host, run natively (no chain), in the form of
