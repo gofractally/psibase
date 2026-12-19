@@ -22,12 +22,17 @@ use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
 /// (`btc.<account>.16`): the first a trustee may give a meaning.
-pub const HELD: u8 = tokens::KIND_FIRST_FREE;
+pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
 /// withdrawal's allowance out of it, and any part may leave. Its trustee
 /// and its beneficiary deposit into it; nobody else does.
-pub const HELD_TERMS: u8 = tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS;
+pub const HELD_TERMS: tokens::Terms =
+    tokens::Terms::TRUSTEE_WITHDRAWS.with(tokens::Terms::BENEFICIARY_WITHDRAWS);
+/// The token's name: with the bridge's account `btc` as its issuer the
+/// token is called `btc` (a name that is its issuer's account name is
+/// shown alone).
+pub const TOKEN_NAME: &str = "btc";
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
@@ -105,8 +110,8 @@ fn credit(token: u32, owner: AccountNumber, amount: u64, memo: &str) {
             amount.into(),
             memo.into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
     }
 }
@@ -336,11 +341,20 @@ pub mod service {
         let relay = btcrelay::Wrapper::call().getState();
         assert_eq!(p.network, relay.network, "Relay network mismatch");
         let t = Tokens::call();
-        let token = t.create(8.try_into().unwrap(), u64::MAX.into());
-        // The bridge is the token's issuer, for good: it created it.
-        // Unrecallable; nobody but the bridge puts the token into the
-        // bridge's own balance; and the escrow it holds for each account.
-        t.setTokenConf(token, 0, true);
+        // The bridge is the token's issuer, for good: it creates it, with
+        // its name, and gives up taking funds back by its right as
+        // issuer (unrecallable). It routes nothing of the token to
+        // itself: the token is an ordinary one that any account may
+        // accept, hold and send. Nobody but the bridge puts the token
+        // into the bridge's own balance; and the escrow it holds for each
+        // account.
+        let token = t.createNamed(
+            8.try_into().unwrap(),
+            u64::MAX.into(),
+            tokens::TokenSettings::UNRECALLABLE,
+            tokens::Proxies::NONE,
+            psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
+        );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
         index_events();
@@ -609,8 +623,8 @@ pub mod service {
             locked.into(),
             "Bitcoin withdrawal authorization".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
         c.escrow = plus(c.escrow, locked);
         let id = c.next_request;
