@@ -1,0 +1,13 @@
+[package]
+name = "signing-owner"
+description = "What the owner of a signing key implements to be told when a signature is published (the action signhash calls)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true

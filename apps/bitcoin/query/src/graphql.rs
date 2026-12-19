@@ -1,6 +1,9 @@
-//! What the Bitcoin app's page shows of the bridge, as GraphQL: the door
-//! the app's client plugin asks at (`host::query`), as the signed-in
-//! account.
+//! What the Bitcoin app's page shows of the bridge: ONE GraphQL schema,
+//! SERVED AS pql AND NOTHING ELSE (`psibase::serve_pql`: `POST /pql`,
+//! `GET /pql-schema`). No query text is parsed here: the app's client
+//! plugin sends text (`host::read`), which its host compiles against the
+//! published schema; a tool that posts text to `/graphql` is answered by
+//! the node's virtual door. Asked as the signed-in account.
 //!
 //! `bridge`: the bridge's and the relay's state. Anybody's to read.
 //! `mine(owner)`: what is one account's own (what the bridge holds for it,
@@ -8,12 +11,12 @@
 //! account and to nobody else.
 //! `credited(outpoints)`: whether the bridge has credited a Bitcoin output.
 //! The bridge's outputs are public on Bitcoin; it says nothing of whose.
+//! `payout(batch)`: a batch's Bitcoin transaction, whole, once two signers
+//! have signed it: anybody's to read and to send to Bitcoin.
 //!
 //! Every list is bounded: the newest rows, at most the stated number.
-use async_graphql::{Object, SimpleObject};
 use btcbridge::{
-    AddressTable, BatchTable, ConfigTable, DepositFeesTable, RequestTable, SignatureTable,
-    UtxoTable,
+    AddressTable, BatchTable, ConfigTable, RequestTable, RevisionTable, SignatureTable, UtxoTable,
 };
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
@@ -29,8 +32,24 @@ pub struct Query {
     pub user: Option<AccountNumber>,
 }
 
+/// What a resolver answers: its value, or why not, in words.
+type Answer<T> = Result<T, String>;
+
+/// The id of the Bitcoin transaction a batch's revision plans, as Bitcoin
+/// shows it (the plan's own word: no signature changes it).
+fn planned_txid(batch: u32, revision: u32) -> Option<String> {
+    let r = RevisionTable::read()
+        .get_index_pk()
+        .get(&(batch, revision))?;
+    serde_json::from_str::<serde_json::Value>(&r.plan)
+        .ok()?
+        .get("txid")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// The bridge and the Bitcoin relay it reads.
-#[derive(SimpleObject, Default)]
+#[derive(psio::GraphqlObject, Default)]
 pub struct Bridge {
     /// False until the bridge is set up: then the rest is empty.
     pub ready: bool,
@@ -52,17 +71,23 @@ pub struct Bridge {
     pub min_deposit: u64,
     pub min_withdrawal: u64,
     pub service_fee: u64,
-    /// The share of a deposit kept as its fee, in hundredths of a percent.
+    /// The share of a deposit kept as its fee now, in hundredths of a
+    /// percent.
     pub deposit_fee_bps: u32,
+    /// A fee that was announced and does not apply yet: the share, and
+    /// from when (seconds since 1970). None announced: the fee that
+    /// applies, and 0.
+    pub next_fee_bps: u32,
+    pub next_fee_at: u64,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct MyAddress {
     pub index: u32,
     pub address: String,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct MyWithdrawal {
     pub id: u64,
     pub address: String,
@@ -77,12 +102,17 @@ pub struct MyWithdrawal {
     /// How many of the three signers' signatures the bridge has for that
     /// batch's transaction.
     pub signed: u32,
-    /// The Bitcoin transaction that pays it, once the bridge fixed one.
+    /// The id of the Bitcoin transaction that pays it, once it is in a
+    /// batch (the batch's transaction as it is now: a raised fee makes it
+    /// another). Empty: in no batch yet.
     pub txid: String,
+    /// While it waits for a batch (status 0): from when (seconds since
+    /// 1970) anybody may have the batch made (`makeBatch`). Otherwise 0.
+    pub due: u64,
 }
 
 /// What is one account's own.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct Mine {
     /// What the bridge holds for the account, in satoshis.
     pub held: u64,
@@ -92,14 +122,16 @@ pub struct Mine {
     pub withdrawals: Vec<MyWithdrawal>,
 }
 
-#[Object]
+#[psio::graphql_object]
 impl Query {
-    async fn bridge(&self) -> Bridge {
+    /// The bridge's and the relay's state. Anybody's to read.
+    fn bridge(&self) -> Bridge {
         let Some(config) = ConfigTable::read().get_index_pk().get(&()) else {
             return Bridge::default();
         };
         let policy: serde_json::Value = serde_json::from_str(&config.policy).unwrap_or_default();
         let sats = |name: &str| policy.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        let (fee, next_fee_bps, next_fee_at) = btcbridge::deposit_fee_said(btcbridge::now());
         let relay = btcrelay::Wrapper::call().findState();
         let tip = relay
             .as_ref()
@@ -128,19 +160,16 @@ impl Query {
             min_deposit: sats("min_deposit"),
             min_withdrawal: sats("min_withdrawal"),
             service_fee: sats("service_fee"),
-            deposit_fee_bps: DepositFeesTable::read()
-                .get_index_pk()
-                .get(&())
-                .map_or(0, |f| f.current.fee_bps as u32),
+            deposit_fee_bps: fee as u32,
+            next_fee_bps: next_fee_bps as u32,
+            next_fee_at,
         }
     }
 
     /// Only `owner` may ask.
-    async fn mine(&self, owner: AccountNumber) -> async_graphql::Result<Mine> {
+    fn mine(&self, owner: AccountNumber) -> Answer<Mine> {
         if self.user != Some(owner) {
-            return Err(async_graphql::Error::new(
-                "this is the account's own: only that account may read it",
-            ));
+            return Err("this is the account's own: only that account may read it".to_string());
         }
         let held = if ConfigTable::read().get_index_pk().get(&()).is_some() {
             btcbridge::Wrapper::call().heldFor(owner)
@@ -168,21 +197,20 @@ impl Query {
             .filter(|r| r.status != PAID)
             .take(MAX_ROWS)
             .map(|r| {
-                let signed = if r.batch == 0 {
-                    0
-                } else {
-                    BatchTable::read()
+                let batch = (r.batch != 0)
+                    .then(|| BatchTable::read().get_index_pk().get(&r.batch))
+                    .flatten();
+                let signed = batch.as_ref().map_or(0, |b| {
+                    SignatureTable::read()
                         .get_index_pk()
-                        .get(&r.batch)
-                        .map_or(0, |b| {
-                            SignatureTable::read()
-                                .get_index_pk()
-                                .range(
-                                    (b.id, b.current_revision, 0)..=(b.id, b.current_revision, 2),
-                                )
-                                .count() as u32
-                        })
-                };
+                        .range((b.id, b.current_revision, 0)..=(b.id, b.current_revision, 2))
+                        .count() as u32
+                });
+                let txid = batch
+                    .as_ref()
+                    .and_then(|b| planned_txid(b.id, b.current_revision))
+                    .unwrap_or_default();
+                let due = if r.status == 0 { btcbridge::due(&r) } else { 0 };
                 MyWithdrawal {
                     id: r.id,
                     address: r.address,
@@ -192,7 +220,8 @@ impl Query {
                     status: r.status,
                     batch: r.batch,
                     signed,
-                    txid: r.txid,
+                    txid,
+                    due,
                 }
             })
             .collect();
@@ -203,11 +232,24 @@ impl Query {
         })
     }
 
+    /// The Bitcoin transaction of `batch` as it is now, whole (hex), once
+    /// two of the three signers have signed it: what anybody may send to
+    /// Bitcoin. None before that, and for no batch. Anybody's to read: it
+    /// is public on Bitcoin as soon as it is sent.
+    fn payout(&self, batch: u32) -> Option<String> {
+        let b = BatchTable::read().get_index_pk().get(&batch)?;
+        RevisionTable::read()
+            .get_index_pk()
+            .get(&(b.id, b.current_revision))
+            .map(|r| r.raw)
+            .filter(|raw| !raw.is_empty())
+    }
+
     /// For each output (`<txid>:<index>`, the id as Bitcoin shows it):
     /// whether the bridge has credited it. At most 32 at a time.
-    async fn credited(&self, outpoints: Vec<String>) -> async_graphql::Result<Vec<bool>> {
+    fn credited(&self, outpoints: Vec<String>) -> Answer<Vec<bool>> {
         if outpoints.len() > MAX_OUTPOINTS {
-            return Err(async_graphql::Error::new("at most 32 outputs at a time"));
+            return Err("at most 32 outputs at a time".to_string());
         }
         outpoints
             .iter()
@@ -218,7 +260,7 @@ impl Query {
                     .filter(|(txid, _)| {
                         txid.len() == 64 && txid.bytes().all(|b| b.is_ascii_hexdigit())
                     })
-                    .ok_or_else(|| async_graphql::Error::new("an output is <txid>:<index>"))?;
+                    .ok_or_else(|| "an output is <txid>:<index>".to_string())?;
                 Ok(UtxoTable::read()
                     .get_index_pk()
                     .get(&format!("{}:{:08x}", txid.to_lowercase(), vout))

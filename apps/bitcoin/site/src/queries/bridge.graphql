@@ -1,0 +1,13 @@
+{
+  user
+  bridge {
+    ready network token paused reason
+    required relayHeight relayTime relayPaused
+    minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt
+  }
+  mine {
+    held
+    addresses { index address }
+    withdrawals { id address amount maxFee serviceFee status batch signed txid due canCancel }
+  }
+}
