@@ -295,7 +295,8 @@ fn site_now(chain: &Chain, account: AccountNumber) -> [u8; 32] {
 
 /// The UI events since they were last taken: the changes of code
 /// (`setcode`'s, to everybody) as (account, hash), and the changes of a
-/// site (this service's, to the account alone) as (account, folder).
+/// site (this service's; of an account that has not made itself public,
+/// as all of these: to the account alone) as (account, folder).
 fn ui_events(
     chain: &Chain,
 ) -> (

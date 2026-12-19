@@ -151,11 +151,29 @@ fn site_in(entries: &[Entry]) -> Option<Checksum256> {
         .map(|entry| entry.cid.digest)
 }
 
+/// WHO HEARS THAT AN ACCOUNT'S SITE CHANGED (gofractally/psibase#2705):
+/// everybody, where the site itself is served to everybody; the account
+/// alone otherwise. "Served to everybody" is not decided here: it is the
+/// account's own word in the http service (`setPublic`), the one rule by
+/// which a request to the account's host is answered for someone who is
+/// not signed in (HttpServer.cpp, `servedSignedOut`). A site that is
+/// behind the sign-in gate is told to nobody but its account: default
+/// deny. The word is read when the site changes: an account that makes
+/// itself public, or takes that back, emits nothing here, and its next
+/// change of site goes by the new word.
+fn site_audience(account: AccountNumber) -> event_wire::Audience {
+    if psibase::services::http_server::Wrapper::call().isPublic(account) {
+        event_wire::Audience::Public
+    } else {
+        event_wire::Audience::of(&[account.value])
+    }
+}
+
 /// The account's `/site` is another folder than it was (`now`; none: it
 /// has none): the merkle event (`crate::SiteSet`), and the UI event to
-/// the account. Called from the two places an account's top folder is
-/// written (`close`, and `set_path` of the whole files), so no action
-/// changes a site without it.
+/// whoever the site is served to (`site_audience`). Called from the two
+/// places an account's top folder is written (`close`, and `set_path` of
+/// the whole files), so no action changes a site without it.
 fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     let folder = now.unwrap_or_default();
     // The `events` service holds the tree of the block's merkle events
@@ -166,11 +184,7 @@ fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     }
     let mut data = account.value.to_le_bytes().to_vec();
     data.extend_from_slice(&folder);
-    let packed = event_wire::pack(
-        &event_wire::Audience::of(&[account.value]),
-        crate::UI_SITE_CHANGED,
-        &data,
-    );
+    let packed = event_wire::pack(&site_audience(account), crate::UI_SITE_CHANGED, &data);
     #[cfg(target_family = "wasm")]
     unsafe {
         psibase::native_raw::emitEvent(
