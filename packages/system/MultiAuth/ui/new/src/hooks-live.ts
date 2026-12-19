@@ -8,8 +8,8 @@
 //                events; the page is handed each answer and reads nothing.
 //   invites       The same query's other part: the shared accounts the person is invited to. `accept_invite` and `decline_invite`
 //                are the plugin's own calls, one transaction of the person's each.
-//   review       No call of the plugin's at all: the dock is asked for the account's own page, at what waits in it
-//                (review.ts). An approval is taken there, where the proposal's own service describes it; this page takes none.
+//   review       No call of the plugin's at all: the dock is asked for the proposal's own page, on the account's
+//                page (review.ts). An approval is taken there, where it is said in full what is approved; this page takes none.
 //   making       `create` is the plugin's call (`auth-multi::newAccount`: the person is in it at once and alone,
 //                everybody else is invited at the level that approves; one number for a send and for a change of
 //                who is in it).
@@ -25,7 +25,7 @@ import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Session, SharedHooks } from "./hooks";
 import { createArgs, plugin, watchInvites, watchShared } from "./plugin-live";
-import { openWaiting } from "./review";
+import { openProposal } from "./review";
 import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
@@ -70,5 +70,5 @@ export const hooks: SharedHooks = {
         accept: async (name) => void (await plugin.callAs(me(), "accept_invite", { account: name })),
         decline: async (name) => void (await plugin.callAs(me(), "decline_invite", { account: name })),
     },
-    review: (account) => openWaiting(account),
+    review: (account, id) => openProposal(account, id),
 };

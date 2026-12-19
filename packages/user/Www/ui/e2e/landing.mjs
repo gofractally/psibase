@@ -475,7 +475,6 @@ await step("the featured apps lead to the apps", async () => {
         links.map((a) => ({ app: a.dataset.appLink, href: a.href, name: a.querySelector("h3").innerText.trim(), host: a.querySelector("small").innerText.trim() })),
     );
     const expected = [
-        ["exchange", "Exchange"],
         ["tokens", "Wallet"],
         ["btc", "Bitcoin"],
         ["ethbridge", "Ethereum bridge"],

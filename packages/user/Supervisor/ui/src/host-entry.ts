@@ -37,6 +37,7 @@ import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
+import { isDockSignedRequest } from "./host/signed-dock";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
@@ -251,6 +252,23 @@ const switches = () => (backgroundSends ??= import("./host/background-store").th
     set: async (user: string, app: string, on: boolean, reason?: string) => (await switches()).set(await chainId, user, app, on, reason),
 };
 
+// THE LOG OF WHAT THIS BROWSER SENT, FOR A DEVELOPER AND A TEST (host/signed-rows.ts): read, and an app's leave to
+// read it given or taken back, from HERE, the context of this frame, as the list above is: `signedLog.rows(user)`,
+// `signedLog.readers(user)`, `signedLog.setReader(user, app, allowed)` and `signedLog.forgetReader(user, app)` (as
+// if the app never asked) in the browser's console with this frame chosen, or a test's script evaluated in it. No
+// page of an app and no plugin can reach this object. The messages that give an app leave are the dock's top
+// page's (host/signed-dock.ts).
+(globalThis as { signedLog?: unknown }).signedLog = {
+    rows: async (user: string, options?: { before?: number; limit?: number }) => {
+        const rows = await import("./host/signed-rows");
+        await rows.foldNoted({ chain: () => chainId, store: rows.browserSigned() }).catch(() => undefined);
+        return rows.browserSigned().list(await chainId, user, options);
+    },
+    readers: async (user: string) => (await import("./host/signed-rows")).browserSigned().readers(await chainId, user),
+    setReader: async (user: string, app: string, allowed: boolean) => (await import("./host/signed-rows")).browserSigned().setReader(await chainId, user, app, allowed),
+    forgetReader: async (user: string, app: string) => (await import("./host/signed-rows")).browserSigned().forgetReader(await chainId, user, app),
+};
+
 // As the legacy frame's `shouldHandleMessage` (main.ts): only the window
 // that embeds this frame, only if it is the top window (or this origin's
 // own page embeds it), only an origin of this network. Stricter than that
@@ -271,9 +289,9 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, and its
-    // four on the background switches, host/background-dock.ts.)
-    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data)) return;
+    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
+    // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;

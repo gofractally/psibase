@@ -16,17 +16,23 @@
 //   4  TWO, in a browser of their own, finds the invitation on the same page: the account, who is in it, who asked,
 //      "Accept" and "Decline". ONE press of "Accept" is ONE transaction. TWO is then one of its people, and it
 //      needs "2 of 2": ON TWO'S PAGE, IN THE RECORD, AND ON ONE'S PAGE, WHICH NOBODY TOUCHED (it is watched)
-//   5  A CHANGE THAT BOTH MUST APPROVE: ONE proposes that the account be public. NO PAGE REACHED BY PRESSING MAKES A
-//      PROPOSAL (that comes with acting as a shared account): it is asked of the plugin from ONE's page's own
-//      document, one transaction of ONE's. It shows on TWO's page BY ITSELF, in the window, as a NOTICE: "Waiting
-//      for approval", who proposed it, "1 of 2 approved", and ONE control, "Review". THIS PAGE TAKES NO APPROVAL:
-//      no button of it says Approve, and the proposer's reason is quoted under their name, never the page's own
-//      line. ONE press of "Review" is NO transaction and no passkey prompt: the dock shows the account's own page
-//      at what waits in it (/#/<account>/waiting), where the proposal is listed as its service describes it, WITH
-//      WHAT AN APPROVER MUST KNOW ("<account> would be public. ...") in the window ABOVE the card's buttons.
-//      THE APPROVAL AND THE SEND ON THE ACCOUNT'S PAGE ARE NOT WALKED HERE, and nothing is held about them: they
-//      are walked with acting as a shared account. Looking approved nothing (the chain: still 1 of 2). TWO goes
-//      back to "New shared account" by the account menu; the notice is there again
+//   5  A CHANGE THAT THREE MUST APPROVE, AND TWO'S APPROVAL OF IT, which is not the last.
+//      5a the command line's account makes a third shared account and invites ONE and TWO; both accept: 3 of 3
+//      5b ONE proposes that it be public. NO PAGE REACHED BY PRESSING MAKES A PROPOSAL (that comes with acting as a
+//         shared account): it is asked of the plugin from ONE's page's own document, one transaction of ONE's. It
+//         shows on TWO's page BY ITSELF, in the window, as a NOTICE: "Waiting for approval", who proposed it,
+//         "1 of 3 approved", and ONE control, "Review". THAT PAGE TAKES NO APPROVAL: no button of it says
+//         Approve, and the proposer's reason is quoted under their name. ONE press of "Review" is NO transaction
+//         and no passkey prompt: the dock shows THE PROPOSAL'S OWN PAGE on the account's page
+//         (/#/<account>/waiting/<proposal>), which says IN FULL what it would do, read here from the page: every
+//         person at their level (the chain's own people), how many are keys, what a send and a change of control
+//         would need, public "Yes" with "Now: No" beside it, how long proposals stay open; the reason quoted as
+//         ONE's, in no line of the page's own. WHAT PUBLIC OPENS AND THE APPROVING CONTROLS ARE IN THE WINDOW
+//         (1280x800) without scrolling, the caution above "Approve". ONE press of "Approve" is ONE transaction and
+//         no passkey prompt; the page says "Approved. 2 of 3 have approved."; the chain says 2 of 3, not complete
+//      5c the same once more in a phone's window (390x844), for a second proposal that also changes how long
+//         proposals stay open: the changed figure with what it is now, and the controls in the window
+//      THE LAST APPROVAL AND THE SEND ARE NOT WALKED HERE, and nothing is held about them.
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
 //   7  AN INVITATION DECLINED: ONE makes a second shared account and invites TWO; TWO's page shows it by itself;
 //      "Decline", one transaction; it is gone from TWO's page and TWO is no longer "Invited" on ONE's; the account
@@ -47,7 +53,7 @@
 // to be seen failing its own step.)
 import { ROOT, handOff, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, addApp, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, inView, note, notes, onePrimary, person, plainWords, press, reads, red, reds, refusedNames, shot,
+    ENGINE, T, accountMenu, addApp, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, inView, notes, onePrimary, person, plainWords, press, reads, red, reds, refusedNames, shot,
     signUp, step, tally, type, until, words,
 } from "./walk-lib.mjs"; // prettier-ignore
 
@@ -59,8 +65,8 @@ const stopAt = Number(process.env.STOP ?? 99);
 const producer = handOff().chain.producer;
 let one, two;
 try {
-    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"); // prettier-ignore
-    console.log(`the walk: ${ENGINE}; ${ONE} and ${TWO}; shared accounts ${A}, ${B}, and ${C} (the command line's) at https://home.${ROOT}`);
+    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"), D = freeName("sd"); // prettier-ignore
+    console.log(`the walk: ${ENGINE}; ${ONE} and ${TWO}; shared accounts ${A}, ${B}, and ${C} and ${D} (the command line's) at https://home.${ROOT}`);
     one = await person("one", { width: 1280, height: 800 });
     two = await person("two", { width: 1280, height: 800 });
     /** ONE's page and TWO's page of "New shared account". Each is opened once and stays: what changes on it later came by itself. */
@@ -193,79 +199,164 @@ try {
             return `"Add app": ${opened.cost}; the invitation: ${shown.account} ${shown.rule}, from ${shown.by}; Accept: ${cost}; both pages: ${mine.rule}, in it ${mine.in.join(", ")}; the record: needs ${record.needed} of ${record.approvers}, a change of its people ${record.control}`;
         });
 
-    if (stopAt >= 5)
-        await step(two, `5. a change both must approve: ${ONE} proposes that ${A} be public (asked of the plugin: no page reached by pressing proposes); ${TWO}'s page shows a notice of it by itself, with "Review" and no "Approve"; ONE press of "Review": no transaction; the account's own page shows it with what an approver must know, above its buttons`, async () => {
-            const REASON = "Open the books for the audit";
-            const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
-            const now = await askPlugin(page1, "record", { account: A });
-            check(now.ok && now.value && now.value.public === false, `the record of ${A} before the change: ${JSON.stringify(now)}`);
+    if (stopAt >= 5) {
+        // AN ACCOUNT WHERE TWO'S APPROVAL IS NOT THE LAST: three people, all three needed. The third is the command
+        // line's account, which makes it and invites ONE and TWO (as in step 9: no page here makes an account for
+        // somebody else's hand).
+        const REASON = "Open the books for the audit";
+        const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+        const LEVEL = { view: "View", propose: "Propose", approve: "Approve" };
+        const days = (seconds) => {
+            check(seconds > 0 && seconds % 86400 === 0, `proposals of ${D} stay open ${seconds} s: the walk words whole days only`);
+            return `${seconds / 86400} day${seconds === 86400 ? "" : "s"}`;
+        };
+        const notice = async (r) => {
+            const quoted = r.locator("blockquote.said");
+            return { what: await text(r, ".what"), line: await text(r, ".line small"), offers: await r.locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim())), yours: await r.getAttribute("data-yours"), quoted: (await quoted.count()) ? { by: await quoted.getAttribute("data-said-by"), words: await text(quoted, "q"), under: await text(quoted, "cite") } : null };
+        };
+        /** WHAT THE PROPOSAL'S PAGE SAYS IT WOULD DO, read from the page: each section's lines as they are drawn. */
+        const toldOn = (own) =>
+            own.locator(".told .sec").evaluateAll((sections) =>
+                Object.fromEntries(sections.map((sec) => [sec.dataset.section, [...sec.querySelectorAll("[data-line]")].map((row) => ({ name: row.dataset.line, value: row.querySelector("[data-value]").textContent, now: row.querySelector("[data-now]")?.textContent ?? null, differs: row.dataset.change }))])),
+            );
+        const as = (name, value, now = null) => ({ name, value, now: now === null ? null : `Now: ${now}`, differs: now === null ? "same" : "changed" });
+
+        await step(two, `5a. an account of three where all three approve: ${producer} (the command line's) makes ${D} and invites ${ONE} and ${TWO}; each accepts (${TWO} by ONE press of "Accept"): it needs 3 of 3`, async () => {
+            const made = await pushAsProducer([{ sender: producer, service: APP, method: "newAccount", data: { name: D, needed: 3, control: 3, invited: [{ person: ONE, level: APPROVE }, { person: TWO, level: APPROVE }] } }]);
+            check(made.code === 0, `${producer} could not make ${D}: ${words(made.said).slice(-300)}`);
+            // (ONE's part is not what is walked here: asked of the plugin from ONE's page's own document, one transaction of ONE's.)
+            const joining = counted(one);
+            const joined = await askPlugin(page1, "accept_invite", { account: D }, ONE);
+            check(joined.ok, `${ONE} could not accept the invitation to ${D}: ${joined.error}`);
+            const theirs = await costs(one, joining, { pushes: 1 }, `${ONE} accepting`);
+            const invite = page2.locator(`#invites [data-invite="${D}"]`);
+            await invite.waitFor({ state: "visible", timeout: T });
+            const accept = invite.locator(`button[aria-label="Accept @${D}"]`);
+            await inView(two.page, accept, "Accept");
+            const before = counted(two);
+            await press(two, two.page, page2, accept, `Invitations: Accept @${D}`);
+            await page2.locator(`#shared [data-group="${D}"][data-pending="false"]`).waitFor({ state: "visible", timeout: T });
+            await until(`the invitation of ${D} gone from ${TWO}'s page`, async () => (await invite.count()) === 0);
+            const cost = await costs(two, before, { pushes: 1 }, "Accept");
+            await until(`${TWO}'s page saying 3 of 3 of ${D}`, async () => (await text(page2, `#shared [data-group="${D}"] .chip.count`)) === "3 of 3");
+            const record = await recordOf(page2, D);
+            check(same(record, { members: [`${producer}:approve`, `${ONE}:approve`, `${TWO}:approve`], invited: [], needed: 3, approvers: 3, control: 3, public: false }), `the record of ${D}, read as ${TWO}: ${JSON.stringify(record)}`);
+            return `${producer} made ${D} from the command line; ${ONE} accepted (${theirs}); ${TWO}: Accept, ${cost}; the record: needs ${record.needed} of ${record.approvers}, members ${record.members.join(", ")}`;
+        });
+
+        /**
+         * ONE PROPOSAL, FROM ITS NOTICE TO TWO'S APPROVAL, in a window of `width` x `height`. ONE proposes `change` of
+         * the record of D (asked of the plugin from ONE's page's own document: no page reached by pressing proposes).
+         * `rules`: the lines the proposal's page must show under "Rules", from the record before and the change.
+         */
+        const approveOne = async ({ width, height }, change, rules) => {
+            const now = await askPlugin(page1, "record", { account: D });
+            check(now.ok && now.value && now.value.public === false, `the record of ${D} before the change: ${JSON.stringify(now)}`);
+            const next = { needed: now.value.approvals_needed, control: now.value.control_needed, public: now.value.public, lifetime: Number(now.value.lifetime), ...change(now.value) };
             const proposing = counted(one);
-            const proposed = await askPlugin(page1, "propose_set_record", { account: A, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), needed: now.value.approvals_needed, control: now.value.control_needed, public: true, lifetime: now.value.lifetime, reason: REASON }, ONE); // prettier-ignore
+            const proposed = await askPlugin(page1, "propose_set_record", { account: D, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), ...next, reason: REASON }, ONE); // prettier-ignore
             check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
             const id = Number(proposed.value);
             const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
-            // TWO'S PAGE, WHICH NOBODY TOUCHED: a notice of what waits comes by itself.
-            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            // TWO'S WINDOW, as wide and as high as said. The page in it is not loaded again: the notice comes by itself.
+            await two.page.setViewportSize({ width, height });
+            const row = page2.locator(`#shared [data-group="${D}"] [data-waiting="${id}"]`);
             await row.waitFor({ state: "visible", timeout: T });
+            // (In a phone's window a list is scrolled to what is looked for, as a person does. What must be in the
+            // window WITHOUT scrolling is the opened proposal's caution and controls, below.)
+            if (width <= 700) await row.scrollIntoViewIfNeeded();
             check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
-            const notice = async (r) => {
-                const quoted = r.locator("blockquote.said");
-                return { what: await text(r, ".what"), line: await text(r, ".line small"), offers: await r.locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim())), yours: await r.getAttribute("data-yours"), quoted: (await quoted.count()) ? { by: await quoted.getAttribute("data-said-by"), words: await text(quoted, "q"), under: await text(quoted, "cite") } : null };
-            };
             const waits = await notice(row);
             // THE NOTICE: the page's own words are the same whatever was proposed; the reason is the proposer's, quoted under their name.
-            check(same(waits, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "true", quoted: { by: ONE, words: REASON, under: `@${ONE}` } }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
-            // THIS PAGE TAKES NO APPROVAL: nothing on it that can be pressed says so.
+            check(same(waits, { what: "Waiting for approval", line: `@${ONE} · 1 of 3 approved`, offers: ["Review"], yours: "true", quoted: { by: ONE, words: REASON, under: `@${ONE}` } }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
+            // THAT PAGE TAKES NO APPROVAL: nothing on it that can be pressed says so.
             const approving = await page2.locator("button, a").evaluateAll((all) => all.map((b) => b.textContent.trim()).filter((said) => /approve/i.test(said)));
             check(approving.length === 0, `"New shared account" offers ${JSON.stringify(approving)}`);
-            // (ONE made it: it is not theirs to approve, and theirs to look at.)
-            const mine = page1.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
-            await mine.waitFor({ state: "visible", timeout: T });
-            const theirs = await notice(mine);
-            check(same({ ...theirs, quoted: null }, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "false", quoted: null }), `${ONE}'s own page says of it: ${JSON.stringify(theirs)}`);
             const review = row.locator("button", { hasText: /^Review$/ });
             await inView(two.page, review, "Review");
             await plainWords(two, page2, "New shared account, with something waiting");
-            await shot(two, two.page, "5-notice");
-            // ONE PRESS OF "REVIEW": the dock shows the account's own page, at what waits in it. Nothing is sent.
+            await shot(two, two.page, `5-notice-${width}`);
+            // ONE PRESS OF "REVIEW": the dock shows THE PROPOSAL'S OWN PAGE, on the account's page. Nothing is sent.
             const before = counted(two);
-            await press(two, two.page, page2, review, `Your shared accounts: Review what waits in @${A}`);
-            const own = await until(`the page of ${A}, at what waits in it`, async () => {
+            await press(two, two.page, page2, review, `Your shared accounts: Review what waits in @${D}`);
+            const own = await until(`the page of proposal ${id} of ${D}`, async () => {
                 const frame = frameOf(two.page, APP);
-                return frame && frame !== page2 && new URL(frame.url()).pathname === "/" && new URL(frame.url()).hash === `#/${A}/waiting` ? frame : undefined;
+                return frame && frame !== page2 && new URL(frame.url()).pathname === "/" && new URL(frame.url()).hash === `#/${D}/waiting/${id}` ? frame : undefined;
             });
-            const card = own.locator(`[data-proposal="${id}"]`);
-            await card.waitFor({ state: "visible", timeout: T });
-            const cost = await costs(two, before, { pushes: 0 }, "Review");
-            check(new URL(two.page.url()).pathname === `/@${APP}/` && new URL(two.page.url()).hash === `#/${A}/waiting`, `Home's address is ${two.page.url()}`);
-            // THE ACCOUNT'S OWN PAGE: the proposal as its service describes it, and what an approver must know.
-            // (What the card's buttons say and do is not held here: only that what an approver must know comes before them.)
-            const shown = { title: await text(card, ".title"), from: await text(card, ".sub2"), cautions: (await card.locator("[data-caution] small").allInnerTexts()).map(words), offers: await card.locator(".acts button").evaluateAll((all) => all.map((b) => b.textContent.trim())) };
-            check(shown.title === `Change who controls ${A}: 2 of 2, 2 listed, public`, `the proposal is titled "${shown.title}"`);
-            check(shown.from.startsWith(`${A} · proposed by ${ONE} · `), `the card says "${shown.from}"`);
-            check(same(shown.cautions, [`${A} would be public. ${MEANS}`]), `what an approver must know, as shown: ${JSON.stringify(shown.cautions)}`);
-            // IN THE WINDOW, AND BEFORE ANYTHING THAT APPROVES: the caution is drawn above every button the card has under its title.
-            const caution = await inView(two.page, card.locator("[data-caution]"), "what an approver must know");
-            check(shown.offers.length > 0, "the card has no button under its title");
-            const acts = await inView(two.page, card.locator(".acts"), "the card's buttons");
-            check(caution.y + caution.height <= acts.y, `the caution (y ${Math.round(caution.y)} to ${Math.round(caution.y + caution.height)}) is not above the buttons (y ${Math.round(acts.y)})`);
-            const lower = await card.locator("button").evaluateAll((all, top) => all.filter((b) => !b.classList.contains("card-top") && b.getBoundingClientRect().top < top).map((b) => b.textContent.trim()), await card.locator("[data-caution]").evaluate((c) => c.getBoundingClientRect().bottom));
-            check(lower.length === 0, `buttons drawn before the caution: ${JSON.stringify(lower)}`);
-            await plainWords(two, own, `the page of ${A}, Waiting`);
-            await shot(two, two.page, "5-review");
-            // NOTHING WAS APPROVED BY LOOKING.
+            await own.locator(".told .says").first().waitFor({ state: "visible", timeout: T });
+            const looking = await costs(two, before, { pushes: 0 }, "Review");
+            check(new URL(two.page.url()).pathname === `/@${APP}/` && new URL(two.page.url()).hash === `#/${D}/waiting/${id}`, `Home's address is ${two.page.url()}`);
+            check((await own.locator("body").getAttribute("data-width")) === (width <= 700 ? "narrow" : "wide"), `the page is laid out ${await own.locator("body").getAttribute("data-width")} in a window ${width} wide`);
+
+            // WHAT IS APPROVED, IN FULL, read from the page: every person as they would be, every rule, and beside
+            // what differs from now, what it is now. The people are the chain's own (the change leaves them as they are).
+            const title = await text(own, ".told .big-title");
+            check(title === `Change who controls ${D}: ${next.needed} of 3, 3 listed${next.public ? ", public" : ""}`, `the proposal's page is titled "${title}"`);
+            const told = await toldOn(own);
+            const people = [...now.value.members.map((m) => as(m.account, LEVEL[m.level])), as("Keys", "None")];
+            check(same(Object.keys(told), ["People", "Rules"]), `the proposal's page has the sections ${JSON.stringify(Object.keys(told))}`);
+            check(same(told.People, people), `the people, as the proposal's page shows them: ${JSON.stringify(told.People)}; the chain's: ${JSON.stringify(people)}`);
+            const wanted = rules(now.value);
+            check(same(told.Rules, wanted), `the rules, as the proposal's page shows them: ${JSON.stringify(told.Rules)}; as proposed against now: ${JSON.stringify(wanted)}`);
+            check(wanted.some((line) => line.differs === "changed"), "the walk proposed nothing that differs from now");
+            check((await own.locator("[data-cannot-say], [data-not-compared]").count()) === 0, `the page says it cannot say, or could not compare: "${words(await own.locator("[data-cannot-say], [data-not-compared]").allInnerTexts().then((all) => all.join(" ")))}"`);
+            // THE PROPOSER'S REASON is theirs: quoted under their name, and no line of the page's own.
+            const quoted = own.locator(`.facts blockquote.said[data-said-by="${ONE}"]`);
+            check((await quoted.count()) === 1 && (await text(quoted, "q")) === REASON, `the reason on the proposal's page: ${JSON.stringify(await own.locator("blockquote.said").allInnerTexts())}`);
+            const inOwnVoice = await own.locator("#page").evaluate((root) => {
+                const copy = root.cloneNode(true);
+                copy.querySelectorAll("[data-said-by]").forEach((theirs) => theirs.remove());
+                return copy.textContent;
+            });
+            check(!inOwnVoice.includes(REASON), "the reason is said in the page's own words too");
+
+            // IN THE WINDOW, WITHOUT SCROLLING: what an approver must know, and under it the approving controls.
+            const cautions = (await own.locator(".decide [data-caution] small").allInnerTexts()).map(words);
+            check(same(cautions, next.public ? [`${D} would be public. ${MEANS}`] : []), `what an approver must know, beside the controls: ${JSON.stringify(cautions)}`);
+            const approve = own.locator('.decide [data-do="approve"]'), reject = own.locator('.decide [data-do="reject"]'); // prettier-ignore
+            const offers = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(offers, ["Reject", "Approve"]), `the proposal's page offers ${JSON.stringify(offers)} (this approval is not the last: 2 of 3)`);
+            const at = { caution: await inView(two.page, own.locator(".decide [data-caution]"), "what an approver must know"), reject: await inView(two.page, reject, "Reject"), approve: await inView(two.page, approve, "Approve") };
+            check(at.caution.y + at.caution.height <= at.approve.y, `the caution (y ${Math.round(at.caution.y)} to ${Math.round(at.caution.y + at.caution.height)}) is not above Approve (y ${Math.round(at.approve.y)})`);
+            const longer = await own.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+            // (The whole description, line by line as it is drawn, for the walk's report.)
+            const asRead = (await own.locator(".told").innerText()).split("\n").map(words).filter(Boolean).join(" / ");
+            await plainWords(two, own, `the page of proposal ${id} of ${D}`);
+            await shot(two, two.page, `5-proposal-${width}`);
+
+            // ONE PRESS OF "APPROVE": one transaction of TWO's, no passkey prompt. The page says it was taken, with the new count.
+            const pressing = counted(two);
+            await press(two, two.page, own, approve, `the proposal's page: Approve`);
+            const said = own.locator(".decide #said");
+            await said.waitFor({ state: "visible", timeout: T });
+            const cost = await costs(two, pressing, { pushes: 1 }, "Approve");
+            check(words(await said.innerText()) === "Approved. 2 of 3 have approved.", `after Approve the page says "${words(await said.innerText())}"`);
+            await inView(two.page, said, "what the page says after Approve");
+            check((await own.locator('.decide [data-do="approve"]').count()) === 0, "Approve is still offered after it was taken");
+            // THE CHAIN: two of three, and it waits for the third.
             const read = await askPlugin(page1, "proposal", { id });
             check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read)}`);
-            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), by: read.value.approved.map((a) => a.member), left: read.value.can_still_approve };
-            check(same(has, { complete: false, approvals: 1, by: [ONE], left: [TWO] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
-            note(`[${ENGINE}]`, `step 5, THE APPROVAL AND THE SEND ON THE ACCOUNT'S PAGE ARE NOT WALKED HERE, and nothing is held about them: they are walked with acting as a shared account`);
-            // BACK TO "NEW SHARED ACCOUNT", by the account menu: the notice is there again.
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member), left: read.value.can_still_approve };
+            check(same(has, { complete: false, approvals: 2, needed: 3, by: [ONE, TWO], left: [producer] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            await shot(two, two.page, `5-approved-${width}`);
+            // BACK TO "NEW SHARED ACCOUNT", by the account menu, in the window the walk goes on in.
+            await two.page.setViewportSize({ width: 1280, height: 800 });
             page2 = await backToNew(two);
-            const again = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            const again = page2.locator(`#shared [data-group="${D}"] [data-waiting="${id}"]`);
             await again.waitFor({ state: "visible", timeout: T });
-            check(same(await notice(again), waits), `back on "New shared account", the notice says ${JSON.stringify(await notice(again))}`);
-            return `proposed by ${ONE}: ${proposal}; the notice: "${waits.what}", ${waits.line}, [${waits.offers.join(", ")}], quoted from @${waits.quoted.by}: "${waits.quoted.words}"; Review: ${cost}; ${new URL(own.url()).host}/${new URL(own.url()).hash}: "${shown.title}", "${shown.cautions[0].slice(0, 40)}…" in the window above the card's buttons; the chain: still 1 of 2`;
+            const after = await notice(again);
+            check(after.line === `@${ONE} · 2 of 3 approved` && after.yours === "false", `back on "New shared account", the notice says ${JSON.stringify(after)}`);
+            const differing = [...told.People, ...told.Rules].filter((line) => line.differs !== "same").map((line) => `${line.name}: ${line.value} (${line.now})`);
+            return `proposed by ${ONE}: ${proposal}; the notice: ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; ${new URL(own.url()).hash} in a window ${width}x${height} (the page is ${longer > 0 ? `${longer} px longer than the window` : "no longer than the window"}): "${title}"; people ${told.People.map((line) => `${line.name} ${line.value}`).join(", ")}; differing from now: ${differing.join("; ")}; "${(cautions[0] ?? "").slice(0, 40)}…" at y ${Math.round(at.caution.y)}, [${offers.join(", ")}] at y ${Math.round(at.approve.y)} to ${Math.round(at.approve.y + at.approve.height)} of ${height}; Approve: ${cost}; the page: "Approved. 2 of 3 have approved."; the chain: 2 of 3, waits for ${has.left.join(", ")}; the description as it is read: ${asRead}`;
+        };
+
+        await step(two, `5b. ${ONE} proposes that ${D} be public; ${TWO}'s notice has "Review" alone; ONE press: the proposal's own page says in full what it would do, with what public opens and "Approve" in the window (1280x800); ONE press of "Approve": one transaction, no prompt, "Approved.", 2 of 3 on the chain`, () =>
+            approveOne({ width: 1280, height: 800 }, () => ({ public: true }), (was) => [as("To send", "3 of 3"), as("To change who controls it", "3 of 3"), as("Public", "Yes", "No"), as("Proposals stay open for", days(Number(was.lifetime)))]));
+        await step(two, `5c. the same in a phone's window (390x844), for a second proposal (public, and how long proposals stay open): the proposal in full, with the changed time beside what it is now, what public opens and "Approve" in the window above the tab bar; ONE press of "Approve": one transaction, "Approved.", 2 of 3`, () => {
+            const other = (was) => (Number(was.lifetime) === 3 * 86400 ? 2 * 86400 : 3 * 86400);
+            return approveOne({ width: 390, height: 844 }, (was) => ({ public: true, lifetime: other(was) }), (was) => [as("To send", "3 of 3"), as("To change who controls it", "3 of 3"), as("Public", "Yes", "No"), as("Proposals stay open for", days(other(was)), days(Number(was.lifetime)))]);
         });
+    }
 
     if (stopAt >= 6)
         await step(one, `6. a name that is taken (${A}) is refused in the page's words; the form stays with what was typed; nothing was made`, async () => {
