@@ -237,6 +237,7 @@ impl Host {
             block: 40,
             answer: Some(answer.into_bytes()),
             events: vec![],
+            time: 0,
         });
     }
 
@@ -246,6 +247,7 @@ impl Host {
             block,
             answer: None,
             events,
+            time: 0,
         });
     }
 

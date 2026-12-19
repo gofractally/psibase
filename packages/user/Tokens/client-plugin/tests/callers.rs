@@ -87,6 +87,7 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
                         block: 40,
                         answer: Some(SNAPSHOT.as_bytes().to_vec()),
                         events: vec![],
+                        time: 0,
                     };
                     (NEXT, psio::to_pssz(&update))
                 }
@@ -1264,6 +1265,7 @@ mod through_the_broker {
                             block: 40,
                             answer: Some(SNAPSHOT.as_bytes().to_vec()),
                             events: vec![],
+                            time: 0,
                         };
                         (NEXT, psio::to_pssz(&update))
                     }

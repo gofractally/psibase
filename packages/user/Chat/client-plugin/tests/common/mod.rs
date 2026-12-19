@@ -606,6 +606,7 @@ impl Host {
                                 block: 1,
                                 answer: Some(Vec::new()),
                                 events: Vec::new(),
+                                time: 0,
                             }),
                         );
                         continue;
@@ -746,6 +747,7 @@ impl Host {
                 block: 2,
                 answer: None,
                 events,
+                time: 0,
             }),
         );
         self.serve(None);

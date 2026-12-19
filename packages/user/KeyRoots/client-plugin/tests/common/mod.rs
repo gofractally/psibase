@@ -330,6 +330,7 @@ impl Host {
             block: self.block,
             answer: Some(self.own_answer(&self.own)),
             events: vec![],
+            time: 0,
         });
     }
 
@@ -339,6 +340,7 @@ impl Host {
             block,
             answer: None,
             events,
+            time: 0,
         });
     }
 

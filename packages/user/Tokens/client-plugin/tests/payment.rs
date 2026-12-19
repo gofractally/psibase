@@ -58,6 +58,7 @@ fn enter(user: &str, store: &mut Store) {
         block: 40,
         answer: Some(SNAPSHOT.as_bytes().to_vec()),
         events: vec![],
+        time: 0,
     };
     // (Entered a second time in one test, the plugin's subscription is the one it has.)
     if let Some(subscription) = subscription {

@@ -407,6 +407,7 @@ fn a_subscription_is_a_stream_that_ends_with_a_reason() {
             block,
             answer: None,
             events: vec![],
+            time: 0,
         })
     };
     host::reply(__dispatcher, sub.request, NEXT, update(5));

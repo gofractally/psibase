@@ -119,6 +119,10 @@ pub struct Update {
     pub block: u32,
     pub answer: Option<Vec<u8>>,
     pub events: Vec<Vec<u8>>,
+    /// The time of `block`: its header's, in seconds since 1970. `0` says
+    /// the host does not know it (an answer of a block the host was told
+    /// nothing else of); it is never the year 1970.
+    pub time: u32,
 }
 
 /// An action of the plugin's own service, for a transaction: the method's

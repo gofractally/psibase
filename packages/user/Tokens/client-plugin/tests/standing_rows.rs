@@ -49,6 +49,7 @@ impl Host {
             block: 40,
             answer: Some(SNAPSHOT.as_bytes().to_vec()),
             events: vec![],
+            time: 0,
         };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         host.serve(None);

@@ -54,10 +54,11 @@ export type EventSocketDeps = {
 
 export type EventSocketHandlers = {
     state(state: SocketState): void;
-    /** The chain's head moved to `block`. */
-    head(block: number): void;
+    /** The chain's head moved to `block`, whose time is `time` (seconds since 1970). */
+    head(block: number, time: number): void;
     answer(sub: number, block: number, status: number, body: Uint8Array): void;
-    events(sub: number, block: number, bodies: Uint8Array[]): void;
+    /** `time`: the block's, seconds since 1970, as the node said it with the events. */
+    events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
     /** The node's reset notice (the chain switched forks), told once, before the subscriptions are ended for it. */
@@ -140,9 +141,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 if (message.sub === BLOCK_SUB) {
                     for (const body of message.bodies) {
                         const head = deps.codec.blockEvent(body, transact);
-                        if (head) on.head(head.block);
+                        if (head) on.head(head.block, head.time);
                     }
-                } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
+                } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.time, message.bodies);
                 return;
             case "reset":
                 on.reset?.();
