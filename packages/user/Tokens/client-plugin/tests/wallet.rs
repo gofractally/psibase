@@ -6257,6 +6257,28 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
                 .to_vec()
         )]
     );
+    // A token that may be proxied lets its issuer see all: its record is
+    // kept from the start as well.
+    assert_eq!(
+        submitted(
+            63,
+            "create_proxied",
+            psio::to_pssz(&(2u8, "1000".to_string(), 1u8))
+        )
+        .unwrap(),
+        [(
+            "createwith".to_string(),
+            pack()
+                .createWith(
+                    places,
+                    Quantity::new(100_000),
+                    sees_and_keeps,
+                    tokens::Proxies(1)
+                )
+                .rawData
+                .to_vec()
+        )]
+    );
     // A token that does not let its issuer see all keeps none.
     assert_eq!(
         submitted(
