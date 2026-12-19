@@ -162,6 +162,14 @@ the token service's words).
 - HISTORY. One line a trade: every transfer of a trade names the trade
   (`t`, its `seq`), and the person's transfers of one `(market, t)` are one
   line at its average. Any other transfer is a line alone.
+- ANOTHER SERVICE THAT ENTERS A POOL "AT THE MARKET'S OWN RATIO" asks `ex`
+  first: `inProportion(market, token, amount)` (rule 4b, a read: no row,
+  no transfer, no event) answers the least amount of the market's other
+  token with which `amount` is not in excess, `ceil(amount * other row /
+  token row)` on the pool's rows, pot included. `enterPool` with the two
+  then converts nothing (`sold`, `bought`, `fee` 0). What the rule is and
+  is not, and what comes back: `model/CONTRACT-NOTES.md`, "Rule 4b". No
+  page and no terminal view calls it.
 - LIVE. ONE subscription on `r-ex` names every part in use (the list, each
   open market, the person); the views say "Not live" from the answers'
   `followed`.

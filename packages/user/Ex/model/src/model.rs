@@ -33,6 +33,18 @@ pub struct Market {
     pub next_g: u32,
 }
 
+impl Market {
+    /// THE POOL'S PROPORTION is that of its ROWS: reserve plus fee pot of
+    /// each token, `(RX, RY)` (rule 4, TS A1). The one measure of rule 4's
+    /// conversion and of rule 4b.
+    pub fn totals(&self) -> (u128, u128) {
+        (
+            self.x as u128 + self.fx as u128,
+            self.y as u128 + self.fy as u128,
+        )
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Gen {
     /// What the level's row holds for this generation.
@@ -103,23 +115,81 @@ pub struct OrderInput {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
-    Open { token: u32 },
-    CreateMarket { base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32 },
-    EnterPool { market: u32, base: u64, quote: u64, at_least: u64 },
-    ExitPool { market: u32, shares: u64, at_least: Pair },
+    Open {
+        token: u32,
+    },
+    CreateMarket {
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        fee_ppm: u32,
+    },
+    EnterPool {
+        market: u32,
+        base: u64,
+        quote: u64,
+        at_least: u64,
+    },
+    /// Rule 4b, a read: what of the market's other token goes with `amount` of `token`.
+    InProportion {
+        market: u32,
+        token: u32,
+        amount: u64,
+    },
+    ExitPool {
+        market: u32,
+        shares: u64,
+        at_least: Pair,
+    },
     PlaceLimit(OrderInput),
-    Cancel { order: u64 },
-    CancelAll { market: u32 },
-    Claim { order: u64 },
-    Take { market: u32, mode: u8, side: u8, amount: u64, worst_price: Ratio, at_least: u64 },
-    SetMaxLevels { n: u32 },
-    ToMargin { market: u32, token: u32, amount: u64 },
-    ToSpot { market: u32, token: u32, amount: u64 },
-    WithdrawMargin { market: u32, token: u32, amount: u64 },
+    Cancel {
+        order: u64,
+    },
+    CancelAll {
+        market: u32,
+    },
+    Claim {
+        order: u64,
+    },
+    Take {
+        market: u32,
+        mode: u8,
+        side: u8,
+        amount: u64,
+        worst_price: Ratio,
+        at_least: u64,
+    },
+    SetMaxLevels {
+        n: u32,
+    },
+    ToMargin {
+        market: u32,
+        token: u32,
+        amount: u64,
+    },
+    ToSpot {
+        market: u32,
+        token: u32,
+        amount: u64,
+    },
+    WithdrawMargin {
+        market: u32,
+        token: u32,
+        amount: u64,
+    },
     /// NOT an action of `ex`: the sender's own `tokens.transfer` (a deposit, a withdrawal).
-    TokensTransfer { token: u32, from: Address, to: Address, amount: u64 },
+    TokensTransfer {
+        token: u32,
+        from: Address,
+        to: Address,
+        amount: u64,
+    },
     /// NOT an action of `ex`: the sender's "reject" setting for a token in Tokens.
-    TokensSetReject { token: u32, on: bool },
+    TokensSetReject {
+        token: u32,
+        on: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -156,6 +226,8 @@ pub struct TakeResult {
 pub enum Answer {
     None,
     Number(u32),
+    /// An amount of a token (rule 4b).
+    Amount(u64),
     Enter(EnterResult),
     Place(PlaceResult),
     Take(TakeResult),
@@ -180,7 +252,17 @@ pub struct Data {
 
 impl Data {
     fn new(w: &'static str, mk: u32) -> Data {
-        Data { w, mk, s: None, price: None, o: None, b: None, q: None, f: None, t: None }
+        Data {
+            w,
+            mk,
+            s: None,
+            price: None,
+            o: None,
+            b: None,
+            q: None,
+            f: None,
+            t: None,
+        }
     }
     /// Names the trade, where the action traded.
     fn trade(mut self, t: Option<u64>) -> Data {
@@ -234,15 +316,67 @@ pub struct Transfer {
 /// The UI events of actions.md section 5.
 #[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Event {
-    MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32, base_precision: u8, side_pool_of: u32 },
+    MarketCreated {
+        market: u32,
+        base: u32,
+        quote: u32,
+        fee_ppm: u32,
+        share_token: u32,
+        base_precision: u8,
+        side_pool_of: u32,
+    },
     /// `time`: the block's time, as `traded.time` of the same block (list (11)).
-    PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64, time: u32 },
-    LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
-    OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
+    PoolChanged {
+        market: u32,
+        x: u64,
+        y: u64,
+        t: u64,
+        fx: u64,
+        fy: u64,
+        time: u32,
+    },
+    LevelChanged {
+        market: u32,
+        side: u8,
+        m: u16,
+        x: i8,
+        generation: u32,
+        r: u64,
+        s: u128,
+        acc: u128,
+        open: bool,
+    },
+    OrderChanged {
+        account: String,
+        order: u64,
+        market: u32,
+        side: u8,
+        m: u16,
+        x: i8,
+        generation: u32,
+        s: u128,
+        acc0: u128,
+        taken: u64,
+        kind: u8,
+        open: bool,
+    },
     /// `seq` = block number << 32 | the number of this trade in the block.
     /// `px`: the price reached by the final fill (list 13).
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: Px, time: u32, seq: u64 },
-    ConfigChanged { max_levels: u32 },
+    Traded {
+        market: u32,
+        side: u8,
+        base: u64,
+        quote: u64,
+        fee: u64,
+        pool_base: u64,
+        levels: u32,
+        px: Px,
+        time: u32,
+        seq: u64,
+    },
+    ConfigChanged {
+        max_levels: u32,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -315,7 +449,18 @@ struct Run {
 
 impl Model {
     pub fn new(ledger: Ledger) -> Model {
-        Model { ledger, next_market: 1, next_order: 1, max_levels: MAX_LEVELS_DEFAULT, markets: BTreeMap::new(), levels: BTreeMap::new(), orders: BTreeMap::new(), block: 0, trades_in_block: 0, faults: Faults::NONE }
+        Model {
+            ledger,
+            next_market: 1,
+            next_order: 1,
+            max_levels: MAX_LEVELS_DEFAULT,
+            markets: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            orders: BTreeMap::new(),
+            block: 0,
+            trades_in_block: 0,
+            faults: Faults::NONE,
+        }
     }
 
     /// The next actions are in block `block` (never an earlier one).
@@ -328,13 +473,34 @@ impl Model {
 
     /// One action: the refusal's text (nothing changed), or the state after
     /// it and what it did.
-    pub fn step(&self, time: u32, sender: &str, action: &Action) -> Result<(Model, Outcome), String> {
-        let mut run = Run { m: self.clone(), sender: sender.to_string(), time, transfers: vec![], paid: BTreeSet::new(), closed: vec![], gone: vec![], traded: None, created: None, touched: vec![], left_closed: vec![], emptied: vec![], extra: vec![] };
+    pub fn step(
+        &self,
+        time: u32,
+        sender: &str,
+        action: &Action,
+    ) -> Result<(Model, Outcome), String> {
+        let mut run = Run {
+            m: self.clone(),
+            sender: sender.to_string(),
+            time,
+            transfers: vec![],
+            paid: BTreeSet::new(),
+            closed: vec![],
+            gone: vec![],
+            traded: None,
+            created: None,
+            touched: vec![],
+            left_closed: vec![],
+            emptied: vec![],
+            extra: vec![],
+        };
         let result = run.act(action)?;
         // E4: the PAID check.
         for mk in &run.paid {
             let m = &run.m.markets[mk];
-            if run.m.ledger.balance(&Address::paid(*mk), m.base) != m.unclaimed[0] || run.m.ledger.balance(&Address::paid(*mk), m.quote) != m.unclaimed[1] {
+            if run.m.ledger.balance(&Address::paid(*mk), m.base) != m.unclaimed[0]
+                || run.m.ledger.balance(&Address::paid(*mk), m.quote) != m.unclaimed[1]
+            {
                 return no("fault: paid");
             }
         }
@@ -343,7 +509,14 @@ impl Model {
         if events.iter().any(|e| matches!(e, Event::Traded { .. })) {
             run.m.trades_in_block += 1;
         }
-        Ok((run.m, Outcome { result, transfers: run.transfers, events }))
+        Ok((
+            run.m,
+            Outcome {
+                result,
+                transfers: run.transfers,
+                events,
+            },
+        ))
     }
 
     /// `step`, kept: the state changes only when the action is accepted.
@@ -356,7 +529,10 @@ impl Model {
     /// The best level of a side that is offered to takers: an open
     /// generation with `R > 0`. Lowest ask, highest bid.
     pub fn best(&self, market: u32, side: u8) -> Option<(LevelKey, u32)> {
-        let mut it = self.levels.range((market, side, 0)..=(market, side, u32::MAX)).filter_map(|(k, l)| l.open().filter(|g| l.gens[g].r > 0).map(|g| (*k, g)));
+        let mut it = self
+            .levels
+            .range((market, side, 0)..=(market, side, u32::MAX))
+            .filter_map(|(k, l)| l.open().filter(|g| l.gens[g].r > 0).map(|g| (*k, g)));
         if side == ASK {
             it.next()
         } else {
@@ -369,28 +545,91 @@ impl Model {
     pub fn order_figures(&self, id: u64) -> Option<(u64, Option<u64>)> {
         let o = self.orders.get(&id)?;
         let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
-        let (r, s) = if g.open { (g.r, g.s) } else { (g.final_r, g.final_s) };
-        Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0).map(|e| e - o.taken)))
+        let (r, s) = if g.open {
+            (g.r, g.s)
+        } else {
+            (g.final_r, g.final_s)
+        };
+        Some((
+            remaining(o.s, r, s),
+            earned(o.s, g.acc, o.acc0).map(|e| e - o.taken),
+        ))
     }
 
     /// TS 6, A2, H1: whether an order resting at `p` would trade there.
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
         if side == BID {
-            bid_crosses_pool(m.x, m.y, m.bp, p, self.faults) || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
+            bid_crosses_pool(m.x, m.y, m.bp, p, self.faults)
+                || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
         } else {
-            ask_crosses_pool(m.x, m.y, p, self.faults) || self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
+            ask_crosses_pool(m.x, m.y, p, self.faults)
+                || self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
         }
+    }
+
+    /// Rule 4b, a read: the LEAST amount of the market's other token with
+    /// which `amount` of `token` is not in excess by rule 4's own first
+    /// test, `amount * R_other <= answer * R_token` on the pool's rows:
+    /// `ceil(amount * R_other / R_token)`. Entered together, the two make
+    /// no conversion leg: they are in proportion, or the answer is over by
+    /// less than one atom, which pays for no leg.
+    pub fn in_proportion(&self, market: u32, token: u32, amount: u64) -> Result<u64, String> {
+        let f = self.faults;
+        let Some(asked) = self.markets.get(&market) else {
+            return no("no market");
+        };
+        // PLANTED (ProportionOfFirstMarket): market 1's pool, whatever the market.
+        let pool = if f.has(Fault::ProportionOfFirstMarket) {
+            self.markets.get(&1).unwrap_or(asked)
+        } else {
+            asked
+        };
+        let (rx, ry) = if f.has(Fault::ProportionWithoutPot) {
+            (pool.x as u128, pool.y as u128)
+        } else {
+            pool.totals()
+        };
+        let (of_token, of_other) = if token == asked.base {
+            (rx, ry)
+        } else if token == asked.quote || f.has(Fault::ProportionAnyToken) {
+            (ry, rx)
+        } else {
+            return no("not this market's token");
+        };
+        let (of_token, of_other) = if f.has(Fault::ProportionSidesSwapped) {
+            (of_other, of_token)
+        } else {
+            (of_token, of_other)
+        };
+        if amount == 0 && !f.has(Fault::ProportionZeroAnswered) {
+            return no("zero amount");
+        }
+        let product = w(amount).mul(w(of_other));
+        let answer = if f.has(Fault::ProportionRoundsDown) {
+            product.div_floor(w(of_token))
+        } else {
+            product.div_ceil(w(of_token))
+        };
+        if f.has(Fault::ProportionNarrowed) {
+            // PLANTED: what does not fit a u64 is cut to it.
+            return Ok(answer.0[0]);
+        }
+        answer.to_u64().ok_or_else(|| "overflow".to_string())
     }
 
     pub fn listable(&self, token: u32) -> bool {
         let t = &self.ledger.tokens[&token];
-        t.flags & flags::LISTABLE == flags::LISTABLE && t.may_proxy & (flags::PROXY_TRANSFER | flags::PROXY_ACCEPT) == 0
+        t.flags & flags::LISTABLE == flags::LISTABLE
+            && t.may_proxy & (flags::PROXY_TRANSFER | flags::PROXY_ACCEPT) == 0
     }
 
     /// The market whose share token `token` is.
     pub fn share_of(&self, token: u32) -> Option<u32> {
-        self.markets.iter().find(|(_, m)| m.share_token == token).map(|(id, _)| *id)
+        self.markets
+            .iter()
+            .find(|(_, m)| m.share_token == token)
+            .map(|(id, _)| *id)
     }
 }
 
@@ -405,7 +644,13 @@ impl Run {
         if !self.touched.contains(&(key, g)) {
             self.touched.push((key, g));
         }
-        self.m.levels.get_mut(&key).expect("level").gens.get_mut(&g).expect("generation")
+        self.m
+            .levels
+            .get_mut(&key)
+            .expect("level")
+            .gens
+            .get_mut(&g)
+            .expect("generation")
     }
     fn seq(&self) -> u64 {
         (self.m.block as u64) << 32 | self.m.trades_in_block as u64
@@ -420,7 +665,8 @@ impl Run {
         if amount == 0 {
             return Ok(());
         }
-        if from.is_spot() && from.beneficiary != self.sender && !self.f().has(Fault::GuardS1Removed) {
+        if from.is_spot() && from.beneficiary != self.sender && !self.f().has(Fault::GuardS1Removed)
+        {
             return no("fault: spot");
         }
         let mut to = to;
@@ -434,13 +680,22 @@ impl Run {
             kind::PAID => terms::PAID,
             _ => terms::OWN,
         };
-        self.m.ledger.transfer(EX, token, &from, &to, amount, stated)?;
+        self.m
+            .ledger
+            .transfer(EX, token, &from, &to, amount, stated)?;
         for a in [&from, &to] {
             if a.kind == kind::PAID {
                 self.paid.insert(a.tag as u32);
             }
         }
-        self.transfers.push(Transfer { token, from, to, amount, memo: data.memo(), data });
+        self.transfers.push(Transfer {
+            token,
+            from,
+            to,
+            amount,
+            memo: data.memo(),
+            data,
+        });
         Ok(())
     }
 
@@ -448,14 +703,64 @@ impl Run {
         let sender = self.sender.clone();
         match action {
             Action::Open { token } => self.open(*token).map(|_| Answer::None),
-            Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => self.create(*base, *quote, *base_amount, *quote_amount, *fee_ppm).map(Answer::Number),
-            Action::EnterPool { market, base, quote, at_least } => self.enter(*market, *base, *quote, *at_least).map(Answer::Enter),
-            Action::ExitPool { market, shares, at_least } => self.exit(*market, *shares, *at_least).map(|_| Answer::None),
+            Action::CreateMarket {
+                base,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm,
+            } => self
+                .create(*base, *quote, *base_amount, *quote_amount, *fee_ppm)
+                .map(Answer::Number),
+            Action::EnterPool {
+                market,
+                base,
+                quote,
+                at_least,
+            } => self
+                .enter(*market, *base, *quote, *at_least)
+                .map(Answer::Enter),
+            Action::InProportion {
+                market,
+                token,
+                amount,
+            } => {
+                // A READ: `Model::in_proportion` cannot write (`&self`).
+                let said = self.m.in_proportion(*market, *token, *amount)?;
+                if self.f().has(Fault::ProportionSaysPool) {
+                    // PLANTED: the read says something.
+                    let m = &self.m.markets[market];
+                    self.extra.push(Event::PoolChanged {
+                        market: *market,
+                        x: m.x,
+                        y: m.y,
+                        t: m.t,
+                        fx: m.fx,
+                        fy: m.fy,
+                        time: self.time,
+                    });
+                }
+                Ok(Answer::Amount(said))
+            }
+            Action::ExitPool {
+                market,
+                shares,
+                at_least,
+            } => self.exit(*market, *shares, *at_least).map(|_| Answer::None),
             Action::PlaceLimit(o) => self.place(o).map(Answer::Place),
             Action::Cancel { order } => self.cancel(*order).map(|_| Answer::None),
             Action::CancelAll { market } => self.cancel_all(*market).map(Answer::Number),
             Action::Claim { order } => self.claim(*order).map(|_| Answer::None),
-            Action::Take { market, mode, side, amount, worst_price, at_least } => self.take(*market, *mode, *side, *amount, *worst_price, *at_least).map(Answer::Take),
+            Action::Take {
+                market,
+                mode,
+                side,
+                amount,
+                worst_price,
+                at_least,
+            } => self
+                .take(*market, *mode, *side, *amount, *worst_price, *at_least)
+                .map(Answer::Take),
             Action::SetMaxLevels { n } => {
                 if sender != EX && !self.f().has(Fault::SetMaxLevelsAnySender) {
                     return no("not owner");
@@ -473,9 +778,20 @@ impl Run {
                 }
                 no("margin not open")
             }
-            Action::TokensTransfer { token, from, to, amount } => {
-                let stated = self.m.ledger.row(to, *token).map_or(terms::OWN, |r| r.terms);
-                self.m.ledger.transfer(&sender, *token, from, to, *amount, stated)?;
+            Action::TokensTransfer {
+                token,
+                from,
+                to,
+                amount,
+            } => {
+                let stated = self
+                    .m
+                    .ledger
+                    .row(to, *token)
+                    .map_or(terms::OWN, |r| r.terms);
+                self.m
+                    .ledger
+                    .transfer(&sender, *token, from, to, *amount, stated)?;
                 Ok(Answer::None)
             }
             Action::TokensSetReject { token, on } => {
@@ -495,8 +811,14 @@ impl Run {
             return no("no token");
         }
         self.m.ledger.accept(token)?;
-        let stated = if self.f().has(Fault::OpenOtherTerms) { terms::POOL } else { terms::SPOT };
-        self.m.ledger.open(&Address::spot(&self.sender), token, stated)?;
+        let stated = if self.f().has(Fault::OpenOtherTerms) {
+            terms::POOL
+        } else {
+            terms::SPOT
+        };
+        self.m
+            .ledger
+            .open(&Address::spot(&self.sender), token, stated)?;
         Ok(())
     }
 
@@ -518,14 +840,24 @@ impl Run {
             }
         }
         for t in [base, quote] {
-            if self.m.ledger.row(&Address::spot(&self.sender), t).is_some_and(|r| r.frozen) && !f.has(Fault::FrozenIgnored) {
+            if self
+                .m
+                .ledger
+                .row(&Address::spot(&self.sender), t)
+                .is_some_and(|r| r.frozen)
+                && !f.has(Fault::FrozenIgnored)
+            {
                 return no("token frozen");
             }
         }
         if fee_ppm > MAX_FEE_PPM {
             return no("bad fee");
         }
-        let same = |m: &Market| m.fee_ppm == fee_ppm && ((m.base == base && m.quote == quote) || (m.base == quote && m.quote == base && !f.has(Fault::MarketExistsOneWay)));
+        let same = |m: &Market| {
+            m.fee_ppm == fee_ppm
+                && ((m.base == base && m.quote == quote)
+                    || (m.base == quote && m.quote == base && !f.has(Fault::MarketExistsOneWay)))
+        };
         if self.m.markets.values().any(same) {
             return no("market exists");
         }
@@ -542,18 +874,63 @@ impl Run {
         let id = self.m.next_market;
         self.m.next_market += 1;
         let share_token = self.m.ledger.next_token();
-        self.m.ledger.tokens.insert(share_token, Token { precision: bp, flags: flags::LISTABLE, may_proxy: 0, issuer: EX.into(), supply: 0, denies_ex: false });
+        self.m.ledger.tokens.insert(
+            share_token,
+            Token {
+                precision: bp,
+                flags: flags::LISTABLE,
+                may_proxy: 0,
+                issuer: EX.into(),
+                supply: 0,
+                denies_ex: false,
+            },
+        );
         self.m.ledger.accepted.insert(share_token);
-        let t = if f.has(Fault::SharesFromQuote) { y0 } else { x0 };
-        self.m.markets.insert(id, Market { base, quote, bp, fee_ppm, share_token, x: x0, y: y0, fx: 0, fy: 0, t, unclaimed: [0, 0], last: None, next_g: 0 });
+        let t = if f.has(Fault::SharesFromQuote) {
+            y0
+        } else {
+            x0
+        };
+        self.m.markets.insert(
+            id,
+            Market {
+                base,
+                quote,
+                bp,
+                fee_ppm,
+                share_token,
+                x: x0,
+                y: y0,
+                fx: 0,
+                fy: 0,
+                t,
+                unclaimed: [0, 0],
+                last: None,
+                next_g: 0,
+            },
+        );
         let data = Data::new("enter", id).deal(x0, y0);
         let me = Address::spot(&self.sender);
         self.send(base, me.clone(), Address::pool(id), x0, data.clone())?;
         self.send(quote, me.clone(), Address::pool(id), y0, data.clone())?;
-        self.m.ledger.mint(share_token, t + f.has(Fault::MintExtra) as u64);
+        self.m
+            .ledger
+            .mint(share_token, t + f.has(Fault::MintExtra) as u64);
         self.send(share_token, Address::issuer(), me, t, data)?;
-        let side_pool_of = self.m.share_of(base).or(self.m.share_of(quote)).unwrap_or(0);
-        self.created = Some(Event::MarketCreated { market: id, base, quote, fee_ppm, share_token, base_precision: bp, side_pool_of });
+        let side_pool_of = self
+            .m
+            .share_of(base)
+            .or(self.m.share_of(quote))
+            .unwrap_or(0);
+        self.created = Some(Event::MarketCreated {
+            market: id,
+            base,
+            quote,
+            fee_ppm,
+            share_token,
+            base_precision: bp,
+            side_pool_of,
+        });
         Ok(id)
     }
 
@@ -605,13 +982,33 @@ impl Run {
         }
         let m = self.mk(mk).clone();
         // A bid offers quote and is paid base; an ask the other way.
-        let (offered, proceeds) = if side == BID { (m.quote, m.base) } else { (m.base, m.quote) };
+        let (offered, proceeds) = if side == BID {
+            (m.quote, m.base)
+        } else {
+            (m.base, m.quote)
+        };
         let data = Data::new("dust", mk);
-        self.send(offered, Address::level(mk, side, rank), Address::pool(mk), gen.r, data.clone())?;
-        self.send(proceeds, Address::paid(mk), Address::pool(mk), gen.due, data)?;
+        self.send(
+            offered,
+            Address::level(mk, side, rank),
+            Address::pool(mk),
+            gen.r,
+            data.clone(),
+        )?;
+        self.send(
+            proceeds,
+            Address::paid(mk),
+            Address::pool(mk),
+            gen.due,
+            data,
+        )?;
         let lower = !self.f().has(Fault::UnclaimedNotLoweredAtE5);
         // PLANTED (SweepToFirstMarket): the figures of market 1 take it.
-        let pot = if self.f().has(Fault::SweepToFirstMarket) { 1 } else { mk };
+        let pot = if self.f().has(Fault::SweepToFirstMarket) {
+            1
+        } else {
+            mk
+        };
         if lower {
             self.mk(mk).unclaimed[if side == BID { 0 } else { 1 }] -= gen.due;
         }
@@ -644,7 +1041,11 @@ impl Run {
             let gen = &self.m.levels[&key].gens[&g];
             (gen.r, gen.s)
         });
-        let s = if s_all == 0 { offered as u128 } else { shares_for(offered, r, s_all, self.f()).ok_or("overflow")? };
+        let s = if s_all == 0 {
+            offered as u128
+        } else {
+            shares_for(offered, r, s_all, self.f()).ok_or("overflow")?
+        };
         if s == 0 {
             return no("order too small");
         }
@@ -668,7 +1069,19 @@ impl Run {
                 } else {
                     next
                 };
-                level.gens.insert(g, Gen { r: 0, s: 0, acc: 0, due: 0, open: true, n: 0, final_r: 0, final_s: 0 });
+                level.gens.insert(
+                    g,
+                    Gen {
+                        r: 0,
+                        s: 0,
+                        acc: 0,
+                        due: 0,
+                        open: true,
+                        n: 0,
+                        final_r: 0,
+                        final_s: 0,
+                    },
+                );
                 g
             }
         };
@@ -682,7 +1095,20 @@ impl Run {
         let acc0 = gen.acc;
         let id = self.m.next_order;
         self.m.next_order += 1;
-        self.m.orders.insert(id, Order { owner: self.sender.clone(), market: mk, side, price: p, g, s, acc0, taken: 0, kind });
+        self.m.orders.insert(
+            id,
+            Order {
+                owner: self.sender.clone(),
+                market: mk,
+                side,
+                price: p,
+                g,
+                s,
+                acc0,
+                taken: 0,
+                kind,
+            },
+        );
         Ok(id)
     }
 
@@ -691,13 +1117,24 @@ impl Run {
         let f = self.f();
         let (ppm, bp, pays) = {
             let m = &self.m.markets[&mk];
-            (if f.has(Fault::TakeFeeNotTaken) { 0 } else { m.fee_ppm }, m.bp, if buy { m.quote } else { m.base })
+            (
+                if f.has(Fault::TakeFeeNotTaken) {
+                    0
+                } else {
+                    m.fee_ppm
+                },
+                m.bp,
+                if buy { m.quote } else { m.base },
+            )
         };
         let funds = self.spot(pays) as u128;
         let mut spent = 0u128;
         let max = self.m.max_levels + f.has(Fault::LevelLimitOffByOne) as u32;
         let (side, book) = if buy { (BUY, ASK) } else { (SELL, BID) };
-        let mut l = Legs { left: amount, ..Legs::default() };
+        let mut l = Legs {
+            left: amount,
+            ..Legs::default()
+        };
         let hidden = f.has(Fault::TimeMatters) && self.time >= 2_000_000_000;
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
@@ -730,8 +1167,18 @@ impl Run {
                     bounds.push(Bound::Price(Price::from_rank(k.2)));
                 }
                 if buy {
-                    let low = if f.has(Fault::MinPoolIgnored) { 255 } else { bp };
-                    let dx = if low == 255 { largest(l.left.min(x - 1), |dx| bounds.iter().all(|b| buy_within(x, y, dx, *b, f))) } else { buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true) };
+                    let low = if f.has(Fault::MinPoolIgnored) {
+                        255
+                    } else {
+                        bp
+                    };
+                    let dx = if low == 255 {
+                        largest(l.left.min(x - 1), |dx| {
+                            bounds.iter().all(|b| buy_within(x, y, dx, *b, f))
+                        })
+                    } else {
+                        buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true)
+                    };
                     if dx > 0 {
                         let dy = narrow(buy_cost(x, y, dx, f))?;
                         let fee = fee(dy, ppm);
@@ -799,11 +1246,21 @@ impl Run {
             // delivers, the fee and its base.
             let (d, gives, delivers) = if buy {
                 let d = l.left.min(gen.r);
-                let q = if f.has(Fault::TakeBuyRoundsDown) { quote_floor(d, p) } else { quote_ceil(d, p) }.ok_or("overflow")?;
+                let q = if f.has(Fault::TakeBuyRoundsDown) {
+                    quote_floor(d, p)
+                } else {
+                    quote_ceil(d, p)
+                }
+                .ok_or("overflow")?;
                 (d, q, d)
             } else {
                 let d = l.left.min(max_base(gen.r, p));
-                let q = if f.has(Fault::TakeSellRoundsUp) { quote_ceil(d, p).map(|q| q.min(gen.r)) } else { quote_floor(d, p) }.expect("at most R");
+                let q = if f.has(Fault::TakeSellRoundsUp) {
+                    quote_ceil(d, p).map(|q| q.min(gen.r))
+                } else {
+                    quote_floor(d, p)
+                }
+                .expect("at most R");
                 if q == 0 {
                     // A level leg that would pay nothing is not made; the take ends (H2).
                     break;
@@ -817,11 +1274,26 @@ impl Run {
             }
             if f.has(Fault::MakerSpotDebit) {
                 // PLANTED: a charge of one atom from a maker's spot row.
-                let maker = self.m.orders.values().find(|o| (o.market, o.side, o.price.rank()) == key && o.g == g).map(|o| o.owner.clone());
+                let maker = self
+                    .m
+                    .orders
+                    .values()
+                    .find(|o| (o.market, o.side, o.price.rank()) == key && o.g == g)
+                    .map(|o| o.owner.clone());
                 if let Some(maker) = maker {
-                    let pot = if buy { self.m.markets[&mk].quote } else { self.m.markets[&mk].base };
+                    let pot = if buy {
+                        self.m.markets[&mk].quote
+                    } else {
+                        self.m.markets[&mk].base
+                    };
                     if self.m.ledger.balance(&Address::spot(&maker), pot) > 0 {
-                        self.send(pot, Address::spot(&maker), Address::pool(mk), 1, Data::new("dust", mk))?;
+                        self.send(
+                            pot,
+                            Address::spot(&maker),
+                            Address::pool(mk),
+                            1,
+                            Data::new("dust", mk),
+                        )?;
                         let m = self.mk(mk);
                         if buy {
                             m.fy += 1
@@ -831,8 +1303,15 @@ impl Run {
                     }
                 }
             }
-            let grown = gen.acc.checked_add(acc_step(gives, gen.s)).ok_or("overflow")?;
-            let due = if f.has(Fault::DueNotGrown) { gen.due } else { add(gen.due, gives)? };
+            let grown = gen
+                .acc
+                .checked_add(acc_step(gives, gen.s))
+                .ok_or("overflow")?;
+            let due = if f.has(Fault::DueNotGrown) {
+                gen.due
+            } else {
+                add(gen.due, gives)?
+            };
             {
                 let gen = self.gen(key, g);
                 gen.r -= delivers;
@@ -840,7 +1319,11 @@ impl Run {
                 gen.due = due;
             }
             let m = self.mk(mk);
-            let (pot, un) = if buy { (&mut m.fy, &mut m.unclaimed[1]) } else { (&mut m.fx, &mut m.unclaimed[0]) };
+            let (pot, un) = if buy {
+                (&mut m.fy, &mut m.unclaimed[1])
+            } else {
+                (&mut m.fx, &mut m.unclaimed[0])
+            };
             *un = add(*un, gives)?;
             if f.has(Fault::FeeToReserve) {
                 if buy {
@@ -851,7 +1334,11 @@ impl Run {
             } else if !f.has(Fault::FeeNotInPot) {
                 *pot = add(*pot, fee)?;
             }
-            let (b, q) = if buy { (delivers, gives) } else { (gives, delivers) };
+            let (b, q) = if buy {
+                (delivers, gives)
+            } else {
+                (gives, delivers)
+            };
             l.base += b;
             l.quote = add(l.quote, q)?;
             l.level_base += b;
@@ -882,25 +1369,70 @@ impl Run {
         let me = Address::spot(&self.sender);
         // Every transfer of a trade names it (list (17)): the seq its `traded` carries.
         let t = (l.base > 0 && !self.f().has(Fault::TradeNotNamed)).then(|| self.seq());
-        let fill = Data::new("fill", mk).order(side, order).deal(l.base, l.quote).trade(t);
-        let pay = Data::new("pay", mk).order(side, order).deal(l.base, l.quote).trade(t);
+        let fill = Data::new("fill", mk)
+            .order(side, order)
+            .deal(l.base, l.quote)
+            .trade(t);
+        let pay = Data::new("pay", mk)
+            .order(side, order)
+            .deal(l.base, l.quote)
+            .trade(t);
         for (p, amount) in &l.fills {
-            self.send(gets, Address::level(mk, book, p.rank()), me.clone(), *amount, fill.clone().at(*p))?;
+            self.send(
+                gets,
+                Address::level(mk, book, p.rank()),
+                me.clone(),
+                *amount,
+                fill.clone().at(*p),
+            )?;
         }
-        let (to_levels, to_pool, from_pool) = if buy { (l.level_quote, l.pool_quote, l.pool_base) } else { (l.level_base, l.pool_base, l.pool_quote) };
+        let (to_levels, to_pool, from_pool) = if buy {
+            (l.level_quote, l.pool_quote, l.pool_base)
+        } else {
+            (l.level_base, l.pool_base, l.pool_quote)
+        };
         self.send(pays, me.clone(), Address::paid(mk), to_levels, pay.clone())?;
-        self.send(pays, me.clone(), Address::pool(mk), add(to_pool, l.fee)?, pay.fee(l.fee))?;
+        self.send(
+            pays,
+            me.clone(),
+            Address::pool(mk),
+            add(to_pool, l.fee)?,
+            pay.fee(l.fee),
+        )?;
         self.send(gets, Address::pool(mk), me, from_pool, fill)?;
         if l.base > 0 {
-            let said = if self.f().has(Fault::TradedQuoteWithFee) { l.quote + l.fee } else { l.quote };
+            let said = if self.f().has(Fault::TradedQuoteWithFee) {
+                l.quote + l.fee
+            } else {
+                l.quote
+            };
             let px = self.print(mk, l.last_level, l.base, l.quote);
-            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: said, fee: l.fee, pool_base: l.pool_base, levels: l.levels, px, time: self.time, seq: self.seq() });
+            self.traded = Some(Event::Traded {
+                market: mk,
+                side,
+                base: l.base,
+                quote: said,
+                fee: l.fee,
+                pool_base: l.pool_base,
+                levels: l.levels,
+                px,
+                time: self.time,
+                seq: self.seq(),
+            });
         }
         Ok(())
     }
 
     // Rule 9.
-    fn take(&mut self, mk: u32, mode: u8, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeResult> {
+    fn take(
+        &mut self,
+        mk: u32,
+        mode: u8,
+        side: u8,
+        amount: u64,
+        limit: Ratio,
+        at_least: u64,
+    ) -> R<TakeResult> {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
@@ -924,7 +1456,12 @@ impl Run {
             return no("nothing done");
         }
         self.pay_legs(mk, side == BUY, &l, 0)?;
-        Ok(TakeResult { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels })
+        Ok(TakeResult {
+            base: l.base,
+            quote: l.quote,
+            fee: l.fee,
+            levels: l.levels,
+        })
     }
 
     // Rule 6.
@@ -949,7 +1486,9 @@ impl Run {
         if !o.limit.valid() {
             return no("bad price");
         }
-        let Some(g) = back(o.side, o.limit, f) else { return no("bad price") };
+        let Some(g) = back(o.side, o.limit, f) else {
+            return no("bad price");
+        };
         let (bp, base, quote) = {
             let m = &self.m.markets[&mk];
             (m.bp, m.base, m.quote)
@@ -961,7 +1500,11 @@ impl Run {
         let (book, pays) = if buy { (BID, quote) } else { (ASK, base) };
         let me = Address::spot(&self.sender);
         if o.kind == 1 {
-            let offered = if buy { quote_ceil(o.amount, g).ok_or("overflow")? } else { o.amount };
+            let offered = if buy {
+                quote_ceil(o.amount, g).ok_or("overflow")?
+            } else {
+                o.amount
+            };
             if self.spot(pays) < offered {
                 return no("insufficient funds");
             }
@@ -969,11 +1512,28 @@ impl Run {
                 return no("would cross");
             }
             let id = self.join(mk, book, g, offered, o.kind)?;
-            self.send(pays, me, Address::level(mk, book, g.rank()), offered, Data::new("place", mk).order(o.side, id).at(g))?;
-            return Ok(PlaceResult { order: id, rests_at: Some(g), rested: o.amount, ..PlaceResult::default() });
+            self.send(
+                pays,
+                me,
+                Address::level(mk, book, g.rank()),
+                offered,
+                Data::new("place", mk).order(o.side, id).at(g),
+            )?;
+            return Ok(PlaceResult {
+                order: id,
+                rests_at: Some(g),
+                rested: o.amount,
+                ..PlaceResult::default()
+            });
         }
         let l = self.legs(mk, buy, o.amount, o.limit)?;
-        let mut out = PlaceResult { base: l.base, quote: l.quote, fee: l.fee, returned: l.left, ..PlaceResult::default() };
+        let mut out = PlaceResult {
+            base: l.base,
+            quote: l.quote,
+            fee: l.fee,
+            returned: l.left,
+            ..PlaceResult::default()
+        };
         let mut at = g;
         if f.has(Fault::RestAtNearest) {
             at = nearest(o.limit, f).unwrap_or(g);
@@ -982,12 +1542,24 @@ impl Run {
             at = back(SELL, o.limit, f).unwrap_or(g);
         }
         let mut placed = None;
-        if l.left > 0 && (!l.capped || f.has(Fault::RestAfterLimit)) && (!too_small(l.left, at, bp, f) || f.has(Fault::RestUnderMinimum)) && !self.m.crosses(mk, book, at) {
+        if l.left > 0
+            && (!l.capped || f.has(Fault::RestAfterLimit))
+            && (!too_small(l.left, at, bp, f) || f.has(Fault::RestUnderMinimum))
+            && !self.m.crosses(mk, book, at)
+        {
             // Buy: it offers quote_ceil(left, g); a figure that does not fit is not placed.
-            let offered = if buy { quote_ceil(l.left, at) } else { Some(l.left) };
+            let offered = if buy {
+                quote_ceil(l.left, at)
+            } else {
+                Some(l.left)
+            };
             if let Some(offered) = offered {
                 // What the legs took from the same token comes first (E2).
-                let spent = if buy { l.level_quote as u128 + l.pool_quote as u128 } else { l.level_base as u128 + l.pool_base as u128 } + l.fee as u128;
+                let spent = if buy {
+                    l.level_quote as u128 + l.pool_quote as u128
+                } else {
+                    l.level_base as u128 + l.pool_base as u128
+                } + l.fee as u128;
                 if (self.spot(pays) as u128) < spent + offered as u128 {
                     return no("insufficient funds");
                 }
@@ -1009,7 +1581,13 @@ impl Run {
         if let Some((id, offered)) = placed {
             // (The rest of a placing that traded is a transfer of that trade's action: it names it too.)
             let t = (l.base > 0 && !f.has(Fault::TradeNotNamed)).then(|| self.seq());
-            self.send(pays, me, Address::level(mk, book, at.rank()), offered, Data::new("place", mk).order(o.side, id).at(at).trade(t))?;
+            self.send(
+                pays,
+                me,
+                Address::level(mk, book, at.rank()),
+                offered,
+                Data::new("place", mk).order(o.side, id).at(at).trade(t),
+            )?;
         }
         Ok(out)
     }
@@ -1029,24 +1607,39 @@ impl Run {
         if !goes && claimable == 0 {
             return Ok(false);
         }
-        if claimable > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue) {
+        if claimable > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue)
+        {
             // D 1.4: a level never draws on another's proceeds.
             return no("fault: due");
         }
         let m = self.m.markets[&o.market].clone();
-        let (offered, proceeds, un) = if o.side == BID { (m.quote, m.base, 0) } else { (m.base, m.quote, 1) };
+        let (offered, proceeds, un) = if o.side == BID {
+            (m.quote, m.base, 0)
+        } else {
+            (m.base, m.quote, 1)
+        };
         let owner = Address::spot(&o.owner);
         let w = if cancel { "cancel" } else { "claim" };
         let mut data = Data::new(w, o.market).order(o.side, id).at(o.price);
         let back = if goes { remaining } else { 0 };
         if !cancel {
-            data = if o.side == BID { data.deal(claimable, back) } else { data.deal(back, claimable) };
+            data = if o.side == BID {
+                data.deal(claimable, back)
+            } else {
+                data.deal(back, claimable)
+            };
         }
         let level = Address::level(o.market, o.side, o.price.rank());
         let paid = Address::paid(o.market);
         if cancel {
             self.send(offered, level, owner.clone(), back, data.clone())?;
-            self.send(proceeds, paid.clone(), owner.clone(), claimable, data.clone())?;
+            self.send(
+                proceeds,
+                paid.clone(),
+                owner.clone(),
+                claimable,
+                data.clone(),
+            )?;
             if f.has(Fault::CancelPaysTwice) {
                 self.send(proceeds, paid, owner, claimable, data)?;
             }
@@ -1058,14 +1651,24 @@ impl Run {
         let mut from = (key, o.g);
         if f.has(Fault::ClaimFromOtherDue) {
             // PLANTED: another generation of the market, paid in the same token, covers it.
-            let other = self.m.levels.iter().filter(|(k, _)| k.0 == key.0 && k.1 == key.1).flat_map(|(k, l)| l.gens.iter().map(move |(g, gen)| ((*k, *g), gen.due))).find(|(at, due)| *at != from && *due >= claimable);
+            let other = self
+                .m
+                .levels
+                .iter()
+                .filter(|(k, _)| k.0 == key.0 && k.1 == key.1)
+                .flat_map(|(k, l)| l.gens.iter().map(move |(g, gen)| ((*k, *g), gen.due)))
+                .find(|(at, due)| *at != from && *due >= claimable);
             if let Some((at, _)) = other {
                 from = at;
             }
         }
         if !f.has(Fault::DueNotReduced) {
             let gen = self.gen(from.0, from.1);
-            gen.due = if f.has(Fault::DueCheckRemoved) { gen.due.saturating_sub(claimable) } else { gen.due.checked_sub(claimable).ok_or("fault: due")? };
+            gen.due = if f.has(Fault::DueCheckRemoved) {
+                gen.due.saturating_sub(claimable)
+            } else {
+                gen.due.checked_sub(claimable).ok_or("fault: due")?
+            };
         }
         self.mk(o.market).unclaimed[un] -= claimable;
         if goes {
@@ -1124,7 +1727,14 @@ impl Run {
             return no("no market");
         }
         let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
-        let mine: Vec<u64> = self.m.orders.iter().filter(|(_, o)| o.market == mk && o.owner == self.sender).map(|(id, _)| *id).take(most).collect();
+        let mine: Vec<u64> = self
+            .m
+            .orders
+            .iter()
+            .filter(|(_, o)| o.market == mk && o.owner == self.sender)
+            .map(|(id, _)| *id)
+            .take(most)
+            .collect();
         if mine.is_empty() {
             return no("nothing done");
         }
@@ -1166,7 +1776,7 @@ impl Run {
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
         let mut pool_base = 0u64;
-        let rows = |m: &Market| (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
+        let rows = |m: &Market| m.totals();
         let (rx0, ry0) = rows(&before);
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
@@ -1180,7 +1790,11 @@ impl Run {
                 break;
             }
             let book = if sell { BID } else { ASK };
-            let level = if f.has(Fault::EnterIgnoresLevels) { None } else { self.m.best(mk, book) };
+            let level = if f.has(Fault::EnterIgnoresLevels) {
+                None
+            } else {
+                self.m.best(mk, book)
+            };
             if let (true, Some((key, g))) = (sell, level) {
                 if !can_buy(self.m.levels[&key].gens[&g].r, Price::from_rank(key.2)) {
                     self.close(key, g)?;
@@ -1188,14 +1802,19 @@ impl Run {
                     continue;
                 }
             }
-            let bounds: Vec<Bound> = level.iter().map(|(k, _)| Bound::Price(Price::from_rank(k.2))).collect();
+            let bounds: Vec<Bound> = level
+                .iter()
+                .map(|(k, _)| Bound::Price(Price::from_rank(k.2)))
+                .collect();
             let mut made = false;
             // The pool leg, and whether the proportion is what bound it.
             let stop;
             if sell {
                 let more = |dx: u64, dy: u64| {
                     let s = dx as u128 + fee(dx, ppm) as u128;
-                    s <= a as u128 && w(a as u128 - s).mul(w(ry - dy as u128)) >= w(b as u128 + dy as u128).mul(w(rx + s))
+                    s <= a as u128
+                        && w(a as u128 - s).mul(w(ry - dy as u128))
+                            >= w(b as u128 + dy as u128).mul(w(rx + s))
                 };
                 let dx = sell_pool_leg(m.x, m.y, a, &bounds, f, more);
                 let dy = sell_proceeds(m.x, m.y, dx, f);
@@ -1218,7 +1837,9 @@ impl Run {
             } else {
                 let more = |dx: u64, dy: u128| {
                     let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm) as u128;
-                    s <= b as u128 && w(b as u128 - s).mul(w(rx - dx as u128)) >= w(a as u128 + dx as u128).mul(w(ry + s))
+                    s <= b as u128
+                        && w(b as u128 - s).mul(w(rx - dx as u128))
+                            >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
                 let dx = buy_pool_leg(m.x, m.y, u64::MAX, bp, &bounds, f, more);
                 stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, dx + 1, f));
@@ -1259,15 +1880,19 @@ impl Run {
                     let fe = fee(d, ppm) as u128;
                     let s = d as u128 + fe;
                     let q = quote_floor(d, p).expect("at most R") as u128;
-                    s <= a as u128 && w(a as u128 - s).mul(w(ry)) >= w(b as u128 + q).mul(w(rx + fe))
+                    s <= a as u128
+                        && w(a as u128 - s).mul(w(ry)) >= w(b as u128 + q).mul(w(rx + fe))
                 });
                 (d, d, quote_floor(d, p).expect("at most R"), cap)
             } else {
                 let d = largest(gen.r, |d| {
-                    let Some(q) = quote_ceil(d, p) else { return false };
+                    let Some(q) = quote_ceil(d, p) else {
+                        return false;
+                    };
                     let fe = fee(q, ppm) as u128;
                     let s = q as u128 + fe;
-                    s <= b as u128 && w(b as u128 - s).mul(w(rx)) >= w(a as u128 + d as u128).mul(w(ry + fe))
+                    s <= b as u128
+                        && w(b as u128 - s).mul(w(rx)) >= w(a as u128 + d as u128).mul(w(ry + fe))
                 });
                 (d, quote_ceil(d, p).ok_or("overflow")?, d, gen.r)
             };
@@ -1276,7 +1901,10 @@ impl Run {
                 break;
             }
             let fe = fee(gives, ppm);
-            let grown = gen.acc.checked_add(acc_step(gives, gen.s)).ok_or("overflow")?;
+            let grown = gen
+                .acc
+                .checked_add(acc_step(gives, gen.s))
+                .ok_or("overflow")?;
             {
                 let due = add(gen.due, gives)?;
                 let gen = self.gen(key, g);
@@ -1317,28 +1945,65 @@ impl Run {
             }
         }
         // Rule 4 (list 8): a conversion that traded is on the tape.
-        let (cb, cq) = (out.sold.base + out.bought.base, out.sold.quote + out.bought.quote);
+        let (cb, cq) = (
+            out.sold.base + out.bought.base,
+            out.sold.quote + out.bought.quote,
+        );
         let mut t = None;
         if cb > 0 && !f.has(Fault::EnterNoTraded) {
             let side = if out.bought.base > 0 { BUY } else { SELL };
             let px = self.print(mk, last_level, cb, cq);
             // An entry that converted is a trade: its transfers name it (list (17)).
             t = (!f.has(Fault::TradeNotNamed)).then(|| self.seq());
-            self.traded = Some(Event::Traded { market: mk, side, base: cb, quote: cq, fee: out.fee, pool_base, levels: out.levels, px, time: self.time, seq: self.seq() });
+            self.traded = Some(Event::Traded {
+                market: mk,
+                side,
+                base: cb,
+                quote: cq,
+                fee: out.fee,
+                pool_base,
+                levels: out.levels,
+                px,
+                time: self.time,
+                seq: self.seq(),
+            });
         }
         // Minting: the most shares the holding pays for, pot included.
         let m = self.m.markets[&mk].clone();
-        let (fx, fy) = if f.has(Fault::MintBeforeFee) { (before.fx, before.fy) } else { (m.fx, m.fy) };
-        let part = |v: u64, sh: u64| if f.has(Fault::EnterRoundsDown) { mul_div_floor(v, sh, m.t) } else { mul_div_ceil(v, sh, m.t) };
-        let fits = |sh: u64| part(m.x, sh) + part(fx, sh) <= a as u128 && part(m.y, sh) + part(fy, sh) <= b as u128;
+        let (fx, fy) = if f.has(Fault::MintBeforeFee) {
+            (before.fx, before.fy)
+        } else {
+            (m.fx, m.fy)
+        };
+        let part = |v: u64, sh: u64| {
+            if f.has(Fault::EnterRoundsDown) {
+                mul_div_floor(v, sh, m.t)
+            } else {
+                mul_div_ceil(v, sh, m.t)
+            }
+        };
+        let fits = |sh: u64| {
+            part(m.x, sh) + part(fx, sh) <= a as u128 && part(m.y, sh) + part(fy, sh) <= b as u128
+        };
         let sh = largest(u64::MAX - m.t, fits);
         if sh == 0 || (sh < at_least && !f.has(Fault::EnterAtLeastIgnored)) {
             return no("too few shares");
         }
-        let (px, pfx, py, pfy) = (part(m.x, sh) as u64, part(fx, sh) as u64, part(m.y, sh) as u64, part(fy, sh) as u64);
+        let (px, pfx, py, pfy) = (
+            part(m.x, sh) as u64,
+            part(fx, sh) as u64,
+            part(m.y, sh) as u64,
+            part(fy, sh) as u64,
+        );
         out.shares = sh;
-        out.paid_in = Pair { base: px + pfx, quote: py + pfy };
-        out.returned = Pair { base: a - out.paid_in.base, quote: b - out.paid_in.quote };
+        out.paid_in = Pair {
+            base: px + pfx,
+            quote: py + pfy,
+        };
+        out.returned = Pair {
+            base: a - out.paid_in.base,
+            quote: b - out.paid_in.quote,
+        };
         {
             let m = self.mk(mk);
             m.x = add(m.x, px)?;
@@ -1350,23 +2015,62 @@ impl Run {
         // Transfers: the levels' deliveries; the payment for them; the net
         // of each token between the entrant and the pool; the shares.
         let after = self.m.markets[&mk].clone();
-        let data = Data::new("enter", mk).deal(out.paid_in.base, out.paid_in.quote).fee(out.fee).trade(t);
+        let data = Data::new("enter", mk)
+            .deal(out.paid_in.base, out.paid_in.quote)
+            .fee(out.fee)
+            .trade(t);
         let me = Address::spot(&self.sender);
         let sell = excess.is_gt();
         for (book, p, amount) in &fills {
             let token = if *book == BID { m.quote } else { m.base };
-            self.send(token, Address::level(mk, *book, p.rank()), Address::pool(mk), *amount, data.clone())?;
+            self.send(
+                token,
+                Address::level(mk, *book, p.rank()),
+                Address::pool(mk),
+                *amount,
+                data.clone(),
+            )?;
         }
-        self.send(if sell { m.base } else { m.quote }, me.clone(), Address::paid(mk), to_paid, data.clone())?;
+        self.send(
+            if sell { m.base } else { m.quote },
+            me.clone(),
+            Address::paid(mk),
+            to_paid,
+            data.clone(),
+        )?;
         let nets = [
-            (m.base, after.x as i128 + after.fx as i128 - before.x as i128 - before.fx as i128 - delivered.base as i128),
-            (m.quote, after.y as i128 + after.fy as i128 - before.y as i128 - before.fy as i128 - delivered.quote as i128),
+            (
+                m.base,
+                after.x as i128 + after.fx as i128
+                    - before.x as i128
+                    - before.fx as i128
+                    - delivered.base as i128,
+            ),
+            (
+                m.quote,
+                after.y as i128 + after.fy as i128
+                    - before.y as i128
+                    - before.fy as i128
+                    - delivered.quote as i128,
+            ),
         ];
         for (token, net) in nets {
             if net > 0 {
-                self.send(token, me.clone(), Address::pool(mk), net as u64, data.clone())?;
+                self.send(
+                    token,
+                    me.clone(),
+                    Address::pool(mk),
+                    net as u64,
+                    data.clone(),
+                )?;
             } else {
-                self.send(token, Address::pool(mk), me.clone(), (-net) as u64, data.clone())?;
+                self.send(
+                    token,
+                    Address::pool(mk),
+                    me.clone(),
+                    (-net) as u64,
+                    data.clone(),
+                )?;
             }
         }
         self.m.ledger.mint(m.share_token, sh);
@@ -1377,14 +2081,27 @@ impl Run {
     // Rule 5.
     fn exit(&mut self, mk: u32, shares: u64, at_least: Pair) -> R<()> {
         let f = self.f();
-        let Some(m) = self.m.markets.get(&mk).cloned() else { return no("no market") };
+        let Some(m) = self.m.markets.get(&mk).cloned() else {
+            return no("no market");
+        };
         if shares == 0 || self.spot(m.share_token) < shares {
             return no("insufficient shares");
         }
-        let part = |v: u64| if f.has(Fault::ExitRoundsUp) { mul_div_ceil(v, shares, m.t).min(v as u128) as u64 } else { mul_div_floor(v, shares, m.t) as u64 };
+        let part = |v: u64| {
+            if f.has(Fault::ExitRoundsUp) {
+                mul_div_ceil(v, shares, m.t).min(v as u128) as u64
+            } else {
+                mul_div_floor(v, shares, m.t) as u64
+            }
+        };
         let (ox, oy) = (part(m.x), part(m.y));
-        let (ofx, ofy) = if f.has(Fault::PotLeftOut) { (0, 0) } else { (part(m.fx), part(m.fy)) };
-        if (((m.x - ox) as u128) < min_x(m.bp) || m.y - oy < MIN_Y) && !f.has(Fault::ExitMinIgnored) {
+        let (ofx, ofy) = if f.has(Fault::PotLeftOut) {
+            (0, 0)
+        } else {
+            (part(m.fx), part(m.fy))
+        };
+        if (((m.x - ox) as u128) < min_x(m.bp) || m.y - oy < MIN_Y) && !f.has(Fault::ExitMinIgnored)
+        {
             return no("pool too small");
         }
         let (gx, gy) = (add(ox, ofx)?, add(oy, ofy)?);
@@ -1401,7 +2118,13 @@ impl Run {
         }
         let data = Data::new("exit", mk).deal(gx, gy);
         let me = Address::spot(&self.sender);
-        self.send(m.share_token, me.clone(), Address::issuer(), shares, data.clone())?;
+        self.send(
+            m.share_token,
+            me.clone(),
+            Address::issuer(),
+            shares,
+            data.clone(),
+        )?;
         if !f.has(Fault::BurnSkipped) {
             self.m.ledger.burn(m.share_token, shares)?;
         }
@@ -1415,15 +2138,45 @@ impl Run {
         let mut out = vec![];
         out.extend(self.created.clone());
         for (id, m) in &self.m.markets {
-            if before.markets.get(id).is_none_or(|b| (b.x, b.y, b.t, b.fx, b.fy) != (m.x, m.y, m.t, m.fx, m.fy)) {
-                let time = if self.f().has(Fault::PoolEventNoTime) { 0 } else { self.time };
-                out.push(Event::PoolChanged { market: *id, x: m.x, y: m.y, t: m.t, fx: m.fx, fy: m.fy, time });
+            if before
+                .markets
+                .get(id)
+                .is_none_or(|b| (b.x, b.y, b.t, b.fx, b.fy) != (m.x, m.y, m.t, m.fx, m.fy))
+            {
+                let time = if self.f().has(Fault::PoolEventNoTime) {
+                    0
+                } else {
+                    self.time
+                };
+                out.push(Event::PoolChanged {
+                    market: *id,
+                    x: m.x,
+                    y: m.y,
+                    t: m.t,
+                    fx: m.fx,
+                    fy: m.fy,
+                    time,
+                });
             }
         }
         let level = |key: &LevelKey, g: u32, gen: &Gen, open: bool| {
             let p = Price::from_rank(key.2);
-            let (r, s) = if open || self.m.faults.has(Fault::ClosedEventNotFrozen) { (gen.r, gen.s) } else { (gen.final_r, gen.final_s) };
-            Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: g, r, s, acc: gen.acc, open }
+            let (r, s) = if open || self.m.faults.has(Fault::ClosedEventNotFrozen) {
+                (gen.r, gen.s)
+            } else {
+                (gen.final_r, gen.final_s)
+            };
+            Event::LevelChanged {
+                market: key.0,
+                side: key.1,
+                m: p.m,
+                x: p.x,
+                generation: g,
+                r,
+                s,
+                acc: gen.acc,
+                open,
+            }
         };
         // One per generation, in the order first touched (R-B). A generation
         // closed in the action says its last figures; a closed one an order
@@ -1433,7 +2186,17 @@ impl Run {
             if let Some((_, _, acc)) = self.emptied.iter().find(|(k, e, _)| k == key && e == g) {
                 // E5 (lists 12, 13): a swept generation is gone; one event says so.
                 let p = Price::from_rank(key.2);
-                out.push(Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: *g, r: 0, s: 0, acc: *acc, open: false });
+                out.push(Event::LevelChanged {
+                    market: key.0,
+                    side: key.1,
+                    m: p.m,
+                    x: p.x,
+                    generation: *g,
+                    r: 0,
+                    s: 0,
+                    acc: *acc,
+                    open: false,
+                });
                 continue;
             }
             if let Some((_, _, last)) = self.closed.iter().find(|(k, c, _)| k == key && c == g) {
@@ -1442,7 +2205,9 @@ impl Run {
                 }
                 continue;
             }
-            let Some(gen) = self.m.levels.get(key).and_then(|l| l.gens.get(g)) else { continue };
+            let Some(gen) = self.m.levels.get(key).and_then(|l| l.gens.get(g)) else {
+                continue;
+            };
             if gen.open {
                 let was = before.levels.get(key).and_then(|b| b.gens.get(g));
                 if was.is_none_or(|b| (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)) {
@@ -1452,7 +2217,20 @@ impl Run {
                 out.push(level(key, *g, gen, false));
             }
         }
-        let order = |id: u64, o: &Order, open: bool| Event::OrderChanged { account: o.owner.clone(), order: id, market: o.market, side: o.side, m: o.price.m, x: o.price.x, generation: o.g, s: o.s, acc0: o.acc0, taken: o.taken, kind: o.kind, open };
+        let order = |id: u64, o: &Order, open: bool| Event::OrderChanged {
+            account: o.owner.clone(),
+            order: id,
+            market: o.market,
+            side: o.side,
+            m: o.price.m,
+            x: o.price.x,
+            generation: o.g,
+            s: o.s,
+            acc0: o.acc0,
+            taken: o.taken,
+            kind: o.kind,
+            open,
+        };
         for (id, o) in &self.m.orders {
             if before.orders.get(id) != Some(o) {
                 out.push(order(*id, o, true));
@@ -1463,7 +2241,10 @@ impl Run {
         }
         if self.m.faults.has(Fault::EventsOutOfOrder) {
             // PLANTED: the trade first.
-            let at = out.iter().position(|e| matches!(e, Event::LevelChanged { .. } | Event::OrderChanged { .. })).unwrap_or(out.len());
+            let at = out
+                .iter()
+                .position(|e| matches!(e, Event::LevelChanged { .. } | Event::OrderChanged { .. }))
+                .unwrap_or(out.len());
             out.splice(at..at, self.traded.clone());
         } else {
             out.extend(self.traded.clone());

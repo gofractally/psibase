@@ -567,6 +567,7 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         may_proxy: details.may_proxy,
         cancelled: details.cancelled,
         label: details.label.clone(),
+        keeps_history: details.keeps_history,
     }
 }
 
@@ -1213,6 +1214,18 @@ pub fn summary() -> api::Summary {
 /// The block the tables are current as of.
 pub fn block() -> u32 {
     STATE.with(|s| s.borrow().view.as_ref().map_or(0, |v| v.block))
+}
+
+/// THE FLOOR OF A READ OF THE NODE made because something changed: the
+/// block its answer must be of, or later. The block of the last event the
+/// tables took (what they are current as of), or of the user's own last
+/// applied command where that is later (`applied`): an answer of before
+/// it does not have the change the read was made for. 0: none.
+pub fn read_floor() -> u32 {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.view.as_ref().map_or(0, |v| v.block).max(s.floor)
+    })
 }
 
 /// Shows a token though none is held, from now on and after a restart.

@@ -58,15 +58,25 @@ pub struct Receipt {
 
 impl Receipt {
     pub fn applied(id: impl Into<String>) -> Receipt {
-        Receipt { state: state::APPLIED.into(), id: Some(id.into()), ..Receipt::default() }
+        Receipt {
+            state: state::APPLIED.into(),
+            id: Some(id.into()),
+            ..Receipt::default()
+        }
     }
     pub fn refused(text: impl Into<String>) -> Receipt {
-        Receipt { state: state::REFUSED.into(), refused: Some(text.into()), ..Receipt::default() }
+        Receipt {
+            state: state::REFUSED.into(),
+            refused: Some(text.into()),
+            ..Receipt::default()
+        }
     }
 }
 
 /// An exact price: quote atoms per base atom as a fraction.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
 pub struct RatioInput {
     pub quote: u64,
     pub base: u64,

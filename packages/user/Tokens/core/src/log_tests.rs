@@ -247,6 +247,7 @@ fn a_waiting_transfers_tag_is_its_number_and_its_entry_is_there() {
             by: ALICE,
             memo: "m".into(),
             data: vec![1],
+            links: vec![],
         })
     );
     // No other waiting row of the two.
@@ -779,4 +780,214 @@ fn a_day_that_closes_is_a_row_and_old_days_go_two_at_a_close() {
     l.begin_block((day0 + 101) * DAY, 0);
     l.push(ALICE, &pay(t, own(ALICE), own(CAROL), 1)).unwrap();
     assert_eq!(days(&l), vec![day0 as u16 + 100]);
+}
+
+// ---- the chains of pairs (`terms::LINKS`) ----
+
+/// The kind CAROL (a trustee service, "ex") offers with linked rows, and
+/// the one DAVE offers without.
+const LINKED: u8 = 50;
+const PLAIN: u8 = 51;
+
+/// A world where CAROL offers rows of kind `LINKED` whose transfers she
+/// links by counterparty, and DAVE rows of kind `PLAIN` on the same terms
+/// without the link.
+fn linked_world() -> (MemLedger, Tid) {
+    let (mut l, t) = world(0, 0);
+    let open = crate::terms::DEFAULT | crate::terms::ANYONE_DEPOSITS | crate::terms::KEEP_ZERO;
+    for (trustee, kind, terms) in [
+        (CAROL, LINKED, open | crate::terms::LINKS),
+        (DAVE, PLAIN, open),
+    ] {
+        l.push(
+            trustee,
+            &Action::SetOffer {
+                token: t,
+                kind,
+                terms: Some(terms),
+            },
+        )
+        .unwrap();
+    }
+    (l, t)
+}
+
+/// The chain of two accounts as a reader walks it: from the pair's head,
+/// each record naming the one before it, until the first of the chain or
+/// a record that is no longer there.
+fn chain(l: &MemLedger, x: Account, y: Account) -> Vec<Seq> {
+    let pair = log::pair(x, y);
+    let mut out = Vec::new();
+    let mut next = l.state.heads.get(&pair).copied().unwrap_or(0);
+    while next != 0 {
+        let Some(entry) = l.state.log.get(&next) else {
+            break;
+        };
+        out.push(next);
+        next = log::links(entry)
+            .iter()
+            .find(|link| (link.a, link.b) == pair)
+            .map_or(0, |link| link.prev);
+    }
+    out
+}
+
+fn pairs_of(l: &MemLedger, seq: Seq) -> Vec<(Account, Account)> {
+    log::links(&l.state.log[&seq])
+        .iter()
+        .map(|link| (link.a, link.b))
+        .collect()
+}
+
+#[test]
+fn a_linked_rows_transfers_are_a_chain_for_each_pair_newest_first() {
+    let (mut l, t) = linked_world();
+    let hers = Addr::escrow(CAROL, ALICE, LINKED);
+    let bobs = Addr::escrow(CAROL, BOB, LINKED);
+    // Alice deposits with CAROL three times, BOB's funds go there in
+    // between, and she takes some back: her chain with CAROL is hers
+    // alone, newest first, with nothing skipped.
+    let a1 = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 10)));
+    let b1 = seq_of(l.push(ISSUER, &pay(t, own(ISSUER), bobs, 5)));
+    let a2 = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 10)));
+    let a3 = seq_of(l.push(ALICE, &pay(t, hers, own(ALICE), 4)));
+    assert_eq!(chain(&l, ALICE, CAROL), vec![a3, a2, a1]);
+    // (Either account of the pair reads the same chain.)
+    assert_eq!(chain(&l, CAROL, ALICE), vec![a3, a2, a1]);
+    // The first of a chain names none before it; each later one names
+    // the one before.
+    assert_eq!(
+        l.state.log[&a1],
+        Entry::Transfer {
+            token: t,
+            from: own(ALICE),
+            to: hers,
+            amount: 10,
+            flags: 0,
+            by: ALICE,
+            memo: "m".into(),
+            data: vec![1],
+            links: vec![log::Link {
+                a: ALICE,
+                b: CAROL,
+                prev: 0
+            }],
+        }
+    );
+    assert_eq!(log::links(&l.state.log[&a2])[0].prev, a1);
+    assert_eq!(log::links(&l.state.log[&a3])[0].prev, a2);
+    // The issuer's deposit for BOB is on the chains of CAROL with the
+    // issuer and with BOB, and on no chain of alice's.
+    assert_eq!(pairs_of(&l, b1), vec![(ISSUER, CAROL), (BOB, CAROL)]);
+    assert_eq!(chain(&l, BOB, CAROL), vec![b1]);
+    assert_eq!(
+        l.state.heads.keys().copied().collect::<Vec<_>>(),
+        vec![(ISSUER, CAROL), (ALICE, CAROL), (BOB, CAROL)]
+    );
+    l.check(t);
+}
+
+#[test]
+fn an_unlinked_transfer_touches_no_head() {
+    let (mut l, t) = linked_world();
+    // Balance to balance; into and out of a row whose trustee does not
+    // link; a transfer that waits and is taken: no head, no link.
+    let theirs = Addr::escrow(DAVE, ALICE, PLAIN);
+    let mut made = vec![
+        seq_of(l.push(ALICE, &pay(t, own(ALICE), own(CAROL), 1))),
+        seq_of(l.push(ALICE, &pay(t, own(ALICE), theirs, 5))),
+        seq_of(l.push(ALICE, &pay(t, theirs, own(ALICE), 2))),
+    ];
+    let waits = seq_of(l.push(ALICE, &pay(t, own(ALICE), own(BOB), 3)));
+    made.push(waits);
+    made.push(seq_of(l.push(
+        BOB,
+        &pay(
+            t,
+            Addr::tagged(ALICE, BOB, kind::WAITING, waits),
+            own(BOB),
+            3,
+        ),
+    )));
+    assert!(l.state.heads.is_empty(), "{:?}", l.state.heads);
+    for seq in made {
+        assert!(log::links(&l.state.log[&seq]).is_empty());
+    }
+    // (A pocket of CAROL's own under her linked kind has no other
+    // account: no pair, no head.)
+    let pocket = Addr::tagged(CAROL, CAROL, LINKED, 7);
+    l.push(CAROL, &pay(t, own(CAROL), pocket, 1)).unwrap();
+    assert!(l.state.heads.is_empty());
+    l.check(t);
+}
+
+/// THE PAIRS OF A LINKED TRANSFER: the linked row's trustee with each
+/// OTHER account of the transfer, and no pair of two accounts neither of
+/// which is that trustee.
+#[test]
+fn a_move_within_one_trustee_is_on_the_chain_of_the_trustee_and_the_person() {
+    let (mut l, t) = linked_world();
+    let (hers, his) = (
+        Addr::escrow(CAROL, ALICE, LINKED),
+        Addr::escrow(CAROL, DAVE, LINKED),
+    );
+    l.push(ALICE, &pay(t, own(ALICE), hers, 50)).unwrap();
+    // {ex, P} -> {ex, ex}: what CAROL holds for alice into CAROL's own
+    // balance: the pair (alice, CAROL), once.
+    let fee = seq_of(l.push(CAROL, &pay(t, hers, own(CAROL), 1)));
+    assert_eq!(pairs_of(&l, fee), vec![(ALICE, CAROL)]);
+    // {ex, P} -> {ex, Q}: three accounts: CAROL with each of the two
+    // people, and NOT the two people with each other.
+    let fill = seq_of(l.push(CAROL, &pay(t, hers, his, 7)));
+    assert_eq!(pairs_of(&l, fill), vec![(ALICE, CAROL), (CAROL, DAVE)]);
+    assert!(!l.state.heads.contains_key(&(ALICE, DAVE)));
+    assert_eq!(chain(&l, ALICE, CAROL)[..2], [fill, fee]);
+    assert_eq!(chain(&l, DAVE, CAROL), vec![fill]);
+    // Into a row whose trustee does not link, out of one whose trustee
+    // does: only the linking trustee's pairs.
+    let out = seq_of(l.push(CAROL, &pay(t, hers, Addr::escrow(DAVE, BOB, PLAIN), 2)));
+    assert_eq!(
+        pairs_of(&l, out),
+        vec![(ALICE, CAROL), (BOB, CAROL), (CAROL, DAVE)]
+    );
+    l.check(t);
+}
+
+#[test]
+fn a_head_goes_with_the_record_it_points_at_and_a_walk_ends_at_the_first_missing_record() {
+    const KEPT: u32 = 100;
+    let (mut l, t) = linked_world();
+    l.retention = KEPT;
+    let start = 2_000_000_000;
+    l.begin_block(start, 0);
+    while l.push(BOB, &Action::CleanLog { n: 64 }).unwrap() != Done::Cleaned(0) {}
+    let hers = Addr::escrow(CAROL, ALICE, LINKED);
+    let old = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 10)));
+    l.begin_block(start + 50, 0);
+    let mid = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 10)));
+    let new = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 10)));
+    assert_eq!(chain(&l, ALICE, CAROL), vec![new, mid, old]);
+    // The oldest expires: the chain ends at the first missing record,
+    // and the head (which points at the newest) stays.
+    l.begin_block(start + KEPT, 0);
+    assert_eq!(
+        l.push(BOB, &Action::CleanLog { n: 64 }),
+        Ok(Done::Cleaned(1))
+    );
+    assert_eq!(chain(&l, ALICE, CAROL), vec![new, mid]);
+    assert_eq!(l.state.heads.get(&(ALICE, CAROL)), Some(&new));
+    // (The record that named the expired one still names it.)
+    assert_eq!(log::links(&l.state.log[&mid])[0].prev, old);
+    // The rest expire: the head goes with the record it points at.
+    l.begin_block(start + 50 + KEPT, 0);
+    assert_eq!(
+        l.push(BOB, &Action::CleanLog { n: 64 }),
+        Ok(Done::Cleaned(2))
+    );
+    assert!(l.state.heads.is_empty(), "{:?}", l.state.heads);
+    assert!(chain(&l, ALICE, CAROL).is_empty());
+    // A new transfer of the pair starts a new chain.
+    let again = seq_of(l.push(ALICE, &pay(t, own(ALICE), hers, 1)));
+    assert_eq!(log::links(&l.state.log[&again])[0].prev, 0);
+    assert_eq!(chain(&l, ALICE, CAROL), vec![again]);
 }

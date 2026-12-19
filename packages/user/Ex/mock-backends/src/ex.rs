@@ -20,7 +20,14 @@ pub const SERVICE: &str = "ex";
 pub const TAPE_KEPT: usize = 194;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
-pub const INTERVALS: [(&str, u32); 6] = [("M1", 60), ("M5", 300), ("M15", 900), ("H1", 3600), ("H4", 14_400), ("D1", 86_400)];
+pub const INTERVALS: [(&str, u32); 6] = [
+    ("M1", 60),
+    ("M5", 300),
+    ("M15", 900),
+    ("H1", 3600),
+    ("H4", 14_400),
+    ("D1", 86_400),
+];
 const DAY: u32 = 86_400;
 
 // The UI events' records, fields in the order of actions.md section 5.
@@ -103,23 +110,139 @@ fn account(name: &str) -> AccountNumber {
 /// An event's number, who is sent it (none: everybody), and its data.
 fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
     match e {
-        Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => {
-            (0, None, psio::to_pssz(&MarketCreated { market: *market, base: *base, quote: *quote, fee_ppm: *fee_ppm, share_token: *share_token, base_precision: *base_precision, side_pool_of: *side_pool_of }))
-        }
-        Event::PoolChanged { market, x, y, t, fx, fy, time } => (1, None, psio::to_pssz(&PoolChanged { market: *market, x: *x, y: *y, t: *t, fx: *fx, fy: *fy, time: *time })),
-        Event::LevelChanged { market, side, m, x, generation, r, s, acc, open } => {
-            (2, None, psio::to_pssz(&LevelChanged { market: *market, side: *side, m: *m, x: *x, generation: *generation, r: *r, s: *s, acc: *acc, open: *open }))
-        }
-        Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
-            (3, None, psio::to_pssz(&Traded { market: *market, side: *side, base: *base, quote: *quote, fee: *fee, pool_base: *pool_base, levels: *levels, px: PxW { m: px.m, x: px.x }, time: *time, seq: *seq }))
-        }
-        Event::OrderChanged { account: of, order, market, side, m, x, generation, s, acc0, taken, kind, open } => (
+        Event::MarketCreated {
+            market,
+            base,
+            quote,
+            fee_ppm,
+            share_token,
+            base_precision,
+            side_pool_of,
+        } => (
+            0,
+            None,
+            psio::to_pssz(&MarketCreated {
+                market: *market,
+                base: *base,
+                quote: *quote,
+                fee_ppm: *fee_ppm,
+                share_token: *share_token,
+                base_precision: *base_precision,
+                side_pool_of: *side_pool_of,
+            }),
+        ),
+        Event::PoolChanged {
+            market,
+            x,
+            y,
+            t,
+            fx,
+            fy,
+            time,
+        } => (
+            1,
+            None,
+            psio::to_pssz(&PoolChanged {
+                market: *market,
+                x: *x,
+                y: *y,
+                t: *t,
+                fx: *fx,
+                fy: *fy,
+                time: *time,
+            }),
+        ),
+        Event::LevelChanged {
+            market,
+            side,
+            m,
+            x,
+            generation,
+            r,
+            s,
+            acc,
+            open,
+        } => (
+            2,
+            None,
+            psio::to_pssz(&LevelChanged {
+                market: *market,
+                side: *side,
+                m: *m,
+                x: *x,
+                generation: *generation,
+                r: *r,
+                s: *s,
+                acc: *acc,
+                open: *open,
+            }),
+        ),
+        Event::Traded {
+            market,
+            side,
+            base,
+            quote,
+            fee,
+            pool_base,
+            levels,
+            px,
+            time,
+            seq,
+        } => (
+            3,
+            None,
+            psio::to_pssz(&Traded {
+                market: *market,
+                side: *side,
+                base: *base,
+                quote: *quote,
+                fee: *fee,
+                pool_base: *pool_base,
+                levels: *levels,
+                px: PxW { m: px.m, x: px.x },
+                time: *time,
+                seq: *seq,
+            }),
+        ),
+        Event::OrderChanged {
+            account: of,
+            order,
+            market,
+            side,
+            m,
+            x,
+            generation,
+            s,
+            acc0,
+            taken,
+            kind,
+            open,
+        } => (
             4,
             Some(of.clone()),
-            psio::to_pssz(&OrderChanged { account: account(of), order: *order, market: *market, side: *side, m: *m, x: *x, generation: *generation, s: *s, acc0: *acc0, taken: *taken, kind: *kind, open: *open }),
+            psio::to_pssz(&OrderChanged {
+                account: account(of),
+                order: *order,
+                market: *market,
+                side: *side,
+                m: *m,
+                x: *x,
+                generation: *generation,
+                s: *s,
+                acc0: *acc0,
+                taken: *taken,
+                kind: *kind,
+                open: *open,
+            }),
         ),
         // (Number 5 was `balanceChanged`: it is gone and is not used again.)
-        Event::ConfigChanged { max_levels } => (6, None, psio::to_pssz(&ConfigChanged { max_levels: *max_levels })),
+        Event::ConfigChanged { max_levels } => (
+            6,
+            None,
+            psio::to_pssz(&ConfigChanged {
+                max_levels: *max_levels,
+            }),
+        ),
     }
 }
 
@@ -218,7 +341,16 @@ impl MarketIndex {
         for (_, interval) in INTERVALS {
             let start = t.time - t.time % interval;
             let series = self.candles.entry(interval).or_default();
-            let c = series.entry(start).or_insert(CandleRow { start, open: p, high: p, low: p, close: p, base: 0, quote: 0, trades: 0 });
+            let c = series.entry(start).or_insert(CandleRow {
+                start,
+                open: p,
+                high: p,
+                low: p,
+                close: p,
+                base: 0,
+                quote: 0,
+                trades: 0,
+            });
             c.high = c.high.max(p);
             c.low = c.low.min(p);
             c.close = p;
@@ -229,7 +361,11 @@ impl MarketIndex {
                 series.pop_first();
             }
             // The fees of an interval in which the pool did not change are in no point.
-            if let Some(point) = self.points.get_mut(&interval).and_then(|s| s.get_mut(&start)) {
+            if let Some(point) = self
+                .points
+                .get_mut(&interval)
+                .and_then(|s| s.get_mut(&start))
+            {
                 match t.side {
                     BID => point.fee_quote += t.fee,
                     _ => point.fee_base += t.fee,
@@ -242,7 +378,10 @@ impl MarketIndex {
         for (_, interval) in INTERVALS {
             let start = time - time % interval;
             let series = self.points.entry(interval).or_default();
-            let point = series.entry(start).or_insert(PointRow { start, ..PointRow::default() });
+            let point = series.entry(start).or_insert(PointRow {
+                start,
+                ..PointRow::default()
+            });
             (point.base, point.quote, point.shares) = (x + fx, y + fy, t);
             while series.len() > SERIES_KEPT {
                 series.pop_first();
@@ -320,8 +459,16 @@ fn side_arg(field: &Field) -> Result<u8, String> {
 }
 
 fn interval_arg(field: &Field) -> Result<u32, String> {
-    let word = field.args.get("interval").and_then(Arg::word).ok_or("interval is missing")?;
-    INTERVALS.iter().find(|(name, _)| *name == word).map(|(_, seconds)| *seconds).ok_or_else(|| format!("{word} is no interval"))
+    let word = field
+        .args
+        .get("interval")
+        .and_then(Arg::word)
+        .ok_or("interval is missing")?;
+    INTERVALS
+        .iter()
+        .find(|(name, _)| *name == word)
+        .map(|(_, seconds)| *seconds)
+        .ok_or_else(|| format!("{word} is no interval"))
 }
 
 /// How the real query service types an argument: a connection's cursor
@@ -330,10 +477,19 @@ fn interval_arg(field: &Field) -> Result<u32, String> {
 /// refused, in the real one's words.
 fn typed(field: &Field) -> Result<(), String> {
     for (name, arg) in &field.args {
-        let cursor = name == "after" && matches!(field.name.as_str(), "markets" | "book" | "orders");
+        let cursor =
+            name == "after" && matches!(field.name.as_str(), "markets" | "book" | "orders");
         match arg {
-            Arg::Str(_) if !cursor => return Err(format!("Invalid value for argument \"{name}\", expected type \"Int\"")),
-            Arg::Int(_) if cursor => return Err(format!("Invalid value for argument \"{name}\", expected type \"String\"")),
+            Arg::Str(_) if !cursor => {
+                return Err(format!(
+                    "Invalid value for argument \"{name}\", expected type \"Int\""
+                ))
+            }
+            Arg::Int(_) if cursor => {
+                return Err(format!(
+                    "Invalid value for argument \"{name}\", expected type \"String\""
+                ))
+            }
             _ => {}
         }
     }
@@ -342,7 +498,17 @@ fn typed(field: &Field) -> Result<(), String> {
 
 impl MockEx {
     pub fn new(ledger: Ledger) -> MockEx {
-        MockEx { model: Model::new(ledger), tokens: MockTokens::new(), block: 0, time: 0, blocks: Vec::new(), index: BTreeMap::new(), index_block: 0, index_late: true, aborted: None }
+        MockEx {
+            model: Model::new(ledger),
+            tokens: MockTokens::new(),
+            block: 0,
+            time: 0,
+            blocks: Vec::new(),
+            index: BTreeMap::new(),
+            index_block: 0,
+            index_late: true,
+            aborted: None,
+        }
     }
 
     /// The next block is open, at `time` (seconds; never earlier than the
@@ -353,19 +519,58 @@ impl MockEx {
         self.block += 1;
         self.time = time;
         self.model.at_block(self.block);
-        self.blocks.push(Block { number: self.block, time, events: Vec::new() });
+        self.blocks.push(Block {
+            number: self.block,
+            time,
+            events: Vec::new(),
+        });
         self.block
     }
 
     fn index_through(&mut self, block: u32) {
         let from = self.index_block;
-        for b in self.blocks.iter().filter(|b| b.number > from && b.number <= block) {
+        for b in self
+            .blocks
+            .iter()
+            .filter(|b| b.number > from && b.number <= block)
+        {
             for e in &b.events {
                 match *e {
-                    Event::Traded { market, side, base, quote, fee, px, time, seq, .. } => {
-                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, px, time });
+                    Event::Traded {
+                        market,
+                        side,
+                        base,
+                        quote,
+                        fee,
+                        px,
+                        time,
+                        seq,
+                        ..
+                    } => {
+                        self.index.entry(market).or_default().trade(TradeRow {
+                            seq,
+                            market,
+                            side,
+                            base,
+                            quote,
+                            fee,
+                            px,
+                            time,
+                        });
                     }
-                    Event::PoolChanged { market, x, y, t, fx, fy, time } => self.index.entry(market).or_default().pool(time, x, y, t, fx, fy),
+                    Event::PoolChanged {
+                        market,
+                        x,
+                        y,
+                        t,
+                        fx,
+                        fy,
+                        time,
+                    } => self
+                        .index
+                        .entry(market)
+                        .or_default()
+                        .pool(time, x, y, t, fx, fy),
                     _ => {}
                 }
             }
@@ -374,7 +579,18 @@ impl MockEx {
         // trade or a pool change), as the real `ex+2` says it: it runs only
         // when `ex` hands it a record, so it knows of no block without one.
         // (Blocks after it that were looked at here held none.)
-        let recorded = self.blocks.iter().filter(|b| b.number > from && b.number <= block && b.events.iter().any(|e| matches!(e, Event::Traded { .. } | Event::PoolChanged { .. }))).map(|b| b.number).max();
+        let recorded = self
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.number > from
+                    && b.number <= block
+                    && b.events
+                        .iter()
+                        .any(|e| matches!(e, Event::Traded { .. } | Event::PoolChanged { .. }))
+            })
+            .map(|b| b.number)
+            .max();
         self.index_block = recorded.unwrap_or(from);
     }
 
@@ -393,19 +609,57 @@ impl MockEx {
         assert!(self.block > 0, "no block is open");
         let out = self.model.apply(self.time, sender, action)?;
         for t in &out.transfers {
-            self.tokens.record(self.time, t.token, &t.from, &t.to, t.amount, SERVICE, &t.memo, &ex_model::vector::data(&t.data).to_string());
+            self.tokens.record(
+                self.time,
+                t.token,
+                &t.from,
+                &t.to,
+                t.amount,
+                SERVICE,
+                &t.memo,
+                &ex_model::vector::data(&t.data).to_string(),
+            );
         }
-        if let Action::TokensTransfer { token, from, to, amount } = action {
-            self.tokens.record(self.time, *token, from, to, *amount, sender, "", "");
+        if let Action::TokensTransfer {
+            token,
+            from,
+            to,
+            amount,
+        } = action
+        {
+            self.tokens
+                .record(self.time, *token, from, to, *amount, sender, "", "");
         }
-        self.blocks.last_mut().expect("an open block").events.extend(out.events.iter().cloned());
+        self.blocks
+            .last_mut()
+            .expect("an open block")
+            .events
+            .extend(out.events.iter().cloned());
         Ok(out)
     }
 
     /// The person's own `tokens.transfer` with a memo (a deposit, a withdrawal).
-    pub fn transfer(&mut self, sender: &str, token: u32, from: &Address, to: &Address, amount: u64, memo: &str) -> Result<(), String> {
-        self.model.apply(self.time, sender, &Action::TokensTransfer { token, from: from.clone(), to: to.clone(), amount })?;
-        self.tokens.record(self.time, token, from, to, amount, sender, memo, "");
+    pub fn transfer(
+        &mut self,
+        sender: &str,
+        token: u32,
+        from: &Address,
+        to: &Address,
+        amount: u64,
+        memo: &str,
+    ) -> Result<(), String> {
+        self.model.apply(
+            self.time,
+            sender,
+            &Action::TokensTransfer {
+                token,
+                from: from.clone(),
+                to: to.clone(),
+                amount,
+            },
+        )?;
+        self.tokens
+            .record(self.time, token, from, to, amount, sender, memo, "");
         Ok(())
     }
 
@@ -417,7 +671,11 @@ impl MockEx {
     /// The same without the block's first `skip` events (what an answer
     /// read in the middle of the block already held).
     pub fn events_after(&self, block: u32, skip: usize, reader: Option<&str>) -> Vec<Vec<u8>> {
-        self.blocks.iter().filter(|b| b.number == block).flat_map(|b| b.events.iter().skip(skip).filter_map(|e| body(e, reader))).collect()
+        self.blocks
+            .iter()
+            .filter(|b| b.number == block)
+            .flat_map(|b| b.events.iter().skip(skip).filter_map(|e| body(e, reader)))
+            .collect()
     }
 
     /// How many events the open block has so far.
@@ -439,9 +697,17 @@ impl MockEx {
         let kept = index.get(&id);
         let today = self.time - self.time % DAY;
         let days = kept.and_then(|k| k.candles.get(&DAY));
-        let best = |side: u8| self.model.best(id, side).map(|(key, _)| Price::from_rank(key.2));
-        let minimum = |side: u8| best(side).map(|p| json!(u64::try_from(min_base(p, m.bp)).unwrap_or(u64::MAX)));
-        let side_pool_of = [m.base, m.quote].iter().find_map(|t| self.model.share_of(*t));
+        let best = |side: u8| {
+            self.model
+                .best(id, side)
+                .map(|(key, _)| Price::from_rank(key.2))
+        };
+        let minimum = |side: u8| {
+            best(side).map(|p| json!(u64::try_from(min_base(p, m.bp)).unwrap_or(u64::MAX)))
+        };
+        let side_pool_of = [m.base, m.quote]
+            .iter()
+            .find_map(|t| self.model.share_of(*t));
         Some(json!({
             "id": id,
             "base": m.base,
@@ -467,10 +733,23 @@ impl MockEx {
     fn markets(&self, field: &Field, index: &BTreeMap<u32, MarketIndex>) -> Result<Value, String> {
         let size = page_size(field, "first", 100);
         let after = field.number("after").map(|a| a as u32);
-        let mut ids: Vec<u32> = self.model.markets.keys().copied().filter(|id| after.is_none_or(|a| *id > a)).take(size + 1).collect();
+        let mut ids: Vec<u32> = self
+            .model
+            .markets
+            .keys()
+            .copied()
+            .filter(|id| after.is_none_or(|a| *id > a))
+            .take(size + 1)
+            .collect();
         let more = ids.len() > size;
         ids.truncate(size);
-        Ok(connection(ids.into_iter().map(|id| (id.to_string(), self.market(id, index).expect("a market"))).collect(), more, after.is_some()))
+        Ok(connection(
+            ids.into_iter()
+                .map(|id| (id.to_string(), self.market(id, index).expect("a market")))
+                .collect(),
+            more,
+            after.is_some(),
+        ))
     }
 
     /// Open generations with something left, best first; the cursor is the rank.
@@ -484,12 +763,25 @@ impl MockEx {
             (gen.r > 0).then(|| (key.2, json!({ "side": side_word(side), "price": price(Price::from_rank(key.2)), "generation": g, "remaining": gen.r, "shares": gen.s.to_string(), "acc": gen.acc.to_string() })))
         });
         let mut rows: Vec<(u32, Value)> = match side {
-            BID => levels.rev().filter(|(rank, _)| after.is_none_or(|a| *rank < a)).take(size + 1).collect(),
-            _ => levels.filter(|(rank, _)| after.is_none_or(|a| *rank > a)).take(size + 1).collect(),
+            BID => levels
+                .rev()
+                .filter(|(rank, _)| after.is_none_or(|a| *rank < a))
+                .take(size + 1)
+                .collect(),
+            _ => levels
+                .filter(|(rank, _)| after.is_none_or(|a| *rank > a))
+                .take(size + 1)
+                .collect(),
         };
         let more = rows.len() > size;
         rows.truncate(size);
-        Ok(connection(rows.into_iter().map(|(rank, level)| (rank.to_string(), level)).collect(), more, after.is_some()))
+        Ok(connection(
+            rows.into_iter()
+                .map(|(rank, level)| (rank.to_string(), level))
+                .collect(),
+            more,
+            after.is_some(),
+        ))
     }
 
     fn public(&self, field: &Field) -> Result<Value, String> {
@@ -497,30 +789,55 @@ impl MockEx {
         let (index, index_block) = self.index_now();
         let market_of = |f: &Field| f.need("market").map(|m| m as u32);
         Ok(match field.name.as_str() {
-            "config" => json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "marginOpen": false }),
+            "config" => {
+                json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "marginOpen": false })
+            }
             "indexBlock" => json!(index_block),
-            "market" => self.market(field.need("id")? as u32, &index).unwrap_or(Value::Null),
+            "market" => self
+                .market(field.need("id")? as u32, &index)
+                .unwrap_or(Value::Null),
             "markets" => self.markets(field, &index)?,
             "book" => self.book(field)?,
             "trades" => {
                 let size = page_size(field, "last", 100);
                 let before = field.number("before").unwrap_or(u64::MAX);
-                let rows = index.get(&market_of(field)?).map(|k| k.tape.iter().rev().filter(|t| t.seq < before).take(size).map(trade).collect::<Vec<_>>());
+                let rows = index.get(&market_of(field)?).map(|k| {
+                    k.tape
+                        .iter()
+                        .rev()
+                        .filter(|t| t.seq < before)
+                        .take(size)
+                        .map(trade)
+                        .collect::<Vec<_>>()
+                });
                 json!(rows.unwrap_or_default())
             }
             "tradesAfter" => {
                 let after = field.need("after")?;
                 let kept = index.get(&market_of(field)?);
-                let newer: Vec<&TradeRow> = kept.map(|k| k.tape.iter().filter(|t| t.seq > after).collect()).unwrap_or_default();
+                let newer: Vec<&TradeRow> = kept
+                    .map(|k| k.tape.iter().filter(|t| t.seq > after).collect())
+                    .unwrap_or_default();
                 // Known: the seq is a record of the ring, or nothing newer than it left the ring.
-                let oldest = kept.and_then(|k| k.tape.front()).map_or(u64::MAX, |t| t.seq);
+                let oldest = kept
+                    .and_then(|k| k.tape.front())
+                    .map_or(u64::MAX, |t| t.seq);
                 let known = after >= oldest || kept.is_none_or(|k| k.dropped == 0);
                 json!({ "known": known, "rows": newer.iter().take(500).map(|t| trade(t)).collect::<Vec<_>>(), "more": newer.len() > 500 })
             }
             "candles" => {
                 let (interval, size) = (interval_arg(field)?, page_size(field, "last", 500));
                 let before = field.number("before").map_or(u32::MAX, |b| b as u32);
-                let rows = index.get(&market_of(field)?).and_then(|k| k.candles.get(&interval)).map(|s| s.range(..before).rev().take(size).map(|(_, c)| candle(c)).collect::<Vec<_>>());
+                let rows = index
+                    .get(&market_of(field)?)
+                    .and_then(|k| k.candles.get(&interval))
+                    .map(|s| {
+                        s.range(..before)
+                            .rev()
+                            .take(size)
+                            .map(|(_, c)| candle(c))
+                            .collect::<Vec<_>>()
+                    });
                 json!(rows.unwrap_or_default())
             }
             "poolPoints" => {
@@ -553,19 +870,50 @@ impl MockEx {
         Ok(match field.name.as_str() {
             "orders" => {
                 let size = page_size(field, "first", 100);
-                let (after, market) = (field.number("after"), field.number("market").map(|m| m as u32));
-                let mut ids: Vec<u64> = self.model.orders.iter().filter(|(id, o)| o.owner == user && after.is_none_or(|a| **id > a) && market.is_none_or(|m| o.market == m)).map(|(id, _)| *id).take(size + 1).collect();
+                let (after, market) = (
+                    field.number("after"),
+                    field.number("market").map(|m| m as u32),
+                );
+                let mut ids: Vec<u64> = self
+                    .model
+                    .orders
+                    .iter()
+                    .filter(|(id, o)| {
+                        o.owner == user
+                            && after.is_none_or(|a| **id > a)
+                            && market.is_none_or(|m| o.market == m)
+                    })
+                    .map(|(id, _)| *id)
+                    .take(size + 1)
+                    .collect();
                 let more = ids.len() > size;
                 ids.truncate(size);
-                connection(ids.into_iter().map(|id| (id.to_string(), self.order(id))).collect(), more, after.is_some())
+                connection(
+                    ids.into_iter()
+                        .map(|id| (id.to_string(), self.order(id)))
+                        .collect(),
+                    more,
+                    after.is_some(),
+                )
             }
-            "order" => match self.model.orders.get(&field.need("id")?).filter(|o| o.owner == user) {
+            "order" => match self
+                .model
+                .orders
+                .get(&field.need("id")?)
+                .filter(|o| o.owner == user)
+            {
                 Some(_) => self.order(field.need("id")?),
                 None => Value::Null,
             },
             "transfers" => {
                 let limit = field.number("limit").unwrap_or(100) as u32;
-                let said = self.tokens.transfers_in(SERVICE, field.number("token").map(|t| t as u32), Some(user), field.number("before").unwrap_or(0), limit);
+                let said = self.tokens.transfers_in(
+                    SERVICE,
+                    field.number("token").map(|t| t as u32),
+                    Some(user),
+                    field.number("before").unwrap_or(0),
+                    limit,
+                );
                 // (The token service's refusal ends the request: the call is `ex+1`'s into another service.)
                 let page = said.inspect_err(|why| self.aborted = Some(why.clone()))?;
                 let rows: Vec<Value> = page
@@ -592,10 +940,17 @@ impl MockEx {
                     }
                 }
                 "me" => {
-                    let user = root.args.get("user").and_then(Arg::word).ok_or("me: user is missing")?.to_string();
+                    let user = root
+                        .args
+                        .get("user")
+                        .and_then(Arg::word)
+                        .ok_or("me: user is missing")?
+                        .to_string();
                     // A personal answer is given only when the request's user is `user`.
                     if reader != Some(user.as_str()) {
-                        return Err(format!("permission denied: this is answered to '{user}' only, signed in to ex"));
+                        return Err(format!(
+                            "permission denied: this is answered to '{user}' only, signed in to ex"
+                        ));
                     }
                     for field in &root.fields {
                         let whole = self.me(&user, field)?;
@@ -625,7 +980,10 @@ impl MockEx {
         }
         match said {
             Ok(data) => (200, json!({ "data": data }).to_string()),
-            Err(why) => (200, json!({ "data": null, "errors": [{ "message": why }] }).to_string()),
+            Err(why) => (
+                200,
+                json!({ "data": null, "errors": [{ "message": why }] }).to_string(),
+            ),
         }
     }
 

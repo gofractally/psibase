@@ -14,9 +14,14 @@
 //! | `ByAccount` | 101 | `account, seq` | 27 | empty |
 //! | `ByAccountToken` | 102 | `account, token, seq` | 31 | empty |
 //! | `ByToken` | 103 | `token, seq` | 23 | empty |
+//! | `PairHead` | 104 | `a, b` (a < b) | 27 | the number of the pair's newest transfer, 8 bytes |
 //!
 //! (The numbers start at 100 because the tables declared with `#[table]`
-//! are numbered from 0 with no gap: 100 to 103 leave them room.)
+//! are numbered from 0 with no gap: 100 to 104 leave them room.)
+//!
+//! `PairHead` is the head of a pair's chain (`tokens_core::log::Link`):
+//! written only by a transfer that touches a row whose terms have
+//! `terms::LINKS`, and removed with the record it points at.
 //!
 //! They are written raw and not through `#[table]`: a table's row is its
 //! value and repeats its key, and a value does not repeat its key here
@@ -39,7 +44,7 @@ use psibase::services::tokens::TransferFlags;
 use psibase::{native_raw, AccountNumber, DbId, KvHandle, KvMode};
 use psio::pssz::{BoundedBytes, BoundedList, BoundedString};
 use tokens_core::ledger::Addr;
-use tokens_core::log::{self, Change, Entry, LogStore, LOG_RETENTION_SECONDS};
+use tokens_core::log::{self, Change, Entry, Link, LogStore, LOG_RETENTION_SECONDS};
 use tokens_core::{MAX_DATA, MAX_MEMO};
 
 /// The log's entries, by their numbers.
@@ -51,8 +56,11 @@ const BY_ACCOUNT_TOKEN: u16 = 102;
 /// A token's entries, where they are listed for its issuer: `(token, seq)`.
 const BY_TOKEN: u16 = 103;
 
-/// The four table numbers this module owns: no `#[table]` may use one.
-pub const TABLES: [u16; 4] = [LOG, BY_ACCOUNT, BY_ACCOUNT_TOKEN, BY_TOKEN];
+/// The heads of the pairs' chains: `(a, b)`, a < b.
+const PAIR_HEAD: u16 = 104;
+
+/// The five table numbers this module owns: no `#[table]` may use one.
+pub const TABLES: [u16; 5] = [LOG, BY_ACCOUNT, BY_ACCOUNT_TOKEN, BY_TOKEN, PAIR_HEAD];
 
 /// WHERE THE THREE KEY-ONLY INDEXES ARE KEPT, and so who pays for them:
 /// the main state (`DbId::Service`): billed to the transfer's payer and
@@ -95,13 +103,58 @@ pub struct StoredSwept {
     pub by: AccountNumber,
 }
 
-/// THE VALUE OF A LOG ROW: one of three fixed records. A new shape is a
-/// new alternative, so the records need no room to grow.
+/// ONE LINK OF A PAIR'S CHAIN as it is stored (`tokens_core::log::Link`):
+/// WHICH pair of the transfer's accounts, and the number of the pair's
+/// transfer before this one. The pair is not written out: `pair` is its
+/// place among the pairs of the transfer's distinct accounts in
+/// ascending order ([`pair_number`]: of accounts w < x < y < z, 0 is
+/// (w, x), 1 (w, y), 2 (w, z), 3 (x, y), 4 (x, z), 5 (y, z)), which the
+/// record's two addresses give. Fixed and final: 9 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+#[psio(definition_will_not_change)]
+pub struct StoredLink {
+    pub pair: u8,
+    pub prev: u64,
+}
+
+/// The pairs of a transfer's distinct accounts (`all`, ascending), in the
+/// order their numbers count them.
+fn pairs_of(all: &[u64]) -> Vec<(u64, u64)> {
+    let mut pairs = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            pairs.push((*a, *b));
+        }
+    }
+    pairs
+}
+
+/// The number of the pair (a, b) among the pairs of `all`.
+fn pair_number(all: &[u64], a: u64, b: u64) -> u8 {
+    pairs_of(all)
+        .iter()
+        .position(|pair| *pair == (a, b))
+        .unwrap_or(usize::from(u8::MAX)) as u8
+}
+
+/// A transfer that is on pairs' chains, as it is stored: the transfer's
+/// record and its links (one to six).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+#[psio(definition_will_not_change)]
+pub struct StoredLinked {
+    pub transfer: StoredTransfer,
+    pub links: BoundedList<StoredLink, { tokens_core::log::MAX_LINKS }>,
+}
+
+/// THE VALUE OF A LOG ROW: one of four fixed records. A new shape is a
+/// new alternative, so the records need no room to grow. A transfer with
+/// no links is `Transfer`, exactly as it was before links existed.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
 pub enum Stored {
     Transfer(StoredTransfer),
     Change(StoredChange),
     Swept(StoredSwept),
+    Linked(StoredLinked),
 }
 
 impl Stored {
@@ -119,16 +172,35 @@ impl Stored {
                 by,
                 memo,
                 data,
-            } => Stored::Transfer(StoredTransfer {
-                token: *token,
-                from: Address::of(from),
-                to: Address::of(to),
-                amount: *amount,
-                flags: TransferFlags(*flags),
-                by: n(*by),
-                memo: BoundedString(memo.clone()),
-                data: BoundedList(data.clone()),
-            }),
+                links,
+            } => {
+                let transfer = StoredTransfer {
+                    token: *token,
+                    from: Address::of(from),
+                    to: Address::of(to),
+                    amount: *amount,
+                    flags: TransferFlags(*flags),
+                    by: n(*by),
+                    memo: BoundedString(memo.clone()),
+                    data: BoundedList(data.clone()),
+                };
+                if links.is_empty() {
+                    Stored::Transfer(transfer)
+                } else {
+                    Stored::Linked(StoredLinked {
+                        transfer,
+                        links: BoundedList(
+                            links
+                                .iter()
+                                .map(|link| StoredLink {
+                                    pair: pair_number(&log::accounts(entry), link.a, link.b),
+                                    prev: link.prev,
+                                })
+                                .collect(),
+                        ),
+                    })
+                }
+            }
             Entry::Change {
                 token,
                 what,
@@ -156,17 +228,46 @@ impl Stored {
     /// The entry of a stored value. `None`: a change of a kind this code
     /// does not know.
     pub fn entry(self) -> Option<Entry> {
+        let transfer = |t: StoredTransfer, links: Vec<Link>| Entry::Transfer {
+            token: t.token,
+            from: t.from.addr(),
+            to: t.to.addr(),
+            amount: t.amount,
+            flags: t.flags.0,
+            by: t.by.value,
+            memo: t.memo.0,
+            data: t.data.0,
+            links,
+        };
         Some(match self {
-            Stored::Transfer(t) => Entry::Transfer {
-                token: t.token,
-                from: t.from.addr(),
-                to: t.to.addr(),
-                amount: t.amount,
-                flags: t.flags.0,
-                by: t.by.value,
-                memo: t.memo.0,
-                data: t.data.0,
-            },
+            Stored::Transfer(t) => transfer(t, Vec::new()),
+            Stored::Linked(linked) => {
+                // (The pairs are those of the record's own accounts.)
+                let (from, to) = (linked.transfer.from, linked.transfer.to);
+                let mut all = vec![
+                    from.trustee.value,
+                    from.beneficiary.value,
+                    to.trustee.value,
+                    to.beneficiary.value,
+                ];
+                all.sort_unstable();
+                all.dedup();
+                let pairs = pairs_of(&all);
+                let links = linked
+                    .links
+                    .0
+                    .iter()
+                    .map(|link| {
+                        let (a, b) = *pairs.get(usize::from(link.pair))?;
+                        Some(Link {
+                            a,
+                            b,
+                            prev: link.prev,
+                        })
+                    })
+                    .collect::<Option<Vec<Link>>>()?;
+                transfer(linked.transfer, links)
+            }
             Stored::Change(c) => Entry::Change {
                 token: c.token,
                 what: Change::from_u8(c.what)?,
@@ -203,6 +304,14 @@ fn account_token_key(account: u64, token: u32, seq: u64) -> Vec<u8> {
 fn token_key(token: u32, seq: u64) -> Vec<u8> {
     psio::to_key(&(0u8, token, seq))
 }
+fn head_key(a: u64, b: u64) -> Vec<u8> {
+    psio::to_key(&(0u8, a, b))
+}
+
+/// A pair's head as its row has it: 8 bytes, little-endian.
+fn head_of(value: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(value.try_into().ok()?))
+}
 
 /// The number a key ends with: its last 8 bytes, big-endian.
 fn seq_of(key: &[u8]) -> Option<u64> {
@@ -217,6 +326,33 @@ struct Rows {
     by_account: KvHandle,
     by_account_token: KvHandle,
     by_token: KvHandle,
+}
+
+/// The table of the pairs' heads, of this service, for an action. (Opened
+/// only where a head is read or written: a transfer that links nothing
+/// opens nothing.)
+fn heads() -> KvHandle {
+    handle(
+        DbId::Service,
+        psibase::get_service(),
+        PAIR_HEAD,
+        KvMode::ReadWrite,
+    )
+}
+
+/// The head of a pair's chain (`a` < `b`), inside an action.
+pub(crate) fn pair_head(a: u64, b: u64) -> Option<u64> {
+    head_of(&psibase::kv_get_bytes(&heads(), &head_key(a, b))?)
+}
+
+/// Writes a pair's head; `None` removes the row.
+pub(crate) fn set_pair_head(a: u64, b: u64, head: Option<u64>) {
+    match head {
+        Some(seq) => {
+            psibase::kv_put_bytes(&heads(), &head_key(a, b), &seq.to_le_bytes());
+        }
+        None => psibase::kv_remove_bytes(&heads(), &head_key(a, b)),
+    }
 }
 
 impl Rows {
@@ -292,6 +428,12 @@ impl LogStore for Rows {
         // (Blind: whether it was listed for the issuer is not stored.)
         psibase::kv_remove_bytes(&self.by_token, &token_key(token, seq));
     }
+    fn head(&self, a: u64, b: u64) -> Option<u64> {
+        pair_head(a, b)
+    }
+    fn set_head(&mut self, a: u64, b: u64, head: Option<u64>) {
+        set_pair_head(a, b, head)
+    }
 }
 
 /// Puts one entry in the log and removes up to two expired ones.
@@ -316,6 +458,7 @@ pub struct Reader {
     by_account: KvHandle,
     by_account_token: KvHandle,
     by_token: KvHandle,
+    heads: KvHandle,
 }
 
 impl Reader {
@@ -326,7 +469,15 @@ impl Reader {
             by_account: handle(INDEX_DB, service, BY_ACCOUNT, KvMode::Read),
             by_account_token: handle(INDEX_DB, service, BY_ACCOUNT_TOKEN, KvMode::Read),
             by_token: handle(INDEX_DB, service, BY_TOKEN, KvMode::Read),
+            heads: handle(DbId::Service, service, PAIR_HEAD, KvMode::Read),
         }
+    }
+
+    /// The head of the chain of two accounts (in either order): the
+    /// number of their newest linked transfer. `None`: they have none.
+    pub fn head(&self, x: u64, y: u64) -> Option<u64> {
+        let (a, b) = log::pair(x, y);
+        head_of(&psibase::kv_get_bytes(&self.heads, &head_key(a, b))?)
     }
 
     /// The entry of a number. `None`: no entry has it (never made, or

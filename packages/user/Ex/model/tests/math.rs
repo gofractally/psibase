@@ -30,10 +30,19 @@ fn wide_integers_agree_with_u128_where_it_fits() {
         let (a, b, c, d) = (rng.any(), rng.any(), rng.any(), rng.any().max(1));
         let (a8, b8, c8, d8) = (a as u128, b as u128, c as u128, d as u128);
         assert_eq!(w(a).mul(w(b)).to_u128(), Some(a8 * b8));
-        assert_eq!(w(a).mul(w(b)).add(w(c)).to_u128(), a8.checked_mul(b8).and_then(|p| p.checked_add(c8)));
+        assert_eq!(
+            w(a).mul(w(b)).add(w(c)).to_u128(),
+            a8.checked_mul(b8).and_then(|p| p.checked_add(c8))
+        );
         let (q, r) = w(a).mul(w(b)).divrem(w(d));
-        assert_eq!((q.to_u128(), r.to_u128()), (Some(a8 * b8 / d8), Some(a8 * b8 % d8)));
-        assert_eq!(w(a).mul(w(b)).div_ceil(w(d)).to_u128(), Some((a8 * b8).div_ceil(d8)));
+        assert_eq!(
+            (q.to_u128(), r.to_u128()),
+            (Some(a8 * b8 / d8), Some(a8 * b8 % d8))
+        );
+        assert_eq!(
+            w(a).mul(w(b)).div_ceil(w(d)).to_u128(),
+            Some((a8 * b8).div_ceil(d8))
+        );
         // Three factors need 192 bits: checked by dividing two of them back out.
         let p = w(a).mul(w(b)).mul(w(c));
         if b != 0 && c != 0 {
@@ -44,7 +53,10 @@ fn wide_integers_agree_with_u128_where_it_fits() {
         let n = (rng.next() % 300) as u32;
         assert_eq!(p.shl(n).shr(n), p);
         assert_eq!(w(a).shl(n % 64).to_u128(), Some(a8 << (n % 64)));
-        assert_eq!(w(a8 * b8).shr(n % 128).to_u128(), Some((a8 * b8) >> (n % 128)));
+        assert_eq!(
+            w(a8 * b8).shr(n % 128).to_u128(),
+            Some((a8 * b8) >> (n % 128))
+        );
         assert_eq!(w(a).cmp(&w(b)), a.cmp(&b));
         assert_eq!(w(a).shl(200).cmp(&w(b).shl(200)), a.cmp(&b));
     }
@@ -55,7 +67,10 @@ fn wide_integers_agree_with_u128_where_it_fits() {
     let (q, r) = big.divrem(w(1u64).shl(100));
     assert!(q == w(1u64).shl(300) && r == w(5u64));
     assert!(big.div_ceil(w(1u64).shl(100)) == w(1u64).shl(300).add(w(1u64)));
-    assert_eq!(w(u128::MAX).mul(w(u128::MAX)).divrem(w(u128::MAX)), (w(u128::MAX), W::ZERO));
+    assert_eq!(
+        w(u128::MAX).mul(w(u128::MAX)).divrem(w(u128::MAX)),
+        (w(u128::MAX), W::ZERO)
+    );
     assert_eq!(w(u64::MAX).to_u64(), Some(u64::MAX));
     assert_eq!(w(u64::MAX as u128 + 1).to_u64(), None);
 }
@@ -66,19 +81,30 @@ fn wide_integers_agree_with_u128_where_it_fits() {
 fn the_grid() {
     let p = |m, x| Price { m, x };
     assert!(p(512, 0).valid() && p(1023, 64).valid() && p(512, -64).valid());
-    assert!(!p(511, 0).valid() && !p(1024, 0).valid() && !p(600, 65).valid() && !p(600, -65).valid());
+    assert!(
+        !p(511, 0).valid() && !p(1024, 0).valid() && !p(600, 65).valid() && !p(600, -65).valid()
+    );
     assert_eq!(PRICES, 512 * 129);
     for i in [0, 1, 511, 512, 30_000, PRICES - 1] {
         assert_eq!(Price::at(i).index(), i);
         assert_eq!(Price::from_rank(Price::at(i).rank()), Price::at(i));
     }
-    assert_eq!((Price::at(0), Price::at(PRICES - 1)), (p(512, -64), p(1023, 64)));
+    assert_eq!(
+        (Price::at(0), Price::at(PRICES - 1)),
+        (p(512, -64), p(1023, 64))
+    );
     assert_eq!(Price::at(p(1023, -3).index() + 1), p(512, -2));
     assert!(p(1023, -3).rank() < p(512, -2).rank() && p(800, -3).rank() < p(801, -3).rank());
     // 100.125 = 801 / 8, as quote per base in atoms.
     assert_eq!(quote_floor(8, p(801, -3)), Some(801));
-    assert_eq!((quote_floor(1001, p(801, -3)), quote_ceil(1001, p(801, -3))), (Some(100_225), Some(100_226)));
-    assert_eq!((quote_floor(1000, p(801, -3)), quote_ceil(1000, p(801, -3))), (Some(100_125), Some(100_125)));
+    assert_eq!(
+        (quote_floor(1001, p(801, -3)), quote_ceil(1001, p(801, -3))),
+        (Some(100_225), Some(100_226))
+    );
+    assert_eq!(
+        (quote_floor(1000, p(801, -3)), quote_ceil(1000, p(801, -3))),
+        (Some(100_125), Some(100_125))
+    );
     assert_eq!(quote_ceil(u64::MAX, p(512, -9)), Some(u64::MAX));
     assert_eq!(quote_ceil(u64::MAX, p(513, -9)), None);
     assert_eq!(quote_floor(1, p(1023, 64)), None);
@@ -90,15 +116,33 @@ fn the_grid() {
 fn back_rounds_against_the_one_who_typed_it() {
     let r = |quote, base| Ratio { quote, base };
     let p = |m, x| Some(Price { m, x });
-    assert_eq!((back(BUY, r(801, 8), NONE), back(SELL, r(801, 8), NONE)), (p(801, -3), p(801, -3)));
+    assert_eq!(
+        (back(BUY, r(801, 8), NONE), back(SELL, r(801, 8), NONE)),
+        (p(801, -3), p(801, -3))
+    );
     // 100.35 lies between 802/8 = 100.25 and 803/8 = 100.375.
-    assert_eq!((back(BUY, r(2007, 20), NONE), back(SELL, r(2007, 20), NONE)), (p(802, -3), p(803, -3)));
+    assert_eq!(
+        (back(BUY, r(2007, 20), NONE), back(SELL, r(2007, 20), NONE)),
+        (p(802, -3), p(803, -3))
+    );
     // 100.3125 is the middle of the two: still down for a buy, up for a sell.
-    assert_eq!((back(BUY, r(1605, 16), NONE), back(SELL, r(1605, 16), NONE)), (p(802, -3), p(803, -3)));
+    assert_eq!(
+        (back(BUY, r(1605, 16), NONE), back(SELL, r(1605, 16), NONE)),
+        (p(802, -3), p(803, -3))
+    );
     // Across a power of two: between 1023/8 and 512/4.
-    assert_eq!((back(BUY, r(127_999, 1000), NONE), back(SELL, r(127_999, 1000), NONE)), (p(1023, -3), p(512, -2)));
+    assert_eq!(
+        (
+            back(BUY, r(127_999, 1000), NONE),
+            back(SELL, r(127_999, 1000), NONE)
+        ),
+        (p(1023, -3), p(512, -2))
+    );
     // One third: 0.33333... between 682/2048 and 683/2048.
-    assert_eq!((back(BUY, r(1, 3), NONE), back(SELL, r(1, 3), NONE)), (p(682, -11), p(683, -11)));
+    assert_eq!(
+        (back(BUY, r(1, 3), NONE), back(SELL, r(1, 3), NONE)),
+        (p(682, -11), p(683, -11))
+    );
     // At the ends of what a Ratio can say.
     assert_eq!(back(BUY, r(u64::MAX, 1), NONE), p(1023, 54));
     assert_eq!(back(SELL, r(1, u64::MAX), NONE), p(512, -64));
@@ -134,16 +178,31 @@ fn the_fee_rounds_up() {
 /// receives floor(Y dx / (X + dx)).
 #[test]
 fn the_pool_rounds_for_itself() {
-    assert_eq!(buy_cost(1_000_000_000, 100_000_000_000, 624_414, NONE), 62_480_414);
-    assert_eq!(sell_proceeds(1_000_000_000, 100_000_000_000, 624_414, NONE), 62_402_435);
+    assert_eq!(
+        buy_cost(1_000_000_000, 100_000_000_000, 624_414, NONE),
+        62_480_414
+    );
+    assert_eq!(
+        sell_proceeds(1_000_000_000, 100_000_000_000, 624_414, NONE),
+        62_402_435
+    );
     assert_eq!(buy_cost(3, 10, 1, NONE), 5);
     assert_eq!(sell_proceeds(3, 10, 1, NONE), 2);
     assert_eq!(buy_cost(1000, 1000, 999, NONE), 999_000);
     // Larger than any u64 quote: the cost is still exact.
-    assert_eq!(buy_cost(u64::MAX, u64::MAX, u64::MAX - 1, NONE), u64::MAX as u128 * (u64::MAX as u128 - 1));
-    assert_eq!(sell_proceeds(u64::MAX, u64::MAX, u64::MAX, NONE), u64::MAX / 2);
+    assert_eq!(
+        buy_cost(u64::MAX, u64::MAX, u64::MAX - 1, NONE),
+        u64::MAX as u128 * (u64::MAX as u128 - 1)
+    );
+    assert_eq!(
+        sell_proceeds(u64::MAX, u64::MAX, u64::MAX, NONE),
+        u64::MAX / 2
+    );
     assert_eq!((mul_div_ceil(7, 3, 2), mul_div_floor(7, 3, 2)), (11, 10));
-    assert_eq!(mul_div_floor(u64::MAX, u64::MAX, 1), u64::MAX as u128 * u64::MAX as u128);
+    assert_eq!(
+        mul_div_floor(u64::MAX, u64::MAX, 1),
+        u64::MAX as u128 * u64::MAX as u128
+    );
 }
 
 /// Shares of a level (TS 6, A4, A5) and what an order may claim.
@@ -165,7 +224,14 @@ fn level_shares() {
     assert_eq!(earned(100_000, step, 0), Some(6_675_000));
     // 100 paid to 3 shares: each share's claim is rounded down.
     let third = acc_step(100, 3);
-    assert_eq!((earned(1, third, 0), earned(2, third, 0), earned(3, third, 0)), (Some(33), Some(66), Some(99)));
+    assert_eq!(
+        (
+            earned(1, third, 0),
+            earned(2, third, 0),
+            earned(3, third, 0)
+        ),
+        (Some(33), Some(66), Some(99))
+    );
     assert_eq!(earned(150_000, step, step), Some(0));
     assert_eq!(earned(u128::MAX, u128::MAX, 0), None);
 }
@@ -205,32 +271,98 @@ fn px_not_above(m: u128, x: i8, quote: u64, base: u64) -> bool {
 fn the_printed_price_by_hand() {
     let px = |q: u64, b: u64| Px::floor(q, b).unwrap();
     // 1 = 2^31 * 2^-31; 1.5 = 3 * 2^30 * 2^-31; 2 = 2^31 * 2^-30.
-    assert_eq!(px(1, 1), Px { m: 2_147_483_648, x: -31 });
-    assert_eq!(px(3, 2), Px { m: 3_221_225_472, x: -31 });
-    assert_eq!(px(2, 1), Px { m: 2_147_483_648, x: -30 });
+    assert_eq!(
+        px(1, 1),
+        Px {
+            m: 2_147_483_648,
+            x: -31
+        }
+    );
+    assert_eq!(
+        px(3, 2),
+        Px {
+            m: 3_221_225_472,
+            x: -31
+        }
+    );
+    assert_eq!(
+        px(2, 1),
+        Px {
+            m: 2_147_483_648,
+            x: -30
+        }
+    );
     // The same price from any reserves is the same bytes.
     assert_eq!(px(713_000_000, 713_000_000), px(1, 1));
-    assert_eq!(px(3_000_000_000_000_000_000, 2_000_000_000_000_000_000), px(3, 2));
+    assert_eq!(
+        px(3_000_000_000_000_000_000, 2_000_000_000_000_000_000),
+        px(3, 2)
+    );
     // 1/3 = 0.0101..b: floor(2^33 / 3) = 2,863,311,530 (.67 cut off).
-    assert_eq!(px(1, 3), Px { m: 2_863_311_530, x: -33 });
+    assert_eq!(
+        px(1, 3),
+        Px {
+            m: 2_863_311_530,
+            x: -33
+        }
+    );
     // 1.05 is no binary fraction: 1.05 * 2^31 = 2,254,857,830.4, taken down.
-    assert_eq!(px(105, 100), Px { m: 2_254_857_830, x: -31 });
+    assert_eq!(
+        px(105, 100),
+        Px {
+            m: 2_254_857_830,
+            x: -31
+        }
+    );
     // One atom over or under 1 on a pool of 713,000,000: under 2^-31 is not
     // seen, 3 parts in 713,000,000 (9 steps of 2^-31) are.
-    assert_eq!(px(713_000_002, 712_999_999), Px { m: 2_147_483_657, x: -31 });
+    assert_eq!(
+        px(713_000_002, 712_999_999),
+        Px {
+            m: 2_147_483_657,
+            x: -31
+        }
+    );
     assert_eq!(px(u64::MAX, u64::MAX - 1), px(1, 1));
     // The extremes of u64 reserves: just under 2^64, and just over 2^-64.
-    assert_eq!(px(u64::MAX, 1), Px { m: 4_294_967_295, x: 32 });
-    assert_eq!(px(1, u64::MAX), Px { m: 2_147_483_648, x: -95 });
-    assert_eq!(px(1, 1 << 63), Px { m: 2_147_483_648, x: -94 });
+    assert_eq!(
+        px(u64::MAX, 1),
+        Px {
+            m: 4_294_967_295,
+            x: 32
+        }
+    );
+    assert_eq!(
+        px(1, u64::MAX),
+        Px {
+            m: 2_147_483_648,
+            x: -95
+        }
+    );
+    assert_eq!(
+        px(1, 1 << 63),
+        Px {
+            m: 2_147_483_648,
+            x: -94
+        }
+    );
     // The pool at its base floor (N6: 2048 atoms at precision 0) against
     // all the quote there is: just under 2^53.
     assert_eq!(min_x(0), 2048);
-    assert_eq!(px(u64::MAX, 2048), Px { m: 4_294_967_295, x: 21 });
+    assert_eq!(
+        px(u64::MAX, 2048),
+        Px {
+            m: 4_294_967_295,
+            x: 21
+        }
+    );
     // ... and at precision 8 against the quote floor of 2048 atoms.
     let floor8 = min_x(8) as u64;
     let got = px(MIN_ATOMS, floor8);
-    assert!(px_not_above(got.m as u128, got.x, MIN_ATOMS, floor8) && !px_not_above(got.m as u128 + 1, got.x, MIN_ATOMS, floor8));
+    assert!(
+        px_not_above(got.m as u128, got.x, MIN_ATOMS, floor8)
+            && !px_not_above(got.m as u128 + 1, got.x, MIN_ATOMS, floor8)
+    );
     assert_eq!(Px::floor(0, 5), None);
     assert_eq!(Px::floor(5, 0), None);
 }
@@ -242,20 +374,42 @@ fn the_printed_price_by_hand() {
 fn a_grid_price_prints_exactly() {
     // 100.125 = 801 / 8: 801 * 2^22 = 3,359,637,504, exponent -3 - 22.
     let g = Px::of_grid(Price { m: 801, x: -3 });
-    assert_eq!(g, Px { m: 3_359_637_504, x: -25 });
+    assert_eq!(
+        g,
+        Px {
+            m: 3_359_637_504,
+            x: -25
+        }
+    );
     assert_eq!(Px::of_pool(8, 801), g);
     assert_eq!(Px::of_pool(800_000_000, 80_100_000_000), g);
     // One quote atom short of it is under it, one over is not under it.
     assert!(Px::of_pool(800_000_000, 80_099_999_999) < g);
     assert!(Px::of_pool(800_000_000, 80_100_000_001) >= g);
     // The ends of the grid, and with them the exponents a grid price needs.
-    assert_eq!(Px::of_grid(Price { m: M_MIN, x: X_MIN }), Px { m: 2_147_483_648, x: -86 });
-    assert_eq!(Px::of_grid(Price { m: M_MAX, x: X_MAX }), Px { m: 4_290_772_992, x: 42 });
+    assert_eq!(
+        Px::of_grid(Price { m: M_MIN, x: X_MIN }),
+        Px {
+            m: 2_147_483_648,
+            x: -86
+        }
+    );
+    assert_eq!(
+        Px::of_grid(Price { m: M_MAX, x: X_MAX }),
+        Px {
+            m: 4_290_772_992,
+            x: 42
+        }
+    );
     // Every grid price whose value a u64 pool can stand on: the pool on it
     // prints it.
     for x in -40i8..=40 {
         for m in [M_MIN, 513, 801, 1000, M_MAX] {
-            let (q, b) = if x >= 0 { ((m as u64) << x, 1u64) } else { (m as u64, 1u64 << -x) };
+            let (q, b) = if x >= 0 {
+                ((m as u64) << x, 1u64)
+            } else {
+                (m as u64, 1u64 << -x)
+            };
             assert_eq!(Px::of_pool(b, q), Px::of_grid(Price { m, x }), "{m} {x}");
         }
     }
@@ -279,8 +433,12 @@ fn the_printed_price_is_the_floor() {
         let p2 = Px::floor(q2, b2).unwrap();
         // q/b < q2/b2 implies p <= p2; p < p2 implies q/b < q2/b2.
         let less = (q as u128) * (b2 as u128) < (q2 as u128) * (b as u128);
-        if less { assert!(p <= p2, "{q} {b} {q2} {b2}"); }
-        if p < p2 { assert!(less, "{q} {b} {q2} {b2}"); }
+        if less {
+            assert!(p <= p2, "{q} {b} {q2} {b2}");
+        }
+        if p < p2 {
+            assert!(less, "{q} {b} {q2} {b2}");
+        }
     }
     assert!(seen.0 >= -95 && seen.1 <= 32, "{seen:?}");
 }

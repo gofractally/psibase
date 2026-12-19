@@ -40,27 +40,65 @@ fn gen_key(key: &(u32, u8, u32), g: u32) -> GenKey {
 /// figures of its generation.
 pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
     let (r, s_all, acc, _) = gen;
-    let remaining = if s_all == 0 { 0 } else { w(o.s).mul(w(r)).div_floor(w(s_all)).to_u64().expect("remaining fits") };
-    let earned = w(o.s).mul(w(acc - o.acc0)).shr(64).to_u64().expect("earned fits");
+    let remaining = if s_all == 0 {
+        0
+    } else {
+        w(o.s)
+            .mul(w(r))
+            .div_floor(w(s_all))
+            .to_u64()
+            .expect("remaining fits")
+    };
+    let earned = w(o.s)
+        .mul(w(acc - o.acc0))
+        .shr(64)
+        .to_u64()
+        .expect("earned fits");
     (remaining, earned - o.taken)
 }
 
 impl Picture {
     /// The one read (the answer of the subscription's query).
     pub fn read(m: &Model) -> Picture {
-        let mut p = Picture { max_levels: m.max_levels, ..Picture::default() };
+        let mut p = Picture {
+            max_levels: m.max_levels,
+            ..Picture::default()
+        };
         for (id, mk) in &m.markets {
             p.pools.insert(*id, (mk.x, mk.y, mk.t, mk.fx, mk.fy));
-            p.markets.insert(*id, (mk.base, mk.quote, mk.fee_ppm, mk.share_token, mk.bp, m.share_of(mk.base).or(m.share_of(mk.quote)).unwrap_or(0)));
+            p.markets.insert(
+                *id,
+                (
+                    mk.base,
+                    mk.quote,
+                    mk.fee_ppm,
+                    mk.share_token,
+                    mk.bp,
+                    m.share_of(mk.base).or(m.share_of(mk.quote)).unwrap_or(0),
+                ),
+            );
         }
         for (key, level) in &m.levels {
             for (g, gen) in &level.gens {
-                let figures = if gen.open { (gen.r, gen.s, gen.acc, true) } else { (gen.final_r, gen.final_s, gen.acc, false) };
+                let figures = if gen.open {
+                    (gen.r, gen.s, gen.acc, true)
+                } else {
+                    (gen.final_r, gen.final_s, gen.acc, false)
+                };
                 p.gens.insert(gen_key(key, *g), figures);
             }
         }
         for (id, o) in &m.orders {
-            p.orders.insert(*id, MyOrder { account: o.owner.clone(), at: (o.market, o.side, o.price.m, o.price.x, o.g), s: o.s, acc0: o.acc0, taken: o.taken });
+            p.orders.insert(
+                *id,
+                MyOrder {
+                    account: o.owner.clone(),
+                    at: (o.market, o.side, o.price.m, o.price.x, o.g),
+                    s: o.s,
+                    acc0: o.acc0,
+                    taken: o.taken,
+                },
+            );
         }
         p
     }
@@ -68,25 +106,93 @@ impl Picture {
     /// Applies one event blind (R-A): absolute values, no reading back.
     pub fn apply(&mut self, e: &Event) {
         match e {
-            Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => {
-                self.markets.insert(*market, (*base, *quote, *fee_ppm, *share_token, *base_precision, *side_pool_of));
+            Event::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+            } => {
+                self.markets.insert(
+                    *market,
+                    (
+                        *base,
+                        *quote,
+                        *fee_ppm,
+                        *share_token,
+                        *base_precision,
+                        *side_pool_of,
+                    ),
+                );
             }
-            Event::PoolChanged { market, x, y, t, fx, fy, .. } => {
+            Event::PoolChanged {
+                market,
+                x,
+                y,
+                t,
+                fx,
+                fy,
+                ..
+            } => {
                 self.pools.insert(*market, (*x, *y, *t, *fx, *fy));
             }
-            Event::LevelChanged { market, side, m, x, generation, r, s, acc, open } => {
-                self.gens.insert((*market, *side, *m, *x, *generation), (*r, *s, *acc, *open));
+            Event::LevelChanged {
+                market,
+                side,
+                m,
+                x,
+                generation,
+                r,
+                s,
+                acc,
+                open,
+            } => {
+                self.gens
+                    .insert((*market, *side, *m, *x, *generation), (*r, *s, *acc, *open));
             }
-            Event::OrderChanged { account, order, market, side, m, x, generation, s, acc0, taken, open, .. } => {
+            Event::OrderChanged {
+                account,
+                order,
+                market,
+                side,
+                m,
+                x,
+                generation,
+                s,
+                acc0,
+                taken,
+                open,
+                ..
+            } => {
                 if *open {
-                    self.orders.insert(*order, MyOrder { account: account.clone(), at: (*market, *side, *m, *x, *generation), s: *s, acc0: *acc0, taken: *taken });
+                    self.orders.insert(
+                        *order,
+                        MyOrder {
+                            account: account.clone(),
+                            at: (*market, *side, *m, *x, *generation),
+                            s: *s,
+                            acc0: *acc0,
+                            taken: *taken,
+                        },
+                    );
                 } else {
                     self.orders.remove(order);
                 }
             }
-            Event::Traded { market, side, base, quote, seq, .. } => {
+            Event::Traded {
+                market,
+                side,
+                base,
+                quote,
+                seq,
+                ..
+            } => {
                 // Keyed by `seq`: a repeat is dropped.
-                self.tape.entry(*seq).or_insert((*market, *side, *base, *quote));
+                self.tape
+                    .entry(*seq)
+                    .or_insert((*market, *side, *base, *quote));
             }
             Event::ConfigChanged { max_levels } => self.max_levels = *max_levels,
         }
@@ -105,14 +211,24 @@ impl Picture {
             _ => out.transfers.iter().any(|t| t.data.w == "fill"),
         };
         if self.tape.len() != had + traded as usize {
-            return Err(format!("the tape: {sender} {action:?} traded = {traded}, and the tape grew by {}", self.tape.len() - had));
+            return Err(format!(
+                "the tape: {sender} {action:?} traded = {traded}, and the tape grew by {}",
+                self.tape.len() - had
+            ));
         }
         // R-D: at most max_levels + 6 events an action. `cancelAll` is the
         // exception the text does not name: up to 32 orders, each with its
         // generation and its own event.
-        let most = if matches!(action, Action::CancelAll { .. }) { 2 * 32 + 3 } else { self.max_levels as usize + 6 };
+        let most = if matches!(action, Action::CancelAll { .. }) {
+            2 * 32 + 3
+        } else {
+            self.max_levels as usize + 6
+        };
         if out.events.len() > most {
-            return Err(format!("{} events in one action ({action:?}); at most {most}", out.events.len()));
+            return Err(format!(
+                "{} events in one action ({action:?}); at most {most}",
+                out.events.len()
+            ));
         }
         Ok(())
     }
@@ -120,40 +236,72 @@ impl Picture {
     /// The picture against a fresh read.
     pub fn agrees(&self, m: &Model) -> Result<(), String> {
         if self.max_levels != m.max_levels {
-            return Err(format!("config: pictured {}, is {}", self.max_levels, m.max_levels));
+            return Err(format!(
+                "config: pictured {}, is {}",
+                self.max_levels, m.max_levels
+            ));
         }
         let fresh = Picture::read(m);
         if self.markets != fresh.markets {
             return Err("the markets differ".into());
         }
         if self.pools != fresh.pools {
-            return Err(format!("the pools differ: pictured {:?}, are {:?}", self.pools, fresh.pools));
+            return Err(format!(
+                "the pools differ: pictured {:?}, are {:?}",
+                self.pools, fresh.pools
+            ));
         }
         // Every generation there is, is pictured as it is; and the pictured
         // book (open generations with R > 0) has no level that is not there.
         for (key, figures) in &fresh.gens {
             if self.gens.get(key) != Some(figures) {
-                return Err(format!("generation {key:?}: pictured {:?}, is {figures:?}", self.gens.get(key)));
+                return Err(format!(
+                    "generation {key:?}: pictured {:?}, is {figures:?}",
+                    self.gens.get(key)
+                ));
             }
         }
         for (key, figures) in &self.gens {
             if figures.3 && figures.0 > 0 && !fresh.gens.contains_key(key) {
-                return Err(format!("generation {key:?} is pictured in the book and is not there"));
+                return Err(format!(
+                    "generation {key:?} is pictured in the book and is not there"
+                ));
             }
         }
         // The orders, and each maker's figures derived from PUBLIC events only.
         if self.orders != fresh.orders {
-            let odd = self.orders.keys().chain(fresh.orders.keys()).find(|id| self.orders.get(id) != fresh.orders.get(id));
-            return Err(format!("order {odd:?}: pictured {:?}, is {:?}", odd.and_then(|id| self.orders.get(id)), odd.and_then(|id| fresh.orders.get(id))));
+            let odd = self
+                .orders
+                .keys()
+                .chain(fresh.orders.keys())
+                .find(|id| self.orders.get(id) != fresh.orders.get(id));
+            return Err(format!(
+                "order {odd:?}: pictured {:?}, is {:?}",
+                odd.and_then(|id| self.orders.get(id)),
+                odd.and_then(|id| fresh.orders.get(id))
+            ));
         }
         for (id, o) in &self.orders {
-            let gen = *self.gens.get(&o.at).ok_or(format!("order {id}: its generation is not pictured"))?;
+            let gen = *self
+                .gens
+                .get(&o.at)
+                .ok_or(format!("order {id}: its generation is not pictured"))?;
             let derived = derive(o, gen);
             let (remaining, claimable) = m.order_figures(*id).unwrap();
             if derived != (remaining, claimable.unwrap()) {
                 return Err(format!("order {id} of {}: derived (remaining, claimable) {derived:?}, the model has ({remaining}, {claimable:?})", o.account));
             }
-            let open = m.levels[&(o.at.0, o.at.1, Price { m: o.at.2, x: o.at.3 }.rank())].gens[&o.at.4].open;
+            let open = m.levels[&(
+                o.at.0,
+                o.at.1,
+                Price {
+                    m: o.at.2,
+                    x: o.at.3,
+                }
+                .rank(),
+            )]
+                .gens[&o.at.4]
+                .open;
             if gen.3 != open {
                 return Err(format!("order {id}: pictured open = {}, is {open}", gen.3));
             }

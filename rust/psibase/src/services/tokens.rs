@@ -668,6 +668,12 @@ named_bits! {
     /// - 2 [`Terms::BENEFICIARY_WITHDRAWS`]: the beneficiary may.
     /// - 4 [`Terms::ANYONE_DEPOSITS`]: somebody other than the two may
     ///   deposit. On an account's own balance: "accept".
+    /// - 8 [`Terms::LINKS`]: the trustee links this row's transfers by
+    ///   counterparty: each transfer in or out of the row is put on the
+    ///   chain of (the row's trustee, each other account of the
+    ///   transfer), which `tokens+1`'s `transfersIn` reads newest first
+    ///   for either account of the pair with no scan. The transfer's
+    ///   payer pays for the link. Never on an own balance.
     /// - 16 [`Terms::REFUSES`]: an own balance only: deposits by others
     ///   are refused ("reject"). Never offered.
     /// - 32 [`Terms::KEEP_ZERO`]: the row stays when it is empty.
@@ -675,8 +681,8 @@ named_bits! {
     ///   amount.
     ///
     /// An offer or a set-up takes at least one of 1 and 2, and no bit but
-    /// 1, 2, 4, 32, 64 ("no such escrow terms"). 0 as an argument states
-    /// nothing; 0 in an answer means there is no row. (Bit 8 is unused.)
+    /// 1, 2, 4, 8, 32, 64 ("no such escrow terms"). 0 as an argument
+    /// states nothing; 0 in an answer means there is no row.
     Terms, "Terms"
 }
 
@@ -687,6 +693,8 @@ impl Terms {
     pub const BENEFICIARY_WITHDRAWS: Terms = Terms(0x02);
     /// Somebody other than the trustee and the beneficiary may deposit.
     pub const ANYONE_DEPOSITS: Terms = Terms(0x04);
+    /// The trustee links this row's transfers by counterparty.
+    pub const LINKS: Terms = Terms(0x08);
     /// An account's own balance only: deposits by others are refused.
     pub const REFUSES: Terms = Terms(0x10);
     /// The escrow stays when it is empty.

@@ -162,7 +162,8 @@ pub struct AddressRow {
     /// THE ROW'S TERMS (`Terms`, one byte; a number in an answer written
     /// as text): what the address is: 1 the trustee may withdraw, 2 the
     /// beneficiary may withdraw, 4 somebody other than the two may
-    /// deposit (on an own balance: deposits land, "accept"), 16 own
+    /// deposit (on an own balance: deposits land, "accept"), 8 the
+    /// trustee links the row's transfers by counterparty, 16 own
     /// balance only: a deposit by anybody else is refused ("reject"),
     /// 32 the row stays when it is empty, 64 funds leave only as the
     /// whole amount. An own balance with neither 4 nor 16 asks: what is
@@ -299,6 +300,7 @@ impl Transfer {
             by,
             memo,
             data,
+            ..
         } = entry
         else {
             return None;

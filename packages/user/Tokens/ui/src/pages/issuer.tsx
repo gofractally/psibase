@@ -13,7 +13,7 @@ import { TokenNameField } from "@/components/token-name-field";
 
 import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
-import { activityPageOf, historyFrom } from "@/hooks/use-history";
+import { historyFrom, tokenHistoryOf } from "@/hooks/use-history";
 import { useIssuedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands, ownAddress } from "@/lib/commands";
@@ -40,7 +40,6 @@ import {
 } from "@/lib/issuer";
 import QueryKey from "@/lib/query-keys";
 import {
-    type ActivityPage,
     type HolderPage,
     type HolderStanding,
     type TokenInfo,
@@ -840,6 +839,8 @@ const HOLDERS_PAGE = 25;
  * that accepted it with what each holds, and every transfer of it. The
  * node refuses both for any other token, so they are not asked for one.
  */
+type TokenHistoryPage = ReturnType<typeof tokenHistoryOf>;
+
 const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
     const [showHolders, setShowHolders] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
@@ -858,20 +859,37 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
                 }),
             ),
     });
+    // The record of every transfer is the token's to keep or not
+    // (`keepsHistory`, which the plugin says again whenever the chain
+    // changes it): while it keeps none, nothing is asked.
     const history = useInfiniteQuery({
         queryKey: QueryKey.tokenHistory(user, token.id),
-        enabled: showHistory,
+        enabled: showHistory && token.keepsHistory,
         staleTime: 0,
         initialPageParam: "",
-        getNextPageParam: (last: ActivityPage) => last.next || undefined,
+        getNextPageParam: (last: TokenHistoryPage) => last.next || undefined,
         queryFn: async ({ pageParam }: { pageParam: string }) =>
-            activityPageOf(
+            tokenHistoryOf(
                 await callWalletAs(user, "token_history", {
                     token: token.id,
                     page: historyFrom(HOLDERS_PAGE, pageParam),
                 }),
             ),
     });
+    // (Nothing is read again here: the token's details are a live query,
+    // answered again when the chain says the setting changed.)
+    const keepRecord = useCommand(commands.setHistory, {
+        toast: {
+            loading: "Saving",
+            success: "A record is kept from now on",
+            error: "Could not turn the record on",
+        },
+        onSuccess: () => setShowHistory(true),
+    });
+    // Kept, unless the token says it keeps none or the plugin answered so
+    // (the token turned it off between what is drawn and the read).
+    const kept =
+        token.keepsHistory && (history.data?.pages[0]?.kept ?? true);
     if (!token.issuerSeesAll) {
         return (
             <p className="text-muted-foreground text-sm" data-testid="not-seen">
@@ -966,19 +984,40 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
                     <div className="text-sm font-semibold">
                         Every transfer
                     </div>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                            showHistory
-                                ? void history.refetch()
-                                : setShowHistory(true)
-                        }
-                    >
-                        {showHistory ? "Read again" : "Show transfers"}
-                    </Button>
+                    {kept ? (
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                                showHistory
+                                    ? void history.refetch()
+                                    : setShowHistory(true)
+                            }
+                        >
+                            {showHistory ? "Read again" : "Show transfers"}
+                        </Button>
+                    ) : (
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={keepRecord.isPending}
+                            onClick={() => keepRecord.mutate([token.id, true])}
+                            data-testid="keep-record"
+                        >
+                            Keep a record from now on
+                        </Button>
+                    )}
                 </div>
-                {showHistory &&
+                {!kept && (
+                    <p
+                        className="text-muted-foreground text-sm"
+                        data-testid="no-record"
+                    >
+                        This token keeps no record of its transfers yet.
+                    </p>
+                )}
+                {kept &&
+                    showHistory &&
                     (history.isPending ? (
                         <Skeleton className="h-16 w-full" />
                     ) : history.isError ? (
@@ -988,7 +1027,7 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
                         </p>
                     ) : entries.length === 0 ? (
                         <p className="text-muted-foreground text-sm">
-                            Nothing of this token has moved yet.
+                            No transfer of this token is recorded yet.
                         </p>
                     ) : (
                         <>

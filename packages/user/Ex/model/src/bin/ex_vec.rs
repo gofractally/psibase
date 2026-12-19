@@ -17,7 +17,11 @@ fn files(paths: &[String]) -> Vec<PathBuf> {
     for p in paths {
         let p = Path::new(p);
         if p.is_dir() {
-            let mut inside: Vec<PathBuf> = std::fs::read_dir(p).expect("read the folder").map(|e| e.unwrap().path()).filter(|f| f.to_string_lossy().ends_with(".vec.json")).collect();
+            let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
+                .expect("read the folder")
+                .map(|e| e.unwrap().path())
+                .filter(|f| f.to_string_lossy().ends_with(".vec.json"))
+                .collect();
             inside.sort();
             out.extend(inside);
         } else {
@@ -28,7 +32,10 @@ fn files(paths: &[String]) -> Vec<PathBuf> {
 }
 
 fn read(p: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    serde_json::from_str(
+        &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn main() -> ExitCode {
@@ -64,7 +71,10 @@ fn main() -> ExitCode {
             let dir = Path::new(&rest[0]);
             for (name, input) in scenarios::all() {
                 match vector::write(&input, Faults::NONE) {
-                    Ok(v) => std::fs::write(dir.join(format!("{name}.vec.json")), vector::to_text(&v)).expect("write"),
+                    Ok(v) => {
+                        std::fs::write(dir.join(format!("{name}.vec.json")), vector::to_text(&v))
+                            .expect("write")
+                    }
                     Err(t) => {
                         println!("FAIL {name}: {t}");
                         bad += 1;
@@ -73,11 +83,34 @@ fn main() -> ExitCode {
             }
         }
         "faults" => {
-            let all: Vec<(PathBuf, Value)> = files(rest).into_iter().map(|p| (p.clone(), read(&p))).collect();
+            let all: Vec<(PathBuf, Value)> = files(rest)
+                .into_iter()
+                .map(|p| (p.clone(), read(&p)))
+                .collect();
             for f in Fault::ALL {
-                let caught: Vec<String> = all.iter().filter(|(_, v)| vector::check(v, Faults::one(*f)).is_err()).map(|(p, _)| p.file_name().unwrap().to_string_lossy().replace(".vec.json", "")).collect();
-                let in_family = caught.iter().filter(|n| !f.family().is_empty() && n.starts_with(&format!("{}-", f.family()))).count();
-                let verdict = if f.family().is_empty() { "no family (held by the crate's tests)" } else if in_family > 0 { "caught" } else { "STILL PASSES" };
+                let caught: Vec<String> = all
+                    .iter()
+                    .filter(|(_, v)| vector::check(v, Faults::one(*f)).is_err())
+                    .map(|(p, _)| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace(".vec.json", "")
+                    })
+                    .collect();
+                let in_family = caught
+                    .iter()
+                    .filter(|n| {
+                        !f.family().is_empty() && n.starts_with(&format!("{}-", f.family()))
+                    })
+                    .count();
+                let verdict = if f.family().is_empty() {
+                    "no family (held by the crate's tests)"
+                } else if in_family > 0 {
+                    "caught"
+                } else {
+                    "STILL PASSES"
+                };
                 if verdict == "STILL PASSES" {
                     bad += 1;
                 }
@@ -90,7 +123,13 @@ fn main() -> ExitCode {
             for m in &missing {
                 println!("NOT COVERED: {m}");
             }
-            println!("{} vectors, {} rules and {} refusal texts looked for, {} not covered", all.len(), vector::RULES.len(), vector::TEXTS.len(), missing.len());
+            println!(
+                "{} vectors, {} rules and {} refusal texts looked for, {} not covered",
+                all.len(),
+                vector::RULES.len(),
+                vector::TEXTS.len(),
+                missing.len()
+            );
             bad = missing.len();
         }
         _ => {

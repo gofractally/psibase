@@ -6,6 +6,8 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-19: family `proportion`: rule 4b, the read `inProportion` (numbered and worded in this
+  tree: `model/CONTRACT-NOTES.md`, "Rule 4b"). One refusal text more, `not this market's token`.
 - 2026-12-18 (10): family `events`: a closed generation's events carry frozen figures, none at the
   sweep; events are compared in the fixed order of `live.md` section 4; `cancelAll`'s own bound.
 - 2026-12-18 (8): expected events follow `actions.md` section 5 as changed (`live.md` section 8):
@@ -89,6 +91,7 @@ kind, m, x, market, counts) are numbers.
 | `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, config, the tape by `seq`; a balance is no event of `ex`: the token service says it); a cancel in a closed generation; `enterPool` with a conversion; `open`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order |
 | `history` | actions.md list (17), tokens-contract.md M: every transfer of a trade (a take, a placing that traded with its rest, an entry that converted) carries `data.t`, the `seq` of the action's `traded`; no other transfer carries one. In a market with no fee, a take wholly from a level and in the same second an equal take wholly from the pool: equal in every figure but `t` | a trade's transfers without `t` |
 | `enter` | rule 4: both tokens in proportion; one token (pool only; through levels; stopped by the limit); `too few shares`; the recomputed example of design 1.10 | minting before the fee is in the pot |
+| `proportion` | rule 4b, the read `inProportion(market, token, amount)`: the least amount of the market's other token with which `amount` is not in excess by rule 4's first test, on the pool's rows (reserve plus pot), rounded up; both tokens; one atom; tokens of very different atoms; a second market on the same tokens; every refusal in its order (`no market`, `not this market's token`, `zero amount`, `overflow`); the answer entered by `enterPool` converts nothing, also beside a level at the pool's price and a bid that cannot buy (TS G1: closed and passed over, still no leg); a read sends nothing and says nothing | the answer rounded down; the pot left out; the two rows swapped; the pool of market 1 whatever the market; a token that is not the market's answered; a zero amount answered; an answer beyond a u64 cut instead of refused; a `poolChanged` sent by the read |
 | `exit` | rule 5: amounts with the pot; `pool too small`; `too little` | pot left out of the payment |
 | `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step | `unclaimed` not lowered at E5 |
 | `spot` | S1 and I4: no debit of a spot row outside its owner's action, over every action | a fill debiting the maker's spot row |
@@ -126,7 +129,7 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks). The 76 files beside
+This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the family `proportion`, rule 4b, is this tree's addition of 2026-12-19). The 81 files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -164,8 +167,8 @@ not decide):
 
 Families are the file names' prefixes: `open`, `create`, `place`, `back`, `take-pool` (with
 `pool-leg-pinned`, the contract's example), `take-level`, `take-limit`, `take-refusals`, `rest`,
-`claim`, `cancel`, `timeless`, `events`, `enter`, `exit`, `paid`, `spot`, `rounding`, `rejected`,
-`shares`, and the adversarial ones as short scripts: `adv-first`, `adv-dust`, `adv-rounding`,
+`claim`, `cancel`, `timeless`, `events`, `enter`, `proportion`, `exit`, `paid`, `spot`, `rounding`,
+`rejected`, `shares`, and the adversarial ones as short scripts: `adv-first`, `adv-dust`, `adv-rounding`,
 `adv-sandwich`, `adv-claim`, `adv-fee`, `adv-spot`, `adv-time`. `adv-rows` and `adv-paid` are
 streams of the stress driver (package G) and have no file here.
 
