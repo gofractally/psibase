@@ -83,6 +83,7 @@ const hooksOf = (open: any[], over: Record<string, any> = {}) => ({
     proposal: async (id: number) => open.find((p) => p.id === id) ?? null,
     describe: vi.fn(async () => structuredClone(RECORD)),
     approve: vi.fn(async () => false),
+    approveAndSend: vi.fn(async () => ({ sent: true, complete: true })),
     sendPreApproved: vi.fn(async () => {}),
     reject: vi.fn(async () => {}),
     withdraw: vi.fn(async () => {}),
@@ -142,7 +143,7 @@ describe("a proposal in the list", () => {
         expect(q(".told")).not.toBeNull();
         expect(q(".decide .finish")).not.toBeNull();
         // Nothing was approved, rejected, withdrawn or sent on the way.
-        for (const sends of ["approve", "sendPreApproved", "reject", "withdraw"]) expect(hooks[sends], sends).not.toHaveBeenCalled();
+        for (const sends of ["approve", "approveAndSend", "sendPreApproved", "reject", "withdraw"]) expect(hooks[sends], sends).not.toHaveBeenCalled();
     });
 
     it("shows the proposer's reason as the proposer's, set apart under their name, and never as its title", async () => {
@@ -279,6 +280,12 @@ describe("a proposal, opened", () => {
         expect(q(".decide .two-step")).not.toBeNull();
     });
 
+    it("says who pays: whoever presses, for the approval and for the send; no account is named as paying", async () => {
+        await open({ approvals: 2, approvalsNeeded: 3, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }], canStillApprove: [ME] });
+        expect(texts(".pays")).toEqual(["Approving and sending use your fuel."]);
+        expect(ownWords()).not.toMatch(/fuel of|charged to/);
+    });
+
     it("gives whoever cannot approve it no approving control", async () => {
         await open({ canStillApprove: ["carol"] });
         expect(texts(".decide .finish button")).toEqual([]);
@@ -288,7 +295,7 @@ describe("a proposal, opened", () => {
 });
 
 describe("after Approve is pressed", () => {
-    /** A proposal that `ME` can approve; once approved it is as `after` says. */
+    /** A proposal that `ME` can approve; once approved (alone, or with its send) it is as `after` says. */
     const approving = async (before: Record<string, unknown>, after: Record<string, unknown> | null, hooks: Record<string, any>) => {
         const first = proposal(before);
         let now: any = first;
@@ -299,18 +306,22 @@ describe("after Approve is pressed", () => {
             readyOf: async () => (now && now.complete ? [now] : []),
             ...hooks,
         });
-        const approve = mine.approve;
-        mine.approve = vi.fn(async (id: number) => {
-            const complete = await approve(id);
-            now = after === null ? null : proposal({ ...before, ...after });
-            return complete;
-        });
+        for (const name of ["approve", "approveAndSend"]) {
+            const real = mine[name];
+            mine[name] = vi.fn(async (id: number) => {
+                const answer = await real(id);
+                now = after === null ? null : proposal({ ...before, ...after });
+                return answer;
+            });
+        }
         await show(mine, `#/${ACCOUNT}/waiting/7`);
         return mine;
     };
     const two = { approvals: 2, approved: [{ member: "alice", when: new Date() }, { member: ME, when: new Date() }], canStillApprove: ["carol"] };
     const lastOne = { approvals: 2, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }], canStillApprove: [ME] };
     const three = { approvals: 3, complete: true, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }, { member: ME, when: new Date() }], canStillApprove: [] };
+    /** What `approveAndSend` answers when the approval went alone and the send was refused with `words`. */
+    const notSent = (words: string) => vi.fn(async () => ({ sent: false, complete: true, why: new Error(words) }));
 
     it("an approval that is not the last says \"Approved.\" with the new count, beside the controls, and sends nothing more", async () => {
         const hooks = await approving({}, two, { approve: vi.fn(async () => false) });
@@ -320,58 +331,133 @@ describe("after Approve is pressed", () => {
         expect(said()!.classList.contains("bad")).toBe(false);
         expect(hooks.approve).toHaveBeenCalledTimes(1);
         expect(hooks.approve).toHaveBeenCalledWith(7);
+        expect(hooks.approveAndSend).not.toHaveBeenCalled();
         expect(hooks.sendPreApproved).not.toHaveBeenCalled();
         // The proposal is still open and is shown as it is now: nothing more for this person to press.
         expect(texts(".decide .finish button")).toEqual([]);
     });
 
-    it("an approval that completes it is sent, and says \"Approved and sent.\"", async () => {
-        const hooks = await approving(lastOne, null, { approve: vi.fn(async () => true) });
+    it("the approval that completes it is ONE send of the person's, the approval with the send, and says \"Approved and sent.\"", async () => {
+        const hooks = await approving(lastOne, null, {});
         await press(`.decide [data-do="approve"]`);
         expect(said()!.textContent).toBe("Approved and sent.");
-        expect(hooks.approve).toHaveBeenCalledTimes(1);
-        expect(hooks.sendPreApproved).toHaveBeenCalledTimes(1);
-        expect(hooks.sendPreApproved).toHaveBeenCalledWith(7);
+        expect(said()!.classList.contains("bad")).toBe(false);
+        expect(hooks.approveAndSend).toHaveBeenCalledTimes(1);
+        expect(hooks.approveAndSend).toHaveBeenCalledWith(7);
+        // Nothing else was sent for it: no approval of its own, no second send.
+        expect(hooks.approve).not.toHaveBeenCalled();
+        expect(hooks.sendPreApproved).not.toHaveBeenCalled();
     });
 
-    it("an approval that was taken while the send was refused says both, in plain words, and \"Send now\" stays", async () => {
+    it("an approval that counted while its send was refused says both, in plain words, and \"Send now\" stays: the send alone, the presser's", async () => {
         const refused = vi.fn(async () => {
-            throw new Error(`node-refused: ${ACCOUNT} has insufficient resource balance`);
+            throw new Error(`node-refused: ${ME} has insufficient resource balance`);
         });
-        const hooks = await approving(lastOne, three, { approve: vi.fn(async () => true), sendPreApproved: refused });
+        const hooks = await approving(lastOne, three, { approveAndSend: notSent("chain: the matter is closed"), sendPreApproved: refused });
         await press(`.decide [data-do="approve"]`);
-        expect(said()!.textContent).toBe(`Approved. 3 of 3 have approved. Not sent: ${ACCOUNT} is out of fuel.`);
+        expect(said()!.textContent).toBe("Approved. 3 of 3 have approved. Not sent: the matter is closed.");
         expect(said()!.closest(".decide")).not.toBeNull();
-        expect(page().textContent).not.toMatch(/node-refused|insufficient resource balance|Not done/);
+        expect(said()!.classList.contains("bad")).toBe(true);
+        expect(page().textContent).not.toMatch(/chain:|Not done|Not approved/);
         expect(texts(".decide .finish button")).toEqual(["Send now"]);
-        expect(hooks.approve).toHaveBeenCalledTimes(1);
-        // "Send now" sends again, and what it is refused for is said the same way.
+        expect(hooks.approveAndSend).toHaveBeenCalledTimes(1);
+        expect(refused).not.toHaveBeenCalled();
+        // "Send now" is the send alone (the approval is there), and what it is refused for is said the same way: the
+        // one who pressed is the one who pays, and is the one out of fuel.
         await press(`.decide [data-do="send"]`);
-        expect(refused).toHaveBeenCalledTimes(2);
-        expect(said()!.textContent).toBe(`Not sent: ${ACCOUNT} is out of fuel.`);
+        expect(refused).toHaveBeenCalledTimes(1);
+        expect(refused).toHaveBeenCalledWith(7);
+        expect(hooks.approveAndSend).toHaveBeenCalledTimes(1);
+        expect(hooks.approve).not.toHaveBeenCalled();
+        expect(said()!.textContent).toBe(`Not sent: ${ME} is out of fuel.`);
+        expect(page().textContent).not.toMatch(/node-refused|insufficient resource balance/);
+        expect(texts(".decide .finish button")).toEqual(["Send now"]);
+    });
+
+    it("a proposal that needs others still after the approval is not said to have failed: no \"Not sent\", no \"Send now\"", async () => {
+        // (The page showed 2 of 3 and offered "Approve and send"; alice had taken hers back meanwhile. The two
+        // together were refused, the approval went alone, and the service says 2 of 3.)
+        const behind = { approvals: 2, approved: [{ member: "carol", when: new Date() }, { member: ME, when: new Date() }], canStillApprove: ["alice"] };
+        const hooks = await approving(lastOne, behind, { approveAndSend: vi.fn(async () => ({ sent: false, complete: false })) });
+        await press(`.decide [data-do="approve"]`);
+        expect(said()!.textContent).toBe("Approved. 2 of 3 have approved.");
+        expect(said()!.classList.contains("bad")).toBe(false);
+        expect(said()!.dataset.kind).toBe("approved");
+        expect(page().textContent).not.toMatch(/Not sent|Approved and sent/);
+        expect(texts(".decide .finish button")).toEqual([]);
+        expect(hooks.sendPreApproved).not.toHaveBeenCalled();
+    });
+
+    it("an \"Approve\" that turns out to complete it sends nothing the button did not say: it is ready, with \"Send now\"", async () => {
+        const hooks = await approving({}, three, { approve: vi.fn(async () => true) });
+        expect(texts(".decide .finish button")).toEqual(["Reject", "Approve"]);
+        await press(`.decide [data-do="approve"]`);
+        expect(said()!.textContent).toBe("Approved. 3 of 3 have approved.");
+        expect(hooks.approve).toHaveBeenCalledTimes(1);
+        expect(hooks.approveAndSend).not.toHaveBeenCalled();
+        expect(hooks.sendPreApproved).not.toHaveBeenCalled();
         expect(texts(".decide .finish button")).toEqual(["Send now"]);
     });
 
     it("a refusal says its reason without the kind it travelled under, whatever the kind", async () => {
-        const refused = vi.fn(async () => {
-            throw new Error("node-refused: rate: too many sends this minute");
-        });
-        await approving(lastOne, three, { approve: vi.fn(async () => true), sendPreApproved: refused });
+        await approving(lastOne, three, { approveAndSend: notSent("node-refused: rate: too many sends this minute") });
         await press(`.decide [data-do="approve"]`);
         expect(said()!.textContent).toBe("Approved. 3 of 3 have approved. Not sent: too many sends this minute.");
     });
 
     it("an approval that was refused says that it was not approved, and why, and nothing is sent", async () => {
-        const hooks = await approving(lastOne, lastOne, {
-            approve: vi.fn(async () => {
+        const refuse = () =>
+            vi.fn(async () => {
                 throw new Error("chain: you have already approved this");
-            }),
+            });
+        for (const [before, sends] of [[lastOne, "approveAndSend"], [{}, "approve"]] as const) {
+            const hooks = await approving(before, before, { [sends]: refuse() });
+            await press(`.decide [data-do="approve"]`);
+            expect(said()!.textContent, sends).toBe("Not approved: you have already approved this.");
+            expect(said()!.classList.contains("bad"), sends).toBe(true);
+            expect(page().textContent, sends).not.toMatch(/chain:|Approved\.|Not sent/);
+            expect(hooks[sends], sends).toHaveBeenCalledTimes(1);
+            expect(hooks[sends === "approve" ? "approveAndSend" : "approve"], sends).not.toHaveBeenCalled();
+            expect(hooks.sendPreApproved, sends).not.toHaveBeenCalled();
+        }
+    });
+
+    it("\"Send now\" on a proposal that is ready is the presser's own send, alone, and says \"Sent.\"", async () => {
+        // (Ready when the page opens; this person approved nothing of it and may still send it.)
+        const ready = { approvals: 3, complete: true, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }, { member: "dave", when: new Date() }], canStillApprove: [] };
+        const first = proposal(ready);
+        let now: any = first;
+        const hooks = hooksOf([first], {
+            proposal: async () => now,
+            proposalsOf: async () => (now ? [now] : []),
+            readyOf: async () => (now ? [now] : []),
+            sendPreApproved: vi.fn(async () => void (now = null)),
         });
-        await press(`.decide [data-do="approve"]`);
-        expect(said()!.textContent).toBe("Not approved: you have already approved this.");
-        expect(said()!.classList.contains("bad")).toBe(true);
-        expect(page().textContent).not.toMatch(/chain:|Approved\./);
-        expect(hooks.sendPreApproved).not.toHaveBeenCalled();
+        await show(hooks, `#/${ACCOUNT}/waiting/7`);
+        expect(texts(".decide .finish button")).toEqual(["Send now"]);
+        await press(`.decide [data-do="send"]`);
+        expect(hooks.sendPreApproved).toHaveBeenCalledTimes(1);
+        expect(hooks.sendPreApproved).toHaveBeenCalledWith(7);
+        expect(hooks.approve).not.toHaveBeenCalled();
+        expect(hooks.approveAndSend).not.toHaveBeenCalled();
+        expect(said()!.textContent).toBe("Sent.");
+    });
+
+    it("one press is one approval with its send: the controls cannot be pressed again while it is on its way", async () => {
+        let done: (became: { sent: boolean; complete: boolean }) => void = () => {};
+        const hooks = await approving(lastOne, null, { approveAndSend: vi.fn(() => new Promise<{ sent: boolean; complete: boolean }>((resolve) => (done = resolve))) });
+        q(`.decide [data-do="approve"]`)!.click();
+        await settle();
+        expect(all(".decide .finish button").map((b) => (b as HTMLButtonElement).disabled)).toEqual([true, true]);
+        q(`.decide [data-do="approve"]`)!.click();
+        q(`.decide [data-do="reject"]`)!.click();
+        await settle();
+        done({ sent: true, complete: true });
+        await settle();
+        expect(hooks.approveAndSend).toHaveBeenCalledTimes(1);
+        expect(hooks.approve).not.toHaveBeenCalled();
+        expect(hooks.reject).not.toHaveBeenCalled();
+        expect(said()!.textContent).toBe("Approved and sent.");
     });
 
     it("one press is one approval: the controls cannot be pressed again while it is on its way", async () => {

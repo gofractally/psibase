@@ -521,8 +521,8 @@ const drawWaiting = async () => {
     // with whatever else is open there and how the last ones ended.
     const [awaiting, proposed, atRole, closed, readyNow, one] = await Promise.all([hooks.awaiting(who), hooks.proposedBy(who), config.shared ? hooks.proposalsOf(role) : [], config.shared ? hooks.history(role) : [], config.shared ? hooks.readyOf(role) : [], id === undefined ? null : hooks.proposal(id)]);
     const here = (p) => !config.shared || p.account === role;
-    // READY TO SEND (the service's own list: approved by enough, not sent; any member may send) comes first and is
-    // in no other list.
+    // READY TO SEND (the service's own list: approved by enough, not sent; whoever presses "Send now" sends it, as
+    // themselves, and pays for it) comes first and is in no other list.
     const ready = readyNow.filter(here);
     const fresh = (list) => list.filter((p) => !ready.some((x) => x.id === p.id));
     const all = fresh(awaiting.filter(here)), mine = fresh(proposed.filter(here));
@@ -593,6 +593,7 @@ const openProposal = (p, told, who) => {
     const ready = p.complete && !p.expired; // approved by enough, not sent yet
     const last = p.approvalsNeeded - p.approvals <= 1;
     const dot = (yes, n) => h("span", { class: `d${yes ? " y" : ""}`, text: yes ? "✓" : String(n) });
+    // (One press, one transaction of the person's: their approval, and with it the send as the account.)
     const twoStep = h("div", { class: "two-step" }, dot(done, 1), h("span", {}, h("b", { text: "Your approval" })), h("span", { class: `ln${done ? " y" : ""}` }), dot(done, 2), h("span", { text: `Sent as ${hooks.nameOf(p.sentAs)}` }));
     const finish = h("div", { class: "finish" });
     const busy = (event, text) => {
@@ -622,32 +623,32 @@ const openProposal = (p, told, who) => {
             go(last ? "Approve and send" : "Approve", "lg", {
                 data: { do: "approve" },
                 onclick: async (event) => {
-                    busy(event, "Approving…");
-                    // ONE BUTTON, AT MOST TWO SENDS: the person's approval (their own transaction), then, when that
-                    // made it complete, the send itself: unsigned, paid by the account. WHAT IS SAID AFTER keeps the
-                    // two apart: an approval that was taken is said as taken, whatever became of the send.
-                    let complete;
+                    busy(event, last ? "Approving and sending…" : "Approving…");
+                    // ONE BUTTON, ONE TRANSACTION OF THE PERSON'S OWN, AND THE BUTTON SAYS WHICH: "Approve" is their
+                    // approval; "Approve and send" (their approval is the last it needs) is the approval WITH THE
+                    // SEND, which they pay for like the approval. Nothing is sent that the button did not say: an
+                    // "Approve" that turns out to complete the proposal leaves it ready, with "Send now".
+                    // WHAT IS SAID AFTER keeps the two apart. An approval that was taken is said as taken, whatever
+                    // became of the send; and "Not sent" is said only of a proposal THE SERVICE says has its
+                    // approvals now (`complete`): one that needs others still was simply not the last after all.
+                    let became;
                     try {
-                        complete = await hooks.approve(p.id);
+                        became = last ? await hooks.approveAndSend(p.id) : { sent: false, complete: await hooks.approve(p.id) };
                     } catch (e) {
                         await drawWaiting();
                         return sayNot("Not approved", e);
                     }
+                    if (became.sent) {
+                        sent.add(p.id);
+                        await drawWaiting();
+                        return say(SAMPLE ? NOTHING_SENT : "Approved and sent.", false, "approved-and-sent");
+                    }
                     const now = await hooks.proposal(p.id).catch(() => null);
                     const approved = `Approved.${now ? ` ${now.approvals} of ${now.approvalsNeeded} have approved.` : ""}`;
-                    if (!complete) {
-                        await drawWaiting();
-                        return say(SAMPLE ? NOTHING_SENT : approved, false, "approved");
-                    }
-                    try {
-                        await hooks.sendPreApproved(p.id), sent.add(p.id);
-                    } catch (e) {
-                        // (The proposal is drawn again as it is: approved by enough, with "Send now".)
-                        await drawWaiting();
-                        return say(`${approved} Not sent: ${why(e)}`, true, "approved-not-sent");
-                    }
+                    // (The proposal is drawn again as it is: approved by enough, it has "Send now".)
                     await drawWaiting();
-                    say(SAMPLE ? NOTHING_SENT : "Approved and sent.", false, "approved-and-sent");
+                    if (became.complete && became.why !== undefined) return say(`${approved} Not sent: ${why(became.why)}`, true, "approved-not-sent");
+                    say(SAMPLE ? NOTHING_SENT : approved, false, "approved");
                 },
             }),
         );
@@ -670,7 +671,8 @@ const openProposal = (p, told, who) => {
             h("div", { class: "fact" }, h("span", { class: "k", text: "Expires" }), h("div", { class: "v" }, when(p.expires), h("small", { text: "After that nothing is sent." }))),
         ),
         details(`proposal-${p.id}`, [["Number", String(p.id)], ...p.actions.map((a) => ["Action", `${a.service} · ${a.method}, sent by ${a.sender}`])]),
-        h("p", { class: "pays", text: `Approving uses your fuel. Sending uses the fuel of ${hooks.nameOf(p.sentAs)}.` }),
+        // WHO PAYS: whoever presses. A shared account needs no fuel of its own for what its people send.
+        h("p", { class: "pays", text: "Approving and sending use your fuel." }),
         // THE CONTROLS STAY IN THE WINDOW (`.decide`: it holds to the bottom while what is above it scrolls), with
         // what must be known before approving in view beside them, and what just happened.
         h("div", { class: "decide", id: "decide" }, h("div", { class: "cautions" }, cautionsOf(told), controlLine(p)), h("div", { id: "said-here" }), finish.children.length > 0 && finish, mayApprove && last && twoStep),
