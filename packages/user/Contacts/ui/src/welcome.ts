@@ -6,16 +6,18 @@
 // app's own address it goes to the Contacts page instead.
 //
 // The contact is added as any contact is (`add`), with no nickname and no
-// note, and is kept on this device like the rest of the list.
-import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
+// note, and is kept on this device like the rest of the list. Whether the
+// inviter is a contact already is WATCHED (`watchContact`): the page says
+// what the plugin says, now and when that changes.
+import { type ClientPluginState, dock } from "@psibase/common-lib";
 
-import type { Events, Methods } from "@/lib/plugin";
+import { livePlugin } from "@/lib/live";
 import { pictureUrl, why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
 import { invitedBy } from "./invited";
 
-const plugin = clientPlugin<Methods, Events>();
+const plugin = livePlugin();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 /**
  * Who invited this account and by which invite, as the address says: a claim. `inviter` is set once the invite's own
@@ -71,15 +73,16 @@ const begin = async (state: ClientPluginState) => {
     if (!state.user) return draw("Contacts", "Sign in first.", false);
     inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), state.user, (id) => plugin.call("made_by_invite", { id })))?.inviter;
     if (!inviter) return draw("Contacts", "Nobody was named to add.", false);
-    drawFace(inviter);
-    try {
-        const kept = await plugin.call("contact", { account: inviter });
-        if (kept?.avatar) drawFace(inviter, kept.avatar);
-        if (kept) return draw(`@${inviter} is one of your contacts`, "Nothing more to do here.", false);
-    } catch (e) {
-        say(why(e), true);
-    }
-    draw(`Add @${inviter} as a contact?`, "They invited you. Contacts are people you can find, pay and message quickly.", true);
+    const who = inviter;
+    drawFace(who);
+    let picture = "";
+    plugin.watchContact(who, (item) => {
+        if (item.error !== undefined) say(item.error, true);
+        const kept = item.data;
+        if (kept?.avatar && kept.avatar !== picture) drawFace(who, (picture = kept.avatar));
+        if (kept) return draw(`@${who} is one of your contacts`, "Nothing more to do here.", false);
+        draw(`Add @${who} as a contact?`, "They invited you. Contacts are people you can find, pay and message quickly.", true);
+    });
 };
 
 add.addEventListener("click", () => {

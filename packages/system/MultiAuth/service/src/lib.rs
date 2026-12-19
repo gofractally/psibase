@@ -170,13 +170,23 @@ pub fn outcome_word(outcome: u8) -> &'static str {
 /// Whether an action sent as the account changes who controls it.
 pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
-    let is = |name: &str| method == MethodNumber::from(name);
+    // What is asked about may be a PATTERN (a consent: the allowedActions
+    // of transact::runAs), in which no service is any service and no
+    // method any method. A pattern that can match a control action is one
+    // (gofractally/psibase#2666).
+    if service.value == 0 {
+        return true;
+    }
+    let is = |name: &str| method.value == 0 || method == MethodNumber::from(name);
     (service == SERVICE && (is("setRecord") || is("setDefiner")))
         // (offerOwner, setManagerOf: what an account does as the OWNER, of
         // itself or of another account, gofractally/psibase#2593)
         || (service == accounts::SERVICE
             && (is("setAuthServ") || is("offerOwner") || is("setManagerOf")))
         || (service == transact::SERVICE && is("runAs"))
+        // (Who owns an account under auth-delg: sent as an account this
+        // one owns, it is put to this account.)
+        || (service == psibase::services::auth_delegate::SERVICE && is("setOwner"))
 }
 
 /// A claim as one number, for telling claims apart. (Two different
@@ -1344,6 +1354,16 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            // The account itself stands behind the question (it accepted a
+            // staged transaction, by a route that does not say with how
+            // many approvals): that is enough for what `needed` may do, and
+            // for nothing else (gofractally/psibase#2666). For anything
+            // else its members are counted as if it had not.
+            if authorizers.contains(&sender)
+                && !matches!(&method, Some(m) if is_control(m.service, m.method))
+            {
+                return true;
+            }
             let set = read::set_of(&record);
             set.count_among(&authorizers) >= needed_for_method(&set, &method)
         })
