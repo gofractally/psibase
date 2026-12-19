@@ -16,6 +16,8 @@ R, TW, QU = 'service/src/rules.rs', 'service/src/rules/two.rs', 'service/src/rul
 M, P = 'service/src/math.rs', 'service/src/params.rs'
 C, L = 'service/src/chain.rs', 'service/src/lib.rs'
 Q, PL = 'query-service/src/lib.rs', 'client-plugin/src/wire.rs'
+# The rig (a fault of the rig is planted like one of the service: its test must go red).
+PE, RIG = 'tests/src/people.rs', 'tests/src/join/rig.rs'
 
 # ---- SUB-STAGES 2a AND 2b (the margin account, the wall, the clock, the band, rules 20 and 21, the upgrade).
 FAULTS_2AB = [
@@ -180,6 +182,17 @@ FAULTS_2F = [
  ('O4', 'openMargin opens the other token\'s row too', [(TW, '        w.open_row(token, &at, TERMS_MARGIN);\n', '        w.open_row(token, &at, TERMS_MARGIN);\n    }\n    let other = if token == m.base { m.quote } else { m.base };\n    if !w.look(other, &at).exists {\n        w.open_row(other, &at, TERMS_MARGIN);\n')], 'direct2::'),
  ('T3', '9m: a margin take is checked against the SPOT row', [(R, '        if !self.margin {\n', '        if true {\n')], 'direct2::'),
  ('PG1', 'the stage 1 plugin takes an event it has no number for as configChanged', [(PL, '        },\n        _ => return None,\n', '        },\n        _ => Ev::ConfigChanged { max_levels: 1 },\n')], 'a_stage_1_picture_passes_over'),
+ # ---- rule 4b's read under stage 2 (actions-2.md, the note of 19 Dec at rule 4; the model's ProportionStepsClock)
+ ('PR1', 'the read measures the pool by its row of the token service (which holds the exit queue\'s dues too)', [(R, '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n', '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let mut p = w.pool(market).ok_or(NO_MARKET)?;\n    let row = pool_row(w.ex(), market);\n    p.x = w.look(m.base, &row).amount - p.fx;\n    p.y = w.look(m.quote, &row).amount - p.fy;\n    proportion(&m, &p, token, amount)\n')], 'the_read_measures_the_pool_by_its_figures'),
+ ('PR2', 'the read steps the market\'s clock', [(R, '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n', '    Act::new(w, market)?.done()?;\n    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n')], 'the_read_is_no_clock_step'),
+ ('PR2w', 'the same, against the world that writes down what it is asked', [(R, '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n', '    Act::new(w, market)?.done()?;\n    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n')], 'the_read_asks_for_the_market_and_its_pool'),
+ ('PR2v', 'the same, against a stage 1 vector (the picture holds stage 2\'s rows)', [(R, '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n', '    Act::new(w, market)?.done()?;\n    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n')], 'vector_proportion_at_a_level'),
+ ('PR2u', 'the same, on a market from before the upgrade', [(R, '    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n', '    Act::new(w, market)?.done()?;\n    let m = w.market(market).ok_or(NO_MARKET)?;\n    let p = w.pool(market).ok_or(NO_MARKET)?;\n    proportion(&m, &p, token, amount)\n')], 'a_stage_1_chain_upgrades'),
+ # ---- the rig: the model's people on a chain (tests/src/people.rs)
+ ('RG1', 'rig: the pool of names is handed out as it comes, not in the order of its account numbers', [(PE, '        pool.sort_by_key(|name| number(name));\n', '')], 'the_people_are_handed_names'),
+ ('RG1v', 'the same: no vector is played under names that disagree with the numbers', [(PE, '        pool.sort_by_key(|name| number(name));\n', '')], 'stage2_m_credit_deposits'),
+ ('RG2', 'rig: the pool is put in the order of its NAMES (red only under numbers that do not follow the text: this tree\'s do)', [(PE, '        pool.sort_by_key(|name| number(name));\n', '        pool.sort();\n')], 'the_people_are_handed_names'),
+ ('RG3', 'join rig: a person whose name and number disagree with the people it has is taken', [(RIG, '        super::super::people::in_both_orders(&names, number)?;\n', '')], 'the_rig_takes_no_person'),
 ]
 
 FAULTS = FAULTS_2F + FAULTS_2AB
@@ -214,7 +227,7 @@ EQUIVALENT = [
 # formatted as the tree is, and what differs from the formatted file is the plant here; applied to the
 # formatted file it gives the formatted planted file byte for byte, for all 114 and for Q21. The texts
 # several faults shared went with it (a text is whole lines now). New with the merge: PA6 to PA10 (rule 21's
-# tie and the least position). What ran red on the formatted sources is in the report of that day; the whole
+# tie and the least position), PR1 to PR2u (rule 4b's read under stage 2), RG1 to RG3 (the rig's people). What ran red on the formatted sources is in the report of that day; the whole
 # list is to run again on the second machine.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
