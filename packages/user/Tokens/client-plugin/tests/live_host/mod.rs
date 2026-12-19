@@ -60,7 +60,8 @@ thread_local! {
     static ISSUED_LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The reads for a block that were handed out as queries
     /// ([`queries`]): each request's number and the block it names.
-    static NAMED: RefCell<BTreeMap<u64, u32>> = RefCell::default();
+    /// (`None`: a `read`, which names none: answered with no stamp.)
+    static NAMED: RefCell<BTreeMap<u64, Option<u32>>> = RefCell::default();
 }
 
 /// From now on the plugin's own read of the tokens the user issues is a
@@ -178,9 +179,9 @@ pub fn one_block_behind(
 /// it ([`reads`], with [`stamped`]). Without it this host answers a read
 /// for a block AS OF THE BLOCK IT NAMES: such a read is among
 /// [`queries`], and what a test replies to it ([`reply`], with
-/// [`token_answer`]) is given the plugin stamped with that block. (And it
-/// has no `read`, which names no block: the plugin's calls that ask one
-/// then ask a plain query.)
+/// [`token_answer`]) is given the plugin stamped with that block; a
+/// `read`, which names no block, is among them too and is answered with
+/// no stamp.
 pub fn host_stamps() {
     STAMPS.with(|s| s.set(true));
 }
@@ -261,17 +262,6 @@ pub fn settle() {
 
 fn file(sent: Vec<Envelope>) {
     for e in sent {
-        // (This host has no `read`: a call that asks one then asks a
-        // plain query, which a test answers.)
-        if e.method == "read" && !STAMPS.with(std::cell::Cell::get) {
-            broker::reply(
-                plugin,
-                e.request,
-                ERROR,
-                psio::to_pssz(&"no such method: read".to_string()),
-            );
-            continue;
-        }
         // The host's storage and its presenting, served as a host does.
         if e.to == HOST && e.in_reply_to.is_none() && e.request != 0 {
             match e.method.as_str() {
@@ -427,8 +417,8 @@ pub fn reply(request: u64, method: &str, body: Vec<u8>) {
     let body = match NAMED.with(|n| n.borrow_mut().remove(&request)) {
         Some(block) if method == OK => psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
             body: psio::from_pssz::<Vec<u8>>(&body).expect("an answer's bytes"),
-            block: Some(psibase_client_plugin::stamp::Stamp {
-                number: block,
+            block: block.map(|number| psibase_client_plugin::stamp::Stamp {
+                number,
                 id: String::new(),
             }),
         }),
@@ -449,7 +439,12 @@ pub fn queries() -> Vec<(u64, String)> {
     if !STAMPS.with(std::cell::Cell::get) {
         for e in take("read_at") {
             let read = psio::from_pssz::<args::read_at>(&e.body).unwrap();
-            NAMED.with(|n| n.borrow_mut().insert(e.request, read.at_least));
+            NAMED.with(|n| n.borrow_mut().insert(e.request, Some(read.at_least)));
+            asked.push((e.request, String::from_utf8(read.request.body).unwrap()));
+        }
+        for e in take("read") {
+            let read = psio::from_pssz::<args::read>(&e.body).unwrap();
+            NAMED.with(|n| n.borrow_mut().insert(e.request, None));
             asked.push((e.request, String::from_utf8(read.request.body).unwrap()));
         }
         asked.sort();

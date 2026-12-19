@@ -77,14 +77,7 @@ async fn beyond(
     // field the service writes into its answer, which is used only where
     // the client gives no stamp).
     let query = logic::list_page_query(&user, list, size as u32, &at.cursor)?;
-    let (answer, stamp) = match host::read(query.clone()).await {
-        Ok(read) => (
-            String::from_utf8(read.body)
-                .map_err(|_| Error::new("the wallet's answer is not text"))?,
-            read.block,
-        ),
-        Err(_) => (host::query(query).await?, None),
-    };
+    let (answer, stamp) = read_stamped(query).await?;
     let (page, written) = logic::list_page_from_json(&answer, me)?;
     let block = stamp.map_or(written, |stamp| stamp.number);
     let (more, next) = match logic::held_through(&page, list) {
@@ -207,6 +200,21 @@ fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
     }
 }
 
+/// A read of the node that names no block and whose answer says the
+/// block it was read at (`host::read`): its text and that stamp (`None`:
+/// the node said none). For what is shown or kept WITH its block. A read
+/// that fails is the caller's failure, in the host's words: nothing is
+/// asked in another form instead (every host has `read`).
+async fn read_stamped(
+    query: String,
+) -> Result<(String, Option<psibase_client_plugin::stamp::Stamp>)> {
+    let read = host::read(query).await?;
+    Ok((
+        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?,
+        read.block,
+    ))
+}
+
 /// What a read of the node made for a block came to.
 pub(crate) enum AsOf<T> {
     /// Its answer: of that block or later (or of a node that says no
@@ -271,7 +279,8 @@ impl<T> AsOf<T> {
 ///   left out where the history cannot say it, with nothing that would
 ///   make the read again;
 /// - `state::issued_page` and every other page read by a cursor in a
-///   CALL: a call names no block (above).
+///   CALL: a call names no block (above). (Those whose answer is shown
+///   with its block ask `host::read`: [`read_stamped`].)
 pub(crate) async fn read_as_of(
     query: String,
     at_least: u32,
@@ -3504,14 +3513,7 @@ impl ApiHandler for Tokens {
         // escrows of that token and no others.
         let after = page.after.clone().unwrap_or_default();
         let query = logic::mine_within_query(&user, token, &user, size.max(1) as u32, &after)?;
-        let (answer, stamp) = match host::read(query.clone()).await {
-            Ok(read) => (
-                String::from_utf8(read.body)
-                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
-                read.block,
-            ),
-            Err(_) => (host::query(query).await?, None),
-        };
+        let (answer, stamp) = read_stamped(query).await?;
         let (view, written) = logic::list_page_from_json(&answer, me)?;
         let block = stamp.map_or(written, |stamp| stamp.number);
         let end = logic::held_through(&view, List::Mine);
@@ -3864,14 +3866,7 @@ impl ApiHandler for Tokens {
         let query = logic::custody_query(&host::user(), token, &custodian, kind)?;
         // Read with the block the answer is of (the reply's own stamp): the
         // session's floor holds for it, so it has the user's last deposit.
-        let (answer, stamp) = match host::read(query.clone()).await {
-            Ok(read) => (
-                String::from_utf8(read.body)
-                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
-                read.block,
-            ),
-            Err(_) => (host::query(query).await?, None),
-        };
+        let (answer, stamp) = read_stamped(query).await?;
         custody_terms(&answer, stamp.map_or(0, |stamp| stamp.number))
     }
 
@@ -5493,14 +5488,7 @@ impl ApiHandler for Tokens {
         // no row of anybody else's.
         let after = page.after.clone().unwrap_or_default();
         let query = logic::mine_within_query(&user, token, &app, size.max(1) as u32, &after)?;
-        let (answer, stamp) = match host::read(query.clone()).await {
-            Ok(read) => (
-                String::from_utf8(read.body)
-                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
-                read.block,
-            ),
-            Err(_) => (host::query(query).await?, None),
-        };
+        let (answer, stamp) = read_stamped(query).await?;
         let (view, written) = logic::list_page_from_json(&answer, me)?;
         let block = stamp.map_or(written, |stamp| stamp.number);
         let end = logic::held_through(&view, List::Mine);

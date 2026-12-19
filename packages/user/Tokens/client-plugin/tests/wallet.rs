@@ -2796,43 +2796,99 @@ fn custody_is_refused_in_words_before_anything_is_asked_of_the_node() {
         .contains("shop may not"));
 }
 
-#[test]
-fn custody_on_a_host_without_stamped_reads_is_answered_from_a_plain_query_and_says_no_block() {
-    let subscription = start();
-    answer(subscription, 40);
-    let asked = one(asks_custody(VIEW, 71, 1, "bank", 16), "read");
+/// The host fails the `read` the plugin has just asked for the call
+/// `request` (as a host that has no such method would): the call fails
+/// with the host's words, and the query is not asked again plainly.
+///
+/// The fault this catches, of each read it is used for: the failure of
+/// the read swallowed and the same query asked again as a plain `query`,
+/// whose answer says no block (a host at fault, or a node that refused,
+/// would then be answered for as if nothing had happened).
+#[track_caller]
+fn a_failed_read_fails_the_call(request: u64, out: Vec<Envelope>, of: &str) {
+    let asked = one(out, "read");
+    assert!(query_of(&asked).contains(of), "{}", query_of(&asked));
     broker::reply(
         plugin,
         asked.request,
         ERROR,
         psio::to_pssz(&psibase_client_plugin::Error::unknown_method("read").to_string()),
     );
-    let asked = one(sent(), "query");
-    assert!(query_of(&asked).contains(r#"offer(tokenId: 1, account: "bank", kind: 16)"#));
-    let body = format!(r#"{{"data":{{"offer":67,"address":null,"token":{PSI}}}}}"#);
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&body.into_bytes()));
-    let reply = sent()
-        .into_iter()
-        .find(|e| e.in_reply_to == Some(71))
-        .expect("the terms");
-    assert_eq!(
-        reply.method,
-        OK,
-        "{:?}",
-        psio::from_pssz::<String>(&reply.body)
+    let out = sent();
+    assert!(
+        out.iter()
+            .all(|e| e.method != "query" && e.method != "read"),
+        "nothing is asked in place of the read that failed: {out:?}"
     );
-    let terms: api::CustodyTerms = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!(
-        terms,
-        api::CustodyTerms {
-            takes_deposits: true,
-            withdrawable: true,
-            whole_only: true,
-            opened: false,
-            held: "0.0000".into(),
-            block: 0,
-            frozen: false
-        }
+    let reply = out
+        .iter()
+        .find(|e| e.in_reply_to == Some(request))
+        .expect("the call is answered");
+    assert_eq!(reply.method, ERROR);
+    let said = psio::from_pssz::<String>(&reply.body).unwrap();
+    assert!(said.contains("no such method: read"), "{said}");
+}
+
+#[test]
+fn custody_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly() {
+    let subscription = start();
+    answer(subscription, 40);
+    a_failed_read_fails_the_call(
+        71,
+        asks_custody(VIEW, 71, 1, "bank", 16),
+        r#"offer(tokenId: 1, account: "bank", kind: 16)"#,
+    );
+}
+
+/// A list's rows past the wallet's tables (`balances` after a cursor).
+#[test]
+fn a_page_past_the_tables_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly(
+) {
+    let subscription = start();
+    answer(subscription, 40);
+    let next = Page::after(10, "n:0:1/alice/0/0".to_string());
+    broker::request(plugin, VIEW, 72, "balances", psio::to_pssz(&(next,)));
+    a_failed_read_fails_the_call(
+        72,
+        sent(),
+        r#"mine(user: "alice", first: 10, after: "1/alice/0/0")"#,
+    );
+}
+
+#[test]
+fn the_sub_accounts_of_a_token_whose_read_the_host_fails_are_the_calls_failure_and_nothing_is_asked_plainly(
+) {
+    let subscription = start();
+    answer(subscription, 40);
+    broker::request(
+        plugin,
+        VIEW,
+        73,
+        "sub_accounts_of",
+        psio::to_pssz(&(1u32, Page::first(10))),
+    );
+    a_failed_read_fails_the_call(
+        73,
+        sent(),
+        r#"mine(user: "alice", tokenId: 1, trustee: "alice""#,
+    );
+}
+
+#[test]
+fn what_an_app_holds_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly() {
+    let subscription = start();
+    answer(subscription, 40);
+    broker::request(
+        plugin,
+        "shop",
+        74,
+        "held_by_app",
+        psio::to_pssz(&(1u32, Page::first(10))),
+    );
+    a_failed_read_fails_the_call(
+        74,
+        sent(),
+        r#"mine(user: "alice", tokenId: 1, trustee: "shop""#,
     );
 }
 
