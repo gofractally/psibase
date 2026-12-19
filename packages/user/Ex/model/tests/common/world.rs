@@ -34,6 +34,9 @@ pub struct Rules {
     /// The model's switch for run 4's candidate "a cover step has a worst price" (MEASURED,
     /// NOT ADOPTED). `Off` is the contract.
     pub worst: CoverWorst,
+    /// The model's switch for run 5's candidate (D), "no default by construction" (MEASURED,
+    /// NOT ADOPTED). `false` is the contract.
+    pub hold: bool,
 }
 /// actions-2.md as adopted in run 4: K2, K2a (candidate A), and K1 does
 /// not pass over the sender's own position (candidate B).
@@ -41,6 +44,14 @@ pub const ADOPTED: Rules = Rules {
     name: "K2, K2a and B  ",
     faults: Faults::NONE,
     worst: CoverWorst::Off,
+    hold: false,
+};
+/// Run 5's candidate (D) on the adopted rules.
+pub const HELD: Rules = Rules {
+    name: "candidate D    ",
+    faults: Faults::NONE,
+    worst: CoverWorst::Off,
+    hold: true,
 };
 /// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
 pub fn a_alone() -> Rules {
@@ -48,6 +59,7 @@ pub fn a_alone() -> Rules {
         name: "B planted off  ",
         faults: Faults::one(Fault::K1PassesOwn),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 /// A planted off, B stays ("B alone"): K2a not applied.
@@ -56,6 +68,7 @@ pub fn b_alone() -> Rules {
         name: "K2a planted off",
         faults: Faults::one(Fault::K2aOff),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 /// K2 alone (run 2's "as written"): K2a and B planted off.
@@ -64,6 +77,7 @@ pub fn no_k2a() -> Rules {
         name: "K2a, B off     ",
         faults: Faults::one(Fault::K2aOff).with(Fault::K1PassesOwn),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 /// None of the three: any trade takes any lend level, K1 passes over the sender's own.
@@ -74,6 +88,7 @@ pub fn off() -> Rules {
             .with(Fault::K2aOff)
             .with(Fault::K1PassesOwn),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 
@@ -105,6 +120,26 @@ pub struct World {
     pub checked: bool,
     /// `liquidate_all` is not run after every step (the long streams of `what_k2a_costs_a_taker`).
     pub quick: bool,
+    /// I16, no default (run 5): the steps after which it did not hold, and the first of them.
+    pub defaults: u32,
+    pub first_default: Option<(usize, u32, String)>,
+}
+
+/// `EX_I16=1`: a measuring aid (run 5). Every world that ends having broken "no default" (I16)
+/// after a step, or with a loss booked by K6, says so on stderr: one line a world.
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::env::var_os("EX_I16").is_some() && (self.defaults > 0 || self.booked > 0) {
+            eprintln!(
+                "I16-world: faults {}, {} steps, broke I16 after {} of them, K6 booked {}; first: {}",
+                if self.m.faults == Faults::NONE { "none" } else { "planted" },
+                self.steps,
+                self.defaults,
+                self.booked,
+                self.first_default.as_ref().map_or(String::new(), |f| format!("step {} at {}: {}", f.0, f.1, f.2.chars().take(90).collect::<String>()))
+            );
+        }
+    }
 }
 
 impl World {
@@ -132,6 +167,8 @@ impl World {
         let mut m = Model::new(ledger);
         m.faults = faults;
         m.s2.cover_worst = rules.worst;
+        // `EX_HOLD=1`: a measuring aid (run 5): every world of a test binary under candidate (D).
+        m.s2.hold = rules.hold || std::env::var_os("EX_HOLD").is_some();
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
         m.apply(
@@ -161,6 +198,8 @@ impl World {
             steps: 0,
             checked: faults == Faults::NONE,
             quick: false,
+            defaults: 0,
+            first_default: None,
         };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
@@ -191,6 +230,10 @@ impl World {
         self.m = next;
         self.steps += 1;
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
+        if let Err(t) = ex_model::check2::no_default(&self.m) {
+            self.defaults += 1;
+            self.first_default.get_or_insert((self.steps, self.now, t));
+        }
         self.covers += out.more.covers.len() as u32;
         self.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
         let short = if self.quick { 0 } else { self.short() };

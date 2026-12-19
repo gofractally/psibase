@@ -2,7 +2,7 @@
   "v": 1,
   "name": "wall-cover-step",
   "rules": ["S1", "S2", "I10", "K4", "14"],
-  "note": "The wall across a cover step: bob has funds in SPOT and in MARGIN; dave's `cover` debits bob's MARGIN row of market 1 and nothing else of bob's (S2: a look or a cover step of (a, M) may debit that row); the reward goes to dave's SPOT row. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000.)",
+  "note": "The wall across a cover step: bob has funds in SPOT and in MARGIN; dave's `cover` debits bob's MARGIN row of market 1 and nothing else of bob's (S2: a look or a cover step of (a, M) may debit that row); the reward goes to dave's SPOT row. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
   "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 50000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },

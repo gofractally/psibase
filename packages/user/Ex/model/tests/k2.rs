@@ -198,6 +198,8 @@ fn the_taker_eats_the_committed_depth() {
         // K2 off: the bids are eaten, and the covers against the pool alone leave millions unpaid.
         // (Thresholds at the default band of 2.5%: the least of the four cases leaves 3,776,369
         // unpaid and costs the pool 4,656,670. At the band of 5% they were over 4 and 5 million.)
+        // A2c 2026-12-18 (run 5): "costs the pool" is K6's books with K2 planted off, a broken
+        // rule: under the rules nobody carries a loss (actions-2.md I16 and K6's run 5 line).
         assert!(
             without.bids_left < 1_000
                 && without.after_sales > 3_500_000
@@ -625,6 +627,8 @@ struct Walk {
     /// The worst `liquidate_all` after any step, K6's losses booked.
     worst: u64,
     booked: u64,
+    /// I16 (run 5): the steps after which "no default" did not hold.
+    defaults: u32,
     walker: i128,
     pool: i128,
     others: i128,
@@ -683,6 +687,7 @@ fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk 
     let gain = |i: usize| end[i] - start[i];
     (r.worst, r.booked) = (w.worst.1, w.booked);
     (r.walker, r.pool, r.others) = (gain(0), gain(1), gain(2) + gain(3));
+    r.defaults = w.defaults;
     assert!(
         (r.walker + r.pool + r.others).abs() < 1_000,
         "the gains do not sum to nothing: {r:?}"
@@ -717,6 +722,17 @@ fn the_walkers_own_position() {
                 runs.push(r);
             }
             let figures = |r: &Walk| (r.own_covers, r.late_covers, r.worst, r.booked);
+            // I16 (run 5): under the rules no step of her walk leaves a position that cannot
+            // be covered in full; with K1 passing over her own position (`K1PassesOwn`) six
+            // blocks and more do.
+            assert_eq!(runs[1].defaults, 0, "{:?}", runs[1]);
+            if !arbitrageur {
+                println!(
+                    "  I16 broken after {} steps with B planted off, {} under the rules",
+                    runs[0].defaults, runs[1].defaults
+                );
+                assert_eq!(runs[0].defaults > 0, blocks >= 6, "{:?}", runs[0]);
+            }
             if !arbitrageur {
                 got.push((blocks, figures(&runs[0]), figures(&runs[1])));
             }
@@ -1450,6 +1466,7 @@ fn refusing() -> Rules {
         name: "(v) planted off",
         faults: Faults::one(Fault::EndedTradeRefused),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 

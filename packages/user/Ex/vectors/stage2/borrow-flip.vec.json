@@ -2,7 +2,7 @@
   "v": 1,
   "name": "borrow-flip",
   "rules": ["9m", "M2", "M4"],
-  "note": "A long turned short in one trade, and back. Bob holds 15,000,000 base against borrowed quote. He sells 20,000,000: the 5,000,000 he does not hold are borrowed, the quote delivered repays his whole quote debt (M2) and the rest stays as collateral: he owes base now, and the new debt meets the creation test with the pool as the trade left it. Buying 20,000,000 turns him back: the base delivered repays the base debt, the quote he lacks is borrowed. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000.)",
+  "note": "A long turned short in one trade, and back. Bob holds 15,000,000 base against borrowed quote. He sells 20,000,000: the 5,000,000 he does not hold are borrowed, the quote delivered repays his whole quote debt (M2) and the rest stays as collateral: he owes base now, and the new debt meets the creation test with the pool as the trade left it. Buying 20,000,000 turns him back: the base delivered repays the base debt, the quote he lacks is borrowed. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
   "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 50000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },

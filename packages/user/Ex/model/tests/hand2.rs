@@ -1501,3 +1501,84 @@ fn a_lowered_notice_period_leaves_no_shares_behind() {
     assert_eq!(end, ([3 * ORDER, 0, ORDER], 0));
     assert_eq!(counted, 2 * ORDER as u64);
 }
+
+/// Run 5, the tie that keeps "no default" (I16; actions-2.md rule 21, the run 5 line), by typed
+/// figures, and rule 21 under candidate (D).
+#[test]
+fn the_tie_that_keeps_no_default() {
+    use ex_model::params::MarginParams;
+    use ex_model::stage2::Action2;
+    let d = MarginParams::default();
+    // The defaults meet it with equality: 55,000 * 500,000 * 10 = 25,000 * 11 * 1,000,000.
+    assert!(d.holds());
+    assert!(!MarginParams {
+        speed_ppm: 25_001,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        debt_limit_ppm: 500_001,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        maintenance_margin_ppm: 1_054_999,
+        ..d
+    }
+    .holds());
+    // The band off: only where nothing can be borrowed.
+    assert!(!MarginParams { speed_ppm: 0, ..d }.holds());
+    assert!(MarginParams {
+        speed_ppm: 0,
+        debt_limit_ppm: 0,
+        ..d
+    }
+    .holds());
+    // One clock step's interest at the ceiling: 5,000,000 * 34,689 * 10 <= 55,000 * 31,536,000 < 5,000,000 * 34,690 * 10.
+    assert!(MarginParams {
+        accrue_max: 34_689,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        accrue_max: 34_690,
+        ..d
+    }
+    .holds());
+    // Rule 21 as written takes a band of 5%; under the candidate it is `bad params`
+    // (planted `CushionNotTied`: taken again).
+    let wide = Action::Two(Action2::SetParams {
+        market: 0,
+        params: MarginParams {
+            speed_ppm: 50_000,
+            ..d
+        },
+    });
+    let m = at("notice-run-out", 0, Faults::NONE);
+    assert!(m.step(2_000, "ex", &wide).is_ok());
+    let mut held = m.clone();
+    held.s2.hold = true;
+    assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
+    held.faults = Faults::one(Fault::CushionNotTied);
+    assert!(held.step(2_000, "ex", &wide).is_ok());
+}
+
+/// Run 5, I16 in the vector runner: `ex-vec check` holds "no default" after every step of a
+/// vector whose parameters keep the tie. Seen red: with a notice that does not thin
+/// (`NoticeNotThinned`) no cover comes while `notice-thins`'s notice runs, and at its end the
+/// order's commitment is gone: bob cannot be covered in full.
+#[test]
+fn the_vector_runner_holds_no_default() {
+    let v = file("notice-thins");
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    match vector::write(&v, Faults::one(Fault::NoticeNotThinned)) {
+        Err(vector::Trouble::Invariant(26, t)) => assert!(
+            t.starts_with("I16, no default: bob owes 501133632 of token 1 of market 1 with collateral 6122245"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // A vector whose parameters do not keep the tie is not held to it: `loss-pot-then-reserve`
+    // (a band of 5%) books K6's loss and is checked for everything else.
+    assert!(vector::write(&file("loss-pot-then-reserve"), Faults::NONE).is_ok());
+}

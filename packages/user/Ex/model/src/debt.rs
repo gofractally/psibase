@@ -698,7 +698,22 @@ impl Run {
             l.covers = self.k1(mk, true)?;
         }
         self.k2_start(mk, buy);
+        self.hold_after_k1(mk);
         Ok(true)
+    }
+
+    /// (Candidate D, (b).) After K1: while a weakest position of either
+    /// token, the sender's own or not, is not inside its line, the action's
+    /// own legs END before their first (`stopped = 2`); the covers stand.
+    fn hold_after_k1(&mut self, mk: u32) {
+        self.x2.hold_ends = self.m.s2.hold
+            && !self.f().has(Fault::LegsPastBacklog)
+            && [1usize, 0].iter().any(|t| {
+                self.m
+                    .s2
+                    .weakest(mk, *t, None)
+                    .is_some_and(|(_, p)| !self.m.inside_position(mk, p))
+            });
     }
 
     /// Rule 4: K1 and K2 before a conversion's legs (an entry whose amounts
@@ -716,6 +731,7 @@ impl Run {
             }
             // Too much base: the conversion sells it, into the bids.
             self.k2_start(mk, excess.is_lt());
+            self.hold_after_k1(mk);
         }
         Ok(())
     }
@@ -1063,6 +1079,42 @@ impl Run {
 
     /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
     /// step that could sell nothing within its worst price is not made and waits.)
+    /// (Candidate D, (a).) The least amount a cover step of this position
+    /// can raise that leaves it inside its line (M3), found by trying the
+    /// step itself on a copy: the whole debt if no less does, never under
+    /// K3's least amount, never leaving less than it. (The model bisects on
+    /// the sale's own arithmetic; a closed form is not derived here.)
+    fn least_cover(&self, who: &str, mk: u32, t: usize, p: &Position, d: u64, least: u64) -> u64 {
+        let ok = |target: u64| {
+            let mut trial = self.m.run(self.time, &self.sender);
+            trial.x2.covering = Some((who.to_string(), mk));
+            trial.x2.cover_target = Some(target);
+            match trial.cover_step(who, mk, t, p.clone()) {
+                Ok(true) => trial
+                    .m
+                    .s2
+                    .positions
+                    .get(&(who.to_string(), mk))
+                    .is_none_or(|after| after.ds[t] == 0 || trial.m.inside_position(mk, after)),
+                _ => false,
+            }
+        };
+        let fit = |target: u64| if d - target < least { d } else { target };
+        let (mut lo, mut hi) = (least.min(d), d);
+        if ok(fit(lo)) {
+            return fit(lo);
+        }
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if ok(fit(mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        fit(hi)
+    }
+
     fn cover_step(&mut self, who: &str, mk: u32, t: usize, mut p: Position) -> R<bool> {
         let f = self.f();
         let c = 1 - t;
@@ -1075,6 +1127,12 @@ impl Run {
         let mut target = d.min((mul_div_ceil(d, par.cover_step_ppm as u64, PPM) as u64).max(least));
         if d - target < least {
             target = d;
+        }
+        // (Candidate D, (a); r4 section 5 "how much".) What brings it back inside.
+        if let Some(set) = self.x2.cover_target.take() {
+            target = set;
+        } else if self.m.s2.hold && !f.has(Fault::CoverNotToInside) {
+            target = self.least_cover(who, mk, t, &p, d, least);
         }
         // K4.
         let lq0 = clock::lq(m.x, m.y);
@@ -1462,6 +1520,7 @@ impl Model {
                 run.m.faults = crate::Faults::NONE;
                 // The measure is the contract's cover, whatever shape is being measured.
                 run.m.s2.cover_worst = CoverWorst::Off;
+                run.m.s2.hold = false;
                 {
                     let par = &mut run.m.s2.markets.get_mut(&mk).expect("market").params;
                     par.cover_step_ppm = PPM as u32;

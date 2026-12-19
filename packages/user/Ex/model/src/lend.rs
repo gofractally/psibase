@@ -2,6 +2,12 @@
 //! I11, I15). Rule 17 (`moveLendOrder`) is NOT built: the text leaves two
 //! things open (CONTRACT-NOTES.md, run 4).
 //!
+//! A2c 2026-12-18 (run 5): THE OWNER ANSWERED BOTH on 2026-12-18. The pool
+//! lends; lend orders commit depth and stay in their own rows; NO LENDER
+//! EVER TAKES A LOSS ("everything is covered first": actions-2.md I16, no
+//! default). One margin account PER MARKET. Both are what is built below;
+//! the places named stay named, as where an other answer would have landed.
+//!
 //! THE TWO OPEN QUESTIONS (OWNER-2.md (a) 2 and 4), what this code is built
 //! on, and the only places an other answer would change it:
 //!

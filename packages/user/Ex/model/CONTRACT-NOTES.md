@@ -2000,3 +2000,165 @@ After this piece: `ex-vec check` 179 vectors, 0 failed; `ex-vec coverage` 33 rul
 refusal texts looked for, 0 not covered (rule 17 and 2g not looked for); `ex-vec faults` 172
 caught, 0 still passing, 11 with no family, 1 waits (`LossFromOwed`); suite (logged) 113 tests
 pass, 157.2 s.
+
+### "No default" (I16): the invariant checked, what breaks it as written, candidate (D)
+
+The owner (2026-12-18, relayed): "There are never any losses by lenders ... the algorithm
+insures that no one ever loses because everything is covered first." r4 section 10: "no default
+by construction: at every state the committed orders and the relay at the average can buy all
+collateral at prices that repay all debt". Both open questions of `src/lend.rs` are answered as
+built (the pool lends; one margin account per market).
+
+**A2c 2026-12-18 (run 5), on the words of earlier sections.** Where these notes say the pool's
+holders "lose", "pay" or "carry" a loss (the K2 question: "The pool's holders lose 11.7M";
+K2a's cost: "the pool's holders are the ones who pay"; the columns "the pool" and "the pool's
+holders" of the walk tables where they are negative; `tests/k2.rs` "costs the pool"), read:
+that is what K6's BOOKS show when "no default" is broken, by a rule planted off, by parameters
+past the tie, or by the backlog below. It is not a cost the rules as written let anybody
+carry; no lender takes a loss in any case. The history lines stay as they were written.
+
+**The invariant as the checker states it** (`check2::no_default`, apart from the engine;
+actions-2.md I16, the run 5 line after I8). For every position owing `D` of `t` with collateral
+`C`: M3's test with the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm + penalty_ppm`)
+and every committed level it reaches at its WHOLE size until its notice ends, the reserves at
+the average: `z = RR[t] + B16 - SD[t] > 0` and `C * z^2 * PPM >= D * KR * FF0`. Its second
+half: K6 books nothing. It differs from M3 by the margin (M3 may fail: that is when a cover is
+due; I16 may not) and by notices (counted thinning in M3, whole here); from I8 in that I8 is a
+figure of the pool (`R >= SD`) and its measure covers against the pool as it stands, where I16
+reads the average and so sees a default earlier (the walker's own position, B planted off:
+I16 broken at 6 blocks, the spot measure shows nothing unpaid until 10).
+
+**Where it is asserted.**
+- `ex-vec check`: after every step of every vector whose parameters keep the tie
+  (`MarginParams::holds`, below): 179 vectors, 0 failed. Red: `NoticeNotThinned` in
+  `notice-thins` at step 26 (`the_vector_runner_holds_no_default`).
+- The reports (`tests/common/world.rs` counts it after every step of every world): asserted in
+  eight of nine walk settings as written and all nine under (D); in the walker's own position
+  under the rules at 3, 6, 10 and 20 blocks.
+- The streams: measured and pinned (it does not hold as written).
+
+**What rule 21 does today about the tie.** It refuses a cushion under 1.1 times the speed
+limit. It accepts the band off where borrowing is possible, a band of 5% beside a cushion of
+5.5% and a debt limit of a half, and thirty days of interest in one clock step; K6's vectors
+are made with exactly these, and their notes now name the parameter (13 files changed in the
+note only: `loss-pot-then-reserve`, `loss-reaches-lost`, `band-reserve-lent`,
+`lend-earn-pool-short` and the nine vectors of the 5% band). The tie that keeps I16:
+`speed_ppm >= 1`; `(mm - 1,000,000) * (1,000,000 - debt_limit_ppm) * 10 >= speed_ppm * 11 *
+1,000,000` (with a part `u` of the reserve lent, the price after every cover moves `1 / (1 - u)`
+times as far as the average); `rate_ceiling_ppm * accrue_max * 10 <= (mm - 1,000,000) * YEAR`.
+The defaults meet the second with EQUALITY. Not adopted into rule 21 (15 vectors would be `bad
+params`); under (D) rule 21 asks it (`the_tie_that_keeps_no_default`, typed figures).
+
+**What failed first, as written, default parameters.** `adv_no_default_walk`: 20 longs owing
+40,000,000, a seller at the band's edge in 12 blocks 600 s apart: I16 broken after 12 steps,
+first at step 132 (3,601 s in); 145,372 unpaid on the way; K6 0 in the end. Streams (flavour 5,
+seeds 11 to 22, 1,500 steps; the band stays at its default there): K6 books 40 times, the most
+497,399; six steps leave a position of 10,000 atoms of collateral or more that cannot be
+covered in full (first: seed 15, step 957, bob owing 33,484,015 with collateral 409,156) and
+897 leave dust that cannot.
+
+**Candidate (D), behind the model's switch `s2.hold`, NOT ADOPTED.** (a) K3 takes the least
+amount whose cover leaves the position inside its line (r4 section 5; bisection on the sale's
+arithmetic, no closed form derived); (b) after K1, while a weakest position, the sender's own
+or not, is not inside, the action's own legs end before their first (`stopped = 2`), a
+conversion makes no leg (K2a widened: bounded work stops the action, never the cover); (c) a
+clock step charges no interest past what leaves the weakest inside (r4 section 4); and rule 21
+asks the tie. None is "one sentence back to r4's words" without changing pinned figures of the
+cover vectors, so none is adopted.
+
+The nine walks (`adv_no_default_walk`, pinned): what the borrowers lose.
+
+| positions | blocks | as written: I16 broken after | unpaid on the way | borrowers | (D): I16, unpaid, K6 | longest outside | borrowers | (D) with tenth steps |
+|---|---|---|---|---|---|---|---|---|
+| 1 long owing 10,000,000 | 6 s | 0 | 0 | -38,275 | 0, 0, 0 | 0 s | -38,160 | -38,275 |
+| | 60 s | 0 | 0 | -196,340 | 0, 0, 0 | 0 s | -144,892 | -196,329 |
+| | 600 s | 0 | 0 | -1,484,143 | 0, 0, 0 | 0 s | -1,626,813 | -1,505,115 |
+| 1 long owing 40,000,000 | 6 s | 0 | 0 | -285,001 | 0, 0, 0 | 0 s | -97,046 | -285,001 |
+| | 60 s | 0 | 0 | -175,672 | 0, 0, 0 | 0 s | -392,090 | -978,415 |
+| | 600 s | 0 | 0 | -5,366,573 | 0, 0, 0 | 0 s | -5,475,231 | -5,495,986 |
+| 20 longs owing 40,000,000 | 6 s | 0 | 0 | -21,663 | 0, 0, 0 | 0 s | -20,400 | -63,145 |
+| | 60 s | 0 | 0 | -108,806 | 0, 0, 0 | 300 s | -19,739 | -237,824 |
+| | 600 s | 12 steps | 145,372 | -5,845,050 | 0, 0, 0 | 2,400 s | -103,230 | -590,512 |
+
+WHERE (D) IS WORSE: the borrowers lose more in three of nine (one position alone is back
+inside after each minimum cover, so the walker walks on and every block sells a little more
+into his pool: 1,626,813 against 1,484,143; 392,090 against 175,672; 5,475,231 against
+5,366,573); while any position is outside nobody can trade, only cover (up to 2,400 s in the
+ninth walk); a position kept at its line stops the token's interest for everybody (c).
+
+The walker's own position (`the_walkers_own_position`): under the rules I16 holds at 3, 6, 10
+and 20 blocks; with `K1PassesOwn` it is broken after 3 steps at 6 blocks and 11 at 10.
+
+The streams (`the_streams_hold_no_default_under_the_candidate`, pinned): (takes that borrowed,
+cover steps, K6's losses, the largest, steps that broke I16 for a position of 10,000 atoms of
+collateral or more, and for dust).
+
+| rules | borrows | covers | K6 books | largest | I16 broken, not dust | dust |
+|---|---|---|---|---|---|---|
+| as written | 332 | 1,013 | 40 | 497,399 | 6 | 897 |
+| candidate (D) | 320 | 403 | 21 | 148 | 0 | 31 |
+| (D) with tenth steps | 297 | 1,036 | 37 | 168,041 | 0 | 601 |
+
+**What (D) does not close.** (1) DUST: a position holding a handful of atoms of collateral
+(seen: 19 base atoms worth 137 quote each, owing 2,518) loses more to one atom of rounding and
+the fee's `ceil` than the whole cushion; every loss left under (D) is of this kind (148 atoms
+at most). A rounding reserve in the line was tried and breaks I8's walk (the weakest index is
+by `C / D`). Shapes at K3's run 5 line. (2) THE BORROW ABOVE THE WEAKEST (`adv_weakest`): a
+large borrow raises `SD`, and with it the price after every cover; ann (owing 20,020,000) is
+past I16 in the SAME action, as written and under (D) alike (3 worlds each). r4 section 3 says
+such a borrow is never refused and "they are covered as section 5"; the sixth addition's
+correction "covers before the action that causes them" is what would close it (the borrow
+first covers whom it would put outside), or `protect_weakest` (refuses; off since run 3
+because one parked position then blocks every borrow). Not built.
+
+**Every adversarial report, counted** (`EX_I16=1`, worlds with no fault planted that broke I16
+after a step or booked K6; `EX_HOLD=1` puts every world under (D); pinned figures of those
+reports are the rules' as written, so under (D) this is a count, not a pass):
+
+| report | as written | under (D) |
+|---|---|---|
+| `adv_gap`, `adv_deposit`, `adv_cover_grief`, `adv_drain`, `adv_clock` | 0 | 0 |
+| `adv_notice_left`, `adv_notice_overlap`, `adv_notice_chain` | 0 | 0 |
+| `adv_weakest` | 3 | 3 |
+| `adv_backlog` (a real fall of 30%) | 2 | 0 |
+| `adv_walk_residual` (the tweaks: band 5%, margin 1.10, ...) | 7 | 0 |
+| `adv_cover_worst_price` (candidate C's shapes; the weakest long under a large borrow) | 26 | 22 |
+| `adv_cover_worst_price_in_a_fall` | 8 | 0 |
+
+**What r4 section 6 would change about the borrowers' loss** (2g, not built; candidate (C)
+stays a measurement). I16 is about the debt being repaid; it does not make a cover cheap:
+under (D) the walked borrowers still lose 19,739 to 5,475,231, because each cover sells into a
+pool the walker moved and he buys it back. Section 6 is aimed at that: the trigger already
+reads the average (built); NO CHASE keeps the pool's price on the side a reversal trades at
+where it was before the cover, decaying over a window, so he cannot buy the collateral back at
+the price his walk made; the SURCHARGE makes each push away from the average cost more than
+the base fee. Neither changes who is covered or when; both move the walker's gain to the pool.
+"Everything is covered first" then reaches a step further than default: the covered lose the
+penalty and the fee, not the walk.
+
+**Fault -> red (run 5, this piece).**
+
+| fault | what goes red |
+|---|---|
+| `BandTwice` (9b reads the band at 5%) | `each_promise`: "adv-no-default, the band at 5%" (1 long owing 10,000,000, 600 s: I16 broken after 6 steps, K6 237,186) |
+| `LegsPastBacklog` ((D) less (b)) | `each_promise`: "the legs go on past a position K1 left outside" (ninth walk: broken after 9 steps) |
+| `K1PassesOwn` | `the_walkers_own_position`: I16 broken from 6 blocks on, 0 under the rules |
+| `CoverNotToInside` ((D) less (a)) | the streams: K6's largest loss 168,041, asserted not dust |
+| `CushionNotTied` | `the_tie_that_keeps_no_default`: a 5% band taken under (D) |
+| `NoticeNotThinned` | `the_vector_runner_holds_no_default`: `notice-thins` step 26 |
+| `InterestPastWeakest` ((D) less (c)) | `each_promise`: "adv-interest-at-the-line, all the interest charged" (ann at her line, a day of hourly pokes: as written she owes 10,011,274 and is outside her line; under (D) 10,010,000 and inside) |
+
+**Checks (run 5, this piece).** `ex-vec check`: 179 vectors, 0 failed (I16 held in every vector
+whose parameters keep the tie). `ex-vec coverage`: 0 not covered (rule 17 and 2g not looked
+for). `ex-vec faults`: 172 caught, 0 still passing, 15 with no family (held by the crate's
+tests; the five added here among them), 1 waits (`LossFromOwed`, needs a loss while lenders
+are owed interest). Suite, logged: `ex model stage2 on jubilee: 228.9 s, pass, 118 tests`
+(the two stream runs under (D) and the walks add about 70 s: the model bisects the cover on a
+copy of the state).
+
+**Not done in this piece.** The lend streams of `tests/lend.rs` step the model directly and are
+not counted for I16; the notice reports are (0 worlds). No vector walks a pool for twelve
+blocks at the default band, so the three planted causes are red in the model's reports, not in
+`ex-vec faults`. The dust rule and "covers before the borrow that causes them" are written as
+shapes, not built. `OWNER-2.md` (the coordinator's file) still says "bears no loss" as one of
+two answers; it is not mine to change.

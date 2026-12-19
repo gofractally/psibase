@@ -35,6 +35,7 @@ fn planted(f: Fault) -> Rules {
         name: "planted        ",
         faults: Faults::one(f),
         worst: CoverWorst::Off,
+        hold: false,
     }
 }
 
@@ -1010,6 +1011,9 @@ struct Backlog {
     driver: i128,
     keeper: i128,
     arbitrageur: i128,
+    /// I16: the steps after which "no default" did not hold, and the first (step, time, text).
+    defaults: u32,
+    first_default: Option<(usize, u32, String)>,
 }
 
 fn backlog(
@@ -1187,6 +1191,8 @@ fn backlog(
     r.covers = w.covers;
     r.booked = w.booked;
     r.lost = w.m.s2.markets[&MK].debt[1].lost;
+    r.defaults = w.defaults;
+    r.first_default = w.first_default.clone();
     r.borrowers_worth = all(&w, &names) - before.0;
     r.pool = w.worth("lp") - before.1;
     r.driver = w.worth(who_drives) - before.2;
@@ -1388,6 +1394,7 @@ const SHAPES: [(&str, CoverWorst); 4] = [
 fn shaped(shape: CoverWorst) -> Rules {
     Rules {
         worst: shape,
+        hold: false,
         ..ADOPTED
     }
 }
@@ -2450,10 +2457,170 @@ fn each_promise_fails_with_its_fault() {
             NOTICE_CHAIN[0]
         )
     });
+    // I16 (run 5). The three causes, each planted: the band read at 5%; the action's legs going
+    // on while K1 has left a position outside (the candidate less its part (b)); and K1 passing
+    // over the sender's own is `the_walkers_own_position` in tests/k2.rs.
+    red("adv-interest-at-the-line, all the interest charged", || {
+        drop(interest_stops_at_the_line(held_less(
+            "D, all interest",
+            Fault::InterestPastWeakest,
+        )))
+    });
+    red("adv-no-default, the band at 5%", || {
+        drop(holds_no_default(
+            planted(Fault::BandTwice),
+            1,
+            10_000_000,
+            600,
+        ))
+    });
+    red(
+        "adv-no-default, the legs go on past a position K1 left outside",
+        || {
+            drop(holds_no_default(
+                held_less("D, legs go on  ", Fault::LegsPastBacklog),
+                20,
+                40_000_000,
+                600,
+            ))
+        },
+    );
     red("cover-worst, the switch off", || {
         cover_legs_keep_the_opening_edge(ADOPTED)
     });
     red("cover-worst, the edge of the carried average", || {
         cover_legs_keep_the_opening_edge(shaped(CoverWorst::Edge))
     });
+}
+
+/// I16, "no default" (run 5), in the nine walk settings: the rules as written beside candidate (D).
+fn no_default_walk(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
+    backlog(
+        rules,
+        &as_written,
+        n,
+        owed,
+        Driver::Walk {
+            blocks: 12,
+            arbitrageur: false,
+        },
+        gap,
+        false,
+    )
+}
+
+/// Candidate (D) with one of its parts planted off.
+fn held_less(name: &'static str, f: Fault) -> Rules {
+    Rules {
+        name,
+        faults: Faults::one(f),
+        worst: CoverWorst::Off,
+        hold: true,
+    }
+}
+
+/// The promise of a walk setting that holds I16: no step leaves a position that cannot be
+/// covered in full, nothing is unpaid on the way by the spot measure, K6 books nothing.
+fn holds_no_default(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
+    let r = no_default_walk(rules, n, owed, gap);
+    assert_eq!(
+        (r.defaults, r.unpaid_worst, r.booked),
+        (0, 0, 0),
+        "{n} long(s) owing {owed}, blocks {gap} s, {}: first {:?}",
+        rules.name,
+        r.first_default
+    );
+    r
+}
+
+/// Candidate (D), part (c): ann is long at her line and nobody trades; a day of hourly pokes.
+/// (Whether she is inside her line at the end, what she owes then.)
+fn interest_at_the_line(rules: Rules) -> (bool, u64) {
+    let mut w = market(rules, 20_000_000);
+    w.quick = true;
+    w.long("ann", 30_000_000, 10_000_000);
+    w.withdraw_to_the_line("ann", 0);
+    for _ in 0..24 {
+        w.wait(3_600);
+        poke(&mut w);
+    }
+    (inside(&w, "ann"), w.position("ann").1)
+}
+
+/// The promise of (c): interest alone never takes the weakest outside its line.
+fn interest_stops_at_the_line(rules: Rules) -> u64 {
+    let (still_inside, owed) = interest_at_the_line(rules);
+    assert!(
+        still_inside,
+        "{}: a day's interest took ann outside her line",
+        rules.name
+    );
+    owed
+}
+
+#[test]
+fn adv_interest_at_the_line() {
+    let (written_inside, written) = interest_at_the_line(ADOPTED);
+    let held = interest_stops_at_the_line(HELD);
+    println!("adv-interest-at-the-line: ann at her line, a day of hourly pokes: as written she owes {written} and is {} her line; under candidate D she owes {held} and is inside", if written_inside { "inside" } else { "outside" });
+    assert!(!written_inside && held < written);
+    assert_eq!((written, held), INTEREST_AT_THE_LINE);
+}
+
+/// `adv_interest_at_the_line`, pinned: what ann owes after the day, as written and under (D).
+const INTEREST_AT_THE_LINE: (u64, u64) = (10_011_274, 10_010_000);
+
+/// `adv_no_default_walk`, pinned, a row a setting: what the borrowers lose under the rules as
+/// written, under candidate (D), and under (D) with K3's tenth steps; the longest any position
+/// stood outside its line under (D).
+const NO_DEFAULT_WALK: [(i128, i128, i128, u32); 9] = [
+    (-38_275, -38_160, -38_275, 0),
+    (-196_340, -144_892, -196_329, 0),
+    (-1_484_143, -1_626_813, -1_505_115, 0),
+    (-285_001, -97_046, -285_001, 0),
+    (-175_672, -392_090, -978_415, 0),
+    (-5_366_573, -5_475_231, -5_495_986, 0),
+    (-21_663, -20_400, -63_145, 0),
+    (-108_806, -19_739, -237_824, 300),
+    (-5_845_050, -103_230, -590_512, 2_400),
+];
+
+/// I16 in the nine walk settings (run 5): the rules as written beside candidate (D).
+#[test]
+fn adv_no_default_walk() {
+    let tenth = held_less("D, tenth steps ", Fault::CoverNotToInside);
+    let mut got = vec![];
+    for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
+        for gap in [6u32, 60, 600] {
+            // As written: eight settings hold it; the ninth does not (pinned: the first failure).
+            let written = if (n, gap) == (20, 600) {
+                let r = no_default_walk(ADOPTED, n, owed, gap);
+                let first = r.first_default.as_ref().map(|f| (f.0, f.1));
+                assert_eq!(
+                    (r.defaults, first, r.unpaid_worst, r.booked),
+                    (12, Some((132, 3_601)), 145_372, 0),
+                    "{:?}",
+                    r.first_default
+                );
+                r
+            } else {
+                holds_no_default(ADOPTED, n, owed, gap)
+            };
+            // Under the candidate all nine hold it, with K3's tenth steps too.
+            let held = holds_no_default(HELD, n, owed, gap);
+            let steps = holds_no_default(tenth, n, owed, gap);
+            println!(
+                "adv-no-default: {n:>2} long(s) owing {owed}, blocks {gap:>3} s: as written broke I16 after {:>2} steps, unpaid on the way {:>6}, {:>2} covers, borrowers {:>+9}, walker {:>+9} | candidate D: {:>2} covers, longest outside {:>4} s, borrowers {:>+9}, walker {:>+9}, pool {:>+6} | D with tenth steps: borrowers {:>+9}",
+                written.defaults, written.unpaid_worst, written.covers, written.borrowers_worth, written.driver,
+                held.covers, held.oldest, held.borrowers_worth, held.driver, held.pool, steps.borrowers_worth
+            );
+            got.push((
+                written.borrowers_worth,
+                held.borrowers_worth,
+                steps.borrowers_worth,
+                held.oldest,
+            ));
+        }
+    }
+    assert_eq!(got, NO_DEFAULT_WALK);
 }

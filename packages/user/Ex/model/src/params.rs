@@ -222,6 +222,26 @@ impl MarginParams {
 
     /// Rule 21: `bad params` unless every condition of actions-2.md
     /// section 1 holds. `max_levels` is the service's (N7).
+    /// (Candidate D, run 5.) The tie that keeps "no default" (I16): where
+    /// borrowing is possible the band is on, and the cushion times the part
+    /// of the reserve that is NOT lent at the debt limit is at least 1.1
+    /// times the speed limit:
+    /// `(maintenance_margin_ppm - 1,000,000) * (1,000,000 - debt_limit_ppm) * 10 >= speed_ppm * 11 * 1,000,000`.
+    /// And the most one clock step can charge is small against the cushion:
+    /// `rate_ceiling_ppm * accrue_max * 10 <= (maintenance_margin_ppm - 1,000,000) * YEAR`.
+    /// (With a part `u` of the reserve lent, the price after every debt is
+    /// covered moves `1 / (1 - u)` times as far as the average does.)
+    pub fn holds(&self) -> bool {
+        let cushion = (self.maintenance_margin_ppm as u128).saturating_sub(PPM as u128);
+        self.debt_limit_ppm == 0
+            || (self.speed_ppm >= 1
+                && cushion * (PPM as u128).saturating_sub(self.debt_limit_ppm as u128) * 10
+                    >= self.speed_ppm as u128 * 11 * PPM as u128
+                // One clock step's interest at the ceiling is under a tenth of the cushion.
+                && self.rate_ceiling_ppm as u128 * self.accrue_max as u128 * 10
+                    <= cushion * YEAR as u128)
+    }
+
     pub fn valid(&self, max_levels: u32, f: Faults) -> bool {
         let p = self;
         let million = PPM as u32;

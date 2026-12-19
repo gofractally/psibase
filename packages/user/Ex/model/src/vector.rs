@@ -606,6 +606,7 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     let mut clock = 0u32;
     let stage2 = crate::vector2::is_stage2(v);
     let (mut block, mut block_time) = (0u32, None);
+    let mut tied = crate::check2::tied(&m);
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()
@@ -636,6 +637,12 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
                 if checked {
                     check_invariants(&m, sender, &act, &next, &outcome)
                         .map_err(|t| Trouble::Invariant(i, t))?;
+                    // I16 (run 5): while the parameters keep the tie.
+                    tied = tied && crate::check2::tied(&next);
+                    if tied {
+                        crate::check2::held_as_written(&next, &outcome)
+                            .map_err(|t| Trouble::Invariant(i, t))?;
+                    }
                 }
                 m = next;
                 Ok(outcome)

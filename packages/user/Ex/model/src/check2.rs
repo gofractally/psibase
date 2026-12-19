@@ -99,6 +99,155 @@ pub fn walk_short(m: &Model) -> Option<crate::debt::Short> {
         .find(|s| s.loss + s.stuck > s.positions as u64)
 }
 
+/// NO DEFAULT (run 5; r4 section 10 and S2, actions-2.md I16): every position
+/// can be covered in full at this state. For a position owing `D > 0` of `t`
+/// with collateral `C`: `FF0 = PPM + fee_ppm + penalty_ppm` (the cover's fee
+/// and penalty, NO maintenance margin); it reaches a level of `W(t)` at `P`
+/// when `C * P * PPM >= D * FF0` (a bid; an ask the other way round); `B` the
+/// counted sizes of the levels it reaches; `z = RR[t] + B - SD[t]` with the
+/// reserves at the AVERAGE; it holds when `z > 0` and
+/// `C * z^2 * PPM >= D * KR * FF0`: `z^2 / KR` is the pool's price after
+/// EVERY debt of `t` was covered into the levels and the pool at the
+/// average, the worst price any cover is made at. It is M3 with the margin
+/// read as 1. M1 is taken first: the margin rows as they stand.
+pub fn no_default(m: &Model) -> Result<(), String> {
+    for (id, m2) in &m.s2.markets {
+        let Some(mk) = m.markets.get(id) else {
+            continue;
+        };
+        let rr = m.s2.reference_reserves(*id, mk.x, mk.y);
+        let kr = w(rr[0]).mul(w(rr[1]));
+        let ff0 = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+        let tokens = [mk.base, mk.quote];
+        for t in 0..2 {
+            let sd = m2.debt[t].sd;
+            if sd == 0 {
+                continue;
+            }
+            // The committed levels of the lender side of `t`, best first, the
+            // first `edge_walk_max` of them, each at its WHOLE committed size:
+            // an order under notice is bound to stay until its notice ends,
+            // so until then all of it can buy collateral (W thins its COUNT
+            // to bring the covers on in time); one whose notice has run out
+            // may leave and is left out. Read from the orders.
+            let side = if t == 1 {
+                crate::math::BID
+            } else {
+                crate::math::ASK
+            };
+            let mut levels: Vec<(crate::model::LevelKey, u32, u64)> =
+                m.s2.lend
+                    .range(((*id, side, 0), 0)..=((*id, side, u32::MAX), u32::MAX))
+                    .filter(|(_, lg)| lg.sl > 0)
+                    .filter_map(|((key, g), lg)| {
+                        let gen = m
+                            .levels
+                            .get(key)?
+                            .gens
+                            .get(g)
+                            .filter(|gen| gen.open && gen.s > 0)?;
+                        let out: u128 =
+                            m.s2.lend_orders
+                                .values()
+                                .filter(|lo| {
+                                    lo.key == *key
+                                        && lo.g == *g
+                                        && lo.notice_ends != 0
+                                        && lo.notice_ends <= m2.time
+                                })
+                                .map(|lo| lo.sl)
+                                .sum();
+                        let size = w(lg.sl.saturating_sub(out))
+                            .mul(w(gen.r))
+                            .div_floor(w(gen.s))
+                            .to_u64()?;
+                        Some((*key, *g, size))
+                    })
+                    .collect();
+            if side == crate::math::BID {
+                levels.reverse();
+            }
+            levels.truncate(m2.params.edge_walk_max as usize);
+            for ((who, market), p) in &m.s2.positions {
+                if market != id || p.ds[t] == 0 {
+                    continue;
+                }
+                let row = Address::margin(who, *id);
+                let c = m.ledger.balance(&row, tokens[1 - t]);
+                let d = m
+                    .debt(*id, t, p.ds[t])
+                    .saturating_sub(m.ledger.balance(&row, tokens[t]));
+                if d == 0 {
+                    continue;
+                }
+                let b: u128 = levels
+                    .iter()
+                    .filter(|(key, _, _)| {
+                        let price = crate::math::Price::from_rank(key.2).scaled();
+                        if t == 1 {
+                            w(c).mul(price).mul(w(PPM)) >= w(d).mul(w(ff0)).shl(64)
+                        } else {
+                            w(c).mul(w(PPM)).shl(64) >= w(d).mul(price).mul(w(ff0))
+                        }
+                    })
+                    .map(|(_, _, size)| *size as u128)
+                    .sum();
+                let have = rr[t] as u128 + b;
+                let z = have.saturating_sub(sd as u128);
+                if z == 0 || w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) < w(d).mul(kr).mul(w(ff0)) {
+                    return fail(format!(
+                        "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at the average the pool is left {z} of {} and that does not repay it",
+                        rr[t]
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether every market's parameters, and the defaults, keep the tie that
+/// "no default" needs (`MarginParams::holds`). Rule 21 as written accepts
+/// parameters that do not (the band off; a band of 5% beside a cushion of
+/// 5.5% and a debt limit of a half; thirty days of interest in one clock
+/// step): in a state made with those I16 is promised by nobody.
+pub fn tied(m: &Model) -> bool {
+    m.s2.defaults.holds() && m.s2.markets.values().all(|m2| m2.params.holds())
+}
+
+/// I16 for a driver that runs the rules AS WRITTEN (the vectors): after a
+/// step of a run whose parameters kept the tie throughout, every position
+/// can be covered in full and K6 booked nothing.
+pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
+    if let Some((mk, t, loss, _)) = out.more.losses.first() {
+        return fail(format!(
+            "I16, no default: K6 booked a loss of {loss} of token {t} of market {mk}"
+        ));
+    }
+    no_default(after)
+}
+
+/// The interest a clock step at `time` charges of token `t`. As written:
+/// C4's figure. Under candidate (D) no interest is charged past what the
+/// weakest can pay: never more than C4's figure, and what it is is read
+/// off the clock step alone (a `poke` of the state before).
+fn charged(before: &Model, id: u32, t: usize, time: u32, as_written: u64) -> u64 {
+    if !before.s2.hold {
+        return as_written;
+    }
+    let poke = Action::Two(Action2::Poke { market: id });
+    match (
+        before.step(time, crate::ledger::EX, &poke),
+        before.s2.markets.get(&id),
+    ) {
+        (Ok((poked, _)), Some(b)) => poked.s2.markets[&id].debt[t]
+            .sd
+            .saturating_sub(b.debt[t].sd)
+            .min(as_written),
+        _ => as_written,
+    }
+}
+
 /// What must hold of any state.
 pub fn check_state(m: &Model) -> Result<(), String> {
     let (l, s) = (&m.ledger, &m.s2);
@@ -790,6 +939,7 @@ pub fn check_step(
             } else {
                 0
             };
+            let interest = charged(before, *id, t, m2.time, interest);
             let sum = |w: &str, from_pool: bool| {
                 out.transfers
                     .iter()
@@ -1125,6 +1275,7 @@ fn queue_step(
             } else {
                 0
             };
+            let i = charged(before, *id, tok, a2.time, i);
             i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd)
         };
         // What the slices took out of the fee pots, and what generations that went left to them.

@@ -1169,6 +1169,10 @@ impl Run {
                             funds = self.funds2(mk, pays);
                             continue;
                         }
+                        if self.x2.hold_ends {
+                            l.k2_cut = true;
+                            break;
+                        }
                         let dy = narrow(buy_cost(x, y, dx, f))?;
                         let fee = fee(dy, ppm);
                         spent += dy as u128 + fee as u128;
@@ -1207,6 +1211,10 @@ impl Run {
                         if self.k1_first2(mk, buy, &mut l)? {
                             funds = self.funds2(mk, pays);
                             continue;
+                        }
+                        if self.x2.hold_ends {
+                            l.k2_cut = true;
+                            break;
                         }
                         let fee = fee(dx, ppm);
                         spent += dx as u128 + fee as u128;
@@ -1272,6 +1280,10 @@ impl Run {
             if self.k1_first2(mk, buy, &mut l)? {
                 funds = self.funds2(mk, pays);
                 continue;
+            }
+            if self.x2.hold_ends {
+                l.k2_cut = true;
+                break;
             }
             // K2 (stage 2): a trade does not take what the weakest position needs.
             if self.k2_ends2(key, g, delivers) {
@@ -1835,7 +1847,8 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
-        while used < max && excess.is_ne() {
+        // (Candidate D, (b).) A weakest position not inside after K1: no conversion.
+        while used < max && excess.is_ne() && !self.x2.hold_ends {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
             let (rx, ry) = rows(&m);

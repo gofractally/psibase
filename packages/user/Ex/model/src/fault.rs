@@ -165,6 +165,11 @@ faults! {
     CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "cover-before", "K1 without its limit";
+    // Run 5, candidate (D) "no default by construction": seen by crate tests only (the candidate is no rule yet).
+    InterestPastWeakest = "", "(candidate D) the clock step charges interest past what the weakest can pay";
+    CoverNotToInside = "", "(candidate D) a cover step takes a tenth, not what brings the position back inside";
+    LegsPastBacklog = "", "(candidate D) an action's own legs go on while a weakest position is not inside after K1";
+    BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
     AverageNotCarried = "cover-step", "the average not moved by the cover";

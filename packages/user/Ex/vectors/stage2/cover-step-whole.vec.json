@@ -2,7 +2,7 @@
   "v": 1,
   "name": "cover-step-whole",
   "rules": ["14", "K3", "K4"],
-  "note": "K3's remainder: bob owes about 15,000,000 quote; after the minimum step less than the minimum would be left, so the step covers ALL of it (`T = D`): his debt shares go, what is left of his collateral stays in his margin row, and he may take it to spot. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000.)",
+  "note": "K3's remainder: bob owes about 15,000,000 quote; after the minimum step less than the minimum would be left, so the step covers ALL of it (`T = D`): his debt shares go, what is left of his collateral stays in his margin row, and he may take it to spot. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
   "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 50000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },

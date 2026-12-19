@@ -558,6 +558,12 @@ struct Seen {
     borrows: u32,
     covers: u32,
     losses: u32,
+    /// I16: the largest loss K6 booked; steps after which a position of at least `DUST` atoms
+    /// of collateral could not be covered in full (and the first), and of less.
+    loss_most: u64,
+    broke_real: u32,
+    broke_dust: u32,
+    first_real: Option<String>,
     paid_back: u32,
     strangers: u32,
     by_rate: u64,
@@ -808,9 +814,23 @@ fn stream(
     faults: Faults,
     shadow_only: bool,
 ) -> Result<Seen, String> {
+    stream_under(seed, flavour, steps, faults, shadow_only, false)
+}
+
+/// `hold`: run 5's candidate (D) is on, and with it the checker's I16
+/// ("no default" after every step, K6 books nothing).
+fn stream_under(
+    seed: u64,
+    flavour: usize,
+    steps: u32,
+    faults: Faults,
+    shadow_only: bool,
+    hold: bool,
+) -> Result<Seen, String> {
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     // Flavour 5 has BORROW and COVER open; the others run the parts of 2a, 2b and 2f alone.
     let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
+    m.s2.hold = hold;
     check_state(&m)?;
     let mut seen = Seen::default();
     let mut shadow = Shadow::default();
@@ -861,6 +881,25 @@ fn stream(
                 seen.borrows += out.more.take.as_ref().is_some_and(|t| t.borrowed > 0) as u32;
                 seen.covers += out.more.covers.len() as u32;
                 seen.losses += out.more.losses.len() as u32;
+                // I16 (run 5), measured: K6's losses by size, and the positions the state
+                // after the step could not cover in full, by their collateral in atoms.
+                for l in &out.more.losses {
+                    seen.loss_most = seen.loss_most.max(l.2);
+                }
+                if let Err(t) = ex_model::check2::no_default(&next) {
+                    let c: u64 = t
+                        .split("with collateral ")
+                        .nth(1)
+                        .and_then(|x| x.split(';').next())
+                        .and_then(|x| x.parse().ok())
+                        .expect("the collateral in I16's text");
+                    if c >= DUST {
+                        seen.broke_real += 1;
+                        seen.first_real.get_or_insert(said(t));
+                    } else {
+                        seen.broke_dust += 1;
+                    }
+                }
                 seen.paid_back += (matches!(act, Action::Two(Action2::PayBack { .. }))
                     && out.more.take.as_ref().is_some_and(|t| t.repaid > 0))
                     as u32;
@@ -936,6 +975,60 @@ fn stream(
 
 const SEEDS: [u64; 3] = [11, 12, 13];
 const STEPS: u32 = 1500;
+
+/// A position holding under this many atoms of collateral is DUST for I16's measure: one atom of
+/// it is then more than a hundredth of a per cent of it, and a cover's rounding (an atom a leg
+/// and the fee's) is no longer small against the cushion.
+const DUST: u64 = 10_000;
+
+/// Run 5, I16 in the streams that borrow and cover (flavour 5, 20 seeds): the rules as written
+/// beside candidate (D). The streams set the band to 0, 1%, 3% and 5% at random: as written
+/// rule 21 takes all of them, under the candidate only 1% (the tie with the debt limit in it).
+/// (takes that borrowed, cover steps, K6's losses, the largest, steps that broke I16 for a
+/// position that is not dust, and for dust), and the first of the fifth.
+fn held_streams(hold: bool, faults: Faults) -> ([u64; 6], Option<String>) {
+    let (mut row, mut first) = ([0u64; 6], None);
+    for seed in 11..=22u64 {
+        let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, hold)
+            .unwrap_or_else(|t| panic!("{t}"));
+        row[0] += seen.borrows as u64;
+        row[1] += seen.covers as u64;
+        row[2] += seen.losses as u64;
+        row[3] = row[3].max(seen.loss_most);
+        row[4] += seen.broke_real as u64;
+        row[5] += seen.broke_dust as u64;
+        first = first.or(seen.first_real);
+    }
+    (row, first)
+}
+
+/// Run 5, I16 in the streams that borrow and cover (flavour 5, 12 seeds of 1,500 steps): the
+/// rules as written beside candidate (D). MEASURED and pinned. (These streams leave the band
+/// at its default: what breaks as written breaks with parameters that keep the tie.)
+#[test]
+fn the_streams_hold_no_default_under_the_candidate() {
+    // As written: K6 books 40 times, the most 497,399; six steps leave a position of 10,000
+    // atoms of collateral or more that cannot be covered in full. The first, pinned.
+    let (written, first) = held_streams(false, Faults::NONE);
+    println!("streams as written: {written:?}; first: {first:?}");
+    assert_eq!(written, [332, 1_013, 40, 497_399, 6, 897]);
+    let first = first.expect("a first failure");
+    assert!(
+        first.contains("bob owes 33484015 of token 1 of market 1 with collateral 409156")
+            && first.contains("seed 15, flavour 5, step 957"),
+        "{first}"
+    );
+    // Under the candidate: no such step, and what K6 still books is dust (148 atoms at most);
+    // the streams go on borrowing and covering.
+    let (held, none) = held_streams(true, Faults::NONE);
+    println!("streams under candidate D: {held:?}");
+    assert_eq!(none, None);
+    assert_eq!(held, [320, 403, 21, 148, 0, 31]);
+    // Its part (a) planted off (K3's tenth steps): K6 books a loss that is no dust.
+    let (tenth, _) = held_streams(true, Faults::one(Fault::CoverNotToInside));
+    println!("streams under candidate D with tenth steps: {tenth:?}");
+    assert!(tenth[3] >= DUST, "{tenth:?}");
+}
 
 #[test]
 fn the_streams_keep_every_invariant() {
