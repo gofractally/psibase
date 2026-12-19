@@ -7,11 +7,13 @@
 # what each connection received is recorded together with a query made
 # once the chain is quiet again.
 #
-# This test checks what a node alone can show: who is sent what. The
-# recording it writes (TOKENS_RECORDING, default
-# /tmp/tokens-recording.json) is replayed by the plugin's own code in
-# `cargo test -p tokens-plugin --test replay`, which checks that
-# applying the recorded events to the socket's answer gives the last query.
+# This test checks what a node alone can show: who is sent what. With
+# TOKENS_RECORDING set to a path it also writes a recording there, which is
+# replayed by the plugin's own code in
+# `cargo test -p tokens-plugin --test replay` (given the same path); that
+# checks that applying the recorded events to the socket's answer gives the
+# last query. Without TOKENS_RECORDING no recording is written: the test
+# leaves no file behind.
 
 import asyncio
 import json
@@ -32,7 +34,7 @@ from services import Accounts, Transact
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens'
-RECORDING = os.environ.get('TOKENS_RECORDING', '/tmp/tokens-recording.json')
+RECORDING = os.environ.get('TOKENS_RECORDING')
 
 # The numbers of the service's events (tokens-core, events.rs): 0 token
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
@@ -682,9 +684,12 @@ class TestTokensLive(unittest.TestCase):
         self.assertEqual((first_token['issued'], first_token['retired'], first_token['flags']), ('5000', '25', 3))
         self.assertEqual(sum(int(e[4]) for e in listed(alice, 'mine') + listed(bob, 'mine') if e[0] == 1), 5000 - 25)
 
-        with open(RECORDING, 'w') as f:
-            json.dump({'readers': [reader.record() for reader in readers]}, f)
-        print('recording written to', RECORDING)
+        if RECORDING:
+            with open(RECORDING, 'w') as f:
+                json.dump({'readers': [reader.record() for reader in readers]}, f)
+            print('recording written to', RECORDING)
+        else:
+            print('no recording written: TOKENS_RECORDING names no path')
 
 if __name__ == '__main__':
     testutil.main()

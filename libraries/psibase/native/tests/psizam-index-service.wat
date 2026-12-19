@@ -10,6 +10,8 @@
 ;;        module's memory, one page). Its result is kept.
 ;;   'g'  indexGasStated. Its result is kept.
 ;;   's'  getSequence. Its result is kept.
+;;   'n'  count u32: getSequence that many times, one call after the other.
+;;        The result of the last is kept (nothing, for a count of 0).
 ;;   'r'  pointer u32, length u32: indexSetRoot.
 ;;   'a'  abortMessage.
 ;;   'k'  length u32, then that many bytes: the key the commands after it
@@ -56,7 +58,7 @@
     global.get $results i32.const 1 i32.add global.set $results)
 
   ;; The command at $p (its arguments follow it)
-  (func $command (param $p i32) (local $kind i32)
+  (func $command (param $p i32) (local $kind i32) (local $n i32) (local $last i64)
     local.get $p i32.load8_u local.set $kind
     local.get $p i32.const 1 i32.add local.set $p
     local.get $kind i32.const 0x65 i32.eq
@@ -77,6 +79,19 @@
     if call $indexGasStated call $keep return end
     local.get $kind i32.const 0x73 i32.eq
     if call $getSequence call $keep return end
+    local.get $kind i32.const 0x6e i32.eq
+    if
+      local.get $p i32.load align=1 local.tee $n
+      i32.eqz
+      if return end
+      loop $take
+        call $getSequence local.set $last
+        local.get $n i32.const 1 i32.sub local.tee $n
+        br_if $take
+      end
+      local.get $last call $keep
+      return
+    end
     local.get $kind i32.const 0x72 i32.eq
     if
       local.get $p i32.load align=1
