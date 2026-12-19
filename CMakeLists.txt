@@ -1754,7 +1754,7 @@ psibase_package(
             ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
 )
 
-# What this device sent as the person, and what the network answered, served at
+# What this browser sent as the person, and what the network answered, served at
 # activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
 # Static files only, with no bundler: no service and no plugin. The log is the
 # supervisor's, kept in the browser, and handed to an app the person gave leave
@@ -1766,7 +1766,7 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/Activity.psi
     NAME Activity
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "What this device sent as you, and what the network answered"
+    DESCRIPTION "What this browser sent as you, and what the network answered"
     SERVICE activity
         # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
         SITE GLOB ${ACTIVITY_DIR}/site/*  /
