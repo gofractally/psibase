@@ -107,6 +107,12 @@ export const AboutPage = () => {
                     the bridge holds the same amount for your account, less its fee.
                 </p>
                 <p>
+                    <Term>Using it here.</Term> What the bridge holds for you is not in your balance yet. To pay or bid with
+                    it on this network, open the network&apos;s Wallet app (the one for tokens, not this app&apos;s Wallet
+                    screen), accept the token {BRIDGE_UNIT} once, and take it from the bridge&apos;s holding into your
+                    balance. Moving bitcoin out is paid from what the bridge holds, so put it back there first.
+                </p>
+                <p>
                     <Term>Moving out.</Term> You name a Bitcoin address and an amount. The amount, the bridge&apos;s fee and
                     the most you will pay in Bitcoin fees are set aside. The bridge pays in batches, and two signers sign
                     each one. Once yours is signed, this page sends it to Bitcoin itself and, when Bitcoin has confirmed
