@@ -95,13 +95,13 @@ button.icon-only { min-height: 44px; width: 44px; padding: 0; flex: none; border
 .shared h2 { margin-left: 0.3rem; }
 #invites .shared, #shared.first .shared { margin: 0 0 1.5rem; }
 .group { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0.7rem 0.8rem; }
-.group.pending, .waiting-row.pending { opacity: 0.6; }
+.group.pending { opacity: 0.6; }
 .group small, .waiting-row small { display: block; color: var(--muted); font-size: 0.9rem; }
 .group small .account-name { font-weight: inherit; }
 .waiting-row { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--line); }
 .waiting-row .what { font-weight: 600; overflow-wrap: anywhere; }
-.waiting-row .state { flex: none; }
-.waiting-row details { border-top: 0; }
+.said { margin: 0.5rem 0 0; padding-left: 0.7rem; border-left: 3px solid var(--line); color: var(--muted); font-size: 0.95rem; overflow-wrap: anywhere; }
+.said cite { display: block; font-style: normal; font-size: 0.85rem; }
 button.small { min-height: 44px; flex: none; }
 button.small.grow { flex: 1; }
 button.accept { border-color: var(--accent); color: var(--accent); font-weight: 600; }

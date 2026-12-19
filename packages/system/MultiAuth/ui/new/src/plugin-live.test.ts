@@ -15,11 +15,19 @@ const lib = vi.hoisted(() => {
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, string, unknown][] = [];
     const posted: unknown[] = [];
-    return { opened, stateHandlers, sessionHandlers, calls, posted, state: { status: "live", user: "alice", reason: "" } };
+    /** What the dock was asked to go to (`dock.go`), and the sentence it refuses with ("": it goes). */
+    const went: string[] = [];
+    return { opened, stateHandlers, sessionHandlers, calls, posted, went, refuses: "", state: { status: "live", user: "alice", reason: "" } };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
     dockOrigin: () => "https://home.example",
+    dock: {
+        go: async (to: string) => {
+            lib.went.push(to);
+            if (lib.refuses) throw new Error(lib.refuses);
+        },
+    },
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
@@ -50,6 +58,7 @@ vi.mock("@psibase/common-lib", () => ({
 
 import { hooks } from "./hooks-live";
 import { createArgs } from "./plugin-live";
+import { openWaiting, waitingPage } from "./review";
 import { askSwitch } from "./switch-ask";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
@@ -65,6 +74,8 @@ const heard = () => {
 beforeEach(() => {
     lib.opened.length = 0;
     lib.calls.length = 0;
+    lib.went.length = 0;
+    lib.refuses = "";
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "alice", reason: "" };
@@ -76,7 +87,7 @@ describe("the live hooks", () => {
         expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("shared.request")]]);
     });
 
-    it("read the person's shared accounts from the plugin's answer: who approves, N of M, what waits and whose turn it is", () => {
+    it("read the person's shared accounts from the plugin's answer: who approves, N of M, a notice of what waits and whose turn it is", () => {
         const { items, onItem } = heard();
         hooks.watchShared!(onItem);
         lib.opened[0].onItem({ block: 43, pending: false, followed: true, answer: fixture("shared.answer") });
@@ -96,20 +107,9 @@ describe("the live hooks", () => {
                         needed: 2,
                         approvers: 3,
                         waiting: [
-                            { id: 31, proposer: "bob", reason: "rent for May", approvals: 1, needed: 2, yours: true, pending: false, actions: [{ service: "tokens", method: "credit" }] },
-                            {
-                                id: 32,
-                                proposer: "alice",
-                                reason: "",
-                                approvals: 1,
-                                needed: 2,
-                                yours: false,
-                                pending: false,
-                                actions: [
-                                    { service: "tokens", method: "credit" },
-                                    { service: "invite", method: "send" },
-                                ],
-                            },
+                            // (What each would send is not among what this page is handed: the account's own page shows that.)
+                            { id: 31, proposer: "bob", reason: "rent for May", approvals: 1, needed: 2, yours: true },
+                            { id: 32, proposer: "alice", reason: "", approvals: 1, needed: 2, yours: false },
                         ],
                     },
                 ],
@@ -117,15 +117,16 @@ describe("the live hooks", () => {
         ]);
     });
 
-    it("hand on an approval that is on its way, and whether changes arrive by themselves, as the plugin said them", () => {
+    it("hand on that an answer is not the network's yet, and whether changes arrive by themselves, as the plugin said them", () => {
         const { items, onItem } = heard();
         hooks.watchShared!(onItem);
         lib.opened[0].onItem({ block: 43, pending: true, followed: true, answer: fixture("shared.pending.answer") });
         lib.opened[0].onItem({ block: 43, pending: false, followed: false, answer: fixture("shared.unfollowed.answer") });
         lib.opened[0].onItem({ block: 44, pending: false, followed: false, answer: new Uint8Array([9, 9, 9]) });
-        expect(items.map((item) => [item.pending, item.followed, item.data?.[1].waiting[0].pending, item.data?.[1].waiting[0].yours])).toEqual([
-            [true, true, true, true],
-            [false, false, false, true],
+        // (The approval on its way was given on the account's page: here it is counted only once the network has it.)
+        expect(items.map((item) => [item.pending, item.followed, item.data?.[1].waiting[0].approvals, item.data?.[1].waiting[0].yours])).toEqual([
+            [true, true, 1, true],
+            [false, false, 1, true],
             [false, false, undefined, undefined],
         ]);
         expect(items[2].error).toBeTruthy();
@@ -160,11 +161,22 @@ describe("the live hooks", () => {
         expect(lib.opened.length).toBe(4);
     });
 
-    it("approve as one call of the plugin's, as the signed-in account, and read nothing after it", async () => {
+    it("take no approval: Review asks the dock for the account's own page at what waits in it, and the plugin for nothing", async () => {
         hooks.watchShared!(() => {});
-        await hooks.approve(31);
-        expect(lib.calls).toEqual([["alice", "approve", { id: 31 }]]);
+        const went: string[] = [];
+        await openWaiting("famtrust", async (to) => void went.push(to));
+        expect(went).toEqual(["/#/famtrust/waiting"]);
+        expect(waitingPage("famtrust")).toBe("/#/famtrust/waiting");
+        // The hook is that and no more: the dock is asked for that address (a framed page loads none by itself), no
+        // call of the plugin's is made, nothing is read again.
+        await hooks.review!("larimerllc");
+        expect(lib.went).toEqual(["/#/larimerllc/waiting"]);
+        expect(lib.calls).toEqual([]);
         expect(lib.opened.length).toBe(1);
+        expect(Object.keys(hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
+        // A refusal of the dock's is handed on as it is said: the page shows its sentence.
+        lib.refuses = "That page was not opened here.";
+        await expect(hooks.review!("larimerllc")).rejects.toThrow("That page was not opened here.");
     });
 
     it("read what the person is invited to from the same answer: an account they are not in, with who is", () => {

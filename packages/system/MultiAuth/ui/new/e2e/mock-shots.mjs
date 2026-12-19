@@ -1,6 +1,6 @@
 // mock-shots.mjs: PICTURES OF THE MOCK (mock-dist/new.html, built by `yarn mock`), opened from disk in a headless
 // browser: no node, no network. Each screen at a phone's width and a desk's, light and dark:
-//   empty, filled, name taken, made, approved, invited, accepted, where none can be made, signed out
+//   empty, filled, name taken, made, waiting, invited, accepted, where none can be made, signed out
 // and for each it says the smallest control it found (a RED under 44 px, narrow or wide).
 //
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
@@ -65,9 +65,9 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await page.locator("#create").click();
         await page.waitForSelector("#created-row");
         await shot("made");
-        await page.locator('[data-waiting="7"] button.small').click();
-        await page.waitForSelector('[data-waiting="7"]:not(:has(button.small))');
-        await shot("approved");
+        // (What waits is a notice with Review: the mock's hooks note the press and open nothing.)
+        await page.waitForSelector('[data-waiting="7"] button.small');
+        await shot("waiting");
         // (Invited to one: Accept is the row's press; accepted, the account is among the person's.)
         await page.goto(`${pathToFileURL(mock).href}?show=invited`);
         await page.waitForSelector('[data-invite="bookclub"]');
@@ -75,7 +75,7 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await page.locator('[data-invite="bookclub"] button.accept').click();
         await page.waitForSelector('[data-group="bookclub"]');
         await shot("accepted");
-        // (As the network answers today: none can be made; the person's are listed, with Approve.)
+        // (As the network answers today: none can be made; the person's are listed, with Review.)
         await page.goto(`${pathToFileURL(mock).href}?show=today`);
         await page.waitForSelector("#none");
         await page.waitForSelector('[data-group="treasury"]');

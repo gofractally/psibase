@@ -21,15 +21,21 @@
 //   none      the hooks can make none: the title, and no form
 // and under each, where the hooks watch them: the shared accounts the person
 // is invited to, each with [Accept] and Decline; and the person's shared
-// accounts, each with its people, who is invited (a chip), its N of M and
-// what waits in it, with Approve.
+// accounts, each with its people, who is invited (a chip), its N of M and a
+// notice of what waits in it, with [Review].
+//
+// THIS PAGE TAKES NO APPROVAL. What waits is shown as a notice: who proposed
+// it and how many approved. [Review] opens the account's own page, where the
+// proposal is shown as its service describes it, and approved. The
+// proposer's reason is theirs, not the page's: quoted under their name,
+// never the notice's own line.
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
 // the hooks answer and by no number or letter of this file's own.
 //
-// ONE PRESS, ONE TRANSACTION: `create` and `approve` are each asked once per
-// press, and not again while one is on its way.
+// ONE PRESS, ONE TRANSACTION: `create` and an answer to an invitation are
+// each asked once per press, and not again while one is on its way.
 //
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
@@ -130,12 +136,11 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     let groups: Group[] = [];
     /** Changes made elsewhere arrive by themselves, as the last answer said. */
     let followed = true;
-    /** Why an approval was not taken, by proposal: said at its row until the next answer. */
-    const approveProblem = new Map<number, string>();
-    const approving = new Set<number>();
     let invites: Invite[] = [];
     /** Why an answer to an invitation was not taken, by account; and the ones on their way. */
     const answerProblem = new Map<string, string>();
+    /** Why what waits was not opened, by what waits: said at its notice until the next press. */
+    const reviewProblem = new Map<number, string>();
     const answering = new Set<string>();
     const card = el("div", { id: "card" });
     const invitations = el("div", { id: "invites" });
@@ -212,22 +217,14 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         );
     };
 
-    const approve = (id: number) => {
-        if (approving.has(id)) return;
-        approving.add(id);
-        approveProblem.delete(id);
-        drawShared();
-        hooks.approve(id).then(
-            () => {
-                approving.delete(id);
-                drawShared();
-            },
-            (e) => {
-                approving.delete(id);
-                approveProblem.set(id, why(e));
-                drawShared();
-            },
-        );
+    /** [Review]: the account's own page is asked for. Opened, this page is gone; not opened, the notice says why. */
+    const review = (account: string, id: number) => {
+        if (!hooks.review) return;
+        if (reviewProblem.delete(id)) drawShared();
+        hooks.review(account).catch((e) => {
+            reviewProblem.set(id, why(e));
+            drawShared();
+        });
     };
 
     const answer = (account: string, accept: boolean) => {
@@ -432,18 +429,23 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
     };
 
-    const waitingRow = (one: Waiting) =>
+    /**
+     * Something that waits in a shared account: A NOTICE. Who proposed it, how many approved, and one control,
+     * [Review], which opens the account's own page: there it is described by its service and approved, here it is not. The
+     * proposer's reason is THEIR words: quoted, under their name, and never the notice's own line.
+     */
+    const waitingRow = (account: string, one: Waiting) =>
         el(
             "div",
-            { class: `waiting-row${one.pending ? " pending" : ""}`, "data-waiting": String(one.id), "data-pending": String(one.pending) },
+            { class: "waiting-row", "data-waiting": String(one.id), "data-yours": String(one.yours) },
             el(
                 "div",
                 { class: "line" },
-                el("div", { class: "grow" }, el("span", { class: "what" }, one.reason || "Waiting for approval"), el("small", {}, handle(one.proposer), ` · ${one.approvals} of ${one.needed} approved`)),
-                one.pending || approving.has(one.id) ? el("small", { class: "state" }, "Approving…") : one.yours ? button("Approve", "", () => approve(one.id), "small") : null,
+                el("div", { class: "grow" }, el("span", { class: "what" }, "Waiting for approval"), el("small", {}, handle(one.proposer), ` · ${one.approvals} of ${one.needed} approved`)),
+                hooks.review ? button("Review", "", () => review(account, one.id), `small${one.yours ? " accept" : ""}`, false, `Review what waits in @${account}`) : null,
             ),
-            approveProblem.has(one.id) ? el("p", { class: "bad", role: "alert" }, approveProblem.get(one.id)) : null,
-            el("details", {}, el("summary", {}, "Details"), el("dl", {}, el("dt", {}, "Proposal"), el("dd", {}, String(one.id)), ...one.actions.flatMap((action) => [el("dt", {}, action.service), el("dd", {}, action.method)]))),
+            reviewProblem.has(one.id) ? el("p", { class: "bad", role: "alert" }, reviewProblem.get(one.id)) : null,
+            one.reason ? el("blockquote", { class: "said", "data-said-by": one.proposer }, el("q", {}, one.reason), el("cite", {}, handle(one.proposer))) : null,
         );
 
     /** The person's shared accounts, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
@@ -473,7 +475,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                             !group.pending && mayAskSwitch(group.account) ? button("Switch", "", () => switchTo(group.account), "small") : null,
                         ),
                         group.people.length || group.invited.length ? faces(group.people, group.invited) : null,
-                        ...group.waiting.map(waitingRow),
+                        ...group.waiting.map((one) => waitingRow(group.account, one)),
                     ),
                 ),
             ),
@@ -524,8 +526,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 screen = fresh();
                 groups = [];
                 invites = [];
-                approveProblem.clear();
                 answerProblem.clear();
+                reviewProblem.clear();
             }
             draw();
             drawInvites();

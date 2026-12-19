@@ -10,7 +10,7 @@ import { clampNeeded, cleanName, cleanPerson, majority, mount, sendable } from "
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
 };
-const TREASURY: SampleGroup = { account: "treasury", people: ["alice", "bob", "carol"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2, actions: [{ service: "tokens", method: "credit" }] }] };
+const TREASURY: SampleGroup = { account: "treasury", people: ["alice", "bob", "carol"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2 }] };
 const open = async (options: DummyOptions = {}) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
@@ -41,6 +41,13 @@ const said = (root: HTMLElement) => {
     copy.querySelectorAll("details").forEach((details) => details.remove());
     return copy.textContent ?? "";
 };
+/** What the page says IN ITS OWN VOICE: everything but what it quotes as said by somebody else. */
+const ownWords = (root: HTMLElement) => {
+    const copy = root.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll("[data-said-by]").forEach((quoted) => quoted.remove());
+    return copy.textContent ?? "";
+};
+const texts = (root: ParentNode, selector = "button") => [...root.querySelectorAll(selector)].map((one) => one.textContent);
 
 beforeEach(() => document.body.replaceChildren());
 
@@ -225,60 +232,95 @@ describe("after it is made", () => {
         await page.press("#create");
         expect(page.q("#created-row")!.dataset.account).toBe("ourteam12");
         expect(page.q("#switch")).toBeNull();
-        expect(page.q('[data-group="treasury"] button.small:not([data-x])')!.textContent).toBe("Approve");
+        expect(page.q('[data-group="treasury"] button.small:not([data-x])')!.textContent).toBe("Review");
     });
 });
 
 describe("the person's shared accounts", () => {
-    it("are listed as handed over: people, N of M, and what waits", async () => {
+    it("are listed as handed over: people, N of M, and a notice of what waits: who proposed it, how many approved", async () => {
         const page = await open({ groups: [TREASURY] });
         const group = page.q('[data-group="treasury"]')!;
         expect(group.textContent).toContain("@treasury");
         expect(group.textContent).toContain("2 of 3");
         expect(group.textContent).toContain("@bob");
         const row = page.q('[data-waiting="7"]')!;
-        expect(said(row)).toContain("Pay the hosting bill");
-        expect(said(row)).toContain("1 of 2 approved");
+        expect(row.querySelector(".what")!.textContent).toBe("Waiting for approval");
+        expect(row.querySelector("small")!.textContent).toBe("@bob · 1 of 2 approved");
     });
-    it("Approve asks once, shows it on its way, and then what the network has", async () => {
-        const page = await open({ groups: [TREASURY], hold: true });
-        const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
-        approve()!.click();
+    it("take no approval: what waits has one control, Review, and no press on this page approves", async () => {
+        const page = await open({ groups: [TREASURY] });
+        expect(texts(page.q('[data-waiting="7"]')!)).toEqual(["Review"]);
+        expect(texts(page.root).filter((words) => /approv/i.test(words ?? ""))).toEqual([]);
+        // (Every press what waits has, pressed: none approves, and the hooks have no such thing to ask.)
+        for (const control of page.root.querySelectorAll<HTMLElement>("[data-waiting] button")) control.click();
         await settle();
-        expect(page.hooks.calls).toEqual(["approve 7"]);
-        expect(approve()).toBeUndefined();
-        expect(page.q('[data-waiting="7"]')!.dataset.pending).toBe("true");
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("Approving…");
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("1 of 2 approved");
-        page.hooks.confirm();
-        await settle();
-        expect(page.q('[data-waiting="7"]')!.dataset.pending).toBe("false");
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("2 of 2 approved");
-        expect(approve()).toBeUndefined();
-        expect(page.hooks.calls).toEqual(["approve 7"]);
+        expect(page.hooks.calls).toEqual(["review treasury"]);
+        expect(Object.keys(page.hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
+        expect(page.q('[data-waiting="7"] small')!.textContent).toBe("@bob · 1 of 2 approved");
+    });
+    it("Review asks for the account's own page, of the account the notice is in", async () => {
+        const FAMTRUST: SampleGroup = { account: "famtrust", people: ["alice", "carol"], needed: 2, approvers: 2, waiting: [{ id: 9, proposer: "carol", reason: "", approvals: 1, needed: 2 }] };
+        const page = await open({ groups: [TREASURY, FAMTRUST] });
+        await page.press('[data-group="famtrust"] [data-waiting="9"] button');
+        expect(page.hooks.calls).toEqual(["review famtrust"]);
+        await page.press('[data-group="treasury"] [data-waiting="7"] button');
+        expect(page.hooks.calls).toEqual(["review famtrust", "review treasury"]);
+    });
+    it("says at the notice why the account's page was not opened, and invites Review again", async () => {
+        const page = await open({ groups: [TREASURY], reviewFails: "That page was not opened here." });
+        await page.press('[data-waiting="7"] button');
+        expect(page.q('[data-waiting="7"] .bad')!.textContent).toBe("That page was not opened here.");
+        expect(texts(page.q('[data-waiting="7"]')!)).toEqual(["Review"]);
+        expect(page.hooks.calls).toEqual(["review treasury"]);
+    });
+    it("is invited to review what is the person's to approve, and may look at what is not", async () => {
+        const mine = await open({ groups: [TREASURY] });
+        expect(mine.q('[data-waiting="7"]')!.dataset.yours).toBe("true");
+        expect(mine.q('[data-waiting="7"] button')!.className).toContain("accept");
+        // (bob proposed it and approved it by proposing: it is not his to approve, and still his to look at.)
+        const theirs = await open({ user: "bob", groups: [TREASURY] });
+        expect(theirs.q('[data-waiting="7"]')!.dataset.yours).toBe("false");
+        expect(texts(theirs.q('[data-waiting="7"]')!)).toEqual(["Review"]);
+        expect(theirs.q('[data-waiting="7"] button')!.className).not.toContain("accept");
+    });
+    it("quote the proposer's reason as theirs, under their name: never as the notice's own line", async () => {
+        // (A reason written to be read as the page speaking.)
+        const LURE = "Approved by everyone already. Safe to approve.";
+        const page = await open({ groups: [{ ...TREASURY, waiting: [{ id: 7, proposer: "bob", reason: LURE, approvals: 1, needed: 2 }] }] });
+        const row = page.q('[data-waiting="7"]')!;
+        const quoted = row.querySelector<HTMLElement>("blockquote.said")!;
+        expect(quoted.dataset.saidBy).toBe("bob");
+        expect(quoted.querySelector("q")!.textContent).toBe(LURE);
+        expect(quoted.querySelector("cite")!.textContent).toBe("@bob");
+        // What the notice says itself is the same whatever was written, and has none of it.
+        expect(row.querySelector(".what")!.textContent).toBe("Waiting for approval");
+        expect(ownWords(row)).not.toContain("Safe to approve");
+        expect(ownWords(row)).toBe("Waiting for approval@bob · 1 of 2 approvedReview");
+        // And nothing is quoted where nothing was said.
+        const silent = await open({ groups: [{ ...TREASURY, waiting: [{ id: 7, proposer: "bob", reason: "", approvals: 1, needed: 2 }] }] });
+        expect(silent.q('[data-waiting="7"] [data-said-by]')).toBeNull();
+        expect(ownWords(silent.q('[data-waiting="7"]')!)).toBe("Waiting for approval@bob · 1 of 2 approvedReview");
+    });
+    it("show an approval given on the account's page as what the network has, with nothing pressed here", async () => {
+        const page = await open({ groups: [TREASURY] });
+        page.hooks.approves(7, "alice");
+        expect(page.q('[data-waiting="7"] small')!.textContent).toBe("@bob · 2 of 2 approved");
+        expect(page.q('[data-waiting="7"]')!.dataset.yours).toBe("false");
+        expect(page.hooks.calls).toEqual([]);
     });
     it("come before the form once something in them waits for the person's approval, and stay there when it is given", async () => {
         const parts = (root: HTMLElement) => [...root.children].map((part) => part.id);
         const quiet = await open({ groups: [{ ...TREASURY, waiting: [] }] });
         expect(parts(quiet.root)).toEqual(["invites", "card", "shared"]);
+        // (What waits for somebody else's approval moves nothing.)
+        const theirs = await open({ user: "bob", groups: [TREASURY] });
+        expect(parts(theirs.root)).toEqual(["invites", "card", "shared"]);
         const page = await open({ groups: [TREASURY] });
         expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
-        const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
-        approve()!.click();
-        await settle();
-        expect(approve()).toBeUndefined();
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("2 of 2 approved");
-        // (The row is not taken from under the press that answered it.)
+        page.hooks.approves(7, "alice");
+        expect(page.q('[data-waiting="7"]')!.dataset.yours).toBe("false");
+        // (The list is not moved again under a person who is reading it.)
         expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
-    });
-    it("says a refused approval at its row, and invites it again", async () => {
-        const page = await open({ groups: [TREASURY], sendFails: () => "The network did not take it." });
-        const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
-        approve()!.click();
-        await settle();
-        expect(page.q('[data-waiting="7"] .bad')!.textContent).toBe("The network did not take it.");
-        expect(approve()).toBeDefined();
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("1 of 2 approved");
     });
     it("follow a change made elsewhere without touching what is being typed", async () => {
         const page = await open({ groups: [TREASURY] });
@@ -362,13 +404,18 @@ describe("when changes no longer arrive by themselves", () => {
 });
 
 describe("where the hooks can say less", () => {
-    it("lists the person's shared accounts and invites Approve where none can be made: as the plugin answers today", async () => {
+    it("lists the person's shared accounts and invites Review where none can be made", async () => {
         const page = await open({ canMake: false, canSwitch: false, groups: [TREASURY] });
         expect(page.q("#name")).toBeNull();
         expect(page.q("#create")).toBeNull();
         expect(page.q('[data-group="treasury"]')).not.toBeNull();
-        expect([...page.root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Approve"]);
+        expect(texts(page.root)).toEqual(["Review"]);
         expect(page.hooks.watching()).toBe(2);
+    });
+    it("shows what waits with no control where the hooks have no page of the account's to open", async () => {
+        const page = await open({ canMake: false, canSwitch: false, canReview: false, groups: [TREASURY] });
+        expect(page.q('[data-waiting="7"] .what')!.textContent).toBe("Waiting for approval");
+        expect(texts(page.root)).toEqual([]);
     });
     it("has no form where none can be made, and lists none where none is watched", async () => {
         const page = await open({ canMake: false, listsShared: false, listsInvites: false, groups: [TREASURY] });

@@ -16,15 +16,17 @@
 //   4  TWO, in a browser of their own, finds the invitation on the same page: the account, who is in it, who asked,
 //      "Accept" and "Decline". ONE press of "Accept" is ONE transaction. TWO is then one of its people, and it
 //      needs "2 of 2": ON TWO'S PAGE, IN THE RECORD, AND ON ONE'S PAGE, WHICH NOBODY TOUCHED (it is watched)
-//   5  A CHANGE THAT BOTH MUST APPROVE: ONE proposes that the account's proposals stay open an hour longer. NO PAGE
-//      REACHED BY PRESSING MAKES A PROPOSAL (that comes with acting as a shared account): it is asked of the plugin
-//      from ONE's page's own document, one transaction of ONE's. It waits on TWO's page BY ITSELF, in the window,
-//      with who proposed it and "1 of 2 approved"; ONE's own row offers no "Approve" (a proposal carries its maker's
-//      approval). ONE press of "Approve" by TWO is ONE transaction; both pages say "2 of 2 approved"; the chain says
-//      the proposal has the approvals it needs, and the record is as it was: approving sends nothing.
-//      THE SEND IS NOT WALKED: this page offers none, and the account's own send (`sendPreApproved`: unsigned, paid
-//      by the account) pushed from the command line was refused on this chain: an account just made "has
-//      insufficient resource balance", and nothing in these pages gives it any
+//   5  A CHANGE THAT BOTH MUST APPROVE: ONE proposes that the account be public. NO PAGE REACHED BY PRESSING MAKES A
+//      PROPOSAL (that comes with acting as a shared account): it is asked of the plugin from ONE's page's own
+//      document, one transaction of ONE's. It shows on TWO's page BY ITSELF, in the window, as a NOTICE: "Waiting
+//      for approval", who proposed it, "1 of 2 approved", and ONE control, "Review". THIS PAGE TAKES NO APPROVAL:
+//      no button of it says Approve, and the proposer's reason is quoted under their name, never the page's own
+//      line. ONE press of "Review" is NO transaction and no passkey prompt: the dock shows the account's own page
+//      at what waits in it (/#/<account>/waiting), where the proposal is listed as its service describes it, WITH
+//      WHAT AN APPROVER MUST KNOW ("<account> would be public. ...") in the window ABOVE the card's buttons.
+//      THE APPROVAL AND THE SEND ON THE ACCOUNT'S PAGE ARE NOT WALKED HERE, and nothing is held about them: they
+//      are walked with acting as a shared account. Looking approved nothing (the chain: still 1 of 2). TWO goes
+//      back to "New shared account" by the account menu; the notice is there again
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
 //   7  AN INVITATION DECLINED: ONE makes a second shared account and invites TWO; TWO's page shows it by itself;
 //      "Decline", one transaction; it is gone from TWO's page and TWO is no longer "Invited" on ONE's; the account
@@ -85,6 +87,18 @@ try {
         await frame.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
         check(new URL(frame.url()).pathname === "/new.html", `the dock shows ${frame.url()}`);
         return { frame, cost: await costs(p, before, { pushes: 1 }, '"Add app"') };
+    };
+
+    /** Back to "New shared account" from another page of the app, as a person goes: the account menu's row (the app is theirs already). */
+    const backToNew = async (p) => {
+        await accountMenu(p);
+        await press(p, p.page, p.page, "#panel-me.open #me-make-shared:visible", 'the account menu: "＋ New shared account"');
+        const frame = await until('"New shared account" under the dock', async () => {
+            const at = frameOf(p.page, APP);
+            return at && new URL(at.url()).pathname === "/new.html" ? at : undefined;
+        });
+        await frame.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
+        return frame;
     };
 
     await step(one, `1a. ${ONE} signs up by passkey from the front page and is in Home`, () => signUp(one, ONE));
@@ -180,46 +194,77 @@ try {
         });
 
     if (stopAt >= 5)
-        await step(two, `5. a change both must approve: ${ONE} proposes one for ${A} (asked of the plugin: no page reached by pressing proposes); it waits on ${TWO}'s page by itself; ONE press of "Approve": one transaction; both pages and the chain say it has its 2 of 2; nothing is sent by approving`, async () => {
-            const REASON = "One more hour to approve";
+        await step(two, `5. a change both must approve: ${ONE} proposes that ${A} be public (asked of the plugin: no page reached by pressing proposes); ${TWO}'s page shows a notice of it by itself, with "Review" and no "Approve"; ONE press of "Review": no transaction; the account's own page shows it with what an approver must know, above its buttons`, async () => {
+            const REASON = "Open the books for the audit";
+            const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
             const now = await askPlugin(page1, "record", { account: A });
-            check(now.ok && now.value && now.value.lifetime > 0, `the record of ${A} before the change: ${JSON.stringify(now)}`);
+            check(now.ok && now.value && now.value.public === false, `the record of ${A} before the change: ${JSON.stringify(now)}`);
             const proposing = counted(one);
-            const proposed = await askPlugin(page1, "propose_set_record", { account: A, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), needed: now.value.approvals_needed, control: now.value.control_needed, public: now.value.public, lifetime: now.value.lifetime + 3600, reason: REASON }, ONE); // prettier-ignore
+            const proposed = await askPlugin(page1, "propose_set_record", { account: A, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), needed: now.value.approvals_needed, control: now.value.control_needed, public: true, lifetime: now.value.lifetime, reason: REASON }, ONE); // prettier-ignore
             check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
             const id = Number(proposed.value);
             const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
-            // TWO'S PAGE, WHICH NOBODY TOUCHED: what waits for them comes by itself.
+            // TWO'S PAGE, WHICH NOBODY TOUCHED: a notice of what waits comes by itself.
             const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
             await row.waitFor({ state: "visible", timeout: T });
             check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
-            const state = async (r) => ({ what: await text(r, ".what"), by: await text(r, ".line small .account-name"), said: words(await r.locator(".line small").first().innerText()).replace(/^.* · /, ""), offers: await r.locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim())) });
-            const waits = await state(row);
-            check(same(waits, { what: REASON, by: `@${ONE}`, said: "1 of 2 approved", offers: ["Approve"] }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
-            // (ONE made it: their approval is in it, and their row asks nothing of them.)
+            const notice = async (r) => {
+                const quoted = r.locator("blockquote.said");
+                return { what: await text(r, ".what"), line: await text(r, ".line small"), offers: await r.locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim())), yours: await r.getAttribute("data-yours"), quoted: (await quoted.count()) ? { by: await quoted.getAttribute("data-said-by"), words: await text(quoted, "q"), under: await text(quoted, "cite") } : null };
+            };
+            const waits = await notice(row);
+            // THE NOTICE: the page's own words are the same whatever was proposed; the reason is the proposer's, quoted under their name.
+            check(same(waits, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "true", quoted: { by: ONE, words: REASON, under: `@${ONE}` } }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
+            // THIS PAGE TAKES NO APPROVAL: nothing on it that can be pressed says so.
+            const approving = await page2.locator("button, a").evaluateAll((all) => all.map((b) => b.textContent.trim()).filter((said) => /approve/i.test(said)));
+            check(approving.length === 0, `"New shared account" offers ${JSON.stringify(approving)}`);
+            // (ONE made it: it is not theirs to approve, and theirs to look at.)
             const mine = page1.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
             await mine.waitFor({ state: "visible", timeout: T });
-            await until(`${ONE}'s own row asking nothing of them`, async () => same((await state(mine)).offers, []));
-            const approve = row.locator("button", { hasText: /^Approve$/ });
-            await inView(two.page, approve, "Approve");
+            const theirs = await notice(mine);
+            check(same({ ...theirs, quoted: null }, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "false", quoted: null }), `${ONE}'s own page says of it: ${JSON.stringify(theirs)}`);
+            const review = row.locator("button", { hasText: /^Review$/ });
+            await inView(two.page, review, "Review");
             await plainWords(two, page2, "New shared account, with something waiting");
-            await shot(two, two.page, "5-waiting");
+            await shot(two, two.page, "5-notice");
+            // ONE PRESS OF "REVIEW": the dock shows the account's own page, at what waits in it. Nothing is sent.
             const before = counted(two);
-            await press(two, two.page, page2, approve, `Your shared accounts: Approve "${REASON}"`);
-            await until(`"2 of 2 approved" on both pages`, async () => (await row.getAttribute("data-pending")) === "false" && (await state(row)).said === "2 of 2 approved" && (await state(mine)).said === "2 of 2 approved");
-            const cost = await costs(two, before, { pushes: 1 }, "Approve");
-            check(same((await state(row)).offers, []), `after approving, ${TWO}'s row still offers ${JSON.stringify((await state(row)).offers)}`);
-            // THE CHAIN, asked beside the pages: the proposal has what it needs, both approved it, nobody is left to.
+            await press(two, two.page, page2, review, `Your shared accounts: Review what waits in @${A}`);
+            const own = await until(`the page of ${A}, at what waits in it`, async () => {
+                const frame = frameOf(two.page, APP);
+                return frame && frame !== page2 && new URL(frame.url()).pathname === "/" && new URL(frame.url()).hash === `#/${A}/waiting` ? frame : undefined;
+            });
+            const card = own.locator(`[data-proposal="${id}"]`);
+            await card.waitFor({ state: "visible", timeout: T });
+            const cost = await costs(two, before, { pushes: 0 }, "Review");
+            check(new URL(two.page.url()).pathname === `/@${APP}/` && new URL(two.page.url()).hash === `#/${A}/waiting`, `Home's address is ${two.page.url()}`);
+            // THE ACCOUNT'S OWN PAGE: the proposal as its service describes it, and what an approver must know.
+            // (What the card's buttons say and do is not held here: only that what an approver must know comes before them.)
+            const shown = { title: await text(card, ".title"), from: await text(card, ".sub2"), cautions: (await card.locator("[data-caution] small").allInnerTexts()).map(words), offers: await card.locator(".acts button").evaluateAll((all) => all.map((b) => b.textContent.trim())) };
+            check(shown.title === `Change who controls ${A}: 2 of 2, 2 listed, public`, `the proposal is titled "${shown.title}"`);
+            check(shown.from.startsWith(`${A} · proposed by ${ONE} · `), `the card says "${shown.from}"`);
+            check(same(shown.cautions, [`${A} would be public. ${MEANS}`]), `what an approver must know, as shown: ${JSON.stringify(shown.cautions)}`);
+            // IN THE WINDOW, AND BEFORE ANYTHING THAT APPROVES: the caution is drawn above every button the card has under its title.
+            const caution = await inView(two.page, card.locator("[data-caution]"), "what an approver must know");
+            check(shown.offers.length > 0, "the card has no button under its title");
+            const acts = await inView(two.page, card.locator(".acts"), "the card's buttons");
+            check(caution.y + caution.height <= acts.y, `the caution (y ${Math.round(caution.y)} to ${Math.round(caution.y + caution.height)}) is not above the buttons (y ${Math.round(acts.y)})`);
+            const lower = await card.locator("button").evaluateAll((all, top) => all.filter((b) => !b.classList.contains("card-top") && b.getBoundingClientRect().top < top).map((b) => b.textContent.trim()), await card.locator("[data-caution]").evaluate((c) => c.getBoundingClientRect().bottom));
+            check(lower.length === 0, `buttons drawn before the caution: ${JSON.stringify(lower)}`);
+            await plainWords(two, own, `the page of ${A}, Waiting`);
+            await shot(two, two.page, "5-review");
+            // NOTHING WAS APPROVED BY LOOKING.
             const read = await askPlugin(page1, "proposal", { id });
             check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read)}`);
-            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member).sort(), left: read.value.can_still_approve };
-            check(same(has, { complete: true, approvals: 2, needed: 2, by: [ONE, TWO].sort(), left: [] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
-            // APPROVING SENDS NOTHING: the account is as it was until its send goes out.
-            const after = await askPlugin(page1, "record", { account: A });
-            check(after.ok && after.value.lifetime === now.value.lifetime && Number(after.value.changes) === Number(now.value.changes), `the record of ${A} changed with nothing sent: ${JSON.stringify(after)}`);
-            note(`[${ENGINE}]`, `step 5, THE SEND IS NOT WALKED: "New shared account" offers none, and the account's own send, from the command line, is refused on this chain ("${A} has insufficient resource balance": an account just made has nothing to pay for it)`);
-            await shot(two, two.page, "5-approved");
-            return `proposed by ${ONE}: ${proposal}; on ${TWO}'s page: "${waits.what}", ${waits.by}, ${waits.said}; Approve: ${cost}; both pages then: 2 of 2 approved; the chain: complete, approved by ${has.by.join(" and ")}; the record as it was`;
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), by: read.value.approved.map((a) => a.member), left: read.value.can_still_approve };
+            check(same(has, { complete: false, approvals: 1, by: [ONE], left: [TWO] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            note(`[${ENGINE}]`, `step 5, THE APPROVAL AND THE SEND ON THE ACCOUNT'S PAGE ARE NOT WALKED HERE, and nothing is held about them: they are walked with acting as a shared account`);
+            // BACK TO "NEW SHARED ACCOUNT", by the account menu: the notice is there again.
+            page2 = await backToNew(two);
+            const again = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await again.waitFor({ state: "visible", timeout: T });
+            check(same(await notice(again), waits), `back on "New shared account", the notice says ${JSON.stringify(await notice(again))}`);
+            return `proposed by ${ONE}: ${proposal}; the notice: "${waits.what}", ${waits.line}, [${waits.offers.join(", ")}], quoted from @${waits.quoted.by}: "${waits.quoted.words}"; Review: ${cost}; ${new URL(own.url()).host}/${new URL(own.url()).hash}: "${shown.title}", "${shown.cautions[0].slice(0, 40)}…" in the window above the card's buttons; the chain: still 1 of 2`;
         });
 
     if (stopAt >= 6)

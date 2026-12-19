@@ -18,7 +18,7 @@ const dummy = makeDummy({
         show === "first"
             ? []
             : [
-                  { account: "treasury", people: ["alice", "bob", "carol"], invited: ["dave"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2, actions: [{ service: "tokens", method: "credit" }] }] },
+                  { account: "treasury", people: ["alice", "bob", "carol"], invited: ["dave"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2 }] },
                   ...(show === "invited" ? [{ account: "bookclub", people: ["bob", "carol"], invited: ["alice"], needed: 2, approvers: 2, wanted: 2 }] : []),
               ],
     sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for it." : undefined,

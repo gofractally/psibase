@@ -6,6 +6,9 @@
 // `pending` and then, when the network has it (`confirm`), as not; a
 // refusal (`refuse`) takes it away again. Nothing here waits on a clock.
 //
+// NO APPROVAL IS TAKEN HERE: what waits is a notice, `review` is noted as
+// asked, and an approval arrives as any change made elsewhere (`approves`).
+//
 // AS THE SERVICE DOES IT: whoever makes a shared account is in it at once and
 // alone; the others are invited and are in it once they accept (`accepts`,
 // or the person's own `invites.accept`). It needs what was asked only as far
@@ -27,7 +30,8 @@ export type SampleGroup = Omit<Group, "pending" | "waiting" | "invited"> & {
     invited?: string[];
     /** What it was asked to need once enough have accepted. */
     wanted?: number;
-    waiting?: Omit<Waiting, "pending" | "yours">[];
+    /** What waits in it; `approved`: who approved it (none said: whoever proposed it). */
+    waiting?: (Omit<Waiting, "yours"> & { approved?: string[] })[];
 };
 
 export type DummyOptions = {
@@ -48,6 +52,10 @@ export type DummyOptions = {
     hold?: boolean;
     /** False: the hooks have no `invites`. */
     listsInvites?: boolean;
+    /** False: the hooks have no `review` (no page of the account's to open). */
+    canReview?: boolean;
+    /** The account's page is not opened: why, as the dock would say it. */
+    reviewFails?: string;
 };
 
 export type Dummy = SharedHooks & {
@@ -64,11 +72,13 @@ export type Dummy = SharedHooks & {
     follows(on: boolean): void;
     /** `person`, who was invited to `account`, accepts elsewhere: in it from now; every watcher is answered again. */
     accepts(account: string, person: string): void;
+    /** `person` approves what waits as `id`, on the account's own page: every watcher is answered again. */
+    approves(id: number, person: string): void;
     /** How many watches are open. */
     watching(): number;
 };
 
-type What = { kind: "create"; draft: Draft } | { kind: "approve"; id: number } | { kind: "accept" | "decline"; account: string };
+type What = { kind: "create"; draft: Draft } | { kind: "accept" | "decline"; account: string };
 type Sent = { owner: string; settle: (words?: string) => void } & What;
 
 export const makeDummy = (options: DummyOptions = {}): Dummy => {
@@ -85,8 +95,6 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         group.needed = Math.max(1, Math.min(group.wanted ?? group.needed, group.approvers));
     };
     const inviteWatchers = new Set<(item: Live<Invite[]>) => void>();
-    /** Who has approved what, by proposal. */
-    const approved = new Map<number, Set<string>>();
     const unconfirmed: Sent[] = [];
     const heard = new Set<(session: Session) => void>();
     const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
@@ -108,11 +116,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                         pending: false,
                         people: [...group.people],
                         invited: [...(group.invited ?? [])],
-                        waiting: (group.waiting ?? []).map((one) => {
-                            const sending = mine.some((sent) => sent.kind === "approve" && sent.id === one.id);
-                            // (As the plugin says it: the approval on its way is marked, and counted only once the network has it.)
-                            return { ...one, yours: !approved.get(one.id)?.has(me), pending: sending };
-                        }),
+                        // (Whose turn it is: whoever is in it and has not approved.)
+                        waiting: (group.waiting ?? []).map(({ approved, ...one }) => ({ ...one, yours: !(approved ?? [one.proposer]).includes(me) })),
                     })),
                 ...mine.flatMap((sent) => (sent.kind === "create" ? [{ account: sent.draft.name, pending: true, people: [me], invited: sent.draft.people.filter((one) => one !== me), needed: 1, approvers: 1, waiting: [] }] : [])),
             ],
@@ -174,10 +179,6 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             if (group && sent.kind === "accept") join(group, sent.owner);
             else if (group) group.invited = (group.invited ?? []).filter((one) => one !== sent.owner);
         }
-        if (!words && sent.kind === "approve") {
-            for (const group of groups) for (const one of group.waiting ?? []) if (one.id === sent.id) one.approvals += 1;
-            approved.set(sent.id, (approved.get(sent.id) ?? new Set()).add(sent.owner));
-        }
         tell();
         sent.settle(words);
     };
@@ -206,6 +207,13 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             const group = groups.find((one) => one.account === account);
             if (!group || !(group.invited ?? []).includes(person)) throw new Error(`${person} is not invited to ${account}`);
             join(group, person);
+            tell();
+        },
+        approves: (id, person) => {
+            const one = groups.flatMap((group) => group.waiting ?? []).find((waiting) => waiting.id === id);
+            if (!one) throw new Error(`nothing waits as ${id}`);
+            one.approved = [...(one.approved ?? [one.proposer]), person];
+            one.approvals += 1;
             tell();
         },
         watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size,
@@ -266,9 +274,13 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                       },
                   },
               }),
-        approve: (id) => {
-            calls.push(`approve ${id}`);
-            return send({ kind: "approve", id });
-        },
+        ...(options.canReview === false
+            ? {}
+            : {
+                  review: async (account: string) => {
+                      calls.push(`review ${account}`);
+                      if (options.reviewFails) throw new Error(options.reviewFails);
+                  },
+              }),
     };
 };

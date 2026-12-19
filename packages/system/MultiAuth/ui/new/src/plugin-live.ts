@@ -14,7 +14,6 @@ import type { Draft, Group, Live, NameRule, Invite } from "./hooks";
 import sharedQuery from "./queries/shared.graphql";
 
 export type Methods = {
-    approve: { args: { id: number }; result: boolean };
     name_rule: { args: Record<string, never>; result: NameRule };
     /** `invited`: everybody but the person, each at a level in the service's word. */
     create: { args: CreateArgs; result: string };
@@ -61,8 +60,6 @@ export type SharedData = {
                   approved: string[];
                   needed: number;
                   yours: boolean;
-                  pending: boolean;
-                  sends: { service: string; method: string }[];
               }[];
           }[]
         | null;
@@ -92,8 +89,6 @@ export const groupsOf = (data: SharedData): Group[] | undefined => {
                 approvals: waiting.approved.length,
                 needed: waiting.needed,
                 yours: waiting.yours,
-                pending: waiting.pending,
-                actions: waiting.sends,
             })),
         };
     });

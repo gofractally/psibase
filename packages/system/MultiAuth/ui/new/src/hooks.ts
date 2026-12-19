@@ -9,8 +9,8 @@
 //
 // WHAT IS READ IS WATCHED, NOT ASKED FOR (as packages/user/Profiles/ui does).
 // A `watch…` hands the page an answer now and again whenever it changes; the
-// page draws what it is handed. What the person does (`create`, `approve`)
-// returns nothing to draw: the change shows because the watched answer
+// page draws what it is handed. What the person does (`create`, an answer to
+// an invitation) returns nothing to draw: the change shows because the watched answer
 // changed, first marked `pending`, then not. The page never reads again
 // after doing something.
 //
@@ -64,20 +64,19 @@ export type NameRule = {
  */
 export type Draft = { name: string; people: string[]; needed: number };
 
-/** Something that waits for approval in a shared account (the plugin's `Proposal`, as much as the page shows). */
+/**
+ * Something that waits for approval in a shared account: A NOTICE OF IT, and no more. What it would send is not
+ * here: the account's own page shows that, as its service describes it, and takes the approval (`review`).
+ */
 export type Waiting = {
     id: number;
     proposer: string;
-    /** The proposer's own words; "": none. */
+    /** The proposer's own words; "": none. THEIRS, never the page's: drawn set apart, as said by them. */
     reason: string;
     approvals: number;
     needed: number;
     /** The person can still approve it. */
     yours: boolean;
-    /** The person's approval is on its way: the network has not confirmed it yet. */
-    pending: boolean;
-    /** What it would send, for Details. */
-    actions: { service: string; method: string }[];
 };
 
 /** A shared account the person is in. */
@@ -148,8 +147,13 @@ export type SharedHooks = {
         accept(account: string): Promise<void>;
         decline(account: string): Promise<void>;
     };
-    /** One press of "Approve": the person approves `id`, as one transaction of theirs. */
-    approve(id: number): Promise<void>;
+    /**
+     * "Review": opens the account's own page at what waits in it, in place of this page; there each proposal is
+     * shown as its own service describes it, with what an approver must know, and there it is approved. THIS
+     * PAGE TAKES NO APPROVAL. Rejects, with words for the person, when it was not opened. ABSENT where there is
+     * no such page to open: a notice then has no control.
+     */
+    review?: (account: string) => Promise<void>;
 };
 
 /**
