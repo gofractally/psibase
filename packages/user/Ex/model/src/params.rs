@@ -315,7 +315,10 @@ impl MarginParams {
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
             && (1..=million).contains(&p.cover_step_ppm)
-            && p.covers_per_action <= 8
+            // Run 5 (the coordinator's 22:30 decision, G): at least one cover step an action.
+            // PLANTED (CoversNone): 0 is taken.
+            && ((1..=8).contains(&p.covers_per_action)
+                || (p.covers_per_action == 0 && f.has(Fault::CoversNone)))
             && p.cover_max <= 32
             && (1..=max_levels).contains(&p.cover_levels_max)
             && (1..=256).contains(&p.edge_walk_max)

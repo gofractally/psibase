@@ -2,8 +2,8 @@
   "v": 1,
   "name": "notice-thins",
   "rules": ["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"],
-  "note": "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (bob himself here: run 5's 22:30 line below): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (K1a): at the notice's end the level counts nothing of the order and bob is outside again; dave's `cancel` is `covers come first` (a lend order does not leave while the weakest position owing the token it offers is outside). Carol's `cover` brings bob inside, and in THAT block (before another clock step's interest) dave's `cancel` is taken. RUN 5, 22:30 (K1c) and 19 Dec 01:20: K1 follows the interest in every clock step and covers the weakest whoever owns it, so under the default parameters the clock step of whoever ended the notice would cover bob first. This vector's market makes no K1 step (`coversPerAction` 0 in its config: covers come by rule 14's `cover` alone), so bob is still outside when dave's `cancel` comes: `covers come first`.",
-  "config": { "max_levels": 32, "open": 63, "params": { "coversPerAction": 0 }, "built": 63 },
+  "note": "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (bob himself here: run 5's 22:30 line below): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (22:30, K1c; 19 Dec 01:20; G: every action has a cover step, `coversPerAction` 1 in this vector's config, the least rule 21 takes): at the notice's end the level counts nothing of the order and bob is outside again; the clock step of his own `endNotice` covers him first (524,964 base, the least that takes him back inside), so dave's `cancel` in that block finds nobody outside and is taken. (What a lend order's `cancel` does while somebody IS outside: `hold-take-out`.)",
+  "config": { "max_levels": 32, "open": 63, "params": { "coversPerAction": 1 }, "built": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -67,7 +67,7 @@
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
-                "coversPerAction": 0,
+                "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
                 "edgeWalkMax": 32,
@@ -641,15 +641,18 @@
       "expect": {
         "refused": null,
         "result": null,
-        "transfers": [],
+        "transfers": [
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "525751", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "524964", "q": "52465573", "f": "525" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "262", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "524964", "q": "52465573" } }
+        ],
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870053859721216", 87422]
+            "fields": [1, "1869627627470848", 87422]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "1000031283", "99996871799", "1000000000", "984", "9793849", 87422]
+            "fields": [1, "1000556247", "99944406226", "1000000000", "1771", "9793850", 87422]
           },
           {
             "name": "debtChanged",
@@ -657,52 +660,15 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9456021237", "40612095049587270637", 161238, 87400, 87417, "149064598574", "0", "40", 792, -3, "5465238", "1870535805308281837", 87422]
+            "fields": [1, 2, "9403555665", "40386763826166098157", 161238, 87400, 87417, "149064598574", "0", "40", 792, -3, "4939225", "1645204581887109357", 87422]
           },
           {
             "name": "lendChanged",
             "fields": [1, 0, 792, -3, 1, "0", "0", "0", "0", 0, "0", "0", 0, "149064598574", "149064598574"]
           },
           {
-            "name": "lendOrderChanged",
-            "fields": ["dave", "2", "0", "149064598574", "39", "0", 0]
-          },
-          {
-            "name": "positionChanged",
-            "fields": ["dave", 1, "0", "0", "0", "0", 1]
-          }
-        ]
-      }
-    },
-    { "time": 87422, "sender": "dave", "action": "cancel", "args": { "order": "2" }, "expect": { "refused": "covers come first" } },
-    {
-      "time": 87423,
-      "sender": "carol",
-      "action": "cover",
-      "args": { "market": 1, "max": 1 },
-      "expect": {
-        "refused": null,
-        "result": 1,
-        "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "525751", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "524964", "q": "52465573", "f": "525" } },
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.carol.16.0", "amount": "262", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "524964", "q": "52465573" } }
-        ],
-        "events": [
-          {
-            "name": "clockChanged",
-            "fields": [1, "1869627627470848", 87423]
-          },
-          {
-            "name": "poolChanged",
-            "fields": [1, "1000556247", "99944406226", "1000000000", "1771", "9793898", 87423]
-          },
-          {
-            "name": "debtChanged",
-            "fields": [1, 2, "9403555713", "40386763827200840680", 161238, 87400, 87417, "149064598574", "0", "40", 0, 0, "4939225", "1645204582921851880", 87423]
-          },
-          {
             "name": "covered",
-            "fields": [1, 2, "524964", "52465573", "524", 87423]
+            "fields": [1, 2, "524964", "52465573", "524", 87422]
           },
           {
             "name": "traded",
@@ -715,19 +681,27 @@
               "524964",
               0,
               { "m": 3351713401, "x": -25 },
-              87423,
-              "115964116992"
+              87422,
+              "111669149696"
             ]
           },
           {
+            "name": "lendOrderChanged",
+            "fields": ["dave", "2", "0", "149064598574", "39", "0", 0]
+          },
+          {
             "name": "positionChanged",
-            "fields": ["bob", 1, "4939225", "0", "0", "1645204582921851880", 0]
+            "fields": ["bob", 1, "4939225", "0", "0", "1645204581887109357", 0]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["dave", 1, "0", "0", "0", "0", 1]
           }
         ]
       }
     },
     {
-      "time": 87423,
+      "time": 87422,
       "sender": "dave",
       "action": "cancel",
       "args": { "order": "2" },
@@ -741,7 +715,7 @@
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9403555713", "40386763827200840680", 161238, 87400, 87417, "149064598574", "0", "1", 0, 0, "4939225", "1645204582921851880", 87423]
+            "fields": [1, 2, "9403555665", "40386763826166098157", 161238, 87400, 87417, "149064598574", "0", "1", 792, -3, "4939225", "1645204581887109357", 87422]
           },
           {
             "name": "levelChanged",
@@ -765,11 +739,11 @@
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "9999998877754", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999998878016", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "4939225", "terms": 37 },
       { "address": "ex.bob.17.1", "token": 2, "amount": "0", "terms": 37 },
-      { "address": "ex.carol.16.0", "token": 1, "amount": "9999500000589", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "9999500000327", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.17.1", "token": 1, "amount": "590000000", "terms": 37 },
       { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
@@ -786,7 +760,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000556247", "quote": "99944406226", "feeBase": "1771", "feeQuote": "9793898", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000556247", "quote": "99944406226", "feeBase": "1771", "feeQuote": "9793850", "shares": "1000000000" } }
           }
         }
       },
@@ -898,7 +872,7 @@
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
-                "coversPerAction": 0,
+                "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
                 "edgeWalkMax": 32,
@@ -947,7 +921,7 @@
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
-                "coversPerAction": 0,
+                "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
                 "edgeWalkMax": 32,
@@ -971,7 +945,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 87423, "slow": "1869627627470848", "referenceReserves": { "base": "1000556246", "quote": "99944406213" } }
+              "clock": { "time": 87422, "slow": "1869627627470848", "referenceReserves": { "base": "1000556246", "quote": "99944406213" } }
             }
           }
         }
@@ -983,7 +957,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "9403555713", "shares": "40386763827200840680", "ratePpm": 161238, "stepped": 87400, "noticeUntil": 87417, "acc": "149064598574", "lendIn": "0", "owed": "1", "lost": "0", "earning": null, "weakest": { "collateral": "4939225", "shares": "1645204582921851880" } }
+                { "token": 2, "debt": "9403555665", "shares": "40386763826166098157", "ratePpm": 161238, "stepped": 87400, "noticeUntil": 87417, "acc": "149064598574", "lendIn": "0", "owed": "1", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "4939225", "shares": "1645204581887109357" } }
               ]
             }
           }
@@ -1037,7 +1011,7 @@
           "me": {
             "position": {
               "held": { "base": "4939225", "quote": "0" },
-              "debtShares": ["0", "1645204582921851880"],
+              "debtShares": ["0", "1645204581887109357"],
               "lendOrders": 0
             }
           }

@@ -3514,3 +3514,36 @@ are over generation numbers, level keys and order ids.
   "RULE 15, seeds 0..301: failing seeds []; in the seeds that passed: payBacks that repaid 2499; of them the break-even bound cut short 0; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) 16; left their sender weaker 0; weaker by the raw figures (the debt before the action began) 932, of which by the interest of the action's own clock step only 905, with his own position covered in the same action 0, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale 27; borrows 9713; cover steps 5806; K6 losses 0; steps short 0 and of dust 0 (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)"
 - Suite through the logger, every binary, note "run 5: decided small things R1": 
   `testlog: ex model stage2 on jubilee: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+
+### 19 Dec: the coordinator's 22:30 decisions D to H, and two leftovers (the fork after R1)
+
+**G. `covers_per_action` is in 1 to 8** (`MarginParams::valid`; planted `CoversNone`, family
+`tie`, vector `tie-covers-per-action`: 0 refused for the defaults, beside `debtLimitPpm` 0, and
+for a market's own; 1 and 8 taken, 9 refused). Not decided by the text: whether 0 may stand
+where nothing can be borrowed; the smallest reading (never) is built and the question is at
+rule 21.
+
+Every vector that set 0 moved to 1:
+
+| vector | what it had with 0 | what it shows with 1 |
+|---|---|---|
+| `params-bad-each` | 0 an accepted edge | 0 among the refused, 1 the edge |
+| `ahead-borrow` | the take ends with no step to its name | two positions at their lines: bob's cover is made ahead (4,493,654 base for 447,913,082 quote) and stands, the trial leaves dave outside, the legs end (`stopped` 2); with two steps dave's cover (4,595,545 for 453,940,716) and the legs run |
+| `notice-thins` | dave's `cancel` was `covers come first` at the notice's end | bob's own `endNotice` covers him in its clock step; the cancel is taken |
+| `interest-bound` | bob long, never covered | bob SHORT behind carol's long, which takes the one step each clock step: the eighth poke charges 947,884 base of 1,430,185 (949,668 by I16's own test), the ninth 15,322 |
+| `interest-bound-penalty` | the same at a 10% penalty | 230,000 (231,716; 230,154 with the form before R1) |
+| `band-reserve-lent` (by hand) | the poke booked interest only | bob's own poke covers him (see H) |
+
+`hold-take-out` is new here (three longs outside, one step an action): it carries the three
+`covers come first` texts until E re-pins it.
+
+Two things this shows (no rule changed; both at rule 21): C4b's bound binds only where more
+positions are outside than the clock steps cover, and the smallest such state is a long that
+takes the step and a short that waits; K1's order is fixed (quote before base), so a base
+debtor waits while a quote debtor is outside at every clock step.
+
+Typed tests re-pinned (tests/hand2.rs): `interest_stops_at_what_the_weakest_can_pay`,
+`the_interest_bound_takes_its_margin_of_the_whole_factor`, `a_cover_made_ahead_pays_the_pot`
+(steps 16 and 18), `the_vector_runner_holds_no_default` (a notice that does not thin no longer
+breaks "no default" in `notice-thins`: the clock's step covers bob; the fault is caught by
+the vector's own steps).

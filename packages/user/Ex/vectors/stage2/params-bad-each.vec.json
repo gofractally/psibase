@@ -872,7 +872,7 @@
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
-          "coversPerAction": 9,
+          "coversPerAction": 0,
           "coverMax": 8,
           "coverLevelsMax": 8,
           "edgeWalkMax": 32,
@@ -921,8 +921,8 @@
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
-          "coversPerAction": 2,
-          "coverMax": 33,
+          "coversPerAction": 9,
+          "coverMax": 8,
           "coverLevelsMax": 8,
           "edgeWalkMax": 32,
           "earnStep": 4,
@@ -971,8 +971,8 @@
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
           "coversPerAction": 2,
-          "coverMax": 8,
-          "coverLevelsMax": 0,
+          "coverMax": 33,
+          "coverLevelsMax": 8,
           "edgeWalkMax": 32,
           "earnStep": 4,
           "noticeSecs": 86400,
@@ -1021,7 +1021,7 @@
           "coverStepPpm": 100000,
           "coversPerAction": 2,
           "coverMax": 8,
-          "coverLevelsMax": 33,
+          "coverLevelsMax": 0,
           "edgeWalkMax": 32,
           "earnStep": 4,
           "noticeSecs": 86400,
@@ -1070,8 +1070,8 @@
           "coverStepPpm": 100000,
           "coversPerAction": 2,
           "coverMax": 8,
-          "coverLevelsMax": 8,
-          "edgeWalkMax": 0,
+          "coverLevelsMax": 33,
+          "edgeWalkMax": 32,
           "earnStep": 4,
           "noticeSecs": 86400,
           "exitRatePpm": 50000,
@@ -1120,7 +1120,7 @@
           "coversPerAction": 2,
           "coverMax": 8,
           "coverLevelsMax": 8,
-          "edgeWalkMax": 257,
+          "edgeWalkMax": 0,
           "earnStep": 4,
           "noticeSecs": 86400,
           "exitRatePpm": 50000,
@@ -1169,8 +1169,8 @@
           "coversPerAction": 2,
           "coverMax": 8,
           "coverLevelsMax": 8,
-          "edgeWalkMax": 32,
-          "earnStep": 0,
+          "edgeWalkMax": 257,
+          "earnStep": 4,
           "noticeSecs": 86400,
           "exitRatePpm": 50000,
           "exitDay": 86400,
@@ -1219,7 +1219,7 @@
           "coverMax": 8,
           "coverLevelsMax": 8,
           "edgeWalkMax": 32,
-          "earnStep": 33,
+          "earnStep": 0,
           "noticeSecs": 86400,
           "exitRatePpm": 50000,
           "exitDay": 86400,
@@ -1235,6 +1235,55 @@
     },
     {
       "time": 1025,
+      "sender": "ex",
+      "action": "setParams",
+      "args": {
+        "market": 0,
+        "params": {
+          "creationMarginPpm": 1250000,
+          "maintenanceMarginPpm": 1055000,
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "utilTargetPpm": 105573,
+          "debtLimitPpm": 500000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxUpPpm": 50000,
+          "rateMaxDownPpm": 50000,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateStepsMax": 512,
+          "accrueMax": 3600,
+          "equityCutPpm": 250000,
+          "minDebtPpm": 100,
+          "minLendPpm": 1000,
+          "positionCapPpm": 0,
+          "protectWeakest": false,
+          "minPosition": 10000,
+          "penaltyPpm": 1000,
+          "coverRewardPpm": 500000,
+          "coverStepPpm": 100000,
+          "coversPerAction": 2,
+          "coverMax": 8,
+          "coverLevelsMax": 8,
+          "edgeWalkMax": 32,
+          "earnStep": 33,
+          "noticeSecs": 86400,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "surchargeCapPpm": 0,
+          "nochaseWindow": 0,
+          "supportFactorPpm": 1000000,
+          "supportSharePpm": 500000
+        }
+      },
+      "expect": { "refused": "bad params" }
+    },
+    {
+      "time": 1026,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1283,7 +1332,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1026,
+      "time": 1027,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1332,7 +1381,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1027,
+      "time": 1028,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1381,7 +1430,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1028,
+      "time": 1029,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1430,7 +1479,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1029,
+      "time": 1030,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1479,7 +1528,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1030,
+      "time": 1031,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1528,7 +1577,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1031,
+      "time": 1032,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1577,7 +1626,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1032,
+      "time": 1033,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1626,7 +1675,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1033,
+      "time": 1034,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1675,7 +1724,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1034,
+      "time": 1035,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1724,7 +1773,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1035,
+      "time": 1036,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1773,7 +1822,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1036,
+      "time": 1037,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1822,7 +1871,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1037,
+      "time": 1038,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1871,7 +1920,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1038,
+      "time": 1039,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1920,7 +1969,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1039,
+      "time": 1040,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1969,7 +2018,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1040,
+      "time": 1041,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2018,7 +2067,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1041,
+      "time": 1042,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2067,7 +2116,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1042,
+      "time": 1043,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2116,7 +2165,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1043,
+      "time": 1044,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2217,7 +2266,7 @@
       }
     },
     {
-      "time": 1044,
+      "time": 1045,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2318,7 +2367,7 @@
       }
     },
     {
-      "time": 1045,
+      "time": 1046,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2419,7 +2468,7 @@
       }
     },
     {
-      "time": 1046,
+      "time": 1047,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2520,7 +2569,7 @@
       }
     },
     {
-      "time": 1047,
+      "time": 1048,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2621,7 +2670,7 @@
       }
     },
     {
-      "time": 1048,
+      "time": 1049,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2722,7 +2771,7 @@
       }
     },
     {
-      "time": 1049,
+      "time": 1050,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2823,7 +2872,7 @@
       }
     },
     {
-      "time": 1050,
+      "time": 1051,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2924,7 +2973,7 @@
       }
     },
     {
-      "time": 1051,
+      "time": 1052,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -3025,7 +3074,7 @@
       }
     },
     {
-      "time": 1052,
+      "time": 1053,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -3055,7 +3104,7 @@
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 1000000,
-          "coversPerAction": 0,
+          "coversPerAction": 1,
           "coverMax": 0,
           "coverLevelsMax": 1,
           "edgeWalkMax": 1,
@@ -3105,7 +3154,7 @@
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 1000000,
-                "coversPerAction": 0,
+                "coversPerAction": 1,
                 "coverMax": 0,
                 "coverLevelsMax": 1,
                 "edgeWalkMax": 1,
@@ -3126,7 +3175,7 @@
       }
     },
     {
-      "time": 1053,
+      "time": 1054,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -3227,7 +3276,7 @@
       }
     },
     {
-      "time": 1054,
+      "time": 1055,
       "sender": "ex",
       "action": "setParams",
       "args": {
