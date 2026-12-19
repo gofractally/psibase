@@ -685,7 +685,7 @@ mod tests {
 
     /// Eleven apps, as a client gives them: in no order of anybody's.
     const ELEVEN: [&str; 11] = [
-        "shop", "profiles", "tokens", "future", "bridge", "exchange", "relay", "contacts", "ipfs",
+        "shop", "profiles", "tokens", "future", "bridge", "mining", "relay", "contacts", "ipfs",
         "invite", "favor",
     ];
 
@@ -719,10 +719,7 @@ mod tests {
                     described: true,
                 },
                 card("ipfs", &["3 files", "1.2 MB of 5 MB"]),
-                card(
-                    "exchange",
-                    &["2 orders open", "psi/ta 1.25", "1 trade today"],
-                ),
+                card("mining", &["mining now", "3 shares", "psi 1.25 paid"]),
             ],
             ..Home::default()
         }
@@ -739,7 +736,7 @@ mod tests {
     #[test]
     fn the_apps_are_in_the_one_lists_order_whatever_order_the_client_gives_them_in() {
         let expected = [
-            "tokens", "bridge", "relay", "ipfs", "favor", "exchange", "contacts", "profiles",
+            "tokens", "bridge", "relay", "ipfs", "favor", "mining", "contacts", "profiles",
             "invite", "future", "shop",
         ];
         assert_eq!(names(&ordered(entries(&ELEVEN))), expected);

@@ -83,14 +83,6 @@ put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/cl
 (cd "$ROOT/packages/system/VirtualServer/cli-view" && CARGO_TARGET_DIR="$TARGET/vserver" \
     cargo build --release --target wasm32-unknown-unknown)
 mkdir -p "$OUT/vserver"
-# The exchange's client plugin and terminal view (each a workspace of its own).
-(cd "$ROOT/packages/user/Exchange/client-plugin" && CARGO_TARGET_DIR="$TARGET/exchange" \
-    cargo build --release --target wasm32-unknown-unknown)
-(cd "$ROOT/packages/user/Exchange/cli-view" && CARGO_TARGET_DIR="$TARGET/exchange" \
-    cargo build --release --target wasm32-unknown-unknown)
-mkdir -p "$OUT/exchange"
-put "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_client_plugin.wasm" "$OUT/exchange/client/client-plugin.wasm"
-put "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_cli_view.wasm" "$OUT/exchange/cli/cli.wasm"
 put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT/vserver/cli/cli.wasm"
 put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client/client-plugin.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client/client-plugin.wasm"
