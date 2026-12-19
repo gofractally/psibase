@@ -79,8 +79,7 @@ pub const NOT_ITS_TRANSFER: &str = "permission denied: a transfer is read by the
 
 /// The refusal of `tokenHistory` for a token whose issuer has not turned
 /// its history on.
-pub const NO_HISTORY: &str =
-    "this token keeps no history for its issuer: its issuer turns that on with setHistory";
+pub const NO_HISTORY: &str = tokens_core::log::NO_HISTORY;
 
 /// The refusal of an issuer's question about what is not its own.
 pub const NOT_SEEN: &str = "permission denied: a token's holders and its whole history are read by its issuer, and only where the token was created to let its issuer see all";

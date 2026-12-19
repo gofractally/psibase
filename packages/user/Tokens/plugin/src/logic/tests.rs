@@ -2823,3 +2823,55 @@ fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
         )
     );
 }
+
+/// A REFUSED FIELD IS SAID IN THE SERVICE'S WORDS, NOT AS A FAILURE TO
+/// READ THE ANSWER: the service answers a field it refuses with null and
+/// the refusal beside it. (The answer's null was read first, and the
+/// issuer's page said "invalid type: null, expected struct HistoryJson".)
+#[test]
+fn a_refused_history_is_said_in_the_services_words() {
+    let refused = r#"{"data":{"tokenHistory":null,"headBlock":7},"errors":[{"message":"this token keeps no history for its issuer: its issuer turns that on with setHistory","path":["tokenHistory"]}]}"#;
+    let said = match history_from_json(refused) {
+        Ok(_) => panic!("a refused history was read"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        said.contains("this token keeps no history for its issuer"),
+        "{said}"
+    );
+    assert!(!said.contains("invalid type"), "{said}");
+    // TO THE ISSUER'S READ THAT REFUSAL IS A STATE: the token keeps no
+    // record of its transfers yet.
+    assert!(matches!(
+        token_history_from_json(refused),
+        Ok(TokenHistory::NotKept)
+    ));
+    // Any other refusal of it is an error, in the service's words.
+    let other = r#"{"data":{"tokenHistory":null,"headBlock":7},"errors":[{"message":"permission denied: a token's holders and its whole history are read by its issuer"}]}"#;
+    match token_history_from_json(other) {
+        Err(error) => assert!(error.to_string().contains("read by its issuer"), "{error}"),
+        Ok(_) => panic!("a refusal was read as an answer"),
+    }
+    // And a record that is kept is its page.
+    let kept = r#"{"data":{"tokenHistory":{"edges":[],"pageInfo":{"hasPreviousPage":false,"endCursor":null}},"headBlock":7}}"#;
+    assert!(matches!(
+        token_history_from_json(kept),
+        Ok(TokenHistory::Kept(_))
+    ));
+}
+
+/// Whether a token keeps a record of its transfers for its issuer is
+/// read from its settings: 8, which means something only with 16.
+#[test]
+fn a_tokens_details_say_whether_it_keeps_a_record_of_its_transfers() {
+    let token = |flags: u8| {
+        let json = format!(
+            r#"{{"data":{{"tokens":[{{"id":7,"precision":2,"flags":{flags},"proxies":0,"mayProxy":0,"cancelled":null,"issuer":"alice","issued":"0","retired":"0","maxIssued":"100","icon":null,"name":null}}]}}}}"#
+        );
+        let (id, info) = tokens_from_json(&json).unwrap().remove(0);
+        token_details(id, &info)
+    };
+    assert!(token(16).issuer_sees_all && !token(16).keeps_history);
+    assert!(token(24).issuer_sees_all && token(24).keeps_history);
+    assert!(!token(0).keeps_history);
+}

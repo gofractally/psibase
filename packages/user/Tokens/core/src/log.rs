@@ -43,6 +43,14 @@ pub const PRUNE_PER_ENTRY: u32 = 2;
 /// The most `CleanLog` removes in one call.
 pub const MAX_CLEAN: u32 = 64;
 
+/// WHAT THE QUERY SERVICE SAYS OF A TOKEN THAT KEEPS NO LIST OF ITS
+/// TRANSFERS FOR ITS ISSUER (the setting `token_flag::KEEPS_HISTORY` is
+/// off): the refusal of `tokenHistory`. One text, here, for the service
+/// that says it and for the plugins, to which it is a state of the token
+/// ("keeps no record yet"), not a failure.
+pub const NO_HISTORY: &str =
+    "this token keeps no history for its issuer: its issuer turns that on with setHistory";
+
 /// What changed of a token ([`Entry::Change`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
