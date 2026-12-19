@@ -399,6 +399,9 @@ played wallet answers again after each block).
 
 ## 8. Before this runs on a node, in a browser or in clpsi
 
+(Written before the walk of 2026-12-18. What was then met, point by
+point, and what this section says that no longer holds: section 9.)
+
 Settled on tester chains and mocks (H and H2; `tests/src/join`, README.md):
 the real `ex+1` answers every text of `wire.rs` as the mock does, the one
 subscription's text included; the plugin's picture over the real chain's
@@ -469,3 +472,137 @@ order it would be met:
    was not checked by a browser. `cli-view/src/module.rs` and the plugin's
    exports build to wasm and are served; the tests run the same code built
    natively, not those two files.
+
+## 9. Met on a node, in a browser (H3, 2026-12-18)
+
+One scratch chain on psinode-rs, the node's identity gate on (no test
+flag), two people with passkeys, the page under Home's dock and at the
+app's own address, headless Chromium and Playwright's WebKit
+(`ui/e2e/ex-walk.mjs`; what was and was not walked: README.md). What 8
+said would be met, as it was met:
+
+- 8.1, THE WALLET'S PLUGIN, REAL. Its callers' rule lets our plugin's
+  `request_read`, `sources_of_user` and `request_payment` through where
+  the chain of calls begins in our own page, in Home's frame and at our
+  own address. The prepared `heldBy` request is answered by the real
+  wallet (the balances a page shows are its rows).
+- 8.2 and 8.3, IN HOME'S FRAME: ONE press (Show; Deposit), the wallet's
+  page over ours under Home's line `@ex ("Exchange") wants to act through
+  @tokens ("Wallet")`, the wallet's button, and the intent's answer. No
+  passkey prompt; a deposit is one transaction.
+- 8.3, AT OUR OWN ADDRESS: the wallet's sentence and "Open wallet". After
+  the read grant the wallet says what was allowed and offers "Back to
+  @ex"; after a payment's Approve it goes back by itself. Back, THE PAGE
+  IS LOADED ANEW. After the read it asks the wallet again by itself,
+  once, as the dock's rule is for an app at its own address
+  (Supervisor/DOCK-APPS.md 5; `ui/src/view.ts`, `keepRead`: marked for the
+  tab when "Open wallet" is pressed for the read, taken once), and the
+  figures show with no second press. After a payment the sheet is opened
+  again as it stood (`keepDraft`) and the person presses Deposit again: a
+  page load sends no payment. So it is in Chromium.
+- 8.3, IN PLAYWRIGHT'S WEBKIT THE HOP ENDS AT A WALLET THAT DOES NOT KNOW
+  THE REQUEST (the supervisor's and the wallet's; not patched). On the way
+  the vault asks, on a page of its own, whether the wallet's address may
+  use the account ("Let tokens.<network> use <name>?", one more press);
+  then the wallet's page says "This request is not known here" and has no
+  way back. The wallet's plugin keeps a request in a table of its own
+  (`Tokens/client-plugin/src/plugin.rs`, `found`), the supervisor keeps
+  plugins' tables in IndexedDB (`Supervisor/ui/src/host/tables.ts`, whose
+  note says Safari keeps it for each top-level address), and the walk
+  measured that with a mark of its own on names of ONE registrable domain:
+  what the supervisor's frame stored under Home's page was there in
+  localStorage and NOT in IndexedDB under ours. So at our own address in
+  that browser no read can be allowed and no deposit made; under Home's
+  dock both work as in Chromium, and the walk's second person deposits
+  and goes on there.
+- 8.5, THE HISTORY: the page and the terminal view now say "Not available"
+  with Refresh where the read failed, whatever failed it, and "No history"
+  only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
+  `cli-view/src/model.rs`, `NOT_AVAILABLE`). The node's words are behind
+  Details.
+- 8.8, A u64 AS DECIMAL TEXT: taken by the supervisor's argument check; a
+  deposit of 10^16 + 1 atoms arrived to the atom. The page itself lost
+  atoms past 2^53 when it printed an amount (`ui/src/lib/num.ts`): fixed.
+- 8.9, THE CONTENT POLICY: the header the node serves names
+  `home.<root>` for `frame-ancestors` (`{{root}}` replaced) and the page
+  loads in Home's frame.
+
+MET, AND NOT IN 8:
+
+- A VIEW LETS GO OF A LIVE QUERY WHILE ITS READ IS OUT. A page opens its
+  queries anew when the session is said, a moment after it opened them
+  (`ui/src/plugin-live.ts`, `onSession`), and the library drops a query's
+  task where it waits. Three things were held across such a wait and never
+  given back: the name of what was being read (every later query that
+  wanted the same waited for ever: the balances stayed empty, the wallet's
+  figures were never asked for, and the page at its own address stayed
+  blank), the history's page under way (no walk ever again), and the mark
+  that the device's records were read (set before they were). Each is
+  given back now however the task ends (`Reading`, `PageOut`, `Restoring`
+  in `src/lib.rs`; `tests/live.rs`). On the loaded machine of the walk the
+  balances stayed empty in about one run in three before this, and the
+  page at its own address stayed blank in most; neither was met in a run
+  since.
+- AN ORDER'S TIME, IN THE BROWSER (8.4): the plugin's own wake-up and
+  the page's call (`tick`) arrive together. The host refuses what the
+  plugin starts by itself; the page's call looked while that attempt was
+  out, found the cancel "sent" and did nothing, and nothing called again:
+  the order stayed, its row saying "Expired: cancel?". A view's call now
+  waits for a cancel that is out and then looks (`Sending`, `due` in
+  `src/lib.rs`; `tests/auto.rs`).
+- THE HISTORY SAID "NONE" FOR A MOMENT after every movement of a
+  balance: while the walk begun beside the views had its page out, the
+  query answered with the rows held (none). A walk under way is waited
+  for now (`query.rs`, `history`; `hold` in `src/lib.rs`;
+  `tests/history.rs`). A planted fault that takes the wait out makes the
+  plugin evaluate without end: the test then does not finish.
+- THE PACKAGE MADE `ex` A PUBLIC HOST (`http.setPublic`): on a node whose
+  gate is on, the page was then served to a visitor without a session and
+  stayed blank (no supervisor answers nobody). Taken out: `ex` is entered
+  like the wallet.
+- NARROW (700 px and less), DETAILS WAS UNDER THE CHART TAB ONLY: a
+  person at "Not available" in Account had no Details in sight. It is
+  under Account too (`ui/src/ex.css`; the walk at 390 presses it there).
+- SIGNED OUT IN HOME, `ex.<network>` STAYS ENTERED AS THE PERSON WHO LEFT
+  (the supervisor's, not patched: its sign-out acts for the dock's own
+  host, `Supervisor/ui/src/host/sign-out.ts`, `signOutOf`). The page at
+  the app's own address, left open or loaded again, still shows their
+  figures; and with ANOTHER PERSON signed in at Home in the same browser
+  it opens with no question and shows the figures of the one who left.
+  Under Home's dock the other person was shown nothing of theirs (no
+  balance, no order; the history was not looked at). The page shows whom
+  the supervisor says: nothing here decides who is signed in.
+- ALONE IN THE BROWSER, AVAILABLE STANDS STILL (OPEN: whose it is was not
+  settled; nothing is changed for it). With no page of Home's open, the
+  page at our own address is the only page of the person's host, and the
+  wallet's plugin in it was started by ours. After the person's own
+  deposit, order or take the page says it was done and Available does not
+  move (60 s seen). The wallet's own page, opened beside it, says "Live"
+  and has the figure, and ours still does not move; loading our page
+  again shows it, and so did choosing another market (seen once, in
+  Chromium; why that reads again was not looked into). Beside a page of
+  Home's (in Chromium one host serves all
+  the person's tabs, and the wallet's own view has asked in it) the same
+  presses move it at once: every other step of the walk. In Playwright's
+  WebKit each address has a host of its own, so there it is always so at
+  our own address. One of two: the wallet's plugin does not follow the
+  rows for another app's plugin in a host where no view of its own has
+  asked and says it does (`Tokens/client-plugin/src/live.rs`, `evaluate`,
+  `followed`); or our reading again after an applied action
+  (`src/lib.rs`, `read_again`, `held_watch(true)`) gets no fresh answer
+  from the real host, which `tests/live.rs` holds on the mock only. The
+  walk's last step for its second person shows it, red.
+- "ENTER A PRICE" WITH THE PRICE TYPED (ours, the page's; not mended).
+  The form has its price from the plugin's answer to what is typed
+  (`ui/src/components/form.tsx`, `parsed`, `limit`). On a page just
+  loaded alone in the browser the button, pressed before that answer
+  (before the form's "Rests at" line shows), said "Enter a price" and
+  sent nothing (read in Playwright's WebKit). In Chromium the first
+  order after such a load placed nothing twice, and the same press a
+  moment later placed one; the form's word was not read then. The walk
+  reads the "Rests at" line before it presses.
+- NO MARKET YET: the page was blank. It says "No markets" and offers "New
+  market" now. A FIRST MARKET CANNOT BE MADE FROM THE PAGE, though: the
+  sheet takes what is deposited, and a token no market lists cannot be
+  deposited from the page (the Balances tab offers the first market's
+  quote token only). Not built: a choice among the wallet's tokens.

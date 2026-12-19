@@ -56,6 +56,32 @@ is not there stops the packing.
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
 (`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
 
+THE WALK ON A NODE (`ui/e2e`; H3, 2026-12-18). One scratch chain on
+psinode-rs, https only, its own certificate authority and data under one
+run folder (`/tmp/ex-walk-h3`), which the keeper removes when it stops.
+The tools are a built node and its packages, copied (`EX_TOOLS`); the
+walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
+
+| Walk | Command (in `ui/e2e`, Node 22) | What it does |
+|---|---|---|
+| the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
+| ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people (1280 light under Home's dock; 390 dark at the app's own address): add from Home's store, wallet read and deposits both ways, a market, a limit order and a take, collect, cancel by press and at its time, the pool, history, withdraw, sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+
+A walk presses what is drawn where it is drawn: it says so where a
+control was outside the window or under something else, and never
+presses twice for one answer. What is another package's, or is not
+mended, is said in red and the walk goes on: after the sign-out steps a
+run ends "failed" for those lines with every step taken. In Playwright's
+WebKit the wallet at its own address does not know what was asked at the
+exchange's (CONTRACT-NOTES 9): the second person deposits under Home's
+dock there and goes on under it. The walk's last step loads the exchange
+alone in the browser and places an order. Each run makes three accounts:
+a chain walked some thirty times in a day has given out the 100
+invitations its sign-up service gives in a day, and its operator raises
+that in the sign-up service's settings (`max_per_day`; the keeper asks
+as the admin: `chain-lib.mjs`, `keeper`, `cmd: "node"`).
+
 The join holds the mock to the real services: every query text the plugin
 sends, the one subscription's text and every event's bytes are equal on
 both along a seeded stream, with no exception listed (`EXPECTED` in
@@ -92,18 +118,29 @@ the token service's words).
   `r-ex` asks the token service for the pair's transfers
   (`transfersIn(ex, token?, the person, before, limit)`) and step 3's
   token service refuses every read that names a counterparty ("ex has not
-  turned on its counterparty index"; nothing turns one on). The terminal
-  view says those words on its History screen. THE PAGE SHOWS THE FAILED
-  LIST AS "No history": it has no place for a list that could not be read.
-  The lines themselves are tested on the mock's token log.
+  turned on its counterparty index"; nothing turns one on). The page and
+  the terminal view say "Not available" with Refresh for a list that
+  could not be read, whatever failed it, and "No history" only for one
+  that was read and is empty; the node's words are behind Details (H3,
+  2026-12-18). What `ex` owes when Tokens can link a pair:
+  `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
+  the mock's token log.
 - A COUNTERPARTY TERMS BIT on the rows `ex` opens: step 3 has none
   (`service/CONTRACT-NOTES.md`).
 - THE C++ TWIN of the services.
-- A BROWSER WALK, and any run on a node, in clpsi or with a key. The
-  furthest walk is the terminal view's model, key by key, on a psitest
-  chain (`tests/src/join/walk.rs`), where nothing is signed and the
-  wallet's plugin and the host are played. What stands before a walk, in
-  the order it would be met: CONTRACT-NOTES 8.
+- A RUN IN clpsi, IN REAL SAFARI OR ON A PHONE. The page was walked on a
+  scratch node in headless Chromium and Playwright's WebKit, with
+  passkeys, under Home's dock and at its own address (`ui/e2e`, above;
+  what was met: `client-plugin/CONTRACT-NOTES.md` 9). In WebKit only the
+  first steps were at its own address: no deposit can be made from there.
+  The terminal view's furthest walk is still its model, key by key, on a
+  psitest chain (`tests/src/join/walk.rs`), where nothing is signed.
+- AT ITS OWN ADDRESS WITH NO PAGE OF HOME'S OPEN, Available does not
+  follow the person's own action until the page is loaded again; and in
+  Playwright's WebKit neither the wallet's figures nor a deposit can be
+  had there (both in CONTRACT-NOTES 9; neither is mended).
+- A FIRST MARKET FROM THE PAGE on a network that has none: a token no
+  market lists cannot be deposited from the page (CONTRACT-NOTES 9).
 - The terminal view has no typed date for an order's time (five choices),
   no stops and no screen to create a market.
 - The device-shared bucket: an order's time and a stop are known on the

@@ -157,6 +157,22 @@ and what `ex` does with it:
 - A deposit and a withdrawal are the wallet's transfers, signed by the person: no action of
   `ex` but `open` is in them, and a withdrawal has none.
 
+### LINKS, owed when Tokens step 3 is merged (H3, 2026-12-18; told by Tokens' owner through the coordinator)
+
+- Today the token service refuses the read of one pair's transfers where the trustee has not turned on
+  its counterparty index (`Tokens/query-service/src/lib.rs:1484`), and the history says so ("Not
+  available", never "none": ui `components/account.tsx`, cli-view `model.rs`).
+- With Tokens step 3 that refusal goes: a pair that is not linked answers an EMPTY page. The pair read is
+  switched on by a terms bit `LINKS` (8), which the trustee (`ex`) puts in the terms it already sets when a
+  row opens (`setOffer` terms, the opening transfer's `terms`, `setOrder` terms). That bit is NOT in this
+  tree: it is not set here, and not guessed.
+- SO, WHEN STEP 3 IS MERGED, `ex` must set LINKS on every row it is trustee of FROM ITS FIRST INSTALLED
+  VERSION. A row opened without it would have a history that answers empty, and the views would then say
+  a false "none": an empty answer is, and stays, "none" (the views tell the two apart by whether the read
+  failed, never by its words).
+- Its cost, as Tokens' owner told it (billed bytes per transfer leg; `ex` pays): 316 unlinked, 339 with one
+  link on an existing pair, 443 with two, +51 for a new pair.
+
 ## The vector driver (`tests/src/driver.rs`)
 
 - Tokens' own refusals have the model's names in the vectors (`NoDeposits`, `MayNotWithdraw`,
