@@ -1677,12 +1677,54 @@ it, each with what it needs.
   - *The word is for that load only.* Counting the frame's `load` events:
     at the first the dock posts `{type:"word", word}` to the frame's
     window for the app's origin only (the browser hands it to no document
-    of another origin). At any later one (the frame moved itself, loaded
-    itself again, or the browser moved it) nothing is posted, W is dead,
-    and the slot is covered at once: "<App>'s page left for another page."
-    with "Reload <App>", which makes a new frame at the last place the dock
-    loaded. Such a page has no say: its `route`, title and requests to open
-    things are not taken.
+    of another origin).
+  - *At any later load the slot is covered at once*, and what follows
+    depends on whether it was shown (gofractally/psibase#2723). A later load
+    is not always another document: an engine gives a frame's owner a `load`
+    for some moves inside one document too, and nothing the browser tells
+    the dock sets the two apart (measured 2026-12-19 in Playwright's builds:
+    WebKit for a fragment link, `location.hash`, and Back or Forward between
+    places the page made; WebKit and Chromium for Back to the place the
+    frame started at).
+    - *The slot was not shown* (no hello taken): nothing is posted, W is
+      dead, and the cover says "<App>'s page left for another page." with
+      "Reload <App>", which makes a new frame at the last place the dock
+      loaded. Such a page has no say: its `route`, title and requests to
+      open things are not taken.
+    - *The slot was shown:* the cover is the stage's bare ground with
+      nothing said, and W lives while one question is open. The dock posts
+      `{type:"still", ask}` (a fresh random `ask`) to the frame's window
+      for the app's origin only, and uncovers only for `{type:"still", ask,
+      word, path}` from the frame's own window, at the app's origin, with
+      that `ask`, W, and the pathname and query the dock started (the
+      fragment is not compared). The page library says there the path its
+      document LOADED with, as in its hello, not where it is now. That
+      `ask` and W with another pathname or query: refused, W is dead. No such answer within
+      1 s (`STILL_WAIT_MS`): W is dead and the cover says the page left.
+      Another load meanwhile: that `ask` is dead and a new one is posted.
+      The keyboard, if the frame had it, goes back to it with the answer.
+      While the question is open the frame's page is heard as it was up to
+      that load (the browser reports a load only after a new document's
+      scripts have run, so a document that came by itself was heard for
+      that long before too); it is not drawn and takes no press or key.
+    - *What the answer proves, and what it does not.* The app's origin
+      again, and of a page that speaks truly the path its document loaded
+      with: that it is of the load the dock started (any page on the stock
+      library, which keeps W in memory only and answers nothing from a
+      document that did not greet). NOT THE DOCUMENT: a page
+      that sets out to can hand W to a second document of its own origin,
+      which answers and is uncovered. So the rule of 13 Dec holds to the
+      letter for every page on the stock library, and for any other as "not
+      to another origin". Such a second document gains nothing the first
+      could not draw itself.
+    - *What the path in the answer is not: where the document is now.*
+      The dock never knew that: a page moves its own pathname and query
+      with `pushState` and `replaceState`, and no engine reports those to
+      the frame's owner. A page that routes within itself and is then
+      given a load inside its document (a fragment link there, Back to a
+      place it pushed) is the page the dock loaded, and is shown again. An
+      answer that said the present address could refuse only such a page:
+      one that means to deceive says whatever path it likes.
   - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
     it starts, so its hello is as early as before the word; one that starts
     after the load never heard the post). Answered only to the frame's own
@@ -1750,7 +1792,8 @@ it, each with what it needs.
     frame loaded or not; an approval page), `keys-slot`
     ("Account & keys" asks for the tab with `want:"go"` and nothing else),
     `approval-open` (a question is over the app), `busy` (the page is not
-    shown yet and its frame has not loaded).
+    shown yet and its frame has not loaded, or the dock's `still` to it is
+    open).
   - *"Account & keys" has a second word.* To the frame it opened as its
     keys view, and to no other, the dock also posts `{type:"keys-open",
     word}` (a word of its own, for the supervisor's origin) when that
@@ -1759,14 +1802,18 @@ it, each with what it needs.
     `{type:"keys-ready", word}`. The hello says a
     document of that origin at that path is there; the keys-open word says
     the dock chose to open it as its keys view. That slot is shown when
-    both are back. The sign-in page draws its controls only after a
+    both are back. At a later load it is asked `still` as any slot, once it
+    was shown (a load between its hello and its keys-ready kills both
+    words), and keys-open is not posted again. The sign-in page draws its controls only after a
     keys-open, so loaded by an app in the app's own slot it stays blank,
     and covered.
   - *The approval window's frame* is under the same rule (a word, the
-    path of the owning app's `approve.html`, one load; `slot.ts`
-    `askPage`): nothing of its page is drawn, and it takes no press, until
-    its hello is taken. A page there that brings neither, or moves itself,
-    is never shown, and the window says nothing can be answered here.
+    path of the owning app's `approve.html`, the question at a later load;
+    `slot.ts` `askPage`): nothing of its page is drawn, and it takes no
+    press, until its hello is taken, and again from a later load of its
+    frame until its answer to `still`. A page there that brings neither, or
+    whose frame loads again and does not answer, is not shown, and the
+    window says nothing can be answered here.
   - One limit: the cover comes at the frame's `load`, the first thing the
     browser tells the dock, so a page that takes its frame elsewhere can be
     on screen from the other page's first paint until its `load`.
