@@ -9,7 +9,16 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// An app as a card shows it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Card {
     pub account: String,
@@ -36,7 +45,16 @@ pub struct Card {
 
 /// How an app is rated.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Rating {
     pub reviews: u64,
@@ -48,7 +66,16 @@ pub struct Rating {
 
 /// A review of an app: an account's rating and its own words.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Review {
     pub account: String,
@@ -64,7 +91,16 @@ pub struct Review {
 
 /// An app the app works with.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct WorksWith {
     pub account: String,
@@ -75,7 +111,16 @@ pub struct WorksWith {
 
 /// An app's page.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct AppPage {
     pub card: Card,

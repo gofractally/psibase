@@ -523,7 +523,11 @@ pub async fn cards_of(accounts: &[String]) -> Result<Vec<Option<Card>>> {
     let mut data: std::collections::BTreeMap<String, Option<One>> =
         ask(format!("query {{{fields} }}")).await?;
     Ok((0..accounts.len())
-        .map(|i| data.remove(&format!("a{i}")).flatten().map(|one| card(one.card)))
+        .map(|i| {
+            data.remove(&format!("a{i}"))
+                .flatten()
+                .map(|one| card(one.card))
+        })
         .collect())
 }
 
