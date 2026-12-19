@@ -1454,6 +1454,16 @@ pub mod service {
     }
 
     /// Rule 4. Enters the pool with one token or both, in any proportion.
+    ///
+    /// Stage 2: the action first makes the market's clock step and its
+    /// covers (K1: at most `coversPerAction` steps with the clock's, the
+    /// sender's own position like any other, the reward to the sender),
+    /// whatever the two amounts; whether the entry converts is read from
+    /// the rows they leave. So two amounts that matched `inProportion`
+    /// may convert a little after a cover moved the pool. A conversion
+    /// makes no second K1; while somebody is still outside it makes no
+    /// leg: the entry is given the shares its two amounts pay for and the
+    /// rest is `returned`.
     #[action]
     fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
         entered(done(rules::enter_pool(

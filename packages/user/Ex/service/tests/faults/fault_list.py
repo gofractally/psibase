@@ -259,8 +259,8 @@ FAULTS_2CD = [
  ('CV10', "a cover's trade is not handed to the index service", [(D, '            self.w.index(r);\n        }\n        Ok(Step {\n', '            let _ = r;\n        }\n        Ok(Step {\n')], 'stage2_cover_step_whole'),
  ('CV11', 'event 13 is not said', [(D, '        self.cover_events.push(Event::Covered {\n            market: id,\n            token: tokens[t],\n            sold: s.sold,\n            raised: s.raised,\n            penalty,\n            time: self.now,\n        });\n', '')], 'stage2_cover_step_whole'),
  # ---- K1 with K1a, K1b, K1c; rule 14; the service's rule at K5 and K6
- ('K1', "K1 passes over the sender's own position before its take", [(D, '        let mut n = self.k1_steps(false)?;\n        let (more, ends) = self.k1b()?;\n', '        let mut n = self.k1_steps(true)?;\n        let (more, ends) = self.k1b()?;\n')], 'stage2_cover_before_own_margin'),
- ('K2', 'K1b: no cover step ahead of the action that causes it', [(D, '        let (more, ends) = self.k1b()?;\n', '        let (more, ends) = (0, false);\n')], 'stage2_ahead_borrow'),
+ ('K1', "K1 passes over the sender's own position before its take", [(D, '        let n = self.k1_steps(false)?;\n        Ok(n + self.ahead_of_legs()?)\n', '        let n = self.k1_steps(true)?;\n        Ok(n + self.ahead_of_legs()?)\n')], 'stage2_cover_before_own_margin'),
+ ('K2', 'K1b: no cover step ahead of the action that causes it', [(D, '        let (n, ends) = self.k1b()?;\n', '        let (n, ends) = (0, false);\n')], 'stage2_ahead_borrow'),
  ('K3', 'K1a: the legs do not end while somebody is outside', [(D, '        self.hold = self.somebody_outside() || ends;\n', '        self.hold = ends && false;\n')], 'stage2_hold_take_ends'),
  ('K4', 'K1c: the clock step makes no cover step', [(R, '        if due {\n            self.k1_steps(false)?;\n        }\n', '')], 'stage2_clock_covers'),
  ('K5', 'K1: more cover steps than covers_per_action', [(D, '        while n.saturating_add(done) < most && self.cover_one(pass_own)? {\n', '        while n.saturating_add(done) < most.max(u32::MAX) && self.cover_one(pass_own)? {\n')], 'stage2_'),
@@ -419,12 +419,24 @@ FAULTS_4C = [
  ('EP4', "rule 4c: the result counts the action's cover steps as the entry's levels", [(R, '            return Err(LEG);\n        }\n        out.returned = (0, 0);\n', '            return Err(LEG);\n        }\n        out.levels = self.k1_covers;\n        out.returned = (0, 0);\n')], 'stage2_proportion_enter_crowd'),
  ('EP5', 'rule 4c: an entry in proportion does not net against the exit queue (4n)', [(R, '        // as the entry left them. No transfer.\n        self.slice(Some(sh))?;\n', '        // as the entry left them. No transfer.\n        if !self.alone {\n            self.slice(Some(sh))?;\n        }\n')], 'stage2_proportion_enter_netted'),
  ('EP6', "rule 4c: the refusals that read no figure come after the clock step and the covers (stage 2 is read before `not this market's token` and `zero amount`)", [(R, '    match proportion(&act.m, &act.p, token, amount) {\n        Err(text) if text != OVERFLOW => return Err(text),\n        _ => {}\n    }\n', '')], 'the_entry_asks_for_its_clock_and_covers_before_its_figure'),
- ('EP7', "rule 4c: the entry makes the covers of a conversion's legs too (a second K1, K1b, K2 and K1a's hold of its own)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n', '        if let Some(sells) = selling {\n')], 'stage2_b_proportion_enter_outside_left'),
+ ('EP7', "rule 4c: the entry makes the covers of rule 9's legs before it (a second K1, then K1b, K2 and K1a's test)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n            if self.ahead_of_legs()? > 0 {\n', '        if let Some(sells) = selling {\n            if self.before_legs()? > 0 {\n')], 'stage2_b_proportion_enter_outside_left'),
+ ('EP7a', "EXPLORING: rule 4c's entry makes a conversion's K1b, K2 and K1a's test (no second K1)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n            if self.ahead_of_legs()? > 0 {\n', '        if let Some(sells) = selling {\n            if self.ahead_of_legs()? > 0 {\n')], 'proportion'),
  ('EP8', "rule 4c: the figure is of the pool's row at the token service (under stage 2 less what is lent, plus what the lenders are owed)", [(R, '    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n', '    // (iii) The figure, from the rows they left.\n    let mut seen = act.p.clone();\n    let row = pool_row(act.ex, market);\n    seen.x = act.w.look(act.m.base, &row).amount - seen.fx;\n    seen.y = act.w.look(act.m.quote, &row).amount - seen.fy;\n    let other = proportion(&act.m, &seen, token, amount)?;\n')], 'stage2_proportion_enter_clock_long'),
  ('EP9', 'rule 4c: `too much` is never said (`atMost` is not read)', [(R, '    if other > at_most {\n        return Err(TOO_MUCH);\n    }\n', '    if other > at_most && other == 0 {\n        return Err(TOO_MUCH);\n    }\n')], 'stage2_proportion_enter_band_edge'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C
+# ---- RULE 4 UNDER STAGE 2, ONE RULE FOR BOTH ENTRIES (the model's c1e73b6d7c: `enterPool` makes its clock step
+# ---- and K1 first, whatever its amounts; whether it converts is read after them; a conversion makes K1b, K2
+# ---- and K1a's test and no second K1).
+FAULTS_4 = [
+ ('EN1', "rule 4: K1 only before a conversion's legs, the rule before the model's c1e73b6d7c (an entry of two amounts exactly in proportion covers nobody; the model's EnterPoolNoCovers)", [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    if base == 0 && quote == 0 {\n'), (R, '            if self.ahead_of_legs()? > 0 {\n', '            if self.before_legs()? > 0 {\n')], 'stage2_cover_before_enter_exact'),
+ ('EN2', 'rule 4: `enterPool` makes no K1 at all (the clock step alone; K1b and K1a before a conversion stay)', [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    if base == 0 && quote == 0 {\n')], 'stage2_cover_before_enter'),
+ ('EN3', "rule 4: a second K1 before the conversion's legs (K1 made after the clock step AND before the legs)", [(R, '            if self.ahead_of_legs()? > 0 {\n', '            if self.before_legs()? > 0 {\n')], 'stage2_b_enter_pool_outside_left'),
+ ('EN4', "rule 4: K1a does not end the conversion's legs while somebody is still outside after the entry's covers", [(R, '        if let Some(selling) = selling.filter(|_| !self.hold) {\n', '        if let Some(selling) = selling {\n')], 'stage2_cover_before_enter_exact_crowd'),
+ ('EN5', "rule 4: a TRIAL of the entry's legs (K1b) makes K1 too", [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    act.trial = false;\n    act.k1_steps(false)?;\n    act.trial = trial;\n    if base == 0 && quote == 0 {\n')], 'stage2_b_enter_pool_outside_left'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.

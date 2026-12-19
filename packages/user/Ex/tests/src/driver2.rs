@@ -1893,18 +1893,6 @@ pub fn play(name: &str, vector: &Value) {
         println!("vector {name}: NOT PLAYED, model only: {why}");
         return;
     }
-    // NOT BUILT YET (the next commit): the model's c1e73b6d7c makes `enterPool` cover first whatever its
-    // amounts. The service makes K1 only before a conversion's legs: the two vectors of that commit are red
-    // at the exact entry (seen: steps 19 and 29) and are not played until it is built.
-    if [
-        "cover-before-enter-exact.vec.json",
-        "cover-before-enter-exact-crowd.vec.json",
-    ]
-    .contains(&name)
-    {
-        println!("vector {name}: NOT PLAYED, enterPool's K1 for an exact entry is not built yet");
-        return;
-    }
     let lacks = needs(vector, part::BUILT);
     if lacks != 0 {
         println!(

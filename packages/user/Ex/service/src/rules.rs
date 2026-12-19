@@ -889,10 +889,12 @@ pub struct Act<'a, W: World> {
     /// step is no action: the action that follows it ends them).
     keep_lend: bool,
     /// RULE 4c's ENTRY ([`Act::enter_with_no_leg`]): rule 4's entry of two
-    /// amounts in proportion makes NOTHING of the covers of its own. The
+    /// amounts in proportion makes NOTHING of a conversion's covers. The
     /// action's K1 was made before its figure was read; the entry has no
     /// leg, so K1b has nothing to cover ahead of, K2 nothing to read, and
-    /// K1a nothing to end.
+    /// K1a nothing to end. (It spares their reads; what the entry does is
+    /// the same with them, since no leg follows: the fault list's
+    /// `EQUIVALENT`, EP7a.)
     alone: bool,
 }
 
@@ -2191,7 +2193,8 @@ impl<'a, W: World> Act<'a, W> {
         self.w.orders_of(self.sender, self.id(), usize::MAX)
     }
 
-    /// Rule 4, after `zero amount`.
+    /// Rule 4, after `zero amount`; under stage 2 after the action's K1
+    /// too, which its caller makes ([`enter_pool_as`], [`enter_in_proportion`]).
     pub fn enter(&mut self, base: u64, quote: u64, at_least: u64) -> R<EnterOut> {
         self.need(self.m.base, base)?;
         self.need(self.m.quote, quote)?;
@@ -2219,12 +2222,15 @@ impl<'a, W: World> Act<'a, W> {
                 Ordering::Equal => None,
             }
         };
+        // WHETHER THE ENTRY CONVERTS IS READ HERE, from the rows the
+        // action's clock step and its K1 left ([`enter_pool_as`]).
         let mut selling = direction(&self.p);
         // (Rule 4c's entry makes no cover of its own: [`Act::alone`].)
         if let Some(sells) = selling.filter(|_| !self.alone) {
-            if self.before_legs()? > 0 {
-                // K1 and K1b before a conversion's legs: the covers moved
-                // the pool, and the conversion is of the pool as they left it.
+            if self.ahead_of_legs()? > 0 {
+                // K1b before a conversion's legs (no second K1): its
+                // covers moved the pool, and the conversion is of the
+                // pool as they left it.
                 selling = direction(&self.p);
             }
             // K2 reads the weakest of the side the conversion was to take
@@ -2585,7 +2591,7 @@ impl<'a, W: World> Act<'a, W> {
     /// trade for the tape) the action fails `fault: leg`: it never sells
     /// silently. `returned` is nothing: no more was taken than was paid in.
     ///
-    /// Stage 2: the entry makes no K1, K1b, K2 or K1a of its own
+    /// Stage 2: the entry makes no K1b, K2 or K1a of a conversion
     /// ([`Act::alone`]), and THE GUARD READS THE ENTRY ALONE: a cover step
     /// the action made before it traded, and that trade is the cover's
     /// (event 13 with its own event 3; it is never the action's tape and
@@ -2666,6 +2672,12 @@ pub fn enter_pool<W: World>(
 }
 
 /// Rule 4; `trial`: as a trial of its own legs (K1b).
+///
+/// STAGE 2 (`actions-2.md` at rule 4, "ONE RULE FOR BOTH ENTRIES"): the
+/// clock step, then K1, WHATEVER THE AMOUNTS (the sender's own position
+/// covered like any other; none in a trial), the same two as
+/// [`enter_in_proportion`]'s; then rule 4's entry on the rows they leave.
+/// An entry of two amounts exactly in proportion covers first too.
 pub(crate) fn enter_pool_as<W: World>(
     w: &mut W,
     market: u32,
@@ -2682,6 +2694,7 @@ pub(crate) fn enter_pool_as<W: World>(
         quote,
         at_least,
     });
+    act.k1_steps(false)?;
     if base == 0 && quote == 0 {
         return Err("zero amount");
     }

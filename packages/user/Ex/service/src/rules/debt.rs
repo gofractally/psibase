@@ -780,13 +780,22 @@ impl<'a, W: World> Act<'a, W> {
     /// position covered like any other), then K1b, then K1a: whether
     /// somebody is still outside ([`Act::hold`]). Answers the steps made.
     pub(super) fn before_legs(&mut self) -> R<u32> {
+        let n = self.k1_steps(false)?;
+        Ok(n + self.ahead_of_legs()?)
+    }
+
+    /// THE SAME WITHOUT K1, for legs whose action has made its K1 already
+    /// (rule 4: `enterPool` makes it after its clock step whatever its
+    /// amounts, and a conversion's legs come after it): K1b, with the
+    /// steps the action has left, then K1a. ONE K1 AN ACTION: K1 ends at
+    /// the first look that covers nothing, also with a step left and
+    /// somebody else outside; made again it would cover the next.
+    pub(super) fn ahead_of_legs(&mut self) -> R<u32> {
         self.k1_done = true;
         if self.open & part::COVER == 0 || self.dry || self.trial {
             return Ok(0);
         }
-        let mut n = self.k1_steps(false)?;
-        let (more, ends) = self.k1b()?;
-        n += more;
+        let (n, ends) = self.k1b()?;
         self.hold = self.somebody_outside() || ends;
         Ok(n)
     }

@@ -1112,12 +1112,16 @@ its events are stage 1's.
   amounts. (v) 4n, which is rule 4's own last line: nothing of it is rule 4c's.
 - THE ENTRY MAKES NO COVER OF ITS OWN (`Act::alone`, set by `Act::enter_with_no_leg` around rule
   4's `Act::enter`). The figure is a ceiling, so the two amounts are in general NOT exactly in
-  proportion (the other token is over by less than an atom), and rule 4's entry would take them for
-  a conversion and make K1, K1b, K2's reading and K1a's hold before legs it then does not make.
-  With the flag it makes none of the four: the action's K1 was made before the figure was read (a
-  second K1 would cover again and move the rows the figure was read from); it has no leg for K1b to
-  cover ahead of, for K2 to read the weakest for, or for K1a to end. So an entry in proportion is
-  made while somebody is still outside, where `coversPerAction` did not reach him.
+  proportion (the other token is over by less than an atom), and rule 4's entry takes them for a
+  conversion. AT RULE 4c's COMMIT a conversion made K1, K1b, K2's reading and K1a's hold before its
+  legs, and the flag kept all four from an entry that has no leg: a second K1 would cover again and
+  move the rows the figure was read from (planted then, EP7: `fault: leg`). SINCE `enterPool` MAKES
+  ITS K1 FIRST (the next section) a conversion makes no K1 of its own, and the flag keeps the other
+  three from the entry: K1b (nothing to cover ahead of), K2's reading and K1a's test. That spares
+  their reads and CHANGES NOTHING ONE CAN SEE (no leg follows either way): the fault list keeps it
+  as EQUIVALENT, EP7a, and EP7 is restated as the fault that can be seen, the covers of rule 9's
+  legs (with their K1) before the entry. Either way an entry in proportion is made while somebody
+  is still outside, where `coversPerAction` did not reach him.
 - THE GUARD `fault: leg` READS THE ENTRY ALONE, and did before: `out` holds rule 4's legs and the
   action's tape is the action's own trade. A cover step's trade goes to the cover's events (13 with
   its own 3) and never to the tape, so the guard needed no change; the fault that makes it read
@@ -1129,9 +1133,9 @@ its events are stage 1's.
   covers traded, `returned` `{0, 0}`. THE TRANSFERS: the covers' first (and a looked-at position's
   repayment, M2), then the entry's three. An entry whose shares all net sends event 12 and no
   `poolChanged`, by `Act::done` as for `enterPool`.
-- `enterPool` IS AS IT WAS at this commit: with two amounts exactly in proportion it makes no K1.
-  The model's c1e73b6d7c changes that (the clock step and K1 first, always, and a conversion with
-  no second K1); it is not merged here yet and comes with the model's next commit.
+- `enterPool` WAS AS IT HAD BEEN at rule 4c's commit (f29e872555): with two amounts exactly in
+  proportion it made no K1. The model's c1e73b6d7c changed that; it is merged and built since
+  (the next section).
 - THE DRIVER (`tests/src/driver2.rs`) plays `enterInProportion` and counts it among the actions
   that run C1. The five shared vectors `proportion-enter-{crowd,clock-long,clock-short,netted,
   band-edge}` play whole. ONE OWN VECTOR, `proportion-enter-outside-left` (its expectations the
@@ -1160,57 +1164,44 @@ its events are stage 1's.
   NOT ASSERTED, because no plausible fault shows it: a bound of three on the entry's own transfers
   in the audit (the vectors compare every transfer of the action as written).
 
-### `enterPool` at the model's c1e73b6d7c: what the service needs (READ 19 Dec, NOT BUILT, NOT MERGED)
+## Rule 4 under stage 2: `enterPool` makes its clock step and K1 first, always (2026-12-19)
 
-Written down so that the merge is one sitting (the coordinator's order: notes only). The text:
-`actions-2.md` at rule 4, the lines `COORDINATOR 2026-12-19, THE ENTRIES` and "ONE RULE FOR BOTH
-ENTRIES, BUILT", and at K1's list; the model's list for the service, item 12. No declared shape
-changes. The model's change is three places (`before2` for `EnterPool`, `enter_first2`,
-`k1_enter2`); the service's is two.
+The text: `actions-2.md` at rule 4, the lines `COORDINATOR 2026-12-19, THE ENTRIES` and "ONE RULE
+FOR BOTH ENTRIES, BUILT", and at K1's list; the model's list for the service, item 12. Merged by
+its hash (c1e73b6d7c, the model's commit whole, 10 files of the package; the psio pin untouched)
+as a commit of its own, and built in the next. No declared shape changes.
 
-1. `rules::enter_pool_as`: after `Act::new` (the clock step) and after `act.trial` is set, ONE
-   LINE, `act.k1_steps(false)?`: K1 ALWAYS, whatever the amounts, before `zero amount` (a refusal
-   undoes it, as every refusal does). It is the line `enter_in_proportion` has. In a trial of the
-   entry's own legs it makes nothing (`k1_steps` answers 0 in a trial, as the model's
-   `enter_first2` does), and nothing while COVER is closed or in a dry run.
-2. `Act::enter`: a conversion's covers WITHOUT A SECOND K1. Today `before_legs` is K1, then K1b,
-   then K1a's test; rule 9's legs keep that (`first_leg`). The entry needs the last two alone: a
-   variant of `before_legs` that makes no `k1_steps` (K1b where a step is left of
-   `coversPerAction`, the count being the action's one count; then `hold = somebody outside or the
-   legs end`). The rest of `enter` stands: whether it converts is `direction` on the rows in hand,
-   which K1 has moved by then; K2 reads the side the conversion was to take from as read BEFORE
-   K1b's steps (the model's `excess`), and the direction is read again after them; with `hold` the
-   conversion's loop is passed over and the entry goes in with the shares its two amounts pay for,
-   the rest `returned`, no event 18 (all three are in `enter` now).
-   WHY THE SECOND K1 IS NOT "THE SAME AGAIN": K1 ends at the first look that covers nothing, also
-   with a step left and somebody else outside (the weakest is inside by a deposit M1 counts). A K1
-   made again would cover the next one. Rule 4c's own vector `proportion-enter-outside-left` is
-   that state; `enterPool` needs its twin (below).
-3. `Act::alone` stays as it is: rule 4c's entry makes neither K1b nor K2 nor K1a. With (2) the
-   flag guards the variant instead of `before_legs`.
-4. Nothing else of the service moves: the transfers and events come in the order the code already
-   makes them (the clock step's and the covers' first); `EnterResult` has no `stopped`; 4n is
-   `enter`'s last line. The query service's dry run of an entry makes no cover (a dry run never
-   does): its preview is of the entry on the rows as they are.
-5. THE DRIVER needs nothing: `enterPool` is among the actions that run C1, and the audit counts a
-   cover's transfers apart.
-6. VECTORS that come with the merge: `cover-before-enter-exact` (step 19: the two amounts are the
-   pool's own rows; K1 covers one, then the conversion of what its move left over: 28,488,090
-   quote sold, five transfers) and `cover-before-enter-exact-crowd` (step 29: K1 covers two, a
-   third is outside, the entry goes in with no leg, 185,855,584 quote returned, seven transfers,
-   no event 18). A build with the rule before is red at those two steps and nowhere else.
-7. PLANTS for the list, NONE SEEN YET, each with the vector it is expected red under: (a) K1 only
-   before a conversion's legs, the rule before (the model's `EnterPoolNoCovers`): the line of (1)
-   out and `before_legs` as it is; `cover-before-enter-exact`. (b) No K1 at all in `enterPool` (the
-   line of (1) out, the variant in): `cover-before-enter`. (c) A second K1 before the conversion's
-   legs (the line of (1) in, `before_legs` as it is): by reading, green under every shared vector;
-   it needs an own vector, the twin of `proportion-enter-outside-left` with `enterPool` and two
-   amounts that are not in proportion (one cover step an action, two outside, the weakest inside
-   by an uncounted deposit). (d) K1a's hold lost for the entry after its K1:
-   `cover-before-enter-exact-crowd`.
-8. AT THE SAME MERGE, from the coordinator's messages: the model's next commit (a bound on what
-   `cancelAll` reads, with its vector; K2a's words; `pool is lent out`) and stage 1's tip
-   ae4dfb06ca under it (Tokens' `transfersIn` answers from the pair's list and an empty page where
-   there is none: the tests that read history follow stage 1's; a test chain needs the tree's own
-   Tokens.psi, tools set `tools-h5` copied into this tree's `build/`; accounts are numbers in the
-   stage 1 code). Then `ex-vec` is built again and the nine own vectors written again by it.
+- `rules::enter_pool_as`: after `Act::new` (`no market`, the clock step) and after `act.trial` is
+  set, `act.k1_steps(false)`: K1 WHATEVER THE AMOUNTS, before `zero amount` (a refusal undoes it,
+  as every refusal does). It is the line `enter_in_proportion` has. In a trial of the entry's own
+  legs it makes nothing, nor while COVER is closed, nor in a dry run (the query service's preview
+  of an entry is of the rows as they are: it makes no cover).
+- `Act::enter` makes NO K1. Whether it converts is read from the rows in hand, which the clock
+  step and K1 have moved by then. A conversion makes `Act::ahead_of_legs`: K1b with the steps the
+  action has left (one count an action), then K1a's test; K2 reads the side the conversion was to
+  take from as read before K1b's steps, and the direction is read again after them. While somebody
+  is still outside the conversion's loop is passed over and the entry goes in with the shares its
+  two amounts pay for, the rest `returned`; no event 18, no `stopped`. Rule 9's legs keep
+  `Act::before_legs`, which is K1 and then the same.
+- WHY NO SECOND K1 IS NOT "THE SAME AGAIN": K1 ends at the first look that covers nothing, also
+  with a step left and somebody else outside (the weakest is inside by a deposit M1 counts). Made
+  again before the legs it covers the next one AS K1 DOES, with the reward to the sender; the rule
+  gives that step to K1b, which covers ahead of the legs and pays no reward.
+- THE VECTORS of the model's commit, `cover-before-enter-exact` and `cover-before-enter-exact-crowd`,
+  play whole. ON THE SERVICE AS IT WAS (the merge made, the rule not built) they were red at
+  exactly the steps the model's notes name and nowhere else in the family: step 19 (1,000,000,000
+  shares, nothing converted, no cover) and step 29 (the same, nothing returned). At the merge's own
+  commit they were NOT PLAYED, by a line of the driver that went with the build.
+- ONE OWN VECTOR, `enter-pool-outside-left` (its expectations the model's): the twin of
+  `proportion-enter-outside-left` with `enterPool` and twice the quote. One cover step an action;
+  the entry's K1 looks at the weakest, who is inside by an uncounted deposit, and ends with the step
+  unused and another outside; the conversion's K1b uses the step AHEAD (no reward); somebody is
+  still outside after it, so K1a ends the legs and the entry goes in with no leg, 101,066,896
+  quote returned. No shared vector has K1 end with a step left before a conversion.
+- NO UNIT TEST of the order of the reads: none would carry a fault of its own. What the rule adds
+  is seen on a chain (the covers, the conversion after them); that `zero amount` comes after the
+  clock step and K1 is the model's order and shows nowhere, a refusal leaving nothing.
+- THE DRIVER needed nothing: `enterPool` is among the actions that run C1, and the audit counts a
+  cover's transfers apart.
+- TWO FAULTS OF 2c AND 2d MOVED THEIR TEXT with `ahead_of_legs` (K1, K2: the same plants on the
+  lines as they are now).
