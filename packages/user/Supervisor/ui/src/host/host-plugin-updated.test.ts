@@ -15,13 +15,14 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
-import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, reloadWords, toHex } from "./host";
+import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
-const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u16, u32, u64 } = psio;
+const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u16, u32, u64, i64 } = psio;
 
 /** Until `check` holds: the turns in between are the host's own (a module is compiled off this thread). */
-export const until = async (check: () => boolean, what: string) => {
+const until = async (check: () => boolean, what: string) => {
     const deadline = Date.now() + 5000;
     while (!check()) {
         if (Date.now() > deadline) throw new Error(`never: ${what}`);
@@ -29,12 +30,12 @@ export const until = async (check: () => boolean, what: string) => {
     }
 };
 /** What is already on its way has happened: for what must NOT follow. */
-export const idle = async () => {
+const idle = async () => {
     for (let i = 0; i < 4; ++i) await new Promise((r) => setTimeout(r, 0));
 };
 
 /** A smallest client plugin (wasm-module.test.ts) whose schema is `version` bytes long: which file a module was made from can be read off it. */
-export const pluginFile = (version: number): Uint8Array => {
+const pluginFile = (version: number): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
@@ -60,17 +61,24 @@ const Message = variant({
 });
 /** psibase::eventKindBit(EventKind::ui): the kind is the top byte of an event's type. */
 const UI = 1n << 56n;
-export type Body = { service: bigint; type: bigint; data: Uint8Array };
+type Body = { service: bigint; type: bigint; data: Uint8Array };
 /** `ipfs`' "this account's site changed" (packages/user/Ipfs/service/src/store.rs `site_changed`): the account, little-endian, and the 32 bytes of its new site folder; all zeros: it has none. */
-export const filesSite = (account: string, folder = 7): Body => {
+const filesSite = (account: string, folder = 7): Body => {
     const data = new Uint8Array(40);
     new DataView(data.buffer).setBigUint64(0, accountNumber(account), true);
     data.fill(folder, 8);
     return { service: accountNumber("ipfs"), type: UI | (1n << 1n), data };
 };
+/** The node's block event (psibase/UiEvent.hpp `BlockEvent`): the block is the published head. */
+const BlockEvent = record("BlockEvent", { blockNum: u32, time: i64, producer: u64, commitNum: u32, blockId: fixedBytes(32), previous: fixedBytes(32) });
+const headIs = (block: number): Body => ({
+    service: accountNumber("transact"),
+    type: UI | (1n << 55n),
+    data: BlockEvent.encodeChecked({ blockNum: block, time: 0n, producer: 1n, commitNum: 0, blockId: new Uint8Array(32), previous: new Uint8Array(32) }) as Uint8Array,
+});
 /** `sites`' SiteFileChanged (packages/user/Sites/include/services/user/Sites.hpp), event bit 1. */
 const SiteFileChanged = record("SiteFileChanged", { site: u64, path: utf8, contentHash: fixedBytes(32) });
-export const sitesFile = (account: string, path: string, hash = 7): Body => ({
+const sitesFile = (account: string, path: string, hash = 7): Body => ({
     service: accountNumber("sites"),
     type: UI | 1n,
     data: SiteFileChanged.encodeChecked({ site: accountNumber(account), path, contentHash: new Uint8Array(32).fill(hash) }) as Uint8Array,
@@ -78,11 +86,11 @@ export const sitesFile = (account: string, path: string, hash = 7): Body => ({
 
 type Fake = { sent: SocketRequest[]; closed: boolean; onopen: any; onmessage: any; onclose: any; onerror: any; binaryType: string; send(d: unknown): void; close(): void };
 
-export const made = (user = "alice") => {
+const made = (user = "alice") => {
     // ------------------------------------------------------------ the node
     /** The file each app's site serves now: its version; "broken": bytes that are no module; absent: none. */
     const serves = new Map<string, number | "broken">();
-    const node = { head: 10, serves, asked: [] as string[], fails: undefined as string | undefined, ignoresCondition: false, stamps304: 0 };
+    const node = { head: 10, serves, asked: [] as string[], views: [] as string[], fails: undefined as string | undefined };
     const tagOf = (version: number | "broken") => `"file-${version}"`;
     const fileOf = (version: number | "broken") =>
         new Response((version === "broken" ? Uint8Array.of(1, 2, 3) : pluginFile(version)) as BodyInit, { headers: { ETag: tagOf(version), "Psibase-Block": String(node.head) } });
@@ -98,7 +106,7 @@ export const made = (user = "alice") => {
         if (node.fails) throw new Error(node.fails);
         const version = serves.get(app);
         if (version === undefined) return { file: "none" as const, block: node.head };
-        if (tag === tagOf(version)) return { file: "same" as const, block: node.stamps304 };
+        if (tag === tagOf(version)) return { file: "same" as const, block: 0 };
         return { file: fileOf(version), block: node.head };
     };
 
@@ -131,6 +139,8 @@ export const made = (user = "alice") => {
             if (method === "wait") return waiting.set(asked, app), outcome({ request: asked });
             return outcome({ request: asked, outside: [reply(app, asked, "ok", `v${runs.get(app)}`)] });
         },
+        /** (A call made on a channel of the dock's.) */
+        callShown: (app: string, method: string) => broker.call(app, method),
         /** A live query: its first answer is the version that runs, and it stays open. */
         live: (app: string) => {
             const asked = ++request;
@@ -138,7 +148,11 @@ export const made = (user = "alice") => {
             return outcome({ request: asked, outside: [{ ...reply(app, asked, "next", null), live: { block: 1, pending: false, followed: true, answer: Uint8Array.of(runs.get(app)!) } }] });
         },
         cancel: (_app: string, asked: number) => (waiting.delete(asked), broker.cancelled.push(asked), outcome()),
-        hostReply: () => outcome(),
+        /** What the host answered a module's host call with. */
+        answered: [] as string[],
+        hostReply: (id: number, method: string, json: string) => (broker.answered.push(`${id} ${method} ${json}`), outcome()),
+        loaded: [] as string[],
+        pluginLoaded: (app: string, added: boolean) => (broker.loaded.push(`${app} ${added}`), outcome()),
         tick: () => outcome(),
         /** The app's plugin emits an event to its pages. */
         emits: (app: string, name: string) => inner.process(outcome({ outside: [{ to: `${app}/view`, from: app, inReplyTo: null, method: name, json: "null" }] })),
@@ -147,6 +161,7 @@ export const made = (user = "alice") => {
     // ------------------------------------------------------------ the host
     const connections: Fake[] = [];
     const logs: string[] = [];
+    const timers: { run: () => void; ms: number }[] = [];
     const host = new ClientHost({
         user,
         chain: "c0ffee",
@@ -155,6 +170,7 @@ export const made = (user = "alice") => {
         subscribed: memorySubscribed([]),
         loadPlugin,
         pluginAgain,
+        loadView: async (app: string) => (node.views.push(app), pluginFile(1)),
         socket: {
             // (What is sent is kept as it was asked, and packed as ever.)
             codec: { ...socketCodec, pack: (asked: SocketRequest) => (connections.at(-1)!.sent.push(asked), socketCodec.pack(asked)) },
@@ -166,12 +182,14 @@ export const made = (user = "alice") => {
             },
         },
         now: () => 0,
-        setTimeout: () => 0,
+        setTimeout: (run: () => void, ms: number) => timers.push({ run, ms }),
         clearTimeout: () => undefined,
         log: (line: string) => void logs.push(line),
     } as unknown as HostDeps);
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; process(outcome: Outcome): void };
-    inner.start = async () => void (inner.broker = broker);
+    // (The broker is this test's: nothing is fetched or compiled for it.)
+    inner.broker = broker;
+    inner.start = async () => undefined;
 
     /** A page of `app` (its channel, as the frame makes it for the app's own page). */
     const page = (app: string, over: Partial<Channel> = { page: true }) => {
@@ -184,6 +202,12 @@ export const made = (user = "alice") => {
             said,
             states: () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : [])),
             replies,
+            /** How often the page was told that its app was updated, and in which blocks. */
+            updated: () => said.flatMap((p) => (p.kind === "app-updated" ? [p.block] : [])),
+            events: () => said.flatMap((p) => (p.kind === "event" ? [p.name] : [])),
+            /** What the page's live queries were told: each answer (the version that gave it) and each end. */
+            lives: () => said.flatMap((p) => (p.kind === "live" ? [`${p.id} v${p.answer[0]}`] : p.kind === "live-end" ? [`${p.id} ended: ${p.message ?? ""}`] : [])),
+            live: (id: number) => host.live(channel, id, Uint8Array.of(1)),
             /** The page connects, and its app's plugin has answered it (or it was told why not). */
             connect: async () => {
                 host.attach(channel);
@@ -212,6 +236,9 @@ export const made = (user = "alice") => {
             tell("EventsSubscribed", { block });
         },
         subscribed: (block: number) => tell("EventsSubscribed", { block }),
+        /** The node published `block`: the head a request is answered from. */
+        head: (block: number) => tell("EventsOfBlock", { block, sub: 0, events: [headIs(block)] }),
+        answer: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 200, body: new TextEncoder().encode("{}") }),
         /** The events of `block` under the subscription `sub` (0: the host's own filters). */
         events: (block: number, bodies: Body[], sub = 0) => tell("EventsOfBlock", { block, sub, events: bodies }),
         reset: (block: number) => tell("EventsReset", { block }),
@@ -219,7 +246,34 @@ export const made = (user = "alice") => {
         drops: () => connections.at(-1)!.onclose({ code: 1006, reason: "" }),
     };
 
-    return { host, inner, node, broker, runs, starts, page, socket, connections, logs };
+    /** A module makes a host call (as the broker hands it out). */
+    const hostCall = (app: string, id: number, method: string, args: unknown, from = app) =>
+        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
+    /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
+    const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
+    /** What was sent on the connection now, each request as it was asked. */
+    const sent = () => connections.at(-1)!.sent;
+    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, hostCall, subscribes, sent };
+};
+
+/** The app's page is open and answered by version 1; the host hears the node from block 10 on. */
+const running = async (app = "shop", hears = true) => {
+    const h = made();
+    h.node.serves.set(app, 1);
+    const open = h.page(app);
+    await open.connect();
+    if (hears) h.socket.open(10, app);
+    // (What is looked at from here on is what follows.)
+    h.node.asked.length = 0;
+    open.said.length = 0;
+    return { h, open };
+};
+/** The app is upgraded on the network in `block` (`version` null: its site is removed), and the node tells whoever listens. */
+const upgraded = (h: ReturnType<typeof made>, app: string, block: number, version: number | "broken" | null = 2) => {
+    if (version === null) h.node.serves.delete(app);
+    else h.node.serves.set(app, version);
+    h.node.head = block;
+    h.socket.events(block, [filesSite(app, version === null ? 0 : 7)]);
 };
 
 describe("an app's client plugin was upgraded on the network while a host runs the one before (gofractally/psibase#2705)", () => {
@@ -257,5 +311,507 @@ describe("an app's client plugin was upgraded on the network while a host runs t
         await next.connect();
         expect(await next.call()).toBe('1 ok "v2"');
         expect(h.starts).toEqual(["shop v1", "shop v2"]);
+    });
+});
+
+describe("the node tells of a changed site: the host notes it, tells the app's open pages once, and fetches nothing", () => {
+    it("AN APP THIS HOST DOES NOT RUN: nothing is asked of the node, no page is told anything, and nothing is kept of it (anybody can make every host hear one by writing to their own site)", async () => {
+        const { h, open } = await running();
+        const before = open.said.length;
+        for (let block = 11; block < 40; ++block) h.socket.events(block, [filesSite("mallory"), sitesFile("mallory", "/client/client-plugin.wasm"), sitesFile("eve", "")]);
+        await idle();
+        expect(h.node.asked).toEqual([]);
+        expect(open.said.length).toBe(before);
+        expect((h.host as unknown as { changed: Map<string, number> }).changed.size).toBe(0);
+        // And a page of the app that IS run, connecting after all that, has nothing asked for it either.
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual([]);
+        expect(await next.call()).toBe('1 ok "v1"');
+    });
+
+    it("THE APP IT RUNS: nothing is fetched and nothing restarted for the event itself; the app's open pages are told ONCE that it was updated, and a page of another app is told nothing", async () => {
+        const { h, open } = await running();
+        const second = h.page("shop");
+        const other = h.page("tokens");
+        h.node.serves.set("tokens", 1);
+        await second.connect();
+        await other.connect();
+        h.node.asked.length = 0;
+        upgraded(h, "shop", 12);
+        // A second change while the file is still the one from before the first: not told again.
+        upgraded(h, "shop", 13, 3);
+        await idle();
+        expect(open.updated()).toEqual([12]);
+        expect(second.updated()).toEqual([12]);
+        expect(other.updated()).toEqual([]);
+        expect(h.node.asked).toEqual([]);
+        expect(h.starts).toEqual(["shop v1", "tokens v1"]);
+        // The page goes on being answered by what runs: the event replaced nothing.
+        expect(await open.call()).toBe('1 ok "v1"');
+    });
+
+    it("told again for a change that comes AFTER the app's file was asked for again and found the same", async () => {
+        const { h, open } = await running();
+        h.socket.events(12, [filesSite("shop")]);
+        h.socket.head(12);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        h.socket.events(14, [filesSite("shop")]);
+        expect(open.updated()).toEqual([12, 14]);
+    });
+
+    it("`sites` tells of ONE FILE: the plugin's path marks the app, an EMPTY path (some file, whose path did not fit) marks it, and any other file of the site does not", async () => {
+        for (const [path, asks] of [["/client/client-plugin.wasm", true], ["", true], ["/index.html", false], ["/client/client-plugin.wasm.map", false]] as const) {
+            const { h, open } = await running("profiles");
+            h.node.serves.set("profiles", 2);
+            h.node.head = 12;
+            h.socket.events(12, [sitesFile("profiles", path)]);
+            expect(open.updated(), path).toEqual(asks ? [12] : []);
+            const next = h.page("profiles");
+            await next.connect();
+            expect(h.node.asked, path).toEqual(asks ? ['profiles if not "file-1" at 12'] : []);
+            expect(await next.call(), path).toBe(asks ? '1 ok "v2"' : '1 ok "v1"');
+        }
+    });
+
+    it("an event that is neither (another event of the same services, another service's) marks nothing", async () => {
+        const { h, open } = await running();
+        const files = filesSite("shop");
+        const site = sitesFile("shop", "");
+        h.socket.events(12, [
+            // `ipfs`' "this account's files changed" (index 0), `sites`' bit 2, and the right bits from a service that is neither.
+            { ...files, type: (1n << 56n) | 1n },
+            { ...site, type: (1n << 56n) | 2n },
+            { ...files, service: accountNumber("mallory") },
+            { ...site, service: accountNumber("mallory") },
+            // Bytes that are no such event's data.
+            { ...files, data: Uint8Array.of(1, 2, 3) },
+            { ...site, data: Uint8Array.of(1, 2, 3) },
+        ]);
+        expect(open.updated()).toEqual([]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual([]);
+    });
+
+    it("A GUEST'S HOST asks the node for no such events (the node tells a guest of blocks only, and closes the socket of one that asks more); a user's asks for these two and no other", async () => {
+        const guest = made("");
+        guest.socket.open(10);
+        expect(guest.sent()[0].subscribe).toEqual([{ service: accountNumber("transact"), mask: 1n << 55n, kinds: 1 }]);
+        const user = made();
+        user.socket.open(10);
+        expect(user.sent()[0].subscribe).toEqual([
+            { service: accountNumber("transact"), mask: 1n << 55n, kinds: 1 },
+            { service: accountNumber("ipfs"), mask: 2n, kinds: 1 },
+            { service: accountNumber("sites"), mask: 1n, kinds: 1 },
+        ]);
+    });
+});
+
+describe("a page of a marked app connects: the file is asked for again, conditionally, and the answer decides", () => {
+    it("THE SAME FILE: nothing is restarted and nothing a plugin or a page holds is touched; the mark is cleared (the next page asks nothing)", async () => {
+        const { h, open } = await running();
+        open.live(1);
+        h.subscribes("shop", 41);
+        await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
+        const requests = h.sent().length;
+        // The site changed in block 12 (another file of it), and the node has published that block.
+        h.node.head = 12;
+        h.socket.events(12, [filesSite("shop")]);
+        h.socket.head(12);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(h.starts).toEqual(["shop v1"]);
+        expect(await next.call()).toBe('1 ok "v1"');
+        // The page that was open: answered as before, its live query open, told of no other state.
+        expect(open.states()).toEqual([]);
+        expect(open.lives()).toEqual(["1 v1"]);
+        expect(await open.call()).toBe('1 ok "v1"');
+        expect(h.broker.cancelled).toEqual([]);
+        // The plugin's subscription is still the node's: nothing was unsubscribed.
+        expect(h.sent().length).toBe(requests);
+        // Cleared: another page connects and nothing is asked.
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+    });
+
+    it("ANOTHER FILE: it is started once, in the place of the one that ran; the request names the content id it started from and the event's block", async () => {
+        const { h } = await running();
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(h.starts).toEqual(["shop v1", "shop v2"]);
+        expect(next.states()).toEqual(["starting", "live"]);
+        // What runs now is of the event's block: a page that connects after asks nothing.
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(h.starts).toEqual(["shop v1", "shop v2"]);
+    });
+
+    it("TWO PAGES THAT CONNECT AT ONCE: asked once, started once, and both are answered by the new plugin (neither is told to load again)", async () => {
+        const { h } = await running();
+        upgraded(h, "shop", 12);
+        const one = h.page("shop");
+        const two = h.page("shop");
+        h.host.attach(one.channel);
+        h.host.attach(two.channel);
+        await until(() => [one, two].every((p) => p.states().at(-1) === "live"), "both pages are live");
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(h.starts).toEqual(["shop v1", "shop v2"]);
+        expect(await one.call()).toBe('1 ok "v2"');
+        expect(await two.call()).toBe('1 ok "v2"');
+        expect(one.states()).toEqual(["starting", "live"]);
+        expect(two.states()).toEqual(["starting", "live"]);
+    });
+
+    it("THE PAGE THAT CONNECTS is answered by NOTHING until the node has said: its call waits for the answer, and is answered by the new plugin", async () => {
+        const { h } = await running();
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        h.host.attach(next.channel);
+        // (Called in the same turn as the connect: the plugin that runs then is the old one.)
+        expect(await next.call()).toBe('1 ok "v2"');
+    });
+
+    it("EVERY OTHER PAGE OF THE APP that was open is told, once, to load again, and is refused from then on in those words: its calls, its live queries, the plugin's events", async () => {
+        const { h, open } = await running();
+        open.live(1);
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        const words = "shop was updated on the network: reload this page";
+        expect(reloadWords("shop")).toBe(words);
+        expect(open.states()).toEqual([`stale: ${words}`]);
+        // What it had open at the instance that ended: answered by the broker, in its words.
+        expect(open.lives()).toEqual(["1 v1", "1 ended: instance-ended: the module was started again"]);
+        // What it asks from here on is NOT answered by a plugin it was not built for.
+        expect(await open.call()).toBe(`1 host unavailable ${words}`);
+        open.live(2);
+        await until(() => open.lives().length === 3, "the page's second live query is answered");
+        expect(open.lives().at(-1)).toBe(`2 ended: ${words}`);
+        h.broker.emits("shop", "changed");
+        expect(open.events()).toEqual([]);
+        expect(next.events()).toEqual(["changed"]);
+        // The socket's state is not told to it as if it were served (it would read as live again).
+        h.socket.drops();
+        expect(open.states().at(-1)).toBe(`stale: ${words}`);
+        expect(next.states().at(-1)).toMatch(/^stale: lost: /);
+    });
+
+    it("A CALL UNDER WAY at the plugin that is replaced is answered: the instance ended (the broker's word), and the page is told to load again", async () => {
+        const { h, open } = await running();
+        h.host.call(open.channel, 7, "wait", "[]");
+        await idle();
+        expect(open.replies()).toEqual([]);
+        upgraded(h, "shop", 12);
+        await h.page("shop").connect();
+        expect(open.replies()).toEqual(["7 plugin - instance-ended: the module was started again"]);
+        expect(open.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+    });
+
+    it("THE DOCK'S OWN CHANNEL to the app's plugin is no page of the app (the dock's code is not the app's): it is not told to load again, and goes on with the plugin that runs", async () => {
+        const h = made();
+        h.node.serves.set("shop", 1);
+        const dock = h.page("shop", { shell: "home" });
+        await dock.connect();
+        h.socket.open(10);
+        dock.said.length = 0;
+        upgraded(h, "shop", 12);
+        await h.page("shop", { shell: "home", page: true }).connect();
+        expect(dock.states()).toEqual([]);
+        // (Told that the app was updated, as every channel of the app is.)
+        expect(dock.updated()).toEqual([12]);
+        expect(await dock.call()).toBe('1 ok "v2"');
+    });
+
+    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), its schema, and the count of its failures", async () => {
+        const { h } = await running();
+        h.subscribes("shop", 41);
+        await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
+        const sub = h.sent().find((r) => r.query)!.query!.sub;
+        h.socket.answer(sub, 10);
+        const inner = h.host as unknown as { subs: Map<number, { app: string }>; failedSubs: Map<string, unknown>; failedReads: Map<string, unknown> };
+        inner.failedSubs.set("shop", { count: 6, at: 0 });
+        inner.failedReads.set("shop", { count: 6, at: 0 });
+        expect([...inner.subs.values()].map((s) => s.app)).toEqual(["shop", "shop"]);
+        const answered = h.broker.answered.length;
+        upgraded(h, "shop", 12);
+        // (The terminal's view of the app is given the schema of the plugin that runs.)
+        const terminal = h.page("shop", { shell: SHELL_APP });
+        await terminal.connect();
+        expect([...inner.subs.values()]).toEqual([]);
+        expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
+        expect(inner.failedSubs.has("shop")).toBe(false);
+        expect(inner.failedReads.has("shop")).toBe(false);
+        // Nothing more is said to a call of the instance that is gone: not the head that moves on either.
+        h.socket.head(13);
+        expect(h.broker.answered.length).toBe(answered);
+        h.host.viewModule(terminal.channel, 1);
+        await until(() => terminal.said.some((p) => p.kind === "view-module"), "the terminal is given the view");
+        const view = terminal.said.find((p) => p.kind === "view-module")!;
+        expect(view.kind === "view-module" && view.ok && view.schema.length).toBe(2);
+    });
+
+    it("THE NEW FILE DOES NOT START (it is no module; or the broker cannot read its schema): the page that connected is told why and is answered by neither plugin; the one that ran keeps running for the pages it has; the next page asks again", async () => {
+        for (const how of ["no module", "refused by the broker"] as const) {
+            const { h, open } = await running();
+            if (how === "no module") upgraded(h, "shop", 12, "broken");
+            else {
+                upgraded(h, "shop", 12);
+                h.broker.refuses = "the schema of shop cannot be read";
+            }
+            const next = h.page("shop");
+            await next.connect();
+            const said = next.states().at(-1)!;
+            expect(said, how).toMatch(/^stale: shop was updated on the network, and its new client plugin does not start: /);
+            if (how === "refused by the broker") expect(said).toBe("stale: shop was updated on the network, and its new client plugin does not start: the schema of shop cannot be read");
+            expect(await next.call(), how).toBe(`1 host unavailable ${said.slice("stale: ".length)}`);
+            next.live(1);
+            await until(() => next.lives().length > 0, "the live query is answered");
+            expect(next.lives(), how).toEqual([`1 ended: ${said.slice("stale: ".length)}`]);
+            // The page that was open: untouched, and answered by what still runs.
+            expect(h.starts, how).toEqual(["shop v1"]);
+            expect(open.states(), how).toEqual([]);
+            expect(await open.call(), how).toBe('1 ok "v1"');
+            // Not settled: a page that connects after a good file is there is answered by it.
+            h.broker.refuses = undefined;
+            h.node.serves.set("shop", 3);
+            const later = h.page("shop");
+            await later.connect();
+            expect(await later.call(), how).toBe('1 ok "v3"');
+            expect(h.node.asked.length, how).toBe(2);
+        }
+    });
+
+    it("THE NODE COULD NOT BE ASKED: nothing is known, so nothing changes (the page is answered by what runs) and nothing is settled (the next page asks again)", async () => {
+        const { h } = await running();
+        upgraded(h, "shop", 12);
+        h.node.fails = "refused: the node did not give shop's client plugin (503)";
+        const next = h.page("shop");
+        await next.connect();
+        expect(next.states()).toEqual(["starting", "live"]);
+        expect(await next.call()).toBe('1 ok "v1"');
+        expect(h.logs.some((line) => line.includes("shop: its client plugin could not be asked for again: refused: the node did not give shop's client plugin (503)"))).toBe(true);
+        h.node.fails = undefined;
+        const later = h.page("shop");
+        await later.connect();
+        expect(await later.call()).toBe('1 ok "v2"');
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12', 'shop if not "file-1" at 12']);
+    });
+
+    it("AN ANSWER THAT IS NOT KNOWN TO BE OF THE EVENT'S BLOCK settles nothing: a `same` comes without a stamp, and one asked for before the node was seen at that block leaves the mark (the next page asks again; after the block was seen, it is cleared)", async () => {
+        const { h } = await running();
+        // The site changed in block 12, which the node has not published yet: the host has seen it at 10.
+        h.socket.events(12, [filesSite("shop")]);
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12', 'shop if not "file-1" at 12']);
+        h.socket.head(12);
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked.length).toBe(3);
+        expect(h.starts).toEqual(["shop v1"]);
+    });
+
+    it("ANOTHER FILE of a block BEFORE the event's (the node did not get there in the time it waits) is started, and the mark stays: the next page asks again", async () => {
+        const { h } = await running();
+        h.socket.events(12, [filesSite("shop")]);
+        h.node.serves.set("shop", 2);
+        h.node.head = 11;
+        const next = h.page("shop");
+        await next.connect();
+        expect(await next.call()).toBe('1 ok "v2"');
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12', 'shop if not "file-2" at 12']);
+    });
+});
+
+describe("what the host could not hear it does not assume", () => {
+    it("NO EVENT CONNECTION: every page that connects to a plugin that runs has its file asked for once, with no block to wait for; the same file restarts nothing", async () => {
+        const { h } = await running("shop", false);
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 0', 'shop if not "file-1" at 0']);
+        expect(h.starts).toEqual(["shop v1"]);
+        expect(h.connections).toHaveLength(0);
+    });
+
+    it("the page whose connect STARTS the plugin asks once, not twice; nor does a second page that connects while the file is on its way", async () => {
+        const h = made();
+        h.node.serves.set("shop", 1);
+        const one = h.page("shop");
+        const two = h.page("shop");
+        h.host.attach(one.channel);
+        h.host.attach(two.channel);
+        await until(() => [one, two].every((p) => p.states().at(-1) === "live"), "both pages are live");
+        expect(h.node.asked).toEqual(["shop"]);
+    });
+
+    it("THE CONNECTION BEGINS TO BE HEARD at a block: a plugin whose file is of a block before it is asked for once (what there was in between was not heard); one whose file is of that block or later is not", async () => {
+        const h = made();
+        h.node.serves.set("shop", 1);
+        h.node.serves.set("tokens", 1);
+        h.node.head = 9;
+        await h.page("shop").connect();
+        h.node.head = 10;
+        await h.page("tokens").connect();
+        h.socket.open(10);
+        h.node.asked.length = 0;
+        await h.page("tokens").connect();
+        expect(h.node.asked).toEqual([]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 10']);
+        // (10 was not seen published yet: asked once more, then no more.)
+        h.socket.head(10);
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked.length).toBe(2);
+    });
+
+    it("THE CONNECTION DROPS: nothing is heard, and every page that connects asks again, until the next connection says from which block on it is heard", async () => {
+        const { h } = await running();
+        h.socket.head(10);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual([]);
+        h.socket.drops();
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 0', 'shop if not "file-1" at 0']);
+    });
+
+    it("THE CHAIN SWITCHED FORKS (the node says events were lost): what each file was known to be of was of the other branch, and every plugin is asked for again", async () => {
+        const { h } = await running();
+        h.socket.head(10);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual([]);
+        h.socket.reset(9);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 9']);
+    });
+});
+
+describe("an app that had no client plugin has one now; an app whose plugin runs has none any more", () => {
+    it("NONE BEFORE: the node said `not there`, the app's site changed, a page connects: the file is asked for plainly, started, and the page is answered by it; the page that was told `no client plugin` is told to load again", async () => {
+        const h = made();
+        const open = h.page("shop");
+        await open.connect();
+        expect(open.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        h.socket.open(10, "tokens");
+        h.node.asked.length = 0;
+        upgraded(h, "shop", 12, 1);
+        expect(open.updated()).toEqual([12]);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(["shop if not - at 12"]);
+        expect(await next.call()).toBe('1 ok "v1"');
+        expect(open.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+    });
+
+    it("NONE BEFORE and none now: nothing is started, and it is settled (the next page asks nothing)", async () => {
+        const h = made();
+        await h.page("shop").connect();
+        h.socket.open(10, "tokens");
+        h.node.asked.length = 0;
+        upgraded(h, "shop", 12, null);
+        const next = h.page("shop");
+        await next.connect();
+        expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(["shop if not - at 12"]);
+        expect(h.starts).toEqual([]);
+    });
+
+    it("NONE NOW (the site was removed: told with a site folder of zeros): the page that connects is refused as for an app that has none; the pages that were open are told to load again and what they had open is answered; the module that ran is asked nothing more and given nothing more", async () => {
+        const { h, open } = await running();
+        open.live(1);
+        h.host.call(open.channel, 7, "wait", "[]");
+        h.subscribes("shop", 41);
+        await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
+        upgraded(h, "shop", 12, null);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        expect(await next.call()).toBe("1 host unavailable shop has no client plugin");
+        // The page that was open.
+        expect(open.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+        expect(open.replies()).toEqual(["7 host unavailable shop has no client plugin"]);
+        expect(open.lives()).toEqual(["1 v1", "1 ended: shop has no client plugin"]);
+        expect(await open.call()).toBe("1 host unavailable shop was updated on the network: reload this page");
+        // What the host held for the module: its subscription is the node's no more.
+        expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
+        // The module is still in the broker (which cannot end one): whatever it asks of the host is refused.
+        const answered = h.broker.answered.length;
+        h.hostCall("shop", 55, "table_get", { table: "t", key: "k" });
+        h.subscribes("shop", 56);
+        expect(h.broker.answered.slice(answered)).toEqual([
+            '55 error "host: shop has no client plugin on the network any more"',
+            '56 error "host: shop has no client plugin on the network any more"',
+        ]);
+        expect(h.starts).toEqual(["shop v1"]);
+    });
+});
+
+describe("a plugin that runs with no page of its own (another app's plugin addressed it): any page's connect is its moment", () => {
+    /** The exchange's page is open, and its plugin addressed the wallet's: the broker asked the host for it. */
+    const addressed = async (hears = true) => {
+        const h = made();
+        h.node.serves.set("exchange", 1);
+        h.node.serves.set("tokens", 1);
+        const open = h.page("exchange");
+        await open.connect();
+        h.hostCall("tokens", 0, "load_plugin", { app: "tokens" }, "host");
+        await until(() => h.broker.loaded.length > 0, "the wallet's plugin is loaded for the plugin that addressed it");
+        expect(h.broker.loaded).toEqual(["tokens true"]);
+        if (hears) {
+            h.socket.open(10, "exchange");
+            h.socket.head(10);
+        }
+        h.node.asked.length = 0;
+        return { h, open };
+    };
+
+    it("ONLY THE EXCHANGE IS OPEN, the wallet's plugin was upgraded, the exchange is loaded again: the wallet's plugin is the new one, before the exchange's page is answered", async () => {
+        const { h, open } = await addressed();
+        upgraded(h, "tokens", 12);
+        h.host.detach(open.channel);
+        const again = h.page("exchange");
+        await again.connect();
+        expect(h.node.asked).toEqual(['tokens if not "file-1" at 12']);
+        expect(h.starts).toEqual(["exchange v1", "tokens v1", "tokens v2"]);
+        // (Started before the page was told it is live: what the page then asks reaches the new one.)
+        expect(h.runs.get("tokens")).toBe(2);
+        expect(again.states()).toEqual(["starting", "live"]);
+        expect(await again.call()).toBe('1 ok "v1"');
+    });
+
+    it("A MARKED PLUGIN THAT HAS A PAGE is left to that page's connect: another app's page connecting does not touch it", async () => {
+        const { h } = await addressed();
+        const wallet = h.page("tokens");
+        await wallet.connect();
+        wallet.said.length = 0;
+        upgraded(h, "tokens", 12);
+        await h.page("exchange").connect();
+        expect(h.node.asked).toEqual([]);
+        expect(h.starts).toEqual(["exchange v1", "tokens v1"]);
+        expect(wallet.states()).toEqual([]);
+        expect(wallet.updated()).toEqual([12]);
+        expect(await wallet.call()).toBe('1 ok "v1"');
+    });
+
+    it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all", async () => {
+        const { h } = await addressed();
+        await h.page("exchange").connect();
+        h.socket.events(12, [filesSite("mallory")]);
+        await h.page("exchange").connect();
+        expect(h.node.asked).toEqual([]);
+    });
+
+    it("the host hears NOTHING: each page's connect asks once for each plugin that has no page (and for its own)", async () => {
+        const { h } = await addressed(false);
+        await h.page("exchange").connect();
+        expect([...h.node.asked].sort()).toEqual(['exchange if not "file-1" at 0', 'tokens if not "file-1" at 0']);
     });
 });
