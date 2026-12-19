@@ -1,11 +1,37 @@
 #!/usr/bin/python
 
+import os
 import time
 import unittest
 
 import predicates
 import psinode
 import testutil
+
+
+# What the C++ node does not have, each with why. The parts of the tests
+# below that are about one of these are not run against the C++ node, and
+# the run says so by name; everything else is.
+CPP_NODE_HAS_NOT = {
+    'a locked vault':
+        "the C++ node has a vault only as a test node (--insecure-test-mode; TestVault.hpp). "
+        "Started without the option it has no vault that could be locked: it is the node it "
+        "always was, with the keys of its configuration. The vault a passkey unlocks is the "
+        "Rust node's",
+    'no plain HTTP on a port':
+        "outside test mode the rule for a C++ node that listens on TCP is AdminLogin's "
+        "(a passkey or the means to enrol one; test_admin_login.py), in its own words, not "
+        "the Rust node's \"nothing is served over plain HTTP on a port\"",
+}
+
+
+def cpp_node_has_not(node, what):
+    '''Whether `node` is the C++ node, which does not have `what`
+    (CPP_NODE_HAS_NOT); if so, said once in the run's output.'''
+    if 'psinode-rs' in os.path.basename(node.executable):
+        return False
+    print('C++ node: not checked, it does not have %s: %s' % (what, CPP_NODE_HAS_NOT[what]), flush=True)
+    return True
 
 
 class TestVault(unittest.TestCase):
@@ -53,36 +79,38 @@ class TestVault(unittest.TestCase):
             self.assertEqual(reply.json(), [claim])
         signed = a.get_block_header()['blockNum']
 
-        # Started locked: the node has no key, and does nothing but answer
-        # x-admin's host (VAULT.md, sections 8 and 10)
-        a.shutdown()
-        a.insecure_test_mode = False
-        a.start()
-        # (Its socket is nobody's way in: an admin route is refused, and
-        # so is a request to stop the node. The fault: a node that is not
-        # a test node stopped, or read, by whoever reaches its socket.)
-        with a.get('/native/admin/keys', service='x-admin') as reply:
-            self.assertEqual(reply.status_code, 401)
-        with a.post('/shutdown', service='x-admin', json={'force': False}) as reply:
-            self.assertEqual(reply.status_code, 401)
-        time.sleep(1)
-        self.assertIsNone(a.child.poll())
-        for service in ('transact', 'common-api', None):
-            with a.get('/common/tapos/head', service=service) as reply:
+        cpp = cpp_node_has_not(a, 'a locked vault')
+        if not cpp:
+            # Started locked: the node has no key, and does nothing but answer
+            # x-admin's host (VAULT.md, sections 8 and 10)
+            a.shutdown()
+            a.insecure_test_mode = False
+            a.start()
+            # (Its socket is nobody's way in: an admin route is refused, and
+            # so is a request to stop the node. The fault: a node that is not
+            # a test node stopped, or read, by whoever reaches its socket.)
+            with a.get('/native/admin/keys', service='x-admin') as reply:
+                self.assertEqual(reply.status_code, 401)
+            with a.post('/shutdown', service='x-admin', json={'force': False}) as reply:
+                self.assertEqual(reply.status_code, 401)
+            time.sleep(1)
+            self.assertIsNone(a.child.poll())
+            for service in ('transact', 'common-api', None):
+                with a.get('/common/tapos/head', service=service) as reply:
+                    self.assertEqual(reply.status_code, 503)
+                    self.assertEqual(reply.text, "The node has no key yet: an admin signs in at x-admin to unlock the node's vault")
+            # A browser that asks for the node's own front page is sent to
+            # x-admin's, where an admin signs in; the answer is not remembered
+            with a.get('/', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 302)
+                self.assertRegex(reply.headers['Location'], r'^https?://x-admin\.[^/]+/$')
+                self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            # (an app's page is not the node's front page)
+            with a.get('/', service='transact', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
                 self.assertEqual(reply.status_code, 503)
-                self.assertEqual(reply.text, "The node has no key yet: an admin signs in at x-admin to unlock the node's vault")
-        # A browser that asks for the node's own front page is sent to
-        # x-admin's, where an admin signs in; the answer is not remembered
-        with a.get('/', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
-            self.assertEqual(reply.status_code, 302)
-            self.assertRegex(reply.headers['Location'], r'^https?://x-admin\.[^/]+/$')
-            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
-        # (an app's page is not the node's front page)
-        with a.get('/', service='transact', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
-            self.assertEqual(reply.status_code, 503)
-        with a.log() as f:
-            self.assertIn("Until then the node answers only x-admin's host", f.read())
-        time.sleep(4)
+            with a.log() as f:
+                self.assertIn("Until then the node answers only x-admin's host", f.read())
+            time.sleep(4)
 
         # The variable that unlocked a test node before the option is
         # refused by name: a script that still sets it is told
@@ -104,21 +132,22 @@ class TestVault(unittest.TestCase):
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('refused on a node that listens beyond this machine', f.read())
-        # and without the option such a node does not start either: nothing
-        # is served over plain HTTP on a port, on this machine's own address
-        # either
-        a.insecure_test_mode = False
-        with self.assertRaises(Exception):
-            a.start()
-        a.shutdown(force=True)
-        with a.log() as f:
-            self.assertIn('nothing is served over plain HTTP on a port', f.read())
-        a.listen = ['127.0.0.1:0']
-        with self.assertRaises(Exception):
-            a.start()
-        a.shutdown(force=True)
-        with a.log() as f:
-            self.assertIn('listen = 127.0.0.1:0: nothing is served over plain HTTP on a port', f.read())
+        if not cpp_node_has_not(a, 'no plain HTTP on a port'):
+            # and without the option such a node does not start either: nothing
+            # is served over plain HTTP on a port, on this machine's own address
+            # either
+            a.insecure_test_mode = False
+            with self.assertRaises(Exception):
+                a.start()
+            a.shutdown(force=True)
+            with a.log() as f:
+                self.assertIn('nothing is served over plain HTTP on a port', f.read())
+            a.listen = ['127.0.0.1:0']
+            with self.assertRaises(Exception):
+                a.start()
+            a.shutdown(force=True)
+            with a.log() as f:
+                self.assertIn('listen = 127.0.0.1:0: nothing is served over plain HTTP on a port', f.read())
         a.insecure_test_mode = True
         a.listen = []
         # nor on one that has a name others resolve, though it listens
@@ -138,8 +167,9 @@ class TestVault(unittest.TestCase):
         # Unlocked again: the same key, and the chain goes on
         a.start()
         self.assertEqual(claims(), [claim])
-        # (nothing was produced while it was locked)
-        self.assertLessEqual(a.get_block_header()['blockNum'], signed + 3)
+        # (nothing was produced while it was locked; the C++ node was not)
+        if not cpp:
+            self.assertLessEqual(a.get_block_header()['blockNum'], signed + 3)
         a.wait(predicates.new_block())
         self.assertGreater(a.get_block_header()['blockNum'], signed)
 
@@ -150,6 +180,8 @@ class TestVault(unittest.TestCase):
         does not connect to the peer of its configuration and takes no
         block; started unlocked it connects and follows.'''
         (a, b) = cluster.complete(*testutil.generate_names(2))
+        if cpp_node_has_not(a, 'a locked vault'):
+            self.skipTest('the C++ node has no locked vault: ' + CPP_NODE_HAS_NOT['a locked vault'])
         a.boot(packages=['Minimal', 'Explorer'])
         b.wait(predicates.new_block())
         b.shutdown()

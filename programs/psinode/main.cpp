@@ -1964,7 +1964,7 @@ void run(const std::string&                        db_path,
    sharedState->setTrace(transaction_traces);
    // A test node's vault: null unless the node was started with
    // --insecure-test-mode and main() did not refuse it
-   sharedState->setTestVault(std::move(test_vault));
+   sharedState->setTestVault(test_vault);
    auto system      = sharedState->getSystemContext();
    // The index requests of a block are run at the block's join
    // (BlockContext::writeRevision), on the chain's thread: what the Rust
@@ -2801,14 +2801,42 @@ void run(const std::string&                        db_path,
              });
       };
 
-      http_config->new_key = [&chainContext, &node, &prover, &db_path, &runResult, getPKCS11Slot](
-                                 std::vector<char> json, auto callback)
+      http_config->new_key = [&chainContext, &node, &prover, &db_path, &runResult, getPKCS11Slot,
+                              test_vault](std::vector<char> json, auto callback)
       {
          NewKeyRequest key;
          if (auto status = psio::decode_json_checked(psio::ijson{}, json, key); !status.ok())
             return callback(std::string(status.error().what));
          if (!verifiedKeyType(key.service))
             return callback("Not implemented for native signing: " + key.service.str());
+         // A TEST NODE's key is the one in its vault (TestVault.hpp,
+         // node.block-signing): asked to make a key, with no key given and
+         // no device named, it answers that key's claim. No other key is
+         // made and none goes to the config file, as on the Rust node
+         // (test_vault.py). (The fault: a test node that answers a key it
+         // does not sign its blocks with.)
+         if (test_vault && !key.rawData && (!key.device || key.device->empty()))
+         {
+            return boost::asio::post(
+                chainContext,
+                [test_vault, callback = std::move(callback), key = std::move(key)]() mutable
+                {
+                   try
+                   {
+                      std::vector<Claim> claim;
+                      psibase::TestVaultProver{test_vault}.get(claim);
+                      check(!claim.empty(), "the node's vault is locked");
+                      check(claim[0].service == key.service, "a test node's key is of " +
+                                                                 claim[0].service.str() + ", not " +
+                                                                 key.service.str());
+                      callback([result = std::move(claim)]() mutable { return jsonBody(result); });
+                   }
+                   catch (std::exception& e)
+                   {
+                      callback(e.what());
+                   }
+                });
+         }
          boost::asio::post(
              chainContext,
              [&node, &prover, &db_path, &runResult, getPKCS11Slot, callback = std::move(callback),
