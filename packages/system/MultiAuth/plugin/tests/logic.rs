@@ -1611,3 +1611,53 @@ fn an_action_whose_sender_is_the_account_under_its_other_text_can_be_sent() {
         None
     );
 }
+
+/// THE ADDRESS OF AN ACCOUNT'S PAGE TAKES NAMES ONLY (the page's own rule,
+/// and the host's for an account in a path). An account whose number does
+/// not give its name back has no name this plugin can write: its world has
+/// no call that names an account. Its action is shown with NO address
+/// rather than one that opens nothing, and the line stands, with the text
+/// of the number.
+#[test]
+fn an_action_of_an_account_whose_number_gives_no_name_is_shown_with_no_address() {
+    let team = "our-team-of-2026-treasur";
+    let one = [act(team, "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args(team, &one, "", None).unwrap(),
+    );
+    assert_eq!(
+        headline(&propose),
+        "Propose to #kqeh35ftkuwaa: tokens · credit"
+    );
+    // (`/#/#kqeh35ftkuwaa/waiting` opens nothing.)
+    assert_eq!(detail(&propose), None);
+    let member = NewMember {
+        account: Some("alice".to_string()),
+        key: None,
+        level: "approve".to_string(),
+        label: String::new(),
+    };
+    let args = set_record_proposal(team, &[member], 1, 1, false, 0, "").unwrap();
+    let (_, list, ..) = psio::from_pssz::<Proposed>(&args).unwrap();
+    assert_eq!(
+        detail(&act(team, "auth-multi", "setRecord", &list[0].rawData)),
+        None
+    );
+    let invites = psio::to_pssz(&(name(team), vec![(name("erin"), 3u8, String::new())]));
+    assert_eq!(
+        detail(&act(team, "auth-multi", "inviteMembers", &invites)),
+        None
+    );
+    // A numbered account's text is no name the address takes either.
+    let numbered = [act("larimerllc+3", "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc+3", &numbered, "", None).unwrap(),
+    );
+    assert_eq!(detail(&propose), None);
+}

@@ -545,22 +545,39 @@ pub fn cautions(act: &Act) -> Vec<String> {
     }
 }
 
-/// The page of this service's own site that shows the action in full.
+/// The address of an account's page on this service's own site. THE
+/// PAGE'S ADDRESS TAKES NAMES ONLY: a small letter, then small letters,
+/// digits and `-`, 24 at the most (the page's own rule, and the host's for
+/// an account in a path; none of these needs escaping). An account whose
+/// number does not give its name back is `#...` here (this plugin's world
+/// has no call that names an account), and a numbered account is `name+3`:
+/// neither is such a name, and neither gets an address that opens nothing.
+fn address(role: AccountNumber, tab: &str) -> Option<String> {
+    let name = role.to_string();
+    let mut letters = name.bytes();
+    let takes = name.len() <= 24
+        && letters.next().is_some_and(|b| b.is_ascii_lowercase())
+        && letters.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    takes.then(|| format!("/#/{name}/{tab}"))
+}
+
+/// The page of this service's own site that shows the action in full; none
+/// where the account's page cannot be addressed ([`address`]).
 pub fn detail(act: &Act) -> Option<String> {
     match method_name(&act.method).as_str() {
         "propose" => {
             psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data)
                 .ok()
-                .map(|(role, ..)| format!("/#/{role}/waiting"))
+                .and_then(|(role, ..)| address(role, "waiting"))
         }
         "setRecord" => {
             psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data)
                 .ok()
-                .map(|(role, ..)| format!("/#/{role}/people"))
+                .and_then(|(role, ..)| address(role, "people"))
         }
         "inviteMembers" => psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data)
             .ok()
-            .map(|(role, _)| format!("/#/{role}/people")),
+            .and_then(|(role, _)| address(role, "people")),
         _ => None,
     }
 }

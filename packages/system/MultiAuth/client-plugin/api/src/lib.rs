@@ -252,9 +252,12 @@ pub struct Wrapped {
 /// What `render` answers for one of this service's own actions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Rendered {
-    /// At most 60 characters.
+    /// At most 60 characters. An account is said by its name; one the host
+    /// has no name for, as the text of its number.
     pub headline: String,
-    /// A path on this service's own site that shows it in full.
+    /// A path on this service's own site that shows it in full. EMPTY:
+    /// NONE (an account's page is addressed by the account's name: there is
+    /// no address for an account the host has no name for).
     pub detail: String,
 }
 
@@ -264,6 +267,7 @@ pub struct Working {
     /// `none`, `deciding`, `sent` or `declined`.
     pub state: String,
     pub headline: String,
+    /// A path on this service's own site; empty: none (as [`Rendered::detail`]).
     pub link: String,
 }
 
@@ -374,6 +378,8 @@ interface! {
         fn wrap(account: String, parent: String, actions: Vec<Act>) -> Wrapped;
         fn render(action: Act) -> Rendered;
         fn working_on(account: String, action: Act) -> Working;
+        /// The path of `account`'s own page on this service's site; empty:
+        /// none (as [`Rendered::detail`]).
         fn page(account: String) -> String;
         fn level(account: String, person: String) -> String;
 
