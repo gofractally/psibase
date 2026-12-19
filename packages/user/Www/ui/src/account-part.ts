@@ -12,4 +12,4 @@ export const homeAddress = (at: Pick<Location, "protocol" | "host">): string =>
  * address. Every app is used in Home. Undefined: not an app's name; the link then keeps the page's own address.
  */
 export const appInHome = (at: Pick<Location, "protocol" | "host">, app: string | undefined): string | undefined =>
-    app !== undefined && /^[a-z][a-z0-9-]{0,17}$/.test(app) && !app.endsWith("-") ? `${homeAddress(at)}@${app}/` : undefined;
+    app !== undefined && /^[a-z][a-z0-9-]{0,23}$/.test(app) && !app.endsWith("-") ? `${homeAddress(at)}@${app}/` : undefined;

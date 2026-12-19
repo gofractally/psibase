@@ -157,10 +157,10 @@ impl AppManifest {
         let manifest: AppManifest =
             serde_json::from_str(text).map_err(|e| anyhow::anyhow!("{APP_MANIFEST}: {e}"))?;
         if let Some(account) = &manifest.account {
-            let number = AccountNumber::from_exact(account).map_err(|_| {
+            let name = account.parse::<crate::AccountName>().map_err(|_| {
                 anyhow::anyhow!("{APP_MANIFEST}: account: {account:?} is not an account name")
             })?;
-            if number.is_subaccount() {
+            if name.number().is_subaccount() {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: account: the app's account is a primary account, not {account}"));
             }
         }
@@ -187,7 +187,7 @@ impl AppManifest {
             return Err(anyhow::anyhow!("{APP_MANIFEST}: an app with code says which account it was built for (\"account\")"));
         }
         for (account, dependency) in &manifest.dependencies {
-            AccountNumber::from_exact(account).map_err(|_| {
+            account.parse::<crate::AccountName>().map_err(|_| {
                 anyhow::anyhow!("{APP_MANIFEST}: dependencies: {account:?} is not an account name")
             })?;
             if dependency
@@ -219,7 +219,7 @@ impl AppManifest {
     /// The app is deployed by the account it was built for.
     pub fn check_account(&self, account: AccountNumber) -> Result<(), anyhow::Error> {
         if let Some(built_for) = &self.account {
-            if *built_for != account.to_string() {
+            if built_for.parse::<crate::AccountName>()?.number() != account {
                 return Err(anyhow::anyhow!(
                     "{APP_MANIFEST} says this app was built for the account {built_for}, not {account}: a service's code runs only as the account whose name is compiled into it"
                 ));
@@ -376,6 +376,16 @@ mod tests {
     }"#;
 
     #[test]
+    fn a_manifest_can_name_a_hashed_service() {
+        let app = AppManifest::parse(r#"{"account":"abcdefghijklmnopqrstuvwx"}"#).unwrap();
+        let id = account!("abcdefghijklmnopqrstuvwx");
+        assert!(id.is_hashed());
+        app.check_account(id).unwrap();
+        assert!(app.check_account(account!("another")).is_err());
+        assert!(AppManifest::parse(r##"{"account":"#ozfpdizuzqoya"}"##).is_err());
+    }
+
+    #[test]
     fn the_name_of_a_file_under_server_says_which_account_it_is_the_code_of() {
         assert_eq!(code_sub("server/service.wasm"), Some(0));
         assert_eq!(code_sub("server/query.wasm"), Some(1));
@@ -476,8 +486,8 @@ mod tests {
             "psibase.json: account: \"To Do\" is not an account name"
         );
         assert_eq!(
-            fault(r#"{"dependencies":{"http-server":{}}}"#),
-            "psibase.json: dependencies: \"http-server\" is not an account name"
+            fault(r#"{"dependencies":{"http--server":{}}}"#),
+            "psibase.json: dependencies: \"http--server\" is not an account name"
         );
         assert!(
             fault(r#"{"dependencies":{"tokens":"it moves tokens"}}"#).starts_with("psibase.json: ")

@@ -345,7 +345,7 @@ struct Args {
 // ---- the accounts ----------------------------------------------------------
 
 /// Account `index`: `bk` and six letters.
-fn account_name(index: u64) -> AccountNumber {
+fn account_name(index: u64) -> psibase::AccountName {
     let mut letters = [b'a'; 6];
     let mut n = index;
     for letter in letters.iter_mut().rev() {
@@ -354,7 +354,7 @@ fn account_name(index: u64) -> AccountNumber {
     }
     assert!(n == 0, "too many accounts");
     let name = format!("bk{}", std::str::from_utf8(&letters).unwrap());
-    AccountNumber::from_exact(&name).expect("an account name")
+    name.parse().expect("an account name")
 }
 
 fn splitmix(mut x: u64) -> u64 {
@@ -680,13 +680,14 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                     break;
                 }
                 let indexes = begin..(begin + args.chunk).min(args.accounts);
-                let names: Vec<AccountNumber> = indexes.clone().map(account_name).collect();
+                let names: Vec<_> = indexes.clone().map(account_name).collect();
                 // What the producers authorize: the accounts, each with the key
                 let mut create = Vec::new();
                 for name in &names {
-                    if let Some(preapprove) =
-                        psibase::preapprove_action(psibase::services::producers::ROOT, *name)
-                    {
+                    if let Some(preapprove) = psibase::preapprove_action(
+                        psibase::services::producers::ROOT,
+                        name.number(),
+                    ) {
                         create.push(preapprove);
                     }
                     create.push(psibase::new_account_key_action(
@@ -706,7 +707,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         Tokens::pack_from(args.producer).transfer(
                             1,
                             Address::own(args.producer),
-                            Address::held(psibase::account!("vserver"), *name, FUEL_KIND),
+                            Address::held(psibase::account!("vserver"), name.number(), FUEL_KIND),
                             Quantity::from(args.fuel + hot),
                             "fuel".to_string().try_into().unwrap(),
                             Vec::new(),
@@ -726,12 +727,12 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                     "bank".to_string().try_into().unwrap(),
                 )];
                 for name in &names {
-                    fund.push(Tokens::pack_from(*name).accept(args.token_id));
-                    fund.push(Tokens::pack_from(*name).setState(args.token_id, 1));
+                    fund.push(Tokens::pack_from(name.number()).accept(args.token_id));
+                    fund.push(Tokens::pack_from(name.number()).setState(args.token_id, 1));
                     fund.push(Tokens::pack_from(args.issuer).transfer(
                         args.token_id,
                         Address::own(args.issuer),
-                        Address::own(*name),
+                        Address::own(name.number()),
                         Quantity::from(args.balance),
                         "bank".to_string().try_into().unwrap(),
                         Vec::new(),
@@ -861,7 +862,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         );
         Arc::new(move |n: u64| -> Result<Vec<u8>, anyhow::Error> {
             let (from, to) = picker.pair(n);
-            let (from, to) = (account_name(from), account_name(to));
+            let (from, to) = (account_name(from).number(), account_name(to).number());
             let mut memo = format!("bank {:08x} {} {}", run_id, client, n);
             if memo_time {
                 memo.push_str(&format!(" t={}", unix_us()));

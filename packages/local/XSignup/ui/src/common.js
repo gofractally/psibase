@@ -7,7 +7,7 @@ const host = globalThis.location?.host ?? "";
 export const root = host.slice(host.indexOf(".") + 1);
 export const rootName = root.replace(/:\d+$/, "");
 
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = /^(?=.{1,24}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 /** An app's name, or nothing. */
 export const appName = (value) => (typeof value === "string" && APP.test(value) && value !== "vault" && value !== "supervisor" ? value : undefined);
 /** A page within a host, or "/". */

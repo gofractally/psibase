@@ -302,6 +302,26 @@ SCENARIO("Accepting an invite")
                CHECK(vserver.set_inviter(bob.id, alice.id).failed("Unauthorized"));
             }
          }
+         THEN("A hashed name requires the invite credential and its original recovery partner")
+         {
+            constexpr auto hashed = "abcdefghijklmnopqrstuvwx"_a;
+            static_assert(hashed.isHashed());
+            auto key     = AuthSig::KeySpec::of(userPub);
+            auto invalid = AuthSig::KeySpec::of(invPub);
+            CHECK(b.newNamed("abcdefghijklmnopqrstuvwx", key, key)
+                      .failed("Only " + Credentials::CREDENTIAL_SENDER.str() + " can call newNamed"));
+            CHECK(i.newNamed(hashed.str(), key, key).failed("expected a hashed account name"));
+            CHECK(i.newNamed("abcdefghijklmnopqrstuvwx", key, invalid).failed(needUniquePubkey));
+            REQUIRE(i.newNamed("abcdefghijklmnopqrstuvwx", key, key).succeeded());
+            auto account = alice.to<Accounts>().getAccount(hashed).returnVal();
+            REQUIRE(account.has_value());
+            CHECK(account->displayName() == "abcdefghijklmnopqrstuvwx");
+            auto record = alice.to<AuthSig::AuthSig>().getRecord(hashed).returnVal();
+            REQUIRE(record.has_value());
+            CHECK(record->partner == alice.id);
+            CHECK(alice.to<VirtualServer>().get_inviter(hashed).returnVal() == alice.id);
+            CHECK(i.createAccount("alexandria"_a, userPub).failed(outOfNewAccounts));
+         }
          THEN("A normal user may not create a new account")
          {
             std::string error =

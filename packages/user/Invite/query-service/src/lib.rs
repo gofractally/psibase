@@ -131,7 +131,7 @@ pub fn name_shape_problem(text: &str) -> Option<String> {
     const SHORTEST: usize = 8;
     if text.is_empty() {
         return Some(
-            "8 to 10 lowercase letters, digits or hyphens, starting with a letter.".into(),
+            "8 to 24 lowercase letters, digits or hyphens, starting with a letter.".into(),
         );
     }
     if !text.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -145,7 +145,7 @@ pub fn name_shape_problem(text: &str) -> Option<String> {
     }
     if text.len() < SHORTEST {
         return Some(format!(
-            "A name is 8 to 10 characters: {} more needed.",
+            "A name is 8 to 24 characters: {} more needed.",
             SHORTEST - text.len()
         ));
     }
@@ -155,11 +155,13 @@ pub fn name_shape_problem(text: &str) -> Option<String> {
     if text.starts_with("x-") {
         return Some("Names that start with x- are kept for the network's own services.".into());
     }
-    // Names are packed into 64 bits: long ones, and ones with many digits or hyphens, do not fit.
-    match psibase::AccountNumber::from_exact(text) {
-        Ok(name) if name.value != 0 && name.to_string() == text && !name.is_subaccount() => None,
-        _ => Some("That name doesn't fit. Try a shorter one, or fewer digits and hyphens.".into()),
+    if text.len() > psibase::MAX_ACCOUNT_NAME_LENGTH as usize {
+        return Some("A name can have at most 24 characters.".into());
     }
+    if !psibase::is_account_name(text) {
+        return Some("Use a single hyphen between letters or digits.".into());
+    }
+    None
 }
 
 /// Whether the request already has the picture of this `etag` (`If-None-Match`).
@@ -458,7 +460,7 @@ mod service {
         sender: String,
         service: String,
         method: String,
-        /// `invite.newAccount(account, owner, active)`: the packed arguments, in hex.
+        /// Packed arguments of `newAccount` or `newNamed`, in hex.
         data: String,
     }
 
@@ -474,6 +476,19 @@ mod service {
             return format!("#{token}");
         };
         tokens::label_of(token, issuer)
+    }
+
+    /// Compare the registered spelling, including on the hash path. A
+    /// colliding spelling or the debug literal is never proof of the name.
+    fn account_name(id: AccountNumber) -> String {
+        if id.is_hashed() {
+            accounts::Wrapper::call()
+                .getAccount(id)
+                .map(|row| row.display_name())
+                .unwrap_or_default()
+        } else {
+            id.to_string()
+        }
     }
 
     /// The record as `asker` is told it (who is signed in to the invite
@@ -503,11 +518,7 @@ mod service {
             favor_symbol: "PSI".to_string(),
             expires: expires.clamp(0, u32::MAX as i64) as u32,
             state: state.to_string(),
-            account: if gift.account.value == 0 {
-                String::new()
-            } else {
-                gift.account.to_string()
-            },
+            account: account_name(gift.account),
             reclaimable: gift.state == invite::GIFT_OPEN && state == "expired",
             from_host: gift.fromHost,
         }
@@ -542,7 +553,7 @@ mod service {
         Shown {
             id: written.to_string(),
             network,
-            inviter: gift.inviter.to_string(),
+            inviter: account_name(gift.inviter),
             from_host: gift.from_host,
             fuel: amount(&gift.fuel, &gift.fuel_units),
             gift: amount(&gift.gift, &gift.gift_units),
@@ -599,7 +610,7 @@ mod service {
             after: Option<String>,
         ) -> Result<EventConnection<Consumed>, String> {
             if self.user != Some(inviter) {
-                return Err(crate::not_the_inviter(&inviter.to_string()));
+                return Err(crate::not_the_inviter(&account_name(inviter)));
             }
             if first.is_some() && last.is_some() {
                 return Err("give `first` or `last`, not both".into());
@@ -651,7 +662,7 @@ mod service {
         /// and a request with no session, is refused.
         fn gift_invites(&self, inviter: AccountNumber) -> Result<Vec<GiftInvite>, String> {
             if self.user != Some(inviter) {
-                return Err(crate::not_the_inviter(&inviter.to_string()));
+                return Err(crate::not_the_inviter(&account_name(inviter)));
             }
             Ok(invite::Wrapper::call()
                 .getGifts(inviter, None, 100)
@@ -673,8 +684,9 @@ mod service {
             invite::Wrapper::call().getGift(id).is_some_and(|gift| {
                 gift.state == invite::GIFT_USED
                     && gift.account.value != 0
-                    && gift.account.to_string() == account
                     && (asker == gift.account || asker == gift.inviter)
+                    && !account.is_empty()
+                    && account_name(gift.account) == account
             })
         }
 
@@ -764,17 +776,20 @@ mod service {
                     verifier: None,
                 })
             };
-            let action =
-                invite::Wrapper::pack_from(psibase::services::credentials::CREDENTIAL_SENDER)
-                    .newAccount(
-                        AccountNumber::from_exact(&account).ok()?,
-                        key(&owner, &owner_seq)?,
-                        key(&active, &active_seq)?,
-                    );
+            let id = AccountNumber::from_exact(&account).ok()?;
+            let owner = key(&owner, &owner_seq)?;
+            let active = key(&active, &active_seq)?;
+            let pack =
+                invite::Wrapper::pack_from(psibase::services::credentials::CREDENTIAL_SENDER);
+            let (method, action) = if id.is_hashed() {
+                ("newNamed", pack.newNamed(account, owner, active))
+            } else {
+                ("newAccount", pack.newAccount(id, owner, active))
+            };
             Some(Creation {
                 sender: action.sender.to_string(),
                 service: action.service.to_string(),
-                method: "newAccount".to_string(),
+                method: method.to_string(),
                 data: crate::hex(&action.rawData),
             })
         }
@@ -791,7 +806,7 @@ mod service {
             if gift.state != invite::GIFT_USED || gift.account.value == 0 || gift.gift.value == 0 {
                 return None;
             }
-            if gift.account.to_string() != account {
+            if account.is_empty() || account_name(gift.account) != account {
                 return None;
             }
             // What the invite service holds for the account, after the row no tag comes after.
@@ -835,6 +850,43 @@ mod service {
                 take: crate::hex(&take.rawData),
             })
         }
+    }
+
+    #[test]
+    fn signup_preserves_the_spelling_only_for_a_hashed_name() {
+        let query = Query { user: None };
+        let key =
+            "3059301306072a8648ce3d020106082a8648ce3d03010703420004".to_owned() + &"11".repeat(64);
+        let creation = |name: &str| {
+            query.creation(
+                name.to_owned(),
+                key.clone(),
+                "1".into(),
+                key.clone(),
+                "2".into(),
+            )
+        };
+
+        let direct = creation("newcomer").unwrap();
+        assert_eq!(direct.method, "newAccount");
+        let args = psio::from_pssz::<invite::action_structs::newAccount>(
+            &crate::unhex(&direct.data).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(args.account.to_string(), "newcomer");
+
+        let name = "abcdefghijklmnopqrstuvwx";
+        let named = creation(name).unwrap();
+        assert_eq!(named.method, "newNamed");
+        assert_eq!(named.sender, "cred-sys");
+        assert_eq!(named.service, "invite");
+        let args = psio::from_pssz::<invite::action_structs::newNamed>(
+            &crate::unhex(&named.data).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(args.name, name);
+        assert_eq!((args.owner.seq, args.active.seq), (1, 2));
+        assert!(creation(&AccountNumber::from_exact(name).unwrap().to_string()).is_none());
     }
 
     fn header(name: &str, value: &str) -> HttpHeader {
@@ -1032,13 +1084,20 @@ mod tests {
 
     #[test]
     fn the_shape_of_a_name() {
-        for name in ["satstack", "alice-bob", "abcdefghij", "a1b2c3d4"] {
+        for name in [
+            "satstack",
+            "alice-bob",
+            "abcdefghij",
+            "a1b2c3d4",
+            "abcdefghijk",
+            "abcdefghijklmnopqrstuvwx",
+        ] {
             assert_eq!(name_shape_problem(name), None, "{name}");
         }
-        assert!(name_shape_problem("").unwrap().starts_with("8 to 10"));
+        assert!(name_shape_problem("").unwrap().starts_with("8 to 24"));
         assert_eq!(
             name_shape_problem("short").unwrap(),
-            "A name is 8 to 10 characters: 3 more needed."
+            "A name is 8 to 24 characters: 3 more needed."
         );
         assert_eq!(
             name_shape_problem("1satstack").unwrap(),
@@ -1057,9 +1116,12 @@ mod tests {
             "A name cannot end with a hyphen."
         );
         assert!(name_shape_problem("x-satstack").unwrap().contains("x-"));
-        assert!(name_shape_problem("abcdefghijklmnopqrstuvwxyz")
+        assert!(name_shape_problem("abcdefghijklmnopqrstuvwxy")
             .unwrap()
-            .contains("doesn't fit"));
+            .contains("24"));
+        for invalid in ["abc--defgh", "abcdefghijk+1", "#m4jluihhxryaa"] {
+            assert!(name_shape_problem(invalid).is_some(), "{invalid}");
+        }
     }
 
     #[test]

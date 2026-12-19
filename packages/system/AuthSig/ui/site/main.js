@@ -87,7 +87,7 @@ const TABS = [
 const page = document.getElementById("page");
 let me = null;
 let waitingCount = 0;
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const tabNow = () => {
     const parts = location.hash.replace(/^#\/?/, "").split("/");
     const role = config.shared ? (ACCOUNT_NAME.test(parts[0] ?? "") ? parts.shift() : (parts.shift(), null)) : null;

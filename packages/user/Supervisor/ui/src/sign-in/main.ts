@@ -1192,7 +1192,7 @@ const readStart = async (): Promise<{ name: string } | undefined> => {
         return undefined;
     }
     if (!ANY_NAME_RULE.test(name)) {
-        setNotice("A username is lowercase letters, digits and hyphens, starting with a letter.");
+        setNotice("Use lowercase letters, digits and single hyphens between them.");
         return undefined;
     }
     working("Checking that name");
@@ -1758,7 +1758,7 @@ const start = async () => {
     // to the page they were on.
     if (query.has("refresh")) {
         const locked = takeVaultLocked();
-        if (locked && ACCOUNT_NAME.test(locked)) {
+        if (locked && ANY_NAME_RULE.test(locked)) {
             const app = query.get("app") ?? "";
             const path = query.get("path") ?? "/";
             const safe = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");

@@ -283,6 +283,41 @@ fn an_annotated_result_is_in_the_schema_and_is_what_a_caller_reads() {
     assert!(names::result_from_pssz(&psio::to_pssz(&two)).is_err());
 }
 
+mod rpc_names {
+    #[psibase::service(name = "rpc-names", dispatch = false)]
+    pub mod service {
+        #[action]
+        fn r#type() {}
+
+        #[action]
+        fn read_v2() {}
+
+        // The old alphabet substituted q for _ and i for 2.
+        #[action]
+        fn readqvi() {}
+
+        #[event(history)]
+        fn r#move(id: u32) {}
+    }
+}
+
+#[test]
+fn rpc_identifiers_match_their_schema_and_numeric_callers() {
+    use psibase::{method, NamedEvent, ServiceWrapper};
+    use rpc_names::service::{event_structs::history, Wrapper};
+
+    let schema = Wrapper::schema();
+    assert!(schema.actions.contains_key("type"));
+    assert!(schema.history.contains_key("move"));
+    assert_eq!(Wrapper::pack().r#type().method, method!("type"));
+    assert_eq!(history::r#move::name(), method!("move"));
+    assert_eq!(Wrapper::pack().read_v2().method.to_string(), "read_v2");
+    assert_ne!(
+        Wrapper::pack().read_v2().method,
+        Wrapper::pack().readqvi().method
+    );
+}
+
 /// A token's name and a content id through `schema_handlers()`: the JSON
 /// the schema-driven codec writes of a record that holds them is the JSON
 /// the Rust type writes, and reads back to the same bytes. The numbers and
@@ -312,7 +347,7 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
     const NAME: u64 = 13531888208054955;
     const PSSZ: &str = concat!(
         "34",
-        "0092b086d4c58b0a",
+        "000000004ca1ba48",
         "ab0ac83d2e133000",
         "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     );

@@ -16,7 +16,7 @@
 // value and nothing more. Home decides what to do with it.
 
 /** An app's account name, `/`, and what one percent-encoded query value is made of. */
-const NEXT = /^[a-z][a-z0-9-]{0,17}\/[A-Za-z0-9._~/%-]*$/;
+const NEXT = /^(?=[a-z0-9-]{1,24}(?:\/|$))[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/[A-Za-z0-9._~/%-]*$/;
 
 /** The destination the sign-up service answered with, if it is one value of a query; or nothing. */
 export const writtenNext = (said: unknown): string | undefined => {

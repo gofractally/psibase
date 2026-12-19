@@ -132,18 +132,18 @@ the set in force and by `a` (`a2 a3`) of the next set.
 08 00 00 00                  entry 0: 8 bytes after the start of the list
 19 00 00 00                  entry 1: 25 bytes after it
 0c 00 00 00                  entry 0: fixed part 12 bytes
-00 5b b9 fd e2 1e 98 04      producer a
+00 00 00 00 00 00 00 03      producer a
 0c 00 00 00                  signature: 12 bytes after the start of the fixed part
 a1                           the signature
 0c 00 00 00                  entry 1
-00 e4 4b 4a 93 bb 0d 05      producer b
+00 00 00 00 00 00 c0 59      producer b
 0c 00 00 00
 b1
 -- nextCommits
 01                           present
 04 00 00 00                  a list of one: entry 0 is 4 bytes after the start of the list
 0c 00 00 00
-00 5b b9 fd e2 1e 98 04      producer a
+00 00 00 00 00 00 00 03      producer a
 0c 00 00 00
 a2 a3
 ```
@@ -244,7 +244,7 @@ a first block has no `previousDelta`):
 00 × 32                      previous
 02 00 00 00                  blockNum = 2
 01 00 00 00                  time = 1 second
-00 5b b9 fd e2 1e 98 04      producer a
+00 00 00 00 00 00 00 03      producer a
 00 00 00 00                  term
 02 00 00 00                  commitNum
 11 × 32                      consensusState
@@ -253,9 +253,9 @@ a first block has no `previousDelta`):
                              (newConsensus, authCode, previousDelta: absent at the end, left out)
 ```
 
-SHA-256 of these 156 bytes is `a0 60 b0 f8 24 e0 05 be ...`; the id is
-`00 00 00 02 24 e0 05 be 9e b8 69 46 78 d7 ce bc 2f 87 80 ae a7 33 64 d5 7f
-9a df 92 05 73 3c 69`. A header that carries `newConsensus` has a fixed part
+SHA-256 of these 156 bytes is `d9 d0 3d b8 50 05 ee 39 ...`; the id is
+`00 00 00 02 50 05 ee 39 26 ef d4 76 69 83 08 76 3b db c0 cf 42 4b 59 13 f7
+2a f2 73 98 e1 50 c1`. A header that carries `newConsensus` has a fixed part
 of 156 bytes: the 152 above and the place of `newConsensus`.
 
 Every block after the first names the state delta of the block before it

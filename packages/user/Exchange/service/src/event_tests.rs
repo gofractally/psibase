@@ -28,7 +28,28 @@ pub(super) fn sent(chain: &Chain) -> Vec<Sent> {
         let (audience, body) = event_wire::unpack(&e.event).expect("a packed event");
         let (service, _, data) = event_wire::unpack_body(body).expect("an event's body");
         assert_eq!(service, crate::SERVICE.value);
-        let name = MethodNumber::new(u64::from_le_bytes(data[..8].try_into().unwrap())).to_string();
+        // A long event name does not read back from its number: the
+        // shared crate's own table of numbers gives the name.
+        let number = u64::from_le_bytes(data[..8].try_into().unwrap());
+        let name = exchange_core::events::NUMBERS
+            .iter()
+            .find(|(_, n)| *n == number)
+            .map(|(name, _)| name.to_string())
+            .or_else(|| {
+                // The stored events, which the shared crate does not know.
+                [
+                    "candle5s",
+                    "candle15s",
+                    "candle1m",
+                    "candle1h",
+                    "candle1d",
+                    "auctionwork",
+                ]
+                .into_iter()
+                .find(|name| MethodNumber::from(*name).value == number)
+                .map(str::to_string)
+            })
+            .unwrap_or_else(|| MethodNumber::new(number).to_string());
         let args = &data[8..];
         let Some(event) = Event::unpack(&name, args) else {
             assert!(

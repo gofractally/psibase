@@ -352,7 +352,7 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     const validateName = () => {
         const value = $<HTMLInputElement>("acct-name").value;
-        const shapeOk = nameRule.test(value) && !value.endsWith("-");
+        const shapeOk = nameRule.test(value);
         const button = $<HTMLButtonElement>("acct-create");
         nameOk = false;
         button.disabled = true;
@@ -361,7 +361,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         if (value.length === 0) {
             setHint(
                 nameRule === NAME_RULE
-                    ? "8 to 10 lowercase letters, digits or hyphens, starting with a letter."
+                    ? "8 to 24 lowercase letters, digits or hyphens, starting with a letter."
                     : "",
             );
             return;
@@ -371,7 +371,11 @@ export const runAccountStep = async (ctx: PageContext) => {
             setHint(
                 short
                     ? `${8 - value.length} more character${value.length === 7 ? "" : "s"} needed.`
-                    : "Use lowercase letters, digits and hyphens, starting with a letter.",
+                    : nameRule === NAME_RULE && value.startsWith("x-")
+                      ? "Names beginning with x- are reserved."
+                      : nameRule === NAME_RULE
+                        ? "Start with a lowercase letter. Use letters, digits and single hyphens between them."
+                        : "Use lowercase letters, digits and single hyphens between them.",
                 !short,
             );
             return;
@@ -755,7 +759,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         // (Whose key it is: a name, and no sign-in of a password manager's. What the field says to a browser is `IMPORT_WORDS`.)
         const name = quietField(document.createElement("input"), IMPORT_WORDS);
         name.className = "si-input";
-        name.maxLength = 10;
+        name.maxLength = 24;
         name.value = subject;
         const key = document.createElement("textarea");
         key.className = "si-input si-textarea";
@@ -1082,7 +1086,7 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     $<HTMLInputElement>("acct-name").addEventListener("input", (e) => {
         const input = e.target as HTMLInputElement;
-        const cleaned = input.value.toLowerCase().replace(/[^a-z0-9-]/g, "");
+        const cleaned = input.value.toLowerCase().replace(/^@/, "");
         if (cleaned !== input.value) input.value = cleaned;
         validateName();
     });

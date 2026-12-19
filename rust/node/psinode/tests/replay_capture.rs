@@ -570,7 +570,7 @@ fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
             last_on_link = last_on_link.max(num);
             let three = harness.node.active_producers[0]
                 .as_ref()
-                .is_some_and(|p| p.to_string() == "CFT:[a,b,c]");
+                .is_some_and(|p| p.to_string() == common::script_producers("CFT", "abc"));
             if bad.is_none() && three && signed.block.transactions.len() >= 2 {
                 let trx = signed.block.transactions.last_mut().unwrap();
                 let mut inner: psibase::Transaction = trx.decode().unwrap();

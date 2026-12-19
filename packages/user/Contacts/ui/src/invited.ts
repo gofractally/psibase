@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // WHO INVITED THIS ACCOUNT, as the chain says it. An address can name
 // anybody as an inviter, so nothing is said of one on an address's word:
 // the address names the INVITE too (its id, as its link writes it), and
@@ -23,7 +24,7 @@ export type Invited = { inviter: string; fuel: string; gift: string; favor: stri
 
 type Record = { state: string; inviter: string; fuel: string; gift: string; favor: string; favorSymbol: string; label: string };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 /** "100.0000" of "psi": "100 psi". Nothing: "". */
 export const amountOf = (amount: string, label: string) => (amount ? `${amount.includes(".") ? amount.replace(/0+$/, "").replace(/\.$/, "") : amount} ${label}`.trim() : "");
 

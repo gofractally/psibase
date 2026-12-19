@@ -1,0 +1,187 @@
+[
+  {
+    "provider": "bitcoin",
+    "family": "rpc",
+    "repo": "bitcoin/bitcoin",
+    "commit": "0956e86333dd4511b29854a9bfa5cb83a84a0700",
+    "kind": "bitcoin",
+    "files": {
+      "src/rpc/blockchain.cpp": "b140a259feafaa608f13fbf3dd67d057ccc7a2e456f3308ff7a00f5b05b04578",
+      "src/rpc/external_signer.cpp": "25e4950c2f3dff20fd243e848ec1172d0f11c833345021759996be81a2d76715",
+      "src/rpc/fees.cpp": "8c29259bfc531e64910196345fbb4bec360cbd6ee09e59f4a7db5889001e2eaa",
+      "src/rpc/mempool.cpp": "129ccb8d88e88bb5e09a78676b060fe637454bff71f95c0c98241ce7f8acd7f4",
+      "src/rpc/mining.cpp": "2b8bd099c574c782fb2ba9271ac9e34c39979388e7ebcc3b21d34a5b401ac388",
+      "src/rpc/net.cpp": "6e8b2d1cc2a2dae7db500ef4172a268e40b675b1350bf05b7c6e96cbd48fb782",
+      "src/rpc/node.cpp": "53b63d76435df7c3be78b09505b41a6728270f279f2c1b17d86e6f9d70dbfa23",
+      "src/rpc/output_script.cpp": "b071b74e25b4506210d68e51ca102e9ff1920e95bbeefc741892c42b15620d32",
+      "src/rpc/rawtransaction.cpp": "8541b9baa96d57117c28a20731289981ba583260d9f482171b72f32c8e4a0360",
+      "src/rpc/server.cpp": "c2435597a021429baf61e92597bcf5841cb0cff1c0fa8535daf5485802befb59",
+      "src/rpc/signmessage.cpp": "10888d335d751b761aa8d815cfe4ea8b56ca8e5b7e01780234fde48949032e21",
+      "src/rpc/txoutproof.cpp": "dce87593dfffbad69b4e34ad5dbf978ba3a334e6319f6338151b68b4248ff493",
+      "src/wallet/rpc/addresses.cpp": "80cd45abff8c676be86d72946e95de2533c09012616478f0477273879a862ff6",
+      "src/wallet/rpc/backup.cpp": "94b7edf2f4eb9e3d3801b9b42bc5031e2dca1f04ab28662afb3154b1aa6967f6",
+      "src/wallet/rpc/coins.cpp": "e2679b026339b0f955ebe5733afdaa37efb7beda1034f0678d9e9974df96c674",
+      "src/wallet/rpc/encrypt.cpp": "ec17290385a2bef132fb60e0453007d3e0f4ae49582ad240084f8ca6d2f9c0eb",
+      "src/wallet/rpc/signmessage.cpp": "1235aa77932b1693378ff1ac64a1d65661f7d8f879a1f61e0ef1fd96ecdb0426",
+      "src/wallet/rpc/spend.cpp": "58e42ea9b7c880124b0e70869e2fe030d7e71ffcc645c694765a13a2efe78342",
+      "src/wallet/rpc/transactions.cpp": "adf6f337a5ebdc38f9488ede65b08972d1a9d2e8c6cb696f6d295fe1af5ffabc",
+      "src/wallet/rpc/wallet.cpp": "6c3da5144f4c4666ebceb4083cd16cf8ef41cd14cecad891a6a6e67344119e50"
+    }
+  },
+  {
+    "provider": "ethereum",
+    "family": "rpc",
+    "repo": "ethereum/execution-apis",
+    "commit": "ea956d3f4e433b6896d5d7b23fd0e6f96aef424c",
+    "kind": "ethereum",
+    "files": {
+      "src/eth/block.yaml": "4f2639a30e0c76d4c110aeda6f85f4217875aa4c6cc8ce8c96376dcd81ed6f62",
+      "src/eth/capabilities.yaml": "7337f7ea74508bfdab79fa59d10cefbe541395ea4aa8f8d1502542580f4a7eda",
+      "src/eth/client.yaml": "fd538388a540a66bc06c5edaae7e4d1d1eccd2f68748072d1f4389678f2fd941",
+      "src/eth/execute.yaml": "a1e37e788cad45e3bd051f53af4285ce47b7a74eb97cf77d1cf6f1edd67c70e2",
+      "src/eth/fee_market.yaml": "03341687869b50f6111e2e9a0c9b4514726fe3d46e20cfb3540d2342d69fe6cd",
+      "src/eth/fill.yaml": "a97669a3bb580155954de45766e1c21c7ce2de712fbdda4fea42051de56736df",
+      "src/eth/filter.yaml": "ae82422d1b6874fb700ad7ede3269050e8fac2f717d1cc088fb93bb45f121bd5",
+      "src/eth/sign.yaml": "5370c245fffea2868ad640be541ed5a87f8d36f7580bad8f4aaea37a9130b8aa",
+      "src/eth/state.yaml": "dfb69cf947c1d6a106c93cb0ec58d5d3af1c101cfdd92eb1414475814d63ccfa",
+      "src/eth/submit.yaml": "c0fda402e34e18106cc205f6d56d86e4349d4be2e55713e47da92e78a10079a5",
+      "src/eth/subscribe.yaml": "a702991342730c24a645ec1a21d8c74ed7d6346f594c488e11dce21816e11932",
+      "src/eth/transaction.yaml": "f8db823a7dd77b0bef6e9e987187a60e032dbd93807d97906f48c04b2081f7b0",
+      "src/debug/getters.yaml": "5346afe8fe833a4ed3a2183baf769fcf0dd2d6886353003327b0b4e083e3ce6d",
+      "src/debug/trace.yaml": "543cfa10f97e03c120fc755bef943602fedd493f15be52e873167cdb56b413bf",
+      "src/txpool/pool.yaml": "eaeeb66657dba88bff03a9001630a192ac58ea3018a0cd33d186bef38c1c8691"
+    }
+  },
+  {
+    "provider": "solana",
+    "family": "rpc",
+    "repo": "anza-xyz/agave",
+    "commit": "76eae82a2f3a8dd6ddd73b33a946d0a644aa8d8c",
+    "kind": "solana",
+    "files": {
+      "rpc/src/rpc.rs": "99356bc1a64e6513b1702d5c07793d4c9cb70865c2b483f583aa3f909d5d5e84",
+      "rpc/src/rpc_pubsub.rs": "0dc87261fa90be3111c76a90a911310c49948d3eae7fbe8cfe6320d9d987cdca"
+    }
+  },
+  {
+    "provider": "cometbft",
+    "family": "rpc",
+    "repo": "cometbft/cometbft",
+    "commit": "ed6b8c552209eb654938a2fea031f9dbf8e0375d",
+    "kind": "cometbft",
+    "files": {
+      "rpc/core/routes.go": "0b84e2b865fe533f0c95a99aef962731a26f531948a301dbb74aa24aebadd09a"
+    }
+  },
+  {
+    "provider": "lightning",
+    "family": "rpc",
+    "repo": "lightningnetwork/lnd",
+    "commit": "a0e55798b8aeea9adfc6b9264c8f6f0d9ed22321",
+    "kind": "protobuf",
+    "files": {
+      "lnrpc/lightning.proto": "d8601e6e31ec02cf33ec25dc9aed025fdb9d64502e02b195be80018c39b6943e",
+      "lnrpc/routerrpc/router.proto": "718c18bcf8b294f8c1aabcf44fa8c186558ee18c18944fb48d9c1a5b1e86d90a"
+    }
+  },
+  {
+    "provider": "sui",
+    "family": "rpc",
+    "repo": "MystenLabs/sui-apis",
+    "commit": "3064dfffcaace08276ddb8478efa5f486aad6c6e",
+    "kind": "protobuf",
+    "files": {
+      "proto/sui/rpc/v2/state_service.proto": "40829e991f263adddfef0c70d9f32a0c8f274f6639f21b91d7cdd08ac72b0235",
+      "proto/sui/rpc/v2/ledger_service.proto": "489543a36c046a4f127a191be59b64868ce9def2531dd5ebc3394e727ea2f083",
+      "proto/sui/rpc/v2/transaction_execution_service.proto": "dcda86565a8e81b414b08efadfc4fdea72dc86aebe3d5effeb9ca47bbec09702"
+    }
+  },
+  {
+    "provider": "cosmos",
+    "family": "rpc",
+    "repo": "cosmos/cosmos-sdk",
+    "commit": "bd2781f1fce03cfcfa4bc67d186da0ebf23fac0e",
+    "kind": "protobuf",
+    "files": {
+      "proto/cosmos/bank/v1beta1/query.proto": "c7bec81be1cb37cafe0e53187386e0cea66d3074ce3a33cba18209b17f71abfc",
+      "proto/cosmos/staking/v1beta1/tx.proto": "4fb650fc6adb1f27afb998c61e5892ee43a7ff414ab00e6ff6d041c942de5109"
+    }
+  },
+  {
+    "provider": "etcd",
+    "family": "rpc",
+    "repo": "etcd-io/etcd",
+    "commit": "7f54168187ec0a0d129e2126afcc9b3dba15fcdb",
+    "kind": "protobuf",
+    "files": {
+      "api/etcdserverpb/rpc.proto": "af096df9608d7b77a9245351071ef4c6b978bf6a0606927efde88d69ab18b879"
+    }
+  },
+  {
+    "provider": "google",
+    "family": "rpc",
+    "repo": "googleapis/googleapis",
+    "commit": "44ad918362bdde7f074bad6f530febda91ae6150",
+    "kind": "protobuf",
+    "files": {
+      "google/pubsub/v1/pubsub.proto": "2747856190e48caceb5b75f5c1320f6eb8c06db7561aeb86e333f4dce76a9767",
+      "google/cloud/speech/v1/cloud_speech.proto": "8187c689a1404876b5351a87ddff813a9a262e677634d37be70f378496715ff8",
+      "google/firestore/v1/firestore.proto": "456dc27183788bdce2c3d7348e25d9dfd1ac50b2fc59fef00c32fdb96c299639",
+      "google/storage/v2/storage.proto": "a0df6132967b97a89be248f1f24d277ee8df8f8d885db1d4af6249469ff0c1cf"
+    }
+  },
+  {
+    "provider": "stripe",
+    "family": "api",
+    "repo": "stripe/openapi",
+    "commit": "674957dd91796d137b6ec8feb2bd1a34ff539c44",
+    "kind": "openapi",
+    "files": {
+      "openapi/spec3.json": "7cff4cc46d0654101a36a3302f7544640f5f73e4f3cad6f264f0e23c19fa1776"
+    }
+  },
+  {
+    "provider": "kubernetes",
+    "family": "api",
+    "repo": "kubernetes/kubernetes",
+    "commit": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+    "kind": "openapi",
+    "files": {
+      "api/openapi-spec/v3/api__v1_openapi.json": "ce6d013164ff142312b1bb1117d4671c18ce66b87be7940abcd636f4a165603c",
+      "api/openapi-spec/v3/apis__apps__v1_openapi.json": "5eee593af88e1a712290902258432861e27d009a7f36fc3033ac5b121d3ec55f"
+    }
+  },
+  {
+    "provider": "aws",
+    "family": "api",
+    "repo": "boto/botocore",
+    "commit": "d28159a14c35553d13ce1009327e382eea981cf2",
+    "kind": "botocore",
+    "files": {
+      "botocore/data/s3/2006-03-01/service-2.json": "958daa02a59b136585ca9f94def779891067ccfc966e2af4e75de1d44059c8f6",
+      "botocore/data/dynamodb/2012-08-10/service-2.json": "1e427b97e61dc839908822f78b9f86bdf4715232b9c3b106a33bc3a0e763fc89",
+      "botocore/data/sqs/2012-11-05/service-2.json": "282d08c85a2003ab91ed400a81339fe81952e446ae40a599877705903e870c0f",
+      "botocore/data/lambda/2015-03-31/service-2.json": "156e90756e29d8c275bd1d1d69d3bb71977d343db944c2e6b6de37f7f17372ca"
+    }
+  },
+  {
+    "provider": "github",
+    "family": "api",
+    "repo": "octokit/plugin-rest-endpoint-methods.js",
+    "commit": "72b969439000425a16b46c61f369a3c9d52c2b0f",
+    "kind": "octokit",
+    "files": {
+      "src/generated/endpoints.ts": "439cda2a95198838482c1965325e3f12859738b90b8818d137f4d7ed78244244"
+    }
+  },
+  {
+    "provider": "microsoft",
+    "family": "api",
+    "repo": "Azure/azure-rest-api-specs",
+    "commit": "b91250a776d1e3e8c54ab1c2a482d13a4f9c4b96",
+    "kind": "openapi",
+    "files": {
+      "specification/resources/resource-manager/Microsoft.Resources/resources/stable/2021-04-01/resources.json": "cf1e67a7ff6c22012c8dc5e55569a30ca242ee829fdb380073258de417fb77cc"
+    }
+  }
+]

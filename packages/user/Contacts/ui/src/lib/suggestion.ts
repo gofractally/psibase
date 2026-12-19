@@ -10,11 +10,12 @@
 //     now on. Allow, or Not now.
 //   - "pick": the user chooses one of their contacts for the app, or nobody.
 // Nothing here asks anything.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { Asking } from "@/lib/plugin";
 
 export type Suggestion = { account: string; nickname: string };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 
 /** The account and the nickname offered; undefined: the request is not a suggestion of an account. */
 export const suggestionOf = (asking: Pick<Asking, "what" | "text"> | null | undefined): Suggestion | undefined => {
