@@ -5,7 +5,7 @@
 //   transaction of the person's), the approval goes alone where the network refuses that at the send, and "Send now"
 //   is the send alone. (What the chain does with those transactions: ../../service/src/tests/billing.rs.)
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { world } from "./world";
 
@@ -187,6 +187,45 @@ describe("the approval that completes a proposal, and the send", () => {
         await sending([refusal("proposal expired", 1), expired], []);
         await expect(hooks.approveAndSend(7)).rejects.toBe(expired);
         expect(sent().map(([method]) => method)).toEqual(["approveAndSend", "approve"]);
+    });
+
+    // LONG NAMES (gofractally/psibase#2608): the host names the person; the service says a member as the text of
+    // the account's number, which is no name where the name does not fit the number (`#` and 13 characters). Whose
+    // approval it is is told by the ACCOUNT (the client plugin's `names`), never by the letters.
+    it("a person the service says as the text of a number is seen to have approved at once, where the send was refused and the approval went alone", async () => {
+        const [NAMED, NUMBERED] = ["tkpklnzl", "#nocuqinptieqa"];
+        vi.useFakeTimers();
+        try {
+            let now: Record<string, unknown> | null = held({ can_still_approve: [NUMBERED] });
+            let readings = 0;
+            world.read = async (method, args) => {
+                if (method === "names") return (args.accounts as string[]).map((account) => (account === NUMBERED ? NAMED : account));
+                if (method !== "proposal") return [];
+                readings++;
+                return now;
+            };
+            const closed = refusal("the account is closed to sends", 1);
+            const answers: (Error | null)[] = [closed, null];
+            world.functionCall = async (call) => {
+                calls.push(call);
+                const answer = answers.shift();
+                if (answer) throw answer;
+                now = held({ approved: [...held().approved, { member: NUMBERED, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "3", complete: true });
+            };
+            await hooks.awaiting(NAMED);
+            const began = Date.now();
+            const doing = hooks.approveAndSend(7).then(
+                (value) => ({ value }),
+                (error: Error) => ({ error }),
+            );
+            // (Every wait of the module runs out: what is counted is how long it waited, and how often it read.)
+            await vi.runAllTimersAsync();
+            expect(await doing).toStrictEqual({ value: { sent: false, complete: true, why: closed } });
+            expect(sent().map(([method]) => method)).toEqual(["approveAndSend", "approve"]);
+            expect([readings, Date.now() - began]).toEqual([1, 0]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("\"Send now\" is one call, the send alone, with the proposal's number and nothing else", async () => {

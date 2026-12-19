@@ -9,7 +9,7 @@
 // it every account by its NAME. Held here, for such a person on the page of such an account:
 //   - what waits for them is listed as waiting for them, and says its people by name;
 //   - the proposal's own page offers them Approve and Reject, and says by name whom it would add;
-//   - their approval is said as soon as the service has it;
+//   - their approval is said as soon as the service has it, also the last one, which goes with the send;
 //   - the People tab knows which row is theirs.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -164,5 +164,26 @@ describe("the page of an account, for a person, whose names do not fit their num
         expect(texts(".prow[data-member] .nm b")).toEqual(["alice", ME, "carol"]);
         expect(texts(".prow .you").length).toBe(1);
         expect(q(`.prow[data-member="${ME}"] .you`)?.textContent).toBe("you");
+    });
+
+    // (claude/multiauth-press-pays, #2711: the approval that completes a proposal goes WITH ITS SEND, one transaction
+    // of the person's; refused at the send, the approval goes alone.)
+    it("takes their last approval with the send, and says the approval at once where the send was refused", async () => {
+        const last = { approved: [...(held().approved as any[]), { member: "carol", when: "2026-12-14T03:15:00" }], can_still_approve: [PERSON], approvals: "2" };
+        now = held(last);
+        const closed = Object.assign(new Error("the account is closed to sends"), { refusal: { cause: "service", trxId: new Uint8Array(32), actionIndex: 1, service: "auth-multi", method: "sendpreapproved", bytes: new Uint8Array(), text: "the account is closed to sends" } });
+        world.functionCall = async (call) => {
+            if (call.method === "describe") return structuredClone(DESCRIBED);
+            sent.push({ method: call.method, params: call.params });
+            if (call.method === "approveAndSend") throw closed;
+            if (call.method === "approve") now = held({ approved: [...last.approved, { member: PERSON, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "3", complete: true });
+            return undefined;
+        };
+        await show("waiting/7");
+        expect(texts(`[data-do="approve"]`)).toEqual(["Approve and send"]);
+        q(`[data-do="approve"]`)!.click();
+        await settle();
+        expect(sent.map((call) => call.method)).toEqual(["approveAndSend", "approve"]);
+        expect(q("#said")?.textContent).toContain("Approved. 3 of 3 have approved. Not sent: the account is closed to sends.");
     });
 });
