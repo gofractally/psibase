@@ -85,6 +85,15 @@ const FAULTS = [
     // (NOT SEEN, AS SAID: the injected finger's drag is also held by the `touchmove` listener, the fault above this one's
     // neighbour; the rule is the browser's own way to the same, for a real finger, which no walk here has.)
     { name: "in edit mode a finger on an icon scrolls the page", unseen: "the touchmove listener holds the injected finger's drag as well", file: CSS, find: `#launcher[data-mode="edit"] .slot { touch-action: none; }`, put: "" },
+    // (The style and the listener each hold it: the fault a finger's check can see is that neither does.)
+    {
+        name: "in edit mode neither the style nor the listener keeps a finger's drag on an icon from scrolling the page",
+        unseen: { webkit: FINGER },
+        file: CSS,
+        find: `#launcher[data-mode="edit"] .slot { touch-action: none; }`,
+        put: "",
+        also: [{ file: TSX, find: "if (press && press.spent && event.cancelable) event.preventDefault();", put: "" }],
+    },
     // ---- the tip, the search ----
     { name: "no tip is shown", file: TSX, find: "        tipTimer = window.setTimeout(() => showTip(icon), T.tip);", put: "" },
     { name: "the tip is never taken down", file: TSX, find: "        tipFor = null;\n        els.tip.hidden = true;", put: "        tipFor = null;" },
@@ -95,6 +104,10 @@ const FAULTS = [
     { name: "Escape does not clear the search", file: TSX, find: `            els.find.value = "";\n            search();`, put: "" },
     // ---- the apps as they are now; "Remove" ----
     { name: "an app that came is not shown until the page is loaded again", file: TSX, find: "memo.base === v.base && memo.apps === said && memo.removing === v.removing", put: "memo.base === v.base && memo.removing === v.removing" },
+    { name: "in edit mode no badge is shown", file: CSS, find: `#launcher[data-mode="edit"] .badge { display: grid; }`, put: "" },
+    { name: "a badge stands under its icon, where no press reaches it", file: CSS, find: "#launcher .badge { position: absolute; z-index: 1; top: 0;", put: "#launcher .badge { position: absolute; z-index: -1; top: 0;" },
+    { name: "the tip is put at its icon's middle, however near the screen's edge the icon is", file: TSX, find: "        const own = els.tip.getBoundingClientRect();\n        const left = within(at.left + at.width / 2 - own.width / 2, box.left + 8, box.right - own.width - 8);", put: "        const own = els.tip.getBoundingClientRect();\n        const left = at.left + at.width / 2 - own.width / 2;" },
+    { name: "a folder that is opened does not take the keyboard", file: TSX, find: `        } else els.grid.querySelector<HTMLElement>(".launch")?.focus({ preventScroll: true });`, put: "        }" },
     { name: "the way to every other app has a badge", file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={folder || !props.offer}" },
     { name: "a folder has a badge", file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={key === props.store || !props.offer}" },
     { name: `"Remove" is offered with no network`, file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={folder || key === props.store}" },

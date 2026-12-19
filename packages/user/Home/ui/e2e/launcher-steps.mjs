@@ -800,7 +800,9 @@ export async function phone(t) {
         await finger("touchEnd");
         check(same((await order(page)).slice(0, 3), [r, p, q]), "let go at the front, it is first");
         await noGhost(page);
-        // (In edit mode a finger that starts on an icon moves the icon, never the page.)
+        // (In edit mode a finger that starts on an icon moves the icon, never the page. From the icon's own screen,
+        // whatever went before: where the page was turned by what should not have turned it, its dot brings it back.)
+        await toScreenOf(t, q);
         const again = await seen(t, icon(q), `${t.names[q] ?? q}'s icon`);
         await finger("touchStart", again.x, again.y);
         await slide(again.x, again.x - 170, again.y, 12);

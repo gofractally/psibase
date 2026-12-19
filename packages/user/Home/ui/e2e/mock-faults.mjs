@@ -33,7 +33,9 @@ const pkg = path.join(here, "..");
 /**
  * `faults`: each `{ name, file, find, put }` (`find` stands exactly once in `file`; `put` takes its place), and
  * `unseen` where it is said that the walk cannot see it: the reason, or `{ <engine>: the reason }` where that is so
- * in one engine only. Such a fault is planted all the same, and what it did is said. `walk`: the walk's file in this folder, run as
+ * in one engine only. Such a fault is planted all the same, and what it did is said. `also`: the same fault's lines
+ * in OTHER files, each `{ file, find, put }` (where two lines each hold what the check looks at, and the fault is
+ * that neither does). `walk`: the walk's file in this folder, run as
  * `node <walk> <engine> <page> none`. `me`: the file that was started, for the usage line. `scratchName`: the
  * scratch folder's name begins with it.
  */
@@ -145,16 +147,19 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         const said = new Map();
         const one = async (made) => {
             for (let fault = todo.shift(); fault; fault = todo.shift()) {
-                const file = path.join(made.root, fault.file);
                 // (The copy's own text: what is worked on in the package meanwhile is not in this run.)
-                const text = readFileSync(file, "utf8");
-                const times = text.split(fault.find).length - 1;
-                if (times !== 1) {
+                const changes = [fault, ...(fault.also ?? [])].map((change) => {
+                    const at = path.join(made.root, change.file);
+                    const text = readFileSync(at, "utf8");
+                    return { ...change, at, text, times: text.split(change.find).length - 1 };
+                });
+                const off = changes.find((change) => change.times !== 1);
+                if (off) {
                     wrong++;
-                    said.set(fault, `CANNOT PLANT  ${fault.name}: its line stands ${times} times in ${fault.file}`);
+                    said.set(fault, `CANNOT PLANT  ${fault.name}: its line stands ${off.times} times in ${off.file}`);
                     continue;
                 }
-                writeFileSync(file, text.replace(fault.find, () => fault.put));
+                for (const change of changes) writeFileSync(change.at, change.text.replace(change.find, () => change.put));
                 try {
                     const failed = await build(made);
                     if (failed) {
@@ -173,7 +178,7 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
                         said.set(fault, `GREEN         ${fault.name}`);
                     } else said.set(fault, `RED           ${fault.name}  (${checks.length} of the walk's checks${reds.length > checks.length ? `, and ${reds.length - checks.length} that it could not go on` : ""})\n${lines}`);
                 } finally {
-                    writeFileSync(file, text);
+                    for (const change of changes) writeFileSync(change.at, change.text);
                     // (Said in the faults' own order: a fault is said when every one before it has been.)
                     for (const next of chosen) {
                         if (!said.has(next)) break;
