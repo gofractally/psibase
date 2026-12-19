@@ -2,7 +2,9 @@
 //
 //     node account-page.mjs <https port>      PSIBASE_HOST, PSIBASE_CA as Home's walks; SHOTS: where pictures go
 //
-// It is run from a directory that also holds Home's walk library (packages/user/Home/ui/e2e/lib.mjs) and playwright.
+// It is run from a directory that also holds Home's walk library (packages/user/Home/ui/e2e/lib.mjs), the tree's
+// account codec (packages/shared-ui/lib: account-codec.ts, account-model.ts, account-form.ts; node 22.18 or later
+// runs them as they are) and playwright.
 //
 // THE STORY. A signs up. A makes an invite and B signs up with it, so A is B's recovery partner. Each opens the
 // account page at Home's address for the account service (home/@auth-sig/) and it is held to the chain's own record:
@@ -26,6 +28,7 @@
 // And one in the drawing this page shares with auth-multi's, planted by hand (the page packed and installed with it):
 //   main.js: a card's "Review" goes nowhere                                   -> "Waiting is sample data and says so: a card has "Review" alone ..."
 import { mkdirSync } from "node:fs";
+import { accountNumber } from "./account-codec.ts";
 import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpStatus, step } from "./lib.mjs";
 
 const APP = "auth-sig";
@@ -36,8 +39,21 @@ const shot = (p, name) => p.page.screenshot({ path: `${BOARD}/social-rolesdemo-$
 
 const a = await person();
 const b = await person();
-const A = `a${rand()}ap`;
-const B = `b${rand()}ap`;
+// THE TWO NAMES: nine characters, a letter first, with a digit (a name a person can have for nothing), AND OF THE
+// READABLE KIND (gofractally/psibase#2608): an account's number keeps the name's spelling only where the name's code
+// fits it, and any other name is stored hashed: of the nine letters this walk drew before (a or b, six letters, "ap")
+// a quarter and four in ten; of this shape, with its digit, nine in ten. A name is drawn until one is readable (by
+// the tree's own codec), so that a run does not differ from the next by the kind of its people's names; what the
+// page shows of an account whose name is hashed is not what this walk holds.
+const named = (first) => {
+    for (let i = 0; i < 10000; i += 1) {
+        const name = `${first}${rand().slice(0, 5)}${Math.floor(Math.random() * 10)}ap`;
+        if (accountNumber(name) < 1n << 63n) return name;
+    }
+    throw new Error(`no readable name was found under ${first} in 10000 tries`);
+};
+const A = named("a");
+const B = named("b");
 
 const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
 /** The chain's own record of an account, asked by a signed-in page through its own host. */
