@@ -155,7 +155,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         if (refused) return refused;
         if (sent.kind === "accept" || sent.kind === "decline") return groups.some((group) => group.account === sent.account && (group.invited ?? []).includes(sent.owner)) ? undefined : "There is no such invitation.";
         if (sent.kind !== "create") return undefined;
-        if (accounts.has(sent.draft.name)) return `The name ${sent.draft.name} is already taken. Choose another.`;
+        // (As the plugin answers it on a node: the chain's refusal, with its kind before the words.)
+        if (accounts.has(sent.draft.name)) return `chain: The name ${sent.draft.name} is already taken. Choose another.`;
         const nobody = sent.draft.people.find((person) => !accounts.has(person));
         return nobody ? `There is no account ${nobody}.` : undefined;
     };

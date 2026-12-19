@@ -2,7 +2,7 @@
 // shows, and what it asks of its hooks when a person types and presses.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { NameRule } from "./hooks";
+import { type NameRule, why } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, makeDummy } from "./hooks-dummy";
 import { cleanName, fits, marksOf, mount } from "./page";
 
@@ -135,6 +135,13 @@ describe("creating", () => {
         page.hooks.confirm();
         await settle();
         expect(page.q("#created-row")).not.toBeNull();
+    });
+    // FOUND ON A NODE: a plugin's refusal travels as `kind: words`, and the page said "chain: The name ... is already
+    // taken." The sample hooks now refuse as the plugin does; only a kind is taken off.
+    it("says a failure's words without the kind they travel with, and takes nothing else off", () => {
+        expect(why(new Error("declined: You chose not to send it."))).toBe("You chose not to send it.");
+        expect(why(new Error("ourteam12: you are not one of its people"))).toBe("ourteam12: you are not one of its people");
+        expect(why(new Error("Sign in first."))).toBe("Sign in first.");
     });
     it("says a taken name where the name is, keeps what was typed, and clears it at the next keystroke", async () => {
         const page = await open({ taken: ["bobsmith1"] });

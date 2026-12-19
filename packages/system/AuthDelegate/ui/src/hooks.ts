@@ -97,5 +97,10 @@ export type NewAccountHooks = {
     signIn(): void;
 };
 
-/** A failure's words. */
-export const why = (e: unknown): string => (e as Error)?.message || String(e);
+/**
+ * A failure's words. What a client plugin answers travels as `kind: words` (rust/psibase_client_plugin `failure`;
+ * "chain: " for a refusal of the chain's, "declined: ", ...): the kind is a program's, and a person reads the words.
+ * (Only a kind is taken off: words that begin with an account's name and a colon stay whole.)
+ */
+const KIND = /^(?:declined|chain|unknown-outcome|instance-ended|not-signed-in|host|needs-user|no-place|lost|too-slow|reset|refused|key-replaced|out-of-fuel|not-allowed|vault-locked|vault-apart|other-passkey): /;
+export const why = (e: unknown): string => ((e as Error)?.message || String(e)).replace(KIND, "");

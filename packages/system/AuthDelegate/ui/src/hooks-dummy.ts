@@ -149,7 +149,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                 tellOwned();
                 if (options.hold) return;
                 const refused = options.sendFails?.();
-                settle(refused ?? (taken.has(name) || owners.has(name) || name === session.user ? `The name ${name} is already taken. Choose another.` : undefined));
+                // (As the plugin answers it on a node: the chain's refusal, with its kind before the words.)
+                settle(refused ?? (taken.has(name) || owners.has(name) || name === session.user ? `chain: The name ${name} is already taken. Choose another.` : undefined));
             }),
         ...(options.canSwitch === false
             ? {}
