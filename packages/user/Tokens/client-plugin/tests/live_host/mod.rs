@@ -402,6 +402,12 @@ pub fn register(spelling: &str) {
     played::register(spelling);
 }
 
+/// From now on the host FAILS the plugin's `account_names` with these
+/// words (`None`: it answers again).
+pub fn names_fail(why: Option<&str>) {
+    played::names_fail(why);
+}
+
 /// How many times the plugin called the host's `account_names`.
 pub fn names_asked() -> u32 {
     played::names_asked()
