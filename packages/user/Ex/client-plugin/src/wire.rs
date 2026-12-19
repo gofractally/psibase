@@ -342,6 +342,13 @@ pub fn orders_query(user: u64, after: &str) -> String {
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100, after: \"{after}\") {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
 }
 
+/// Whether the person has an order in `market`: ONE row of theirs there,
+/// asked of the service's index (owner, market, order id).
+pub fn order_left_query(user: u64, market: u32) -> String {
+    let user = crate::names::text(user);
+    format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: 1) {{ edges {{ node {{ id }} }} }} }} }}")
+}
+
 /// One page of the person's transfers with `ex`, newest first.
 pub fn transfers_query(user: u64, before: Option<u64>) -> String {
     let user = crate::names::text(user);
@@ -930,6 +937,22 @@ pub fn orders_page(body: &[u8]) -> Result<(Vec<MyOrder>, Option<String>), String
         .then(|| orders.page_info.end_cursor.clone())
         .flatten();
     Ok((orders.edges.iter().map(|e| e.node.order()).collect(), next))
+}
+
+/// The answer of [`order_left_query`]: whether a row came.
+pub fn order_left(body: &[u8]) -> Result<bool, String> {
+    let answer: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| format!("the exchange's answer: {e}"))?;
+    if !answer["errors"].is_null() {
+        return Err(format!(
+            "the exchange refused the query: {}",
+            answer["errors"]
+        ));
+    }
+    answer["data"]["me"]["orders"]["edges"]
+        .as_array()
+        .map(|rows| !rows.is_empty())
+        .ok_or_else(|| missing("orders"))
 }
 
 pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {

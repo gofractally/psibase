@@ -14,7 +14,7 @@
 use super::played::{self, limit, take, Prepared, Query};
 use super::rig::{parted, Rig};
 use super::*;
-use ex_client_plugin::api::{state, OrderInput, RatioInput};
+use ex_client_plugin::api::{state, OrderInput, RatioInput, Receipt};
 use ex_client_plugin::picture::Picture;
 use ex_client_plugin::wire;
 use psibase::*;
@@ -289,12 +289,13 @@ fn order(market: u32, side: &str, amount: u64, quote: u64, base: u64, kind: &str
 
 /// One intent of alice's view: what it MEANS is given to the model, the
 /// bytes the plugin built to the chain. It must be applied, and (the rig)
-/// the chain's events must be the model's.
-fn intent(rig: &mut Rig, method: &str, body: Vec<u8>, meant: Vec<model::Action>) {
+/// the chain's events must be the model's. Its receipt.
+fn intent(rig: &mut Rig, method: &str, body: Vec<u8>, meant: Vec<model::Action>) -> Receipt {
     rig.meant = Some(meant);
     let receipt = rig.intent(method, body);
     assert_eq!(receipt.state, state::APPLIED, "{method}: {receipt:?}");
     assert!(rig.meant.is_none(), "{method} sent no transaction");
+    receipt
 }
 
 /// The balances the chain's token service holds for everybody are the model's.
@@ -453,12 +454,39 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
         psio::to_pssz(&(orders[0],)),
         vec![model::Action::Cancel { order: orders[0] }],
     );
-    intent(
+    // `cancelAll` cancels 32 at the most. With more than that of alice's in the market its receipt says that
+    // orders of hers are still open there: the plugin's ONE read after the action, answered here by the REAL
+    // query service as of the action's block. The next one's receipt says that none is.
+    for _ in 0..32 {
+        rig.act(ALICE, &limit(market, 0, 1_000, 150, 100)).unwrap();
+    }
+    let open = |rig: &Rig| {
+        rig.mock
+            .model
+            .orders
+            .values()
+            .filter(|o| o.owner == ALICE && o.market == market)
+            .count()
+    };
+    let before = open(rig);
+    assert!((33..=64).contains(&before), "{before}");
+    rig.reads_taken();
+    let first = intent(
         rig,
         "cancel_all",
         psio::to_pssz(&(market,)),
         vec![model::Action::CancelAll { market }],
     );
+    assert_eq!((first.more, open(rig)), (Some(true), before - 32));
+    let second = intent(
+        rig,
+        "cancel_all",
+        psio::to_pssz(&(market,)),
+        vec![model::Action::CancelAll { market }],
+    );
+    assert_eq!((second.more, open(rig)), (Some(false), 0));
+    let asked = rig.reads_taken();
+    assert_eq!(asked.len(), 2, "one read a cancel-all: {asked:?}");
     // The pool: in with unequal amounts, out with a floor on the quote that the base's amount would not pass.
     intent(
         rig,
@@ -522,7 +550,7 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
         ),
         (state::REFUSED, Some("no order"), before)
     );
-    assert_eq!(rig.applied.len(), 12, "one transaction an intent");
+    assert_eq!(rig.applied.len(), 13, "one transaction an intent");
     balances_agree(&mut w);
     w.rig.b.sound();
     Ok(())

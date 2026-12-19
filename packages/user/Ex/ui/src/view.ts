@@ -16,8 +16,11 @@ export type Page = {
     markets: Market[];
     /** A word at the foot of the page. */
     toast(text: string): void;
-    /** Sends an intent; says `done` when it is applied, or the refusal's words. Resolves to the words of refusal, or null. */
-    act(intent: Promise<Receipt>, done: string): Promise<string | null>;
+    /**
+     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the refusal's words.
+     * Resolves to the words of refusal, or null.
+     */
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<string | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
     read(): Promise<string | null>;
     /** The market shown is changed. */

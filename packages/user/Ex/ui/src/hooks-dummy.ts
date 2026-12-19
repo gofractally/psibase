@@ -52,6 +52,8 @@ type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALAN
 export const NOW = 1_797_517_800; // a fixed start (seconds), so every run is the same
 export const INTERVALS = [60, 300, 900, 3600, 14400, 86400];
 const MAX_ORDERS = 256;
+/** How many orders one `cancel_all` cancels at the most. */
+const CANCEL_ALL_MAX = 32;
 const MAX_LEVELS = 32;
 const MAINTENANCE = 1.25;
 const CREATION = 1 / 1.25;
@@ -434,16 +436,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const t = setTimeout(() => { timers.delete(t); run(); }, ms); // prettier-ignore
         timers.add(t);
     };
-    /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing. */
-    const send = (wait: number, apply: () => string | void, ...parts: Part[]): Promise<Receipt> =>
+    /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
+    const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) =>
             later(wait, () => {
-                const refused = user ? apply() || null : "not signed in";
+                const said = user ? apply() || null : "not signed in";
+                const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
                 changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
-                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null });
+                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(typeof said === "object" ? said : null) });
             }),
         );
 
@@ -838,9 +841,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         cancel_all: (market) => send(delay ? 600 : 0, () => {
             if (!markets.has(market)) return "no market";
-            const mineHere = orders.filter((o) => o.market === market).slice(0, 32);
+            // (Rule 7b: of the person's orders of the market the 32 lowest ids go, and the receipt says whether more are still
+            // open. `orders` is in the order of the ids.)
+            const mineHere = orders.filter((o) => o.market === market);
             if (!mineHere.length) return "nothing done";
-            for (const o of mineHere) removeOrder(o);
+            for (const o of mineHere.slice(0, CANCEL_ALL_MAX)) removeOrder(o);
+            return { more: mineHere.length > CANCEL_ALL_MAX };
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         claim: (id) => send(delay, () => {
             const o = orders.find((o) => o.id === id);

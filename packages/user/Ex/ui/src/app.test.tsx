@@ -130,6 +130,90 @@ describe("the page", () => {
             vi.useRealTimers();
         }
     });
+    /** Cancel all, as the tests below press and read it. (The dummy does a thing a moment later: `pass` lets the moment go by.) */
+    const cancelAll = (doc: Document) => {
+        const pass = (make: () => unknown) =>
+            act(async () => {
+                make();
+                await vi.advanceTimersByTimeAsync(1_000);
+            });
+        const button = () => doc.querySelector("#cancelall") as HTMLButtonElement | null;
+        return {
+            pass,
+            button,
+            press: () => pass(() => button()!.click()),
+            rows: () => doc.querySelectorAll("#acct tr[data-mark]").length,
+            note: () => doc.querySelector("#cancelmore")?.textContent ?? null,
+            toast: () => doc.querySelector("#toast")?.textContent ?? null,
+        };
+    };
+    const MORE = "More orders are still open. Press Cancel all again.";
+    it("Cancel all with more orders than one press cancels says that more are still open and offers the same press again, of that market only", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+            const { parsePrice } = await import("./lib/price");
+            const { pass, press, button, rows, note, toast } = cancelAll(doc);
+            const market = async (id: number) => {
+                await act(async () => (doc.querySelector("#pick") as HTMLButtonElement).click());
+                await act(async () => (doc.querySelector(`button.row[data-mk="${id}"]`) as HTMLButtonElement).click());
+            };
+            // (the dummy's person has three orders of BTC/USD and one of another market) Thirty more of BTC/USD: 33 there.
+            for (let i = 0; i < 30; i++) await pass(() => mock.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 1_000_000n, limit: parsePrice("60000", 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: false }));
+            expect([rows(), note()]).toEqual([34, null]);
+            // 32 go. ONE of the market's is left: the page says so, and the press is there for it.
+            await press();
+            expect([rows(), note(), toast(), button()?.textContent]).toEqual([2, MORE, "Orders cancelled, more are still open", "Cancel all BTC/USD"]);
+            // It is said of that market, and of no other.
+            await market(2);
+            expect([doc.querySelector("#pair")?.textContent === "BTC/USD", rows(), note()]).toEqual([false, 2, null]);
+            await market(1);
+            expect(note()).toBe(MORE);
+            // The same press again: none is left there, and nothing more is said.
+            await press();
+            expect([rows(), note(), toast(), button()]).toEqual([1, null, "Orders cancelled", null]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("what Cancel all said stands while those orders are open and no longer: it goes with the next answer, and with the orders, and an order placed after does not bring it back", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const { hooks } = await import("#hooks");
+            const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+            const { parsePrice } = await import("./lib/price");
+            const { pass, press, rows, note, toast } = cancelAll(doc);
+            // THE ANSWER COMES BEFORE THE ORDERS MOVE (the plugin's receipt is before the service's event): played here by
+            // answers the dummy's orders do not follow.
+            const answer = vi.spyOn(hooks, "cancel_all");
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "a", refused: null, more: true });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, MORE, "Orders cancelled, more are still open"]);
+            // The next answer says none is left: the note goes at once, before the list has moved.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "b", refused: null, more: false });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
+            // An answer that says nothing of it (the plugin could not read) says nothing.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "c", refused: null });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
+            // Said again; then the orders it was said of go one by one: with the last of them the note goes.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "d", refused: null, more: true });
+            await press();
+            expect(note()).toBe(MORE);
+            for (const id of [9101n, 9102n]) await pass(() => mock.cancel(id));
+            expect([rows(), note()]).toEqual([2, MORE]);
+            await pass(() => mock.cancel(9107n));
+            expect([rows(), note()]).toEqual([1, null]);
+            // An order placed after is not one of those.
+            await pass(() => mock.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 1_000_000n, limit: parsePrice("60000", 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: false }));
+            expect([rows(), note()]).toEqual([2, null]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
         const doc = await page("");
         const { hooks } = await import("#hooks");

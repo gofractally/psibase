@@ -80,10 +80,23 @@ export function Account(props: {
 function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
     const page = usePage(), { hooks, features } = page; // prettier-ignore
     const [leaving, setLeaving] = useState<Set<OrderId>>(new Set());
+    // One "Cancel all" cancels 32 orders at the most. Where its receipt says that more of the person's are still open in
+    // that market: the market, and the newest order they had there at the press. The note stands while one of those is open.
+    const [more, setMore] = useState<{ market: number; upTo: OrderId } | null>(null);
     const M = (id: number) => page.markets.find((m) => m.id === id);
     const stops = features.stage2 ? props.stops.filter((s) => s.state !== "CANCELLED") : [];
-    const here = props.orders.filter((o) => o.market === props.market.id).length;
+    const mine = props.orders.filter((o) => o.market === props.market.id), here = mine.length; // prettier-ignore
+    const again = more !== null && more.market === props.market.id && mine.some((o) => o.id <= more.upTo);
     if (!props.orders.length && !stops.length && !props.pending.length) return <Empty icon={<BoxIcon />}>No open orders</Empty>;
+    const cancelAll = async () => {
+        const market = props.market.id, upTo = mine.reduce((newest, o) => (o.id > newest ? o.id : newest), 0n); // prettier-ignore
+        let left = false;
+        await page.act(hooks.cancel_all(market), (applied) => {
+            left = applied.more === true;
+            return left ? "Orders cancelled, more are still open" : "Orders cancelled";
+        });
+        setMore(left ? { market, upTo } : null);
+    };
     const cancel = async (o: Order) => {
         setLeaving((s) => new Set(s).add(o.id));
         await page.act(hooks.cancel(o.id), "Order cancelled");
@@ -92,9 +105,10 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
     const sideTag = (sell: boolean, stop = false) => <span className={"tag " + (sell ? "s" : "b")}>{stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy"}</span>;
     return (
         <>
-            {here > 1 && (
+            {(here > 1 || again) && (
                 <div className="toolbar">
-                    <button className="mini" id="cancelall" onClick={() => void page.act(hooks.cancel_all(props.market.id), "Orders cancelled")}>Cancel all {pairName(props.market, page.markets)}</button>
+                    {again && <span className="more" id="cancelmore" role="status">More orders are still open. Press Cancel all again.</span>}
+                    <button className="mini" id="cancelall" onClick={() => void cancelAll()}>Cancel all {pairName(props.market, page.markets)}</button>
                 </div>
             )}
             <table>

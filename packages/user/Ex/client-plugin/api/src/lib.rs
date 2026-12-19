@@ -49,11 +49,18 @@ pub const EXPIRED: &str = "expired";
 /// waits and no failure is seen; where it cannot, the view is handed the
 /// failure with the way to the wallet's page, and sends the intent again
 /// after.
+///
+/// `more`: said after an APPLIED `cancel_all` and by nothing else. One call
+/// cancels 32 orders at the most: whether orders of the person's are still
+/// open in that market after it (the view offers the same press again).
+/// `None`: not said (any other intent, a refusal, or the one read after the
+/// action could not be had: the orders are cancelled all the same).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
     pub id: Option<String>,
     pub refused: Option<String>,
+    pub more: Option<bool>,
 }
 
 impl Receipt {

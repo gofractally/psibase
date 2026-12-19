@@ -2326,6 +2326,21 @@ async fn submit(actions: Vec<Act>) -> Receipt {
     }
 }
 
+/// After an applied `cancelAll`, which cancels 32 orders at the most:
+/// whether an order of the person's is still open in `market`. ONE read of
+/// one row, made because of the person's own transaction (the client asks
+/// every read for the block of the user's last transaction or later). The
+/// host hands a plugin no action's answer, so this is the plugin's own
+/// reading of what is left, not the service's `more`; where every order
+/// may leave (stage 1) the two say the same. `None`: the read could not be
+/// had.
+async fn orders_left(market: u32) -> Option<bool> {
+    let (body, _) = read(wire::order_left_query(names::me(), market), 0)
+        .await
+        .ok()?;
+    wire::order_left(&body).ok()
+}
+
 fn side_of(side: &str) -> std::result::Result<u8, Receipt> {
     match side {
         api::live::BUY => Ok(0),
@@ -2726,7 +2741,11 @@ impl ApiHandler for Ex {
     async fn cancel_all(&self, market: u32) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(vec![("cancelAll", psio::to_pssz(&(market,)))]).await)
+        let mut receipt = submit(vec![("cancelAll", psio::to_pssz(&(market,)))]).await;
+        if receipt.state == api::state::APPLIED {
+            receipt.more = orders_left(market).await;
+        }
+        Ok(receipt)
     }
 
     async fn claim(&self, order: u64) -> Result<Receipt> {

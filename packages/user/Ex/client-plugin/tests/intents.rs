@@ -758,6 +758,155 @@ fn margin_is_not_open_and_the_chains_refusal_is_the_receipts_words() {
     assert_eq!(receipt.refused, host.refused.last().cloned());
 }
 
+/// How many orders `who` has in `market`, on the chain.
+fn open_in(host: &Host, who: &str, market: u32) -> usize {
+    host.chain
+        .model
+        .orders
+        .values()
+        .filter(|o| o.owner == who && o.market == market)
+        .count()
+}
+
+fn cancel_all(host: &mut Host, market: u32) -> api::Receipt {
+    host.intent("cancel_all", psio::to_pssz(&(market,)))
+}
+
+/// `cancelAll` cancels at most 32 orders a call (rule 7b). The receipt of an
+/// applied one says whether orders of the person's are still open in THAT
+/// market: one read, made because of the person's own applied action, of
+/// one row.
+#[test]
+fn a_cancel_all_says_whether_orders_of_the_persons_are_still_open_in_that_market() {
+    let mut host = two_markets();
+    // 33 of alice's in market 1, one of hers in market 2, one of bob's in market 1.
+    for _ in 0..33 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.act("alice", limit(2, 0, 1_000, 40, 100)).unwrap();
+    host.act("bob", limit(1, 0, 1_000, 150, 100)).unwrap();
+    host.block();
+    assert_eq!(
+        (
+            open_in(&host, "alice", 1),
+            open_in(&host, "alice", 2),
+            open_in(&host, "bob", 1)
+        ),
+        (33, 1, 1)
+    );
+    host.reads_taken();
+
+    // 32 go, one is left: more.
+    let first = cancel_all(&mut host, 1);
+    assert_eq!(
+        (first.state.as_str(), first.more),
+        (state::APPLIED, Some(true))
+    );
+    assert_eq!(open_in(&host, "alice", 1), 1);
+    // ONE read.
+    let asked = host.reads_taken();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    host.block();
+
+    // The last one goes. Her order in the other market and bob's in this one are not "more".
+    let second = cancel_all(&mut host, 1);
+    assert_eq!(
+        (second.state.as_str(), second.more),
+        (state::APPLIED, Some(false))
+    );
+    assert_eq!(
+        (
+            open_in(&host, "alice", 1),
+            open_in(&host, "alice", 2),
+            open_in(&host, "bob", 1)
+        ),
+        (0, 1, 1)
+    );
+    assert_eq!(host.reads_taken().len(), 1);
+    host.block();
+
+    // Nothing of hers is left there: the service's refusal, which says nothing of "more" and reads nothing.
+    let third = cancel_all(&mut host, 1);
+    assert_eq!(
+        (third.state.as_str(), third.refused.as_deref(), third.more),
+        (state::REFUSED, Some("nothing done"), None)
+    );
+    assert!(host.reads_taken().is_empty());
+    // What the one read asked for: ONE row, not a page of the person's orders.
+    assert!(
+        asked[0].contains("orders(market: 1, first: 1)"),
+        "{asked:?}"
+    );
+}
+
+/// Exactly as many as one call cancels: none is left, and the receipt says so.
+#[test]
+fn a_cancel_all_of_exactly_as_many_as_one_call_cancels_leaves_no_more() {
+    let mut host = Host::with_market();
+    for _ in 0..32 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.block();
+    let receipt = cancel_all(&mut host, 1);
+    assert_eq!(
+        (receipt.state.as_str(), receipt.more),
+        (state::APPLIED, Some(false))
+    );
+    assert_eq!(open_in(&host, "alice", 1), 0);
+}
+
+/// Only an applied `cancel_all` says it: every other intent's receipt says
+/// nothing of "more", whatever orders the person has.
+#[test]
+fn no_other_intents_receipt_says_whether_orders_are_left() {
+    let mut host = Host::with_market();
+    for _ in 0..3 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.block();
+    let order = *host
+        .chain
+        .model
+        .orders
+        .iter()
+        .find(|(_, o)| o.owner == "alice")
+        .expect("an order of alice's")
+        .0;
+    host.reads_taken();
+    let cancelled = host.intent("cancel", psio::to_pssz(&(order,)));
+    assert_eq!(
+        (cancelled.state.as_str(), cancelled.more),
+        (state::APPLIED, None)
+    );
+    host.block();
+    let placed = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    assert_eq!((placed.state.as_str(), placed.more), (state::APPLIED, None));
+    assert!(host.reads_taken().is_empty());
+}
+
+/// The orders ARE cancelled whatever becomes of the read after: a read that
+/// fails leaves the receipt applied, with nothing said of "more".
+#[test]
+fn a_cancel_all_whose_read_after_it_fails_is_still_applied_and_says_nothing_of_more() {
+    let mut host = Host::with_market();
+    for _ in 0..33 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.block();
+    host.fail_reads = true;
+    let receipt = cancel_all(&mut host, 1);
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.refused.as_deref(),
+            receipt.more
+        ),
+        (state::APPLIED, None, None)
+    );
+    assert!(receipt.id.is_some());
+    assert_eq!(open_in(&host, "alice", 1), 1);
+}
+
 #[test]
 fn a_node_that_does_not_follow_says_so_and_nothing_is_asked_again_without_the_persons_action() {
     let mut host = two_markets();

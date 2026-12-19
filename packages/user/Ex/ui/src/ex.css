@@ -180,6 +180,7 @@ td.act .mini{padding:0 7px}
 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px 12px;color:var(--ink3);min-height:150px}
 .empty svg{width:44px;height:44px;opacity:.7}
 .toolbar{display:flex;justify-content:flex-end;padding:0 4px;border-bottom:1px solid var(--line2)}
+.toolbar .more{align-self:center;margin-right:auto;padding:6px 8px;color:var(--ink2);font-size:12.5px;line-height:1.3}
 .pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
 .pool .stat b{font-size:15px}
 .pool .acts{grid-column:1/-1;display:flex;gap:8px}
