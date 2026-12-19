@@ -6,10 +6,11 @@
 //! an index).
 //!
 //! Stage 1's package is NOT of this tree: it is the file `Ex.psi` (with
-//! its `index.json`) built from the commit before stage 2, in the folder
-//! the environment variable [`STAGE1`] names. `tests/upgrade.sh` sets it
-//! and fails when this test says it did not run; `tests/run.sh` sets it
-//! whenever the folder is there.
+//! its `index.json`) built from THE STAGE 1 THIS TREE HOLDS, at this
+//! tree's psio pin (`tests/upgrade.sh` says which commit that is and how
+//! it is built), in the folder the environment variable [`STAGE1`] names.
+//! `tests/upgrade.sh` sets it and fails when this test says it did not
+//! run; `tests/run.sh` sets it whenever the folder is there.
 //!
 //! What is shown:
 //! - the upgrade's transactions are accepted (no declared table shape

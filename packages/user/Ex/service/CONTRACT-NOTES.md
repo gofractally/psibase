@@ -1288,12 +1288,59 @@ and shared vectors), RED by itself for the vectors that print `cancelAll`'s new 
   the POOL row is tried; nothing is paid that the row does not hold. The service's test gives the
   refusal its name before any transfer is sent.
 
+## The merge of stage 1's ae4dfb06ca (the model's tip 29c75c5890): head's long account names, the psio pin 5961571cc5
+
+The merge is cf221a4562: the model's merge of stage 1's tip, whole, by its hash (1,256 files, 31 of
+this package; the model and the shared vectors as at d54388dc04; head ca04d5ff9a comes with it; the
+old Exchange package leaves the tree). No conflict and no file changed by hand in it: the six files
+changed on both sides were merged by git. What this tree needed around it, none of it tracked:
+
+- TOOLS: `build/tools-h5`, a copy of `wt-ex/build/tools-h5` (130 files, each byte-equal to its
+  source): head's six programs and packages, with stage 1's Tokens.psi and Escrow.psi. It is laid out
+  as an install is (`bin/`, `share/psibase`); `build/env.sh` names it.
+- THE psio PIN is 5961571cc57b35801c3a8acaffcd970d173bc80b (`cmake/PsibaseDependencies.cmake`); the
+  checkout under `external/psio` was moved to it from a local clone, nothing fetched from origin.
+- THE PAGE IS NOT BUILT IN THIS TREE (it has no packages for a page build): `ui/dist` is a copy of
+  stage 1's built page, now the one of stage 1's 5c7c2ddbbf, later than this tree's page sources. The
+  package test of the join asks only that the page's files are served; no test of the service reads
+  what the page does.
+
+What the two sides did not do together, and what was done (each a commit after the pure merge):
+
+- THE JOIN's PEOPLE (e28f5bcf84): see "THE JOIN RIG" above. At the merge 264 tests passed and the
+  suite stopped at the first test of the join (the merge's message says 280: wrong).
+- THE UPGRADE TEST's STARTING PACKAGE. The package of stage 1 held until now was built before the pin
+  moved; on a chain of the new tools its service refuses the test's first action `unknown service
+  action: #eeeeeeeeeeutmlsa` (the old package and this tree's psio do not number method names alike).
+  THE RULE (the coordinator, 19 Dec; written in `tests/upgrade.sh`): the test starts from THE STAGE 1
+  THIS TREE HOLDS, built at this tree's pin with this tree's tools, and is built again at every merge
+  that brings a new stage 1 commit. Built here from ae4dfb06ca (whose own pin is 5961571cc5) in a
+  detached checkout under `build/`, one package build, the checkout removed after:
+  `build/stage1-handoff/ae4dfb06ca-psio-5961571c/Ex.psi`, sha256
+  9936c8eb5bf8af14088541b590c659b9657b291f1b27a17ce82939b6412a7233, with its `index.json`. Its
+  services, client plugin and terminal view are that commit's; ITS PAGE IS NOT (the copy above; no
+  part of the upgrade reads it). `tests/run.sh` still takes `build/stage1-fixture` when
+  `EX_STAGE1_PACKAGES` is not set, and that folder holds a package of the pin before: every whole run
+  and every fault run here names the new folder.
+- `cancelAll`'s RECORD WHERE STAGE 1 HAS IT. Stage 1's own port of the answer (7b0c2ffb70, not in
+  this merge; it comes with a later one) has the same record in everything a caller sees
+  (`CancelAllResult { cancelled: u32, more: bool }`, the same derives), the same constant and the
+  same lines in `tests/src/bench.rs`. It put the record between `PlaceResult` and `EnterResult` and
+  gave the rules an answer of their own (`rules::CancelAllOut`); this tree had the record after
+  `EnterResult` and a pair. So that the later merge meets the same lines on both sides (and not two
+  copies of the record), the record, the rules' answer and the constant's comment are now where
+  stage 1 has them, in stage 1's words. What will still conflict there: stage 1 changed
+  `Act::cancel_all` in `rules.rs`, which stage 2 moved to `rules/lend.rs`; this tree's is kept.
+
 ### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
 
-1. The merge of the model's tip 29c75c5890, which holds stage 1's ae4dfb06ca (Tokens'
-   `transfersIn` from the pair's list; tools from `wt-ex/build/tools-h5`, copied; accounts as
-   numbers; the old Exchange package leaves the tree); the psio pin checked after it.
-2. NOT TO BUILD HERE, each comes by a later merge: stage 1's own `cancelAll` port; a stop code 5
-   for a pool leg that ends because the token is all lent; a "due from the pool" figure with
-   `claimDue`; `cancel`, `cancelAll` and `claim` no longer refused `pool is lent out` when they
-   have something else to do.
+1. NOT TO BUILD HERE, each comes by a later merge of the model's branch: a figure `DUE[t]` and an
+   action `claimDue`; no action refused any more because the POOL row cannot make a payment that is
+   not the action's purpose (`cancel`, `cancelAll`, `claim`); a borrow at step 3 of 9m that asks the
+   row first and refuses `pool is lent out` in the rule's words; a stop code 5 for a pool leg that
+   ends because the token is all lent; interest that does not fit a figure charged whole or not at
+   all; a bound for the read of the sender's orders on borrow's refusal path (`lend::lender_text`,
+   raised with the model's builder by the coordinator).
+2. Stage 1's own `cancelAll` port and its page's `more` (5c7c2ddbbf): by a later merge; the upgrade
+   test's starting package is built again from it then.
+3. Head merged down the stack (stage 1, the model, then this tree), when the coordinator says.
