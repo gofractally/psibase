@@ -89,7 +89,13 @@ export type Listener = {
     bits: bigint;
     /** Of which kinds: the bit of each (codec.ts `KIND_UI`, `KIND_HISTORY`), OR-ed. */
     kinds: number;
-    /** One event of `block` whose kind bit and whose event bit are both among those, as its bytes. No other event is handed here. */
+    /**
+     * One event of `block` whose kind bit and whose event bit are both among those, as its bytes. No other event
+     * is handed here. THE SAME EVENT MAY BE HANDED TWICE: when the service's one filter changes hands within a
+     * block (a plugin's subscription takes its place, or ends), the node gives the filter that is new under its
+     * number what was already sent of the block being delivered (rust/node/psinode-native/src/ui_events.rs
+     * `replay_open`). A listener takes an event it has had without harm.
+     */
     event(block: number, body: Uint8Array): void;
     /**
      * WHETHER ITS EVENTS ARE HEARD. A block: its filter is in effect on this connection, and its events of every
