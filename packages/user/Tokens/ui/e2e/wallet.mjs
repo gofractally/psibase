@@ -2021,6 +2021,17 @@ const acceptance = async (id, label, p, fn) => {
         await nav(page, "Wallet");
     });
     if (paid) {
+        // (The sentence is the wallet page's, worded from the entry's accounts and the user the plugin's answer names:
+        // lib/activity. With HASHED_USER=1 A's own name is hashed, and the entry is A's by the account's NUMBER.)
+        await acceptance("N.3", `A's history words that payment as A's own, "Sent to ${keeper}": the user's own sentence (with HASHED_USER=1 the user's name is hashed too), naming the hashed keeper by its spelling`, a, async (page) => {
+            await nav(page, "Activity");
+            const entry = card(page, "History").locator("li").filter({ hasText: "to a hashed name" }).first();
+            await entry.waitFor({ timeout: T });
+            const text = (await entry.innerText()).replace(/\s+/g, " ");
+            if (!text.includes(`Sent to ${keeper}`)) throw new Error(`A's own payment is not worded as A's ("Sent to ${keeper}"): "${text}"`);
+            if (numberText(A) !== A && text.includes(numberText(A))) throw new Error(`A's Activity names A by its number: "${text}"`);
+            await nav(page, "Wallet");
+        });
         await acceptance("N.2", "the hashed keeper holds 2 for B that B may not take: B's row names the keeper by its spelling, and so does the sentence that says who moves it", b, async (page) => {
             asKeeper("setOffer", { token_id: token, kind: LOCKED, terms: TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS });
             asKeeper("transfer", { token_id: token, from: own(keeper), to: escrow(keeper, B, LOCKED), amount: { value: 20000 }, memo: "kept", data: "", flags: 0, terms: 0 });
@@ -2045,6 +2056,8 @@ const acceptance = async (id, label, p, fn) => {
             }
         });
     } else {
+        results.push({ id: "N.3", label: "A's history words the payment as A's own: not walked, the keeper was not paid (N.1)", ok: false, out: "not walked", resolver: true });
+        console.log("FAIL N.3 not walked: the keeper was not paid (N.1)");
         results.push({ id: "N.2", label: "the hashed keeper holds 2 for B: not walked, the keeper was not paid (N.1)", ok: false, out: "not walked", resolver: true });
         console.log("FAIL N.2 not walked: the keeper was not paid (N.1)");
         if (FIRST_FAIL && process.env.RESOLVER === "1") await endAtFirstFail("N.2");
