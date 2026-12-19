@@ -121,7 +121,7 @@ export const hooks: NewAccountHooks = {
     // As the account the page shows as the owner, or not at all.
     create: async (name) => {
         const made = await plugin.callAs(plugin.state().user, "new_account", { name });
-        noteMade(made.account, made.id);
+        noteMade(made.account);
     },
     // "SWITCH TO IT": the dock, the page's parent frame, is asked to go on as the account this page just made
     // (switch-ask.ts). The dock decides; it answers nothing.

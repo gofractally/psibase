@@ -2,11 +2,13 @@
 //
 // The page of an auth service that just made an account for the person may ask the dock to go on as that account:
 //
-//     { dock: 1, type: "enter-account", account, made }
+//     { dock: 1, type: "enter-account", account }
 //
-// (`made`: the id of the transaction that made it, as the page was answered.) THE DOCK DECIDES BY WHAT IT KNOWS
-// ITSELF; nothing the page says is taken on its word but which account it means. It is honoured only when ALL of
-// these hold, and otherwise ignored, with a line on the console and no answer to the page:
+// THE DOCK DECIDES BY WHAT IT KNOWS ITSELF; nothing the page says is taken on its word but which account it means.
+// (THE ASK NAMES NO TRANSACTION: a page is not told the id of the transaction it sent. The browser's host answers a
+// plugin's send with the block and an empty id, packages/user/Supervisor/ui/src/host/frame.ts; an ask that had to
+// name one was never heard on a node.) It is honoured only when ALL of these hold, and otherwise ignored, with a
+// line on the console and no answer to the page:
 //
 //   (i)   IT COMES FROM A FRAME THE DOCK ITSELF MADE AND LOADED for an app, that app is in front, it is not an
 //         approval page and not a document that went elsewhere by itself (main.ts: `pageOfWindow`, the origin the
@@ -19,10 +21,10 @@
 //         press of that button; the browser does not say which.
 //   (iii) THE ACCOUNT IS ONE THE PERSON MAY ACT AS, by the registry's answer for the account in use, asked NOW.
 //   (iv)  THE ACCOUNT WAS MADE WHILE THAT FRAME WAS UP: it was NOT among the accounts the registry listed for the
-//         account in use when the frame was made (the dock's own note of that moment, never the page's word), and
-//         the page names the transaction that made it. An account the person could act as before is not entered
-//         this way: that is the account menu's. THE LIMIT: the dock does not look the transaction up; "made by
-//         this page" is held as "new to the person since this page was up, and under this page's service".
+//         account in use when the frame was made (the dock's own note of that moment, never the page's word). An
+//         account the person could act as before is not entered this way: that is the account menu's. THE LIMIT:
+//         the dock knows of no transaction; "made by this page" is held as "new to the person since this page was
+//         up, and under this page's service".
 //
 // Then the dock runs the same step its own menu's row runs (main.ts `enterListed`), with the same confirmation of
 // the role stack by the supervisor's frame.
@@ -33,11 +35,10 @@ export const ENTER_ACCOUNT = "enter-account";
 export type EnterRefusal = "not-a-loaded-frame" | "no-press" | "bad-ask" | "not-its-auth-service" | "not-listed" | "not-made-here";
 
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
-const TRANSACTION = /^[0-9a-f]{64}$/;
 
 /**
  * WHAT IS DECIDED THE MOMENT THE MESSAGE ARRIVES, before anything is asked of the node: the frame, the press, and
- * that the ask is one. The account and the id it names, or why it is ignored.
+ * that the ask is one. The account it names, or why it is ignored.
  */
 export const enterHeard = (heard: {
     /** The frame it came from, as the dock knows it; undefined: not a frame of the dock's making. */
@@ -45,12 +46,11 @@ export const enterHeard = (heard: {
     /** The dock's own browser says the person pressed something a moment ago. */
     pressed: boolean;
     account: unknown;
-    made: unknown;
-}): { account: string; made: string } | EnterRefusal => {
+}): { account: string } | EnterRefusal => {
     if (!heard.frame || !heard.frame.inFront || heard.frame.approval || heard.frame.left) return "not-a-loaded-frame";
     if (heard.pressed !== true) return "no-press";
-    if (typeof heard.account !== "string" || !ACCOUNT.test(heard.account) || typeof heard.made !== "string" || !TRANSACTION.test(heard.made)) return "bad-ask";
-    return { account: heard.account, made: heard.made };
+    if (typeof heard.account !== "string" || !ACCOUNT.test(heard.account)) return "bad-ask";
+    return { account: heard.account };
 };
 
 /**

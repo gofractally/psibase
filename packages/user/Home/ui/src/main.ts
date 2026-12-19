@@ -2651,6 +2651,9 @@ const roleChanged = () => {
     const before = rolePath;
     keepRole();
     unloadAll();
+    // (No app is in front while the frame is asked: its page went with the frames. `front` comes up again below,
+    // loaded afresh as the account now in use, unless the person opened something else meanwhile.)
+    active = undefined;
     roleRows.forget();
     // (The auth service that may be framed was the account before's.)
     sessionAuth.forget();
@@ -2703,14 +2706,13 @@ const enterListed = (as: string, of: string, account: string, now: readonly Role
  * A PAGE ASKS THE DOCK TO GO ON AS AN ACCOUNT IT JUST MADE (enter-ask.ts has the rule and its four conditions). What
  * is not honoured is ignored: a line on the console, and nothing said to the page.
  */
-const enterAskedBy = (page: Shown & { id: PageId }, said: { account?: unknown; made?: unknown }) => {
+const enterAskedBy = (page: Shown & { id: PageId }, said: { account?: unknown }) => {
     const ignored = (why: string) => console.warn(`home: ${page.app} asked to go on as an account and was not heard: ${why}`);
     const heard = enterHeard({
         frame: { inFront: page.app === active, approval: !!page.asked, left: left.has(page.app) },
         // (Read the moment the message arrives: the browser's word of a press lasts a moment.)
         pressed: pressedNow(navigator),
         account: said.account,
-        made: said.made,
     });
     if (typeof heard === "string") return ignored(heard);
     const as = who;

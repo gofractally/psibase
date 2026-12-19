@@ -42,8 +42,8 @@ vi.mock("@psibase/common-lib", () => ({
         },
         callAs: async (as: string, method: string, args: unknown) => {
             lib.calls.push([as, method, args]);
-            // (`create` answers the id of the transaction that made the account.)
-            return method === "create" ? "c0de".repeat(16) : null;
+            // (`create` answers the id of the transaction that made the account: EMPTY, as the browser's host answers a plugin's send.)
+            return method === "create" ? "" : null;
         },
     }),
 }));
@@ -204,7 +204,7 @@ describe("the live hooks", () => {
         expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 2, control: 2, invited: [{ person: "bob", level: "approve" }] }]]);
     });
 
-    it("ask the dock to go on only as an account this page made, with the id of what made it", async () => {
+    it("ask the dock to go on only as an account this page made, naming the account and nothing else", async () => {
         const post = (message: unknown) => void lib.posted.push(message);
         expect(hooks.switchable!("larimerllc")).toBe(false);
         await expect(askSwitch("larimerllc", post)).rejects.toThrow();
@@ -212,7 +212,7 @@ describe("the live hooks", () => {
         await hooks.making!.create({ name: "ourteam13", people: ["alice"], needed: 1 });
         expect(hooks.switchable!("ourteam13")).toBe(true);
         await askSwitch("ourteam13", post);
-        expect(lib.posted).toEqual([{ dock: 1, type: "enter-account", account: "ourteam13", made: "c0de".repeat(16) }]);
+        expect(lib.posted).toEqual([{ dock: 1, type: "enter-account", account: "ourteam13" }]);
     });
 
     it("answer the rule of a name from the plugin's call, once for whoever is signed in", async () => {

@@ -57,7 +57,8 @@ export const hooks: SharedHooks = {
         },
         create: async (draft) => {
             const maker = me();
-            noteMade(draft.name, await plugin.callAs(maker, "create", createArgs(maker, draft)));
+            await plugin.callAs(maker, "create", createArgs(maker, draft));
+            noteMade(draft.name);
         },
     },
     switchTo: (name) => askSwitch(name),

@@ -5,15 +5,21 @@ import { describe, expect, it } from "vitest";
 
 import { enterAsked, enterHeard, makeLoadNotes } from "./enter-ask";
 
-const ID = "ab".repeat(32);
 const FRAME = { inFront: true, approval: false, left: false };
-const heard = (over: Partial<Parameters<typeof enterHeard>[0]> = {}) => enterHeard({ frame: FRAME, pressed: true, account: "ourteam12", made: ID, ...over });
+const heard = (over: Partial<Parameters<typeof enterHeard>[0]> = {}) => enterHeard({ frame: FRAME, pressed: true, account: "ourteam12", ...over });
 const asked = (over: Partial<Parameters<typeof enterAsked>[0]> = {}) => enterAsked({ app: "auth-multi", account: "ourteam12", authService: "auth-multi", listed: ["treasury", "ourteam12"], listedAtLoad: ["treasury"], ...over });
 
 describe("an ask to go on as an account", () => {
     it("is honoured when it comes from a loaded frame in front, on a press, for a new account of that frame's own service that the person may act as", () => {
-        expect(heard()).toEqual({ account: "ourteam12", made: ID });
+        expect(heard()).toEqual({ account: "ourteam12" });
         expect(asked()).toBe("enter");
+    });
+
+    // FOUND ON A NODE: the browser's host answers a plugin's send with an empty id (Supervisor host/frame.ts), so a
+    // page has no transaction to name. An ask that had to name one ("made": 64 hex digits) was ignored as
+    // "bad-ask" for every account a person made, and "Switch to it" did nothing.
+    it("is heard as the page of a node sends it: the account, and no transaction", () => {
+        expect(enterHeard({ frame: FRAME, pressed: true, ...JSON.parse('{"dock":1,"type":"enter-account","account":"ourteam12"}') })).toEqual({ account: "ourteam12" });
     });
 
     it("(i) is ignored from anything but a frame the dock made and loaded, in front", () => {
@@ -47,10 +53,9 @@ describe("an ask to go on as an account", () => {
         expect(asked({ listedAtLoad: undefined })).toBe("not-made-here");
     });
 
-    it("(iv) is ignored when it names no transaction that made the account, or no account", () => {
-        expect(heard({ made: undefined })).toBe("bad-ask");
-        expect(heard({ made: "" })).toBe("bad-ask");
-        expect(heard({ made: "ourteam12" })).toBe("bad-ask");
+    it("is ignored when it names no account", () => {
+        expect(heard({ account: undefined })).toBe("bad-ask");
+        expect(heard({ account: "" })).toBe("bad-ask");
         expect(heard({ account: 7 })).toBe("bad-ask");
         expect(heard({ account: 'a"b' })).toBe("bad-ask");
     });
@@ -101,6 +106,18 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
         expect(body).toContain("const listedAtLoad = loadNotes.of(page.id, of);");
         expect(body).toContain("Promise.all([roles.rolesOf(of), roles.authServiceOf(heard.account)])");
         expect(body).toContain("enterAsked({ app: page.app, account: heard.account, authService, listed: now.map((r) => r.account), listedAtLoad })");
+    });
+    // FOUND ON A NODE: the page that asked is in front when the dock goes on as the account. Its frame goes with
+    // every frame, and it comes up again only if no app is in front by then: with the app still noted as in front,
+    // the stage stayed empty under the app's title (after "Switch to it", and after the menu's row with any app up).
+    it("has no app in front while the frame is asked, so that the page that was in front is loaded afresh as the account", () => {
+        const changed = main.slice(main.indexOf("const roleChanged = "), main.indexOf("/** One role deeper"));
+        const cleared = changed.indexOf("    active = undefined;\n");
+        expect(cleared).toBeGreaterThan(changed.indexOf("    unloadAll();\n"));
+        expect(cleared).toBeLessThan(changed.indexOf("void sayRole().then("));
+        // (Noted before it is cleared, and shown where nothing else was opened meanwhile.)
+        expect(changed.indexOf("const front = active;")).toBeLessThan(cleared);
+        expect(changed).toContain("if (front && !active) show(front, at, false);");
     });
     it("goes on by the menu's own step, and by nothing else", () => {
         expect(body).toContain('if (step !== "enter") return ignored(step);');
