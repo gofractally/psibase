@@ -275,3 +275,322 @@ fn a_person_whose_name_the_service_says_as_a_number_is_that_member() {
         Err("You have approved proposal 7 already.".to_string())
     );
 }
+
+// ---------------------------------------------------------------------
+// THE NAMES OF THE SCREEN (gofractally/psibase#2718 item 8). The plugin's
+// reads say an account as the service does: the text of its number, which
+// for a name that does not fit the number is `#` and 13 characters and is
+// no name. The view has the plugin name them (`names`): EVERY such
+// account of the screen in ONE asking, each once, for each read of the
+// screen; none where every account's number gives its name. What is whose
+// is still told by number.
+//
+// The view is run here with no client and no chain: it is given a size
+// and keys by hand, its app's plugin is PLAYED, and the frame it draws is
+// read back as text.
+
+mod played {
+    use auth_multi_cli_view::__dispatcher as view;
+    use auth_multi_client_api::{api::args, Act, Approval, Proposal, Record, Shared};
+    use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+    use psibase_client_plugin::rt::testing as client;
+    use psibase_client_plugin::term::{Frame, Key};
+    use psibase_client_plugin::AccountNumber;
+
+    const PLUGIN: &str = "auth-multi";
+    /// An account, a person and a service whose names do not fit their numbers.
+    const TEAM: &str = "our-team-of-2026-treasur";
+    const PERSON: &str = "tkbznonku";
+    const SERVICE: &str = "abcdefghijklmnopqrstuvwx";
+
+    /// An account as the service says it: the text of its number.
+    fn said(name: &str) -> String {
+        AccountNumber::from_text(name).unwrap().text()
+    }
+
+    fn text(frame: &Frame) -> String {
+        let mut rows = vec![vec![' '; frame.cols as usize]; frame.rows as usize];
+        for run in &frame.runs {
+            for (i, ch) in run.text.chars().enumerate() {
+                if let Some(cell) = rows[run.y as usize].get_mut(run.x as usize + i) {
+                    *cell = ch;
+                }
+            }
+        }
+        rows.into_iter()
+            .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The plugin, played.
+    #[derive(Default)]
+    struct Played {
+        user: String,
+        shared: Vec<Shared>,
+        /// The open proposals of an account, by the text the view asks with.
+        open: Vec<(String, Vec<Proposal>)>,
+        /// What the plugin calls an account it is handed as the text of a
+        /// number; one that is not here is answered as it came.
+        called: Vec<(String, String)>,
+        /// `names` fails with these words.
+        names_fail: Option<String>,
+        /// Every asking for names: the texts, as asked.
+        named: Vec<Vec<String>>,
+        screen: String,
+    }
+
+    fn proposal(id: u64, account: &str, proposer: &str, can: &[&str], service: &str) -> Proposal {
+        Proposal {
+            id,
+            account: account.to_string(),
+            proposer: proposer.to_string(),
+            approved: vec![Approval {
+                member: proposer.to_string(),
+                when: String::new(),
+            }],
+            can_still_approve: can.iter().map(|m| m.to_string()).collect(),
+            approvals: 1,
+            approvals_needed: 2,
+            actions: vec![Act {
+                sender: account.to_string(),
+                service: service.to_string(),
+                method: "vote".to_string(),
+                data: vec![1, 2, 3, 4, 5],
+            }],
+            ..Proposal::default()
+        }
+    }
+
+    impl Played {
+        fn serve(&mut self) {
+            for _ in 0..200 {
+                let sent = client::sent();
+                if sent.is_empty() {
+                    return;
+                }
+                for envelope in sent {
+                    if envelope.to == HOST {
+                        match envelope.method.as_str() {
+                            "frame" => {
+                                self.screen =
+                                    text(&psio::from_pssz::<(Frame,)>(&envelope.body).unwrap().0)
+                            }
+                            "hint" => {}
+                            other => panic!("the view asked the client for {other}"),
+                        }
+                        continue;
+                    }
+                    assert_eq!(envelope.to, PLUGIN, "a view asks its own app's plugin");
+                    self.answer(&envelope);
+                }
+            }
+            panic!("the view never came to rest");
+        }
+
+        fn answer(&mut self, envelope: &Envelope) {
+            let body = match envelope.method.as_str() {
+                "shared" => psio::to_pssz(&self.shared),
+                "record" => psio::to_pssz(&Some(Record {
+                    approvals_needed: 2,
+                    approvers: 3,
+                    ..Record::default()
+                })),
+                "proposals_of" => {
+                    let a: args::proposals_of = psio::from_pssz(&envelope.body).unwrap();
+                    psio::to_pssz(
+                        &self
+                            .open
+                            .iter()
+                            .find(|(account, _)| *account == a.account)
+                            .map(|(_, open)| open.clone())
+                            .unwrap_or_default(),
+                    )
+                }
+                "names" => {
+                    let a: args::names = psio::from_pssz(&envelope.body).unwrap();
+                    self.named.push(a.accounts.clone());
+                    if let Some(why) = &self.names_fail {
+                        client::reply(view, envelope.request, ERROR, psio::to_pssz(why));
+                        return;
+                    }
+                    let names: Vec<String> = a
+                        .accounts
+                        .iter()
+                        .map(|text| {
+                            self.called
+                                .iter()
+                                .find(|(number, _)| number == text)
+                                .map_or_else(|| text.clone(), |(_, name)| name.clone())
+                        })
+                        .collect();
+                    psio::to_pssz(&names)
+                }
+                other => panic!("the view asked its plugin for {other}"),
+            };
+            client::reply(view, envelope.request, OK, body);
+        }
+
+        /// Opens the view, wide enough that no line of it is folded.
+        fn open(mut self) -> Played {
+            client::reset();
+            client::login(view, &self.user, PLUGIN, "c0ffee");
+            client::request(view, HOST, 0, "resize", psio::to_pssz(&(200u16, 40u16)));
+            self.serve();
+            self
+        }
+
+        fn key(&mut self, code: &str) {
+            let key = Key {
+                code: code.to_string(),
+                ctrl: false,
+                alt: false,
+            };
+            client::request(view, HOST, 0, "key", psio::to_pssz(&(key,)));
+            self.serve();
+        }
+    }
+
+    /// alice shares the team, and larimerllc through it. Somebody whose
+    /// name does not fit their number proposed in both; what the team
+    /// would send is a service's whose name does not fit either.
+    fn shares() -> Played {
+        let shared = |account: &str, level: &str, via: &str| Shared {
+            account: account.to_string(),
+            level: level.to_string(),
+            via: via.to_string(),
+            ..Shared::default()
+        };
+        Played {
+            user: "alice".to_string(),
+            shared: vec![
+                shared(&said(TEAM), "approve", ""),
+                shared("larimerllc", "view", &said(TEAM)),
+            ],
+            open: vec![
+                (
+                    said(TEAM),
+                    vec![proposal(
+                        9,
+                        &said(TEAM),
+                        &said(PERSON),
+                        &["alice", "carol"],
+                        &said(SERVICE),
+                    )],
+                ),
+                (
+                    "larimerllc".to_string(),
+                    vec![proposal(
+                        4,
+                        "larimerllc",
+                        &said(PERSON),
+                        &["carol"],
+                        "union-vote",
+                    )],
+                ),
+            ],
+            called: [TEAM, PERSON, SERVICE]
+                .map(|name| (said(name), name.to_string()))
+                .to_vec(),
+            ..Played::default()
+        }
+    }
+
+    fn sorted(mut texts: Vec<String>) -> Vec<String> {
+        texts.sort();
+        texts
+    }
+
+    #[test]
+    fn every_account_of_the_screen_is_said_by_its_name_and_the_plugin_is_asked_once_for_the_screen()
+    {
+        let mut played = shares().open();
+        let screen = played.screen.clone();
+        for line in [
+            "our-team-of-2026-treasur   you approve and propose; 2 of its 3 approvers must approve",
+            "    9  abcdefghijklmnopqrstuvwx · vote   proposed by tkbznonku   1 of 2 approvals",
+            "    4  union-vote · vote   proposed by tkbznonku   1 of 2 approvals",
+            "larimerllc   you may look (through our-team-of-2026-treasur); 2 of its 3 approvers must approve",
+        ] {
+            assert!(screen.contains(line), "no {line:?} in:\n{screen}");
+        }
+        // ONE asking, for the three accounts whose numbers give no name: each once, though two rows say the
+        // person and three places the team.
+        assert_eq!(played.named.len(), 1);
+        assert_eq!(
+            sorted(played.named[0].clone()),
+            sorted(vec![said(TEAM), said(PERSON), said(SERVICE)])
+        );
+        // Details says the actions whole: the same accounts, by the same names, and nothing is asked for it.
+        played.key("d");
+        let screen = played.screen.clone();
+        assert!(
+            screen.contains("action abcdefghijklmnopqrstuvwx::vote sent by our-team-of-2026-treasur, 5 bytes of arguments"),
+            "{screen}"
+        );
+        assert_eq!(played.named.len(), 1);
+        // The screen read again: one asking more.
+        played.key("r");
+        assert_eq!(played.named.len(), 2);
+    }
+
+    #[test]
+    fn nothing_is_asked_where_every_accounts_number_gives_its_name() {
+        let mut played = shares();
+        played.shared.remove(0);
+        played.shared[0].via = "partners".to_string();
+        played.open.remove(0);
+        played.open[0].1[0].proposer = "bob".to_string();
+        let played = played.open();
+        assert!(
+            played.screen.contains("proposed by bob"),
+            "{}",
+            played.screen
+        );
+        assert_eq!(played.named, Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn an_account_the_plugin_has_no_name_for_is_said_as_the_text_of_its_number() {
+        let mut played = shares();
+        played.called.remove(0);
+        let played = played.open();
+        let screen = &played.screen;
+        assert!(
+            screen.contains("#kqeh35ftkuwaa   you approve and propose"),
+            "{screen}"
+        );
+        // (The others of the same asking are named.)
+        assert!(screen.contains("proposed by tkbznonku"), "{screen}");
+    }
+
+    /// (A view is opened once in a test: what it holds is its thread's.)
+    #[test]
+    fn where_the_names_cannot_be_had_the_screen_is_shown_as_it_was_read() {
+        let mut played = shares();
+        played.names_fail = Some("this host names no account".to_string());
+        let played = played.open();
+        let screen = &played.screen;
+        assert_eq!(played.named.len(), 1);
+        assert!(
+            screen.contains("#kqeh35ftkuwaa   you approve and propose"),
+            "{screen}"
+        );
+    }
+
+    /// The person is told what is theirs by NUMBER, named or not: the host
+    /// says who is signed in by name, the service by the text of the number.
+    #[test]
+    fn what_is_the_persons_own_is_theirs_after_the_screen_is_named() {
+        let mut played = shares();
+        played.user = PERSON.to_string();
+        played.open[0].1[0].can_still_approve = vec![said(PERSON)];
+        let played = played.open();
+        let screen = &played.screen;
+        assert!(screen.contains("Waiting for you"), "{screen}");
+        assert!(
+            screen.contains("    9  abcdefghijklmnopqrstuvwx · vote   proposed by you"),
+            "{screen}"
+        );
+    }
+}

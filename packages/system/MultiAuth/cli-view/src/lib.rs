@@ -13,6 +13,14 @@
 //!
 //! WORDS: shared account, people, proposal, approve. The plumbing's own are
 //! behind `d`, Details, as on the page.
+//!
+//! ACCOUNTS ARE SAID BY NAME (gofractally/psibase#2718 item 8). The
+//! plugin's reads say an account as the service does, the text of its
+//! number, which for a name that does not fit the number is `#` and 13
+//! characters. After each read of the screen the view has the plugin name
+//! those (`names`): all of the screen in ONE asking ([`unnamed`],
+//! [`name`]), and none where there is none. What is whose is told by
+//! number ([`same`]), named or not.
 
 use auth_multi_client_api::{self as api, Proposal, Record, Shared};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
@@ -77,6 +85,47 @@ pub fn same(one: &str, other: &str) -> bool {
     ) {
         (Some(a), Some(b)) => a.value == b.value,
         _ => false,
+    }
+}
+
+/// Every account the screen says of one shared account: its own, the role
+/// it is reached through, and of each open proposal who proposed it and the
+/// service and the sender of each action.
+fn said_of(account: &mut Account) -> Vec<&mut String> {
+    let mut out = vec![&mut account.name, &mut account.via];
+    for p in account.open.iter_mut().flatten() {
+        out.push(&mut p.proposer);
+        for action in &mut p.actions {
+            out.push(&mut action.service);
+            out.push(&mut action.sender);
+        }
+    }
+    out
+}
+
+/// THE ACCOUNTS OF THE SCREEN THAT ARE HELD AS THE TEXT OF A NUMBER WHICH
+/// GIVES NO NAME (`#...`): each once, in the order the screen says them.
+/// These, and only these, are asked of the plugin, together.
+pub fn unnamed(accounts: &mut [Account]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in accounts.iter_mut().flat_map(said_of) {
+        let is_one = pcp::AccountNumber::from_text(text)
+            .is_some_and(|number| number.is_hashed() && number.text() == *text);
+        if is_one && !out.contains(text) {
+            out.push(text.clone());
+        }
+    }
+    out
+}
+
+/// Writes `names` (the plugin's answer for `texts`, in order) wherever the
+/// screen says one of `texts`. An account the plugin has no name for is
+/// answered as it came, and stays.
+pub fn name(accounts: &mut [Account], texts: &[String], names: &[String]) {
+    for text in accounts.iter_mut().flat_map(said_of) {
+        if let Some(at) = texts.iter().position(|known| known == text) {
+            text.clone_from(&names[at]);
+        }
     }
 }
 
@@ -373,6 +422,16 @@ async fn load() {
             record,
             open,
         });
+    }
+    // The accounts of the screen that have no name yet, named by the plugin: ONE asking for the whole screen.
+    // (Where the names cannot be had, the screen is shown as it was read.)
+    let texts = unnamed(&mut accounts);
+    if !texts.is_empty() {
+        if let Ok(names) = plugin().names(texts.clone()).await {
+            if names.len() == texts.len() {
+                name(&mut accounts, &texts, &names);
+            }
+        }
     }
     with(|s| {
         s.model.failed = None;
