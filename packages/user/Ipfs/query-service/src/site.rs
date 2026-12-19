@@ -19,6 +19,20 @@
 //!
 //! - `_spa` (any content): single-page mode. A path with no extension that
 //!   names nothing is answered with the folder's `index.html`.
+//! - `_routes`: in single-page mode, the paths that are the app's to route
+//!   WHATEVER THEIR ENDING (gofractally/psibase#2740: the dock's address of
+//!   an app's place, `/@auth-multi/new.html`, loaded by itself, was "Not
+//!   found"). One prefix a line, each beginning with `/`. A path that
+//!   names no file and BEGINS WITH A LINE, as written (the path as the
+//!   site has it, `sent_path`: `/@` is `/@app/new.html` and `/@x.js`; a
+//!   name is no boundary), is answered with the folder's `index.html`. A
+//!   file that is there is still the file. USED WHOLE OR NOT AT ALL: a
+//!   file over 4096 bytes or 32 prefixes, or with one line that is no
+//!   prefix, lists nothing, and the site is answered as without it (never
+//!   closed). The rule and the one reader are `ipfs::core::site_routes`.
+//!   Read only for a path that named no file and whose last name has an
+//!   ending: a file that is found, and a site without the setting, cost
+//!   nothing more.
 //! - `_csp`: the text of the Content-Security-Policy for every reply of
 //!   the site, in place of the default. `{{root}}` in it is replaced by
 //!   the network's host, as `sites` does.
@@ -45,9 +59,12 @@
 //! | the file, of more: its top node, the links of each node on the way to a chunk, each chunk's small row (where its bytes are); none of its bytes: the node sends those | 2 + 1 for each chunk (+ 2 for each 174 chunks above 174) |
 //! | a `_csp` file, where there is one | 2 |
 //! | `_immutable.txt`, for a path shaped like a hashed name under `assets` | 2 |
+//! | `_routes`, where there is one of at most 4096 bytes, in single-page mode, for a path that names no file and whose last name has an ending: found by its name in the site folder's row (read already), then its chunk row and its bytes. No list of the folder, no scan | 2 |
 //!
 //! `/`: 5. `/css/site.css`: 6. A path that names nothing: 3 (4 a folder
-//! down). A reply that is 304 or to HEAD does not read the bytes: one less.
+//! down); 5 where the site's `_routes` is read for it, and 7 where it is a
+//! route (the page's 2). A reply that is 304 or to HEAD does not read the
+//! bytes: one less.
 
 use crate::read::{self, IPFS};
 use ipfs::core::{self, Cid, Entry};
@@ -70,6 +87,9 @@ pub const PATHS_FILE: &str = core::site_policy::PATHS_FILE;
 pub const IMMUTABLE_FILE: &str = "_immutable.txt";
 /// The longest list read (one chunk, stored as it is).
 pub const MAX_IMMUTABLE: u64 = 64 * 1024;
+/// The paths of a single-page site that are its app's to route whatever
+/// their ending, one prefix a line: see [`listed_route`].
+pub const ROUTES_FILE: &str = core::site_routes::ROUTES_FILE;
 pub const INDEX: &str = "index.html";
 /// What every host answers under this is not a site's
 /// (`HttpServer::commonApiPrefix`).
@@ -208,6 +228,33 @@ fn listed_immutable(site: &Folder, path: &str) -> bool {
     bytes
         .split(|b| *b == b'\n')
         .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == wanted)
+}
+
+/// Whether the site lists `path` (as the site has it: `sent_path`) as its
+/// app's to route whatever its ending: it begins with a line of the site's
+/// `_routes` (`core::site_routes`, the rule and the one reader).
+///
+/// ALL OR NOTHING: the reader's verdict on the whole file. One that is not
+/// good (over its caps, a line that is no prefix), or that is not one plain
+/// chunk of at most `MAX_BYTES` bytes (such a one is not read at all), lists
+/// nothing: the site is then answered exactly as one without the file.
+///
+/// Asked only where the answer would otherwise be the site's "Not found":
+/// in single-page mode, for a path that named no file and whose last name
+/// has an ending. The file is found by its name in the site's row, which
+/// is read already: 2 rows more (its chunk row, its bytes), and none for a
+/// site without the file.
+fn listed_route(site: &Folder, path: &str) -> bool {
+    let Some(entry) = site.file(ROUTES_FILE).filter(|entry| {
+        entry.cid.is_raw()
+            && entry.tsize <= core::site_routes::MAX_BYTES as u64
+            && entry.encoding == core::PLAIN
+    }) else {
+        return false;
+    };
+    let bytes = read::chunk_bytes(&entry.cid.digest)
+        .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    core::site_routes::read(&bytes).is_ok_and(|routes| routes.covers(path))
 }
 
 /// Whether If-None-Match names this content (`*`, or a list with its tag
@@ -399,14 +446,21 @@ pub fn serve_as(
             }
         }
     }
-    // The settings are not pages of the site.
-    if !reserved
+    // The settings are not pages of the site. (`_routes`: where the site
+    // has the FILE. A site with nothing of that name, or a folder, is
+    // answered at that path as it was before the setting.)
+    let own_list = !reserved
         && names.len() == 1
-        && (names[0] == SPA_FILE
-            || names[0] == CSP_FILE
-            || names[0] == PATHS_FILE
-            || names[0] == IMMUTABLE_FILE)
-    {
+        && names[0] == ROUTES_FILE
+        && site.file(ROUTES_FILE).is_some();
+    let setting = own_list
+        || (!reserved
+            && names.len() == 1
+            && (names[0] == SPA_FILE
+                || names[0] == CSP_FILE
+                || names[0] == PATHS_FILE
+                || names[0] == IMMUTABLE_FILE));
+    if setting {
         found = None;
         missing = true;
     }
@@ -464,8 +518,24 @@ pub fn serve_as(
             }
         }
     }
-    // Single-page mode: a path that is not a file's name is the app's to route.
-    if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name))
+    // Single-page mode: a path that is not a file's name is the app's to
+    // route; and one that is (its last name has an ending) where it names
+    // no file and the site lists it (`_routes`, read here and nowhere
+    // else: only when every cheaper answer is "Not found").
+    //
+    // A SETTING'S OWN PATH IS NEVER A ROUTE THE SITE LISTS (`/` as a line
+    // does not make `/_immutable.txt` the page). And `/_routes` ITSELF,
+    // where the site has the file, is in no case the app's to route: it
+    // is "Not found" in every mode. (The settings before it whose names
+    // have no ending, `/_spa`, `/_csp`, `/_csp-paths`, are the single page
+    // in this mode, as they were; never the files.) A site without the
+    // file is answered for `/_routes` as for any path that names nothing.
+    if file.is_none()
+        && spa
+        && !reserved
+        && !own_list
+        && (names.last().map_or(true, |name| !has_extension(name))
+            || (!setting && listed_route(site, &norm)))
     {
         file = index.clone().map(|entry| (entry, INDEX));
         sent = format!("/{INDEX}");
