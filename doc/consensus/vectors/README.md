@@ -39,10 +39,10 @@ implementations.
 ## `peer-messages.json`
 
 One JSON array of objects. Every object has a `name` (its own), a `kind` and
-a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-09, since the
-block header has `trxHash` and `previousDelta`; a C++ psinode 0.29.0 before; possibly followed by
+a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-18, under the
+current account coding; possibly followed by
 where in the stored capture) or `constructed` (built by the generator from
-fixed values; none today). Bytes and checksums are lower-case hex, account
+fixed values: the three `bft-proof-aggregate` entries). Bytes and checksums are lower-case hex, account
 names are text, 64-bit integers are decimal text, smaller integers are JSON
 numbers.
 
@@ -284,13 +284,14 @@ cd rust/node
 PSIBASE_WRITE_PEER_VECTORS=1 cargo test --offline --locked --release -p psinode-difftest --test peer_vectors
 ```
 
-The December 9 capture predates the account number change. Its signed bytes
-pin the original numbers of `a`, `b`, `c`, `d` and `verify-k1`. The C++ and
-Rust test readers keep those five label-to-number pairs locally. They check
-the captured IDs and signatures and render the expected account tokens in
-the log with the current formatter. Newly generated examples use the current
-codec. Retire the two test tables when replacing this capture. Never rewrite
-the signed frames to make their diagnostic text match.
+The frames are of the stored capture of 2026-12-18
+(`rust/node/psinode-difftest/fixtures`, made by the Rust node under the
+current account coding): one frame of each kind, the first in the order of
+the recordings, and for `log` the line the node itself logged for it
+(`messages-logged.txt` beside the recordings holds each). The capture of
+9 December, of the account coding before, and the two test tables that kept
+its numbers are gone. Never rewrite a signed frame to make its text match:
+replace it by another captured one.
 
 Without the variable the same test fails when the file is not what it would
 write. Then run both readers:

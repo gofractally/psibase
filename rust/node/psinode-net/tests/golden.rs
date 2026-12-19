@@ -26,7 +26,7 @@ use psibase::{
 };
 use psinode_net::*;
 use serde_json::Value;
-use vectors::{hex, unhex, verify_captured_k1, verify_k1};
+use vectors::{hex, unhex, verify_k1};
 
 fn load() -> Vec<Value> {
     let path = vectors::path();
@@ -53,10 +53,7 @@ fn bytes(vector: &Value, member: &str) -> Vec<u8> {
 
 fn claim(value: &Value) -> Claim {
     Claim {
-        service: match text(value, "service") {
-            "verify-k1" => vectors::captured_account("verify-k1"),
-            other => AccountNumber::from_exact(other).unwrap(),
-        },
+        service: AccountNumber::from_exact(text(value, "service")).unwrap(),
         rawData: bytes(value, "rawData"),
     }
 }
@@ -87,7 +84,7 @@ fn frames() -> Vec<FrameVector> {
             enveloped: v["enveloped"].as_bool().unwrap(),
             signed: v["signed"].as_bool().unwrap(),
             frame: bytes(v, "frame"),
-            log: vectors::rendered_capture_log(text(v, "log")),
+            log: text(v, "log").to_string(),
             fields: v["fields"].clone(),
             signature: v.get("signature").map(|_| bytes(v, "signature")),
         })
@@ -234,7 +231,7 @@ fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
         assert_eq!(signer, claim(&vector["signer"]), "{}", name);
         assert_eq!(signature, bytes(&vector, "signature"), "{}", name);
         assert_eq!(
-            verify_captured_k1(&signer, &preimage, &signature),
+            verify_k1(&signer, &preimage, &signature),
             Some(true),
             "{}: the signature verifies over the preimage",
             name
@@ -243,7 +240,7 @@ fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
         let mut other = preimage.clone();
         other[1] ^= 1;
         assert_eq!(
-            verify_captured_k1(&signer, &other, &signature),
+            verify_k1(&signer, &other, &signature),
             Some(false),
             "{}",
             name
@@ -282,10 +279,7 @@ fn block_signature_preimage() {
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(psio::to_pssz(&header), packed, "{}", name);
         assert_eq!(header.blockNum as u64, vector["blockNum"].as_u64().unwrap());
-        assert_eq!(
-            vectors::captured_label(header.producer),
-            text(&vector, "producer")
-        );
+        assert_eq!(header.producer.to_string(), text(&vector, "producer"));
         let id = block_id(&header);
         assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
         let preimage = BlockSignatureInfo::new(&id);
@@ -298,7 +292,7 @@ fn block_signature_preimage() {
             name
         );
         assert_eq!(
-            verify_captured_k1(
+            verify_k1(
                 &claim(&vector["signer"]),
                 preimage.as_ref(),
                 &bytes(&vector, "signature")
@@ -353,7 +347,7 @@ fn state_signature_preimage() {
             name
         );
         assert_eq!(
-            vectors::captured_label(message.signature.account),
+            message.signature.account.to_string(),
             text(&vector, "account")
         );
         assert_eq!(
@@ -369,7 +363,7 @@ fn state_signature_preimage() {
             name
         );
         assert_eq!(
-            verify_captured_k1(
+            verify_k1(
                 &message.signature.claim,
                 preimage.as_ref(),
                 &message.signature.rawData
@@ -414,7 +408,7 @@ fn bft_proof_commits() {
             }
             for (confirm, expected) in confirms.iter().zip(expected) {
                 assert_eq!(
-                    vectors::captured_label(confirm.producer),
+                    confirm.producer.to_string(),
                     text(expected, "producer"),
                     "{}",
                     name
@@ -431,7 +425,7 @@ fn bft_proof_commits() {
                     name
                 );
                 assert_eq!(
-                    verify_captured_k1(&signer, &preimage, &confirm.signature),
+                    verify_k1(&signer, &preimage, &confirm.signature),
                     Some(true),
                     "{}: commit by {}",
                     name,
