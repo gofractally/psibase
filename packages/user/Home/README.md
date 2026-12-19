@@ -335,11 +335,12 @@ Each with the alternative that was not taken.
       its own first page afterwards.
     - *A welcome page is never in the dock's address.* The address during a
       step is the app's alone (`/@profiles/`), and the dock, having an
-      itinerary that stands at that app, shows the step there. The node
-      answers an address of the dock's that ends like a file
-      (`/@profiles/welcome.html`) with "not found" (only a path without an
-      ending falls back to the dock's page), which broke the way back from
-      the sign-in round and every reload (seen on the experiment chain).
+      itinerary that stands at that app, shows the step there. (When this
+      was decided the node answered an address of the dock's that ends
+      like a file, `/@profiles/welcome.html`, with "not found", which broke
+      the way back from the sign-in round and every reload. It no longer
+      does, for any app's place: "An address that loads", below. The rule
+      stays for the itinerary's sake: the step is the itinerary's to show.)
     - *Where the inviter comes from:* THE INVITE'S RECORD ON THE CHAIN.
       The dock's address names the inviter AND THE INVITE,
       `home.<network>/?welcome=<inviter>&invite=<id>` (the id as the
@@ -1227,6 +1228,37 @@ Each with the alternative that was not taken.
     is not one of the dock's pages: the frame is taken away and the
     address has the plain line it had before. NOT SHOWN ON A CHAIN YET.
 
+## An address that loads (gofractally/psibase#2740)
+
+The dock writes an app's place into its own address as the app has it:
+`home.<network>/@auth-multi/new.html`. That address is loaded by itself on
+a reload, from a bookmark, and by whoever it is sent to. Whoever answers
+it answers with the dock's page, WHATEVER THE PLACE ENDS IN:
+
+- **The node.** The dock's site is a single page (`site-settings/_spa`),
+  and it lists `/@` as its routes (`site-settings/_routes`;
+  `packages/user/Ipfs/SITES.md`, "Settings"): a path that names no file of
+  the site and begins with `/@` is the dock's page. Before, only a path
+  whose last name has no ending was, and `/@auth-multi/new.html` was the
+  node's plain "Not found".
+- **The dock's worker** (`ui/src/sw-core.ts`), where a browser has it: the
+  same lines of the same file, taken in when the worker is built (the
+  folder is a source of the page's build: `ui/package.json`).
+
+Nothing of how an address is written or read changed (`desk.ts`: `address`,
+`parse`), so no address anybody holds changed.
+
+Held by `ui/src/address-loads.test.ts`: each address the dock writes, for
+places with and without an ending, against the worker's own rule and
+against the node's as `ui/src/test/node-site.ts` mirrors it. On a node:
+`ui/e2e/address-reload.mjs` (reload, a new tab, Back and Forward, a place
+with no ending, a missing file, another single-page site).
+
+Not answered alike, as before: a place no site can have as a path (with
+the app's name more than 16 names, a name of over 255 bytes, an encoded
+control character) is the node's "Not found" loaded by itself, and the
+dock's page from the worker.
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
@@ -1942,6 +1974,8 @@ pre-adds it while it runs. Any chain with the App Store will do.
 cd packages/user/Home/ui && yarn vitest run
 cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
+# an address that loads (#2740): `src/address-loads.test.ts`, `src/sw-core.test.ts`; on a node with no test flag,
+# kept by packages/system/MultiAuth/ui/e2e/chain.mjs (its head says how it is started): `[ENGINE=webkit] node e2e/address-reload.mjs`
 # decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
 # chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
 # decisions 32, 38, 39, 41, 42, 43 ("Improve your experience", its sheet, the shown how-to, why the browser has
