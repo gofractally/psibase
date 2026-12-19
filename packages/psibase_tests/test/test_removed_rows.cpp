@@ -13,7 +13,10 @@
 // the block removed them; the next block starts from the tree again.
 //
 // The test checks what each search finds and PRINTS what it took. Nothing is
-// asserted of the times.
+// asserted of the times. They are printed to stderr: what a test writes to
+// stdout is part of its report, and the reports of the two testers are
+// compared (rust/node/psitest/compare.py); a time is another number in every
+// run.
 #include <services/test/RemovedRows.hpp>
 
 #include <catch2/catch_all.hpp>
@@ -114,15 +117,16 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
    const std::vector<std::uint32_t> removed{0, 100, 1'000, 10'000};
    auto line = [&](const std::string& what, const std::vector<double>& ns)
    {
-      std::printf("%-88s", what.c_str());
+      std::fprintf(stderr, "%-88s", what.c_str());
       for (double v : ns)
-         std::printf(" %10.0f", v);
+         std::fprintf(stderr, " %10.0f", v);
       // per removed row, by the largest removal against none
-      std::printf("   %6.1f\n", (ns.back() - ns.front()) / removed.back());
+      std::fprintf(stderr, "   %6.1f\n", (ns.back() - ns.front()) / removed.back());
    };
-   std::printf("\nns for one search, after k rows in front of it were removed;"
-               " last column: ns per removed row\n");
-   std::printf("%-88s %10s %10s %10s %10s\n", "k =", "0", "100", "1000", "10000");
+   std::fprintf(stderr,
+                "\nns for one search, after k rows in front of it were removed;"
+                " last column: ns per removed row\n");
+   std::fprintf(stderr, "%-88s %10s %10s %10s %10s\n", "k =", "0", "100", "1000", "10000");
 
    // The first row from the bottom, the first k rows removed; the last row
    // from the top, by either call, the last k rows removed
@@ -280,17 +284,19 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
    // the first (or last) row and its removal, so the n-th steps over n - 1
    // removals. In one transaction, and each take in a transaction of its own.
    const std::vector<std::uint32_t> takes{100, 1'000, 10'000};
-   std::printf("\nns for one take (the search for the row at one end, and its removal),"
-               " n takes in ONE block\n");
-   std::printf("%-88s %10s %10s %10s\n", "n =", "100", "1000", "10000");
+   std::fprintf(stderr,
+                "\nns for one take (the search for the row at one end, and its removal),"
+                " n takes in ONE block\n");
+   std::fprintf(stderr, "%-88s %10s %10s %10s\n", "n =", "100", "1000", "10000");
    for (bool each : {false, true})
       for (std::uint8_t how : {RemovedRows::greaterEqual, RemovedRows::max})
       {
-         std::printf("%-88s", (std::string(how == RemovedRows::greaterEqual
-                                               ? "the first row (kvGreaterEqual)"
-                                               : "the last row (kvMax)") +
-                               (each ? ", each take its own transaction" : ", one transaction"))
-                                  .c_str());
+         std::fprintf(
+             stderr, "%-88s",
+             (std::string(how == RemovedRows::greaterEqual ? "the first row (kvGreaterEqual)"
+                                                           : "the last row (kvMax)") +
+              (each ? ", each take its own transaction" : ", one transaction"))
+                 .c_str());
          for (std::uint32_t n : takes)
          {
             const auto    table = tables();
@@ -309,9 +315,9 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
             t.setAutoBlockStart(true);
             INFO(name(how) << ", " << n << " takes" << (each ? ", each a transaction" : ""));
             CHECK(found == (how == RemovedRows::greaterEqual ? n - 1 : rows - n));
-            std::printf(" %10.0f", static_cast<double>(ns) / n);
+            std::fprintf(stderr, " %10.0f", static_cast<double>(ns) / n);
          }
-         std::printf("\n");
+         std::fprintf(stderr, "\n");
       }
    std::fflush(stdout);
 }
