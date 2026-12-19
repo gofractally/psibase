@@ -566,6 +566,17 @@ EQUIVALENT = [
 # leaves out. LE45c: `cancel-all-lend-stays` step 25. LE40: `payback-lend-level-held` step 44. BEFORE THE
 # BUILD (the merge a93b897b5a made, the service as it was) `payback-lend-level-ended` was red at step 26 and
 # the two `pool is lent out` vectors were green.
+# 2026-12-19, AFTER THE MERGE OF STAGE 1's ae4dfb06ca (head's long account names, the psio pin 5961571cc5; the
+# tools are this tree's copy of tools-h5, and the upgrade test's package is stage 1's ae4dfb06ca built at that
+# pin: `EX_STAGE1_PACKAGES=.../build/stage1-handoff/ae4dfb06ca-psio-5961571c`, which every run names from now
+# on), on the first machine, the tree at cf94b0dc76, one build and one filtered test each: 4 of 4 RED. RG4
+# (new): stage 1's test of a hashed person is refused by the rig (`tkbznonku` beside `karol3`, judged by the
+# number's text). RG3: the rig takes a second person out of the order of the numbers. CK6 (its text follows
+# `cancel_all`'s answer, now `CancelAllOut`): the direct test of the actions C1 leaves out. CB1, again after
+# the record moved: `lend-leave-bound` step 141. NOT PLANTED: the rig's own three names. With `carol3` for
+# `karol3` every join test stops at the rig's people (seen at the merge itself, cf221a4562, before the mend).
+# THE TREE's NUMBERS NO LONGER FOLLOW THE TEXT, so RG2 (the pool sorted by name) can now be red under a
+# vector too, not only under the unit test's numbering; not run.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
