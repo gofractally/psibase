@@ -115,7 +115,11 @@ namespace SystemService
          // allowedActions of transact::runAs), in which no service is any
          // service and no method any method. A pattern that can match a
          // control action is one (gofractally/psibase#2666).
-         bool isControlAction(const ServiceMethod& action)
+         //
+         // (A pattern is put to isAuthSys only. checkAuthSys is asked about
+         // an action that is sent, or, for a login, about no action at
+         // all: that is not a pattern.)
+         bool isControlPattern(const ServiceMethod& action)
          {
             if (action.service == AccountNumber{})
                return true;
@@ -136,6 +140,12 @@ namespace SystemService
             if (action.service == AccountNumber{"auth-delg"})
                return any || action.method == MethodNumber{"setOwner"};
             return false;
+         }
+
+         bool isControlAction(const ServiceMethod& action)
+         {
+            return action.service != AccountNumber{} && action.method != MethodNumber{} &&
+                   isControlPattern(action);
          }
 
          bool isMethod(const ServiceMethod& action, MethodNumber method)
@@ -603,7 +613,7 @@ namespace SystemService
          // The sender approved, but through a route that does not say with
          // which key. That is enough for what the active key may do, and for
          // nothing else.
-         if (method && isControlAction(*method))
+         if (method && isControlPattern(*method))
             return false;
          auto row = open<AuthTable>(KvMode::read).getIndex<0>().get(sender);
          if (!row)
