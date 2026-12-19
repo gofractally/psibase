@@ -179,16 +179,17 @@ openssl("x509", "-req", "-in", ca("leaf.csr"), "-CA", ca("ca.pem"), "-CAkey", ca
 // What is served.
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8" };
-const html = (title, body) => `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>\n<style>body{font:16px/1.4 system-ui,sans-serif;margin:20px;background:#fff;color:#111}a,button,input{font:inherit;display:inline-block;margin:4px 8px 4px 0;padding:8px 12px}#far{margin-top:1600px}</style></head>\n<body>${body}</body></html>\n`;
+const html = (title, body) => `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>\n<style>body{font:16px/1.4 system-ui,sans-serif;margin:20px;background:#fff;color:#111}a,button,input{font:inherit;display:inline-block;margin:4px 8px 4px 0;padding:8px 12px}#far{margin-top:1600px}#top{position:sticky;top:0;background:#fff}</style></head>\n<body>${body}</body></html>\n`;
 
 /**
  * THE WALK'S APP, one page for every path of its host: built on the page library as the node serves it, it says
- * where it is and offers one press for each case. `/second…` is the same page saying it is the second.
+ * where it is and offers one press for each case. `/second…` is the same page saying it is the second. What it
+ * says stays at the top of its frame when its own link scrolls it to `#x`, so a picture of the window names the page.
  */
 const appPage = html(
     "The walk's app",
-    `<h1 id="says"></h1>
-<p>At <b id="where"></b></p>
+    `<header id="top"><h1 id="says"></h1>
+<p>At <b id="where"></b></p></header>
 <p><a id="fragment" href="#x">To #x on this page</a>
 <button id="hash" type="button">Set location.hash</button>
 <button id="push" type="button">pushState</button>
