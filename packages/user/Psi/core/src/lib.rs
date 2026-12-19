@@ -302,6 +302,15 @@ pub mod ui {
         /// THE BOND THAT MATURES AT A CLOSING HAS ITS TOKEN. Public.
         #[bit(7)]
         Bond { maturity: u32, token: u32 },
+        /// THE BONDS THAT MATURE AT A CLOSING are now `sold`, of every
+        /// pool that took a payment and matures then, and `redeemed` of
+        /// them were paid. Public: what falls due, and when.
+        #[bit(8)]
+        Maturing {
+            maturity: u32,
+            sold: u64,
+            redeemed: u64,
+        },
     }
 }
 

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PublicData } from "./generated/public.pql";
 import { WAITING } from "./live";
-import { DUE_EVERY, type Model, type PastPool, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, priceLine, start, termShown } from "./model";
+import { DUE_EVERY, type Maturing, type Model, type PastPool, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, phase, priceLine, start, termShown } from "./model";
 
 const pub = (lines = 1): PublicData =>
     ({
@@ -99,5 +99,27 @@ describe("History's chart", () => {
         expect(termShown(pools, terms, 1)).toBe(1);
         expect(termShown(pools, terms, 24)).toBe(3);
         expect(termShown([], terms, null)).toBe(1);
+    });
+});
+
+describe("what falls due", () => {
+    const due = (maturity: number) => ({ maturity, maturesAt: BigInt(10000 + maturity * 1000), name: `b${maturity}`, bonds: BigInt(maturity) });
+    const falling = (from: number, closings: number[]): Maturing => ({ from, matured: 0n, coming: 0n, closings: closings.map(due) });
+
+    // THE FAULTS THIS CATCHES: the closings at which nothing matures left out, so that ten years ahead stands
+    // beside next moon; a closing's figure put at another closing; a column before the first closing to come.
+    it("has a column for every closing from the first to come to the last at which bonds mature", () => {
+        expect(dueSpan(falling(3, [3, 5, 8])).map((c) => [c.closing, c.due?.bonds ?? null])).toEqual([
+            [3, 3n],
+            [4, null],
+            [5, 5n],
+            [6, null],
+            [7, null],
+            [8, 8n],
+        ]);
+        // The first closing to come is the first column, whether bonds mature at it or not.
+        expect(dueSpan(falling(2, [4])).map((c) => c.closing)).toEqual([2, 3, 4]);
+        expect(dueSpan(falling(4, [4])).map((c) => [c.closing, c.due?.name])).toEqual([[4, "b4"]]);
+        expect(dueSpan(falling(3, []))).toEqual([]);
     });
 });

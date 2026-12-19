@@ -61,6 +61,17 @@ export const when = (seconds: number | bigint): string => {
 /** A time as an axis says it: the day (`12-24`) where what it marks is a day or more apart, else the time of day (`01:28`). */
 export const tickOf = (seconds: number | bigint, apart: number): string => (apart >= 86400 ? when(seconds).slice(5, 10) : when(seconds).slice(11));
 
+/** The same along an axis that reaches further: the month (`2027-12`) where what it marks is four weeks or more apart. */
+export const tickFar = (seconds: number | bigint, apart: number): string => (apart >= 28 * 86400 ? when(seconds).slice(0, 7) : tickOf(seconds, apart));
+
+/** A value of an axis in a few characters: `500,000`, `1.5M`, `2B`. */
+export const axisShort = (v: number): string => {
+    const cut = (n: number) => Number(n.toPrecision(3));
+    if (v >= 1e9) return `${cut(v / 1e9)}B`;
+    if (v >= 1e6) return `${cut(v / 1e6)}M`;
+    return cut(v).toLocaleString("en-US");
+};
+
 /** The same, the day alone: `2026-12-24`. */
 export const dayOf = (seconds: number | bigint): string => when(seconds).slice(0, 10);
 /** The day of a time; on a network whose period is shorter than a day, its minute. */

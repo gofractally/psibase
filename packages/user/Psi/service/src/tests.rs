@@ -146,6 +146,32 @@ impl T<'_> {
             .get(&(account, closing, term))
             .map(|b| b.paid)
     }
+    /// What falls due at the closings `from` to `to`, as the query service says it:
+    /// (maturity, sold, redeemed).
+    fn maturing(&self, from: u32, to: u32) -> Vec<(u32, u64, u64)> {
+        let answer = self.query(&format!(
+            "query {{ maturing(from: {from}, to: {to}) {{ maturity sold redeemed }} }}"
+        ));
+        answer["maturing"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|row| {
+                let number = |name: &str| {
+                    row[name]
+                        .as_u64()
+                        .or_else(|| row[name].as_str().and_then(|text| text.parse().ok()))
+                        .unwrap_or_else(|| panic!("{name} in {row}"))
+                };
+                (
+                    number("maturity") as u32,
+                    number("sold"),
+                    number("redeemed"),
+                )
+            })
+            .collect()
+    }
+
     fn query(&self, text: &str) -> Value {
         let answer: Value = self.chain.graphql(PSI, text).unwrap();
         assert!(answer.get("errors").is_none(), "{text}: {answer}");
@@ -394,6 +420,14 @@ fn a_payment_goes_into_the_pool_of_the_coming_closing_and_stays(
             ),
             (
                 None,
+                PsiUi::Maturing {
+                    maturity: 12,
+                    sold: FOR_SALE,
+                    redeemed: 0
+                }
+            ),
+            (
+                None,
                 PsiUi::Totals {
                     reserves: 100 * UNIT,
                     sold: FOR_SALE,
@@ -423,9 +457,14 @@ fn a_payment_goes_into_the_pool_of_the_coming_closing_and_stays(
         })
     );
 
-    // A second payment adds; the bonds are counted as sold once.
+    // A second payment adds; the bonds are counted as sold once, and nothing more falls due.
     t.psi(alice).bid(12, 50 * UNIT).get()?;
     t.psi(bob).bid(12, 150 * UNIT).get()?;
+    assert!(!t
+        .said()
+        .iter()
+        .any(|(_, event)| matches!(event, PsiUi::Maturing { .. })));
+    assert_eq!(t.maturing(12, 12), vec![(12, FOR_SALE, 0)]);
     assert_eq!(
         (t.bid(alice, 0, 12), t.bid(bob, 0, 12)),
         (Some(150 * UNIT), Some(150 * UNIT))
@@ -535,7 +574,20 @@ fn bonds_are_taken_as_tokens_and_redeemed_one_for_one(
         ..Totals::default()
     };
     assert_eq!(t.totals(), after);
-    assert_eq!(t.said().len(), 1);
+    // What falls due at the closing is said beside the totals: 750 of its 1,000 bonds are paid.
+    let said = t.said();
+    assert_eq!(
+        said[0],
+        (
+            None,
+            PsiUi::Maturing {
+                maturity: 1,
+                sold: FOR_SALE,
+                redeemed: 750 * UNIT
+            }
+        )
+    );
+    assert_eq!(said.len(), 2);
     assert_eq!(
         (t.held(bond, alice), t.held(t.token, alice)),
         (0, 750 * UNIT)
@@ -552,6 +604,7 @@ fn bonds_are_taken_as_tokens_and_redeemed_one_for_one(
         (FOR_SALE, 600 * UNIT)
     );
     assert_eq!(t.held(t.token, bob), 250 * UNIT);
+    assert_eq!(t.maturing(0, 127), vec![(1, FOR_SALE, FOR_SALE)]);
     Ok(())
 }
 
@@ -588,6 +641,14 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
             ),
             (
                 None,
+                PsiUi::Maturing {
+                    maturity: 3,
+                    sold: FOR_SALE,
+                    redeemed: FOR_SALE
+                }
+            ),
+            (
+                None,
                 PsiUi::Totals {
                     reserves: 100 * UNIT,
                     sold: 2 * FOR_SALE,
@@ -607,6 +668,21 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
         (1_000 * UNIT, issued)
     );
     assert_eq!(err0(t.psi(alice).redeem(0, 3)), NOTHING_THERE);
+    // What falls due, closing by closing: bob's pool at the first, still unpaid, and alice's at
+    // the third, paid. A closing nothing matures at has no row, and a range is at most 128 long.
+    assert_eq!(
+        t.maturing(0, 127),
+        vec![(1, FOR_SALE, 0), (3, FOR_SALE, FOR_SALE)]
+    );
+    assert_eq!(t.maturing(2, 2), vec![]);
+    assert_eq!(t.maturing(3, 2), vec![]);
+    assert_eq!(t.maturing(2, 129).len(), 1);
+    let refused = t
+        .chain
+        .graphql::<Value>(PSI, "query { maturing(from: 2, to: 130) { maturity } }")
+        .map(|answer| answer.to_string())
+        .unwrap_or_else(|error| error.to_string());
+    assert!(refused.contains("at most 128 closings"), "{refused}");
     // No token was made for a bond nobody took as one.
     assert!(t
         .chain
@@ -942,6 +1018,7 @@ struct Seen {
     days: Vec<Value>,
     lines: Vec<Value>,
     bonds: Vec<Value>,
+    maturing: Vec<Value>,
     bids: Vec<Value>,
     btc_bids: Vec<Value>,
 }
@@ -950,7 +1027,7 @@ const PUBLIC: &str = "config { token btc anchor period day forSale btcRate preci
 
 impl Seen {
     fn read(t: &T, user: AccountNumber, first_day: u32) -> Seen {
-        let public = t.query(&format!("query {{ {PUBLIC} days(from: {first_day}, to: {}) {{ day btc psi }} bonds(maturities: [1, 3]) {{ maturity token }} allBonds {{ rows {{ maturity token }} more }} }}", first_day + 30));
+        let public = t.query(&format!("query {{ {PUBLIC} days(from: {first_day}, to: {}) {{ day btc psi }} bonds(maturities: [1, 3]) {{ maturity token }} allBonds {{ rows {{ maturity token }} more }} maturing(from: 0, to: 127) {{ maturity sold redeemed }} }}", first_day + 30));
         let mine = t.query_as(user, &format!("query {{ bids(account: \"{user}\") {{ rows {{ closing term paid poolPaid poolBonds }} more }} btcBids(account: \"{user}\") {{ rows {{ day paid dayBtc dayPsi }} more }} }}"));
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
         // The list of every bond that has a token says what the lookups by maturity say.
@@ -974,6 +1051,7 @@ impl Seen {
             days: list(&public["days"]),
             lines: list(&public["lines"]),
             bonds: list(&public["allBonds"]["rows"]),
+            maturing: list(&public["maturing"]),
             bids: list(&mine["data"]["bids"]["rows"]),
             btc_bids: list(&mine["data"]["btcBids"]["rows"]),
         }
@@ -1112,6 +1190,16 @@ impl Seen {
                 json!({ "maturity": maturity, "token": token }),
                 true,
             ),
+            PsiUi::Maturing {
+                maturity,
+                sold,
+                redeemed,
+            } => put(
+                &mut self.maturing,
+                &["maturity"],
+                json!({ "maturity": maturity, "sold": sold, "redeemed": redeemed }),
+                true,
+            ),
         }
     }
 }
@@ -1206,6 +1294,14 @@ fn a_reader_who_applies_the_events_holds_what_the_queries_answer(
             && !held.days.is_empty()
             && !held.lines.is_empty()
             && !held.bonds.is_empty()
+    );
+    // What falls due: the two closings bonds were sold for, and of each what was redeemed.
+    assert_eq!(
+        held.maturing,
+        vec![
+            json!({ "maturity": 1, "sold": FOR_SALE, "redeemed": 100 * UNIT }),
+            json!({ "maturity": 3, "sold": FOR_SALE, "redeemed": FOR_SALE }),
+        ]
     );
     assert!(held.bids.is_empty() && held.btc_bids.is_empty());
     assert_ne!(held.totals["mintedRedeem"], json!(0));

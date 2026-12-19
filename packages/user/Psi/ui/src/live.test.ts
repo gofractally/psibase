@@ -11,6 +11,7 @@ import { type MineData, mineQuery } from "./generated/mine.pql";
 import { poolsQuery } from "./generated/pools.pql";
 import { type PublicData, publicQuery } from "./generated/public.pql";
 import { quoteQuery } from "./generated/quote.pql";
+import { maturingQuery } from "./generated/maturing.pql";
 import { supplyQuery } from "./generated/supply.pql";
 import { type Answer, UPDATED, watch } from "./live";
 import { fixture, hex, stub } from "./testing";
@@ -31,6 +32,8 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(hex(quoteQuery.request({ now: 13001, term: 1, amount: 250000n }))).toBe(hex(fixture("quote.later.request")));
         expect(hex(btcQuoteQuery.request({ now: 12350, amount: 400000n }))).toBe(hex(fixture("btcQuote.request")));
         expect(hex(supplyQuery.request({}))).toBe(hex(fixture("supply.request")));
+        expect(hex(maturingQuery.request({ now: 12350 }))).toBe(hex(fixture("maturing.request")));
+        expect(hex(maturingQuery.request({ now: 13001n }))).toBe(hex(fixture("maturing.later.request")));
     });
 
     // THE FAULTS THIS CATCHES: a 64-bit amount read through a double; an answer read as another record than the
@@ -57,6 +60,10 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(sats.kind === "data" && sats.data?.quoteBtc).toEqual({ day: 123, price: 577n, psi: 6930693n });
         const supply = supplyQuery.read(fixture("supply.answer"));
         expect(supply.kind === "data" && supply.data?.supply).toEqual({ issued: 10000000000n, retired: 130000000n, existing: 9870000000n, reserves: 9000000n, liquid: 9861000000n, bonds: 49000000n, whole: 10040000000n });
+        const falling = maturingQuery.read(fixture("maturing.answer"));
+        const maturing = falling.kind === "data" ? falling.data?.maturing : undefined;
+        expect(maturing && [maturing.from, maturing.matured, maturing.coming, maturing.closings.length]).toEqual([3, 9000000n, 40000000n, 4]);
+        expect(maturing?.closings[3]).toEqual({ maturity: 123, maturesAt: 133000n, name: "b7001021256", bonds: 10000000n });
         // (Nobody is signed in: the field is null, and why is the answer's first error.)
         const nobody = supplyQuery.read(fixture("supply.nobody.answer"));
         expect(nobody.kind === "data" && [nobody.data?.supply, nobody.errors[0]?.message]).toEqual([null, "not-signed-in"]);

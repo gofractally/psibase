@@ -83,6 +83,12 @@ pub struct Public {
     pub minted: u64,
     pub open: Option<Open>,
     pub lines: Vec<Line>,
+    /// What falls due, as the plugin says it of the time asked about: the
+    /// bonds that have matured and are not redeemed, those still to
+    /// mature, and of those the first: when, and how many.
+    pub matured: u64,
+    pub coming: u64,
+    pub next: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -638,6 +644,13 @@ impl Model {
                             due: l.due,
                         })
                         .collect(),
+                    matured: data.maturing.as_ref().map_or(0, |m| m.matured),
+                    coming: data.maturing.as_ref().map_or(0, |m| m.coming),
+                    next: data
+                        .maturing
+                        .as_ref()
+                        .and_then(|m| m.closings.first())
+                        .map(|due| (due.matures_at, due.bonds)),
                 });
                 self.keep_selection();
             }
@@ -1355,6 +1368,20 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
             psi(public.minted)
         ),
     ));
+    // What falls due: the plugin's figures, of the time the view asked about.
+    if public.matured > 0 || public.coming > 0 {
+        let mut parts = Vec::new();
+        if public.matured > 0 {
+            parts.push(format!("matured {}", psi(public.matured)));
+        }
+        if let Some((at, bonds)) = public.next {
+            parts.push(format!("next {} UTC {}", when(at), psi(bonds)));
+        }
+        if public.coming > 0 {
+            parts.push(format!("to come in all {}", psi(public.coming)));
+        }
+        rows.push(row(Kind::Dim, format!("Falls due: {}", parts.join("   "))));
+    }
     // Where every psi is: the plugin's three parts of all that was issued or promised.
     if let Some(s) = &model.supply {
         rows.push(row(

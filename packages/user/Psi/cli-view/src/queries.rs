@@ -6,11 +6,12 @@
 //! fits the schema does not build.
 
 // What everybody sees. `$now` is the view's clock when it asks: the
-// plugin says what is open then and what each budget line is due then.
+// plugin says what is open then, what each budget line is due then, and
+// which bonds have matured then and which are still to.
 psio_pql_macros::pql_query! {
     pub mod public,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($now: UInt64!) { config { token btc precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid price yearly maturesAt } today { day btc psi price endsAt } } lines { id beneficiary rate due(at: $now) } }",
+    query = "query($now: UInt64!) { config { token btc precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid price yearly maturesAt } today { day btc psi price endsAt } } lines { id beneficiary rate due(at: $now) } maturing(at: $now) { matured coming closings { maturesAt bonds } } }",
 }
 
 // The signed-in person's own.

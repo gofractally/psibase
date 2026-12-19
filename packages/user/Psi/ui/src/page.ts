@@ -4,7 +4,8 @@
 // everybody sees at the time the page means, what the budget's lines are due
 // then, the signed-in person's own, and the past days and closings; while a
 // person types an amount into a pool's panel, what it would buy; and, while
-// the Supply section is shown, where every psi is. After a
+// the Supply section is shown, where every psi is and what falls due on the
+// bonds, closing by closing. After a
 // payment, a claim or a redemption the page reads nothing: the plugin hands
 // it the changed answers (marked pending until the chain has said so), and
 // they are drawn. A second open view of the same account, this page or the
@@ -20,10 +21,11 @@
 // the part of the write-up (guide.ts, the place #how) that says the rest.
 import { type Column, type Position, columnChart, lineChart, ringChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, dayIn, dayOf, left, moons, percent, share, short, tickOf, typedAmount, u64, when } from "./format";
+import { amount, axisShort, dayIn, dayOf, left, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
+import { maturingQuery } from "./generated/maturing.pql";
 import { mineQuery } from "./generated/mine.pql";
 import { poolsQuery } from "./generated/pools.pql";
 import { publicQuery } from "./generated/public.pql";
@@ -31,7 +33,7 @@ import { quoteQuery } from "./generated/quote.pql";
 import { supplyQuery } from "./generated/supply.pql";
 import { type Block, TERMS, guide } from "./guide";
 import { WAITING, watch } from "./live";
-import { type Ask, type Asked, type Config, type PastPool, DONE, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
+import { type Ask, type Asked, type Config, type PastPool, DONE, DUE_SHOWN, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, phase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -111,11 +113,13 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const said = $("said");
 
     const m = start(hooks.now());
-    /** `paying`: a term's number, or "btc" for today's btc pool, or null. `busy`: something the person asked is on its way. `term`: the term History's chart was last asked to be about, or null. */
-    const ui = { paying: null as number | "btc" | null, typed: "", busy: false, term: null as number | null };
+    /** `paying`: a term's number, or "btc" for today's btc pool, or null. `busy`: something the person asked is on its way. `term`: the term History's chart was last asked to be about, or null. `allDue`: every closing at which bonds fall due is listed, not the first few. */
+    const ui = { paying: null as number | "btc" | null, typed: "", busy: false, term: null as number | null, allDue: false };
     /** What to take down before the view is drawn again (a chart's observer). */
     let undo: (() => void)[] = [];
-    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void; supply?: () => void } = {};
+    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void; supply?: () => void; falling?: () => void } = {};
+    /** The time the open query of what falls due is of; 0: none is open. */
+    let fallingOf = 0;
     let daysOf = "";
     let poolsOf = "";
     /** The payment the open quote is of. */
@@ -579,26 +583,32 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         else {
             out.push(priceChart(past, range, cfg));
             const closings = [...new Set(past.map((p) => p.closing))].sort((a, b) => b - a);
+            // (Eight columns: where every term sold, a yield goes under its price in two lines, "a year" kept whole. A
+            // table that still has no room is moved along inside its own box, so the page is never wider than its window.)
             out.push(
                 h(
-                    "table",
-                    { class: "rtable" },
-                    heads(["Closing", ...terms.map(moons)]),
+                    "div",
+                    { class: "scroll" },
                     h(
-                        "tbody",
-                        {},
-                        closings.map((closing) => {
-                            const of = past.filter((p) => p.closing === closing);
-                            return h(
-                                "tr",
-                                {},
-                                h("th", { scope: "row", "data-label": "Closing" }, `${when(of[0].closesAt)} UTC`),
-                                terms.map((term) => {
-                                    const pool = of.find((p) => p.term === term);
-                                    return cell(moons(term), pool ? [psi(pool.price), pool.yearly !== null && h("span", { class: "sub" }, `${percent(pool.yearly)} a year`)] : none("–"));
-                                }),
-                            );
-                        }),
+                        "table",
+                        { class: "rtable terms" },
+                        heads(["Closing", ...terms.map(moons)]),
+                        h(
+                            "tbody",
+                            {},
+                            closings.map((closing) => {
+                                const of = past.filter((p) => p.closing === closing);
+                                return h(
+                                    "tr",
+                                    {},
+                                    h("th", { scope: "row", "data-label": "Closing" }, `${when(of[0].closesAt)} UTC`),
+                                    terms.map((term) => {
+                                        const pool = of.find((p) => p.term === term);
+                                        return cell(moons(term), pool ? [psi(pool.price), pool.yearly !== null && h("span", { class: "sub" }, `${percent(pool.yearly)} a\u00a0year`)] : none("–"));
+                                    }),
+                                );
+                            }),
+                        ),
                     ),
                 ),
             );
@@ -706,6 +716,80 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             h("p", { class: "muted small", id: "issued" }, `${psi(s.issued)} psi ever issued · ${psi(s.existing)} exist`),
         ];
     };
+    /**
+     * WHAT FALLS DUE IS ASKED WHILE THE SECTION IS SHOWN, of the time the public query is open for (so both are of
+     * the same closing). Asked of a later time, what was said stands until that is answered.
+     */
+    const askFalling = () => {
+        const want = place().id === "supply" ? m.askedAt : 0;
+        if (want === fallingOf) return;
+        fallingOf = want;
+        stops.falling?.();
+        stops.falling = undefined;
+        if (!want) {
+            m.falling = WAITING;
+            return;
+        }
+        stops.falling = watch(plugin, maturingQuery, { now: want }, (answer) => {
+            // (An answer to a question the page no longer means is not drawn.)
+            if (fallingOf !== want) return;
+            m.falling = answer;
+            if (place().id === "supply") draw();
+        });
+    };
+    /** What psi owes on bonds, by when: the plugin's two sums, a column for each closing to come, and the same closings listed. */
+    const fallsDue = (): Child[] => {
+        const cfg = m.pub.data!.config!;
+        const out: Child[] = [head("h2", "When the bonds fall due", "What psi owes on bonds, by the closing at which they mature. From then on a bond is redeemed for one psi, when its holder asks.", "bonds")];
+        const f = m.falling.data?.maturing;
+        if (!f) return [...out, h("p", { class: "empty", id: "due" }, m.falling.error ?? "…")];
+        if (f.matured === 0n && f.coming === 0n) return [...out, h("p", { class: "empty", id: "due" }, "No bond is owed.")];
+        const next = f.closings[0];
+        out.push(
+            h(
+                "div",
+                { class: "tiles", id: "due" },
+                tile("Matured, not redeemed", `${psi(f.matured)} psi`, f.matured > 0n && "can be redeemed now"),
+                tile("Still to mature", `${psi(f.coming)} psi`, f.closings.length > 0 && (f.closings.length === 1 ? "at 1 closing" : `at ${f.closings.length} closings`)),
+                next && tile("Next", `${psi(next.bonds)} psi`, [countdown(m.now, next.maturesAt), ` · ${maturesOn(next.maturesAt)}`]),
+            ),
+        );
+        const span = dueSpan(f);
+        if (!span.length) return out;
+        const one = 10 ** cfg.precision;
+        // (About eight dates along the axis. A closing at which no bond matures is so many periods from one at which some do.)
+        const every = Math.max(1, Math.ceil(span.length / 8));
+        const timeOf = (closing: number) => Number(next.maturesAt) + (closing - next.maturity) * cfg.period;
+        const columns: Column[] = span.map(({ closing, due }, i) => ({
+            value: due ? Number(due.bonds) / one : 0,
+            tick: i % every === 0 ? tickFar(due ? due.maturesAt : timeOf(closing), every * cfg.period) : "",
+            heading: due ? `${when(due.maturesAt)} UTC` : "",
+            rows: due
+                ? [
+                      { name: "psi falls due", value: psi(due.bonds) },
+                      { name: "the bond's token", value: due.name },
+                  ]
+                : [],
+        }));
+        const box = h("div", {});
+        undo.push(columnChart(box, { label: `What falls due on bonds at each of the next ${columns.length} closings, in psi`, columns, yFormat: axisShort }));
+        const shown = ui.allDue ? f.closings : f.closings.slice(0, DUE_SHOWN);
+        out.push(
+            h("div", { class: "card", id: "due-chart" }, box),
+            h(
+                "table",
+                { class: "rtable", id: "due-table" },
+                heads(["Matures", "Bond", "Falls due, psi"], 2),
+                h(
+                    "tbody",
+                    {},
+                    shown.map((due) => h("tr", {}, h("th", { scope: "row", "data-label": "Matures" }, `${when(due.maturesAt)} UTC`, h("span", { class: "sub" }, countdown(m.now, due.maturesAt))), h("td", { "data-label": "Bond" }, token(due.name)), cell("Falls due, psi", psi(due.bonds)))),
+                ),
+            ),
+            f.closings.length > DUE_SHOWN && h("p", { class: "more" }, h("button", { class: "quiet", id: "due-all", onclick: () => ((ui.allDue = !ui.allDue), draw()) }, ui.allDue ? `Show the first ${DUE_SHOWN}` : `Show all ${f.closings.length} closings`)),
+        );
+        return out;
+    };
     const supply = (): Child[] => {
         const pub = m.pub.data!;
         const t = pub.totals;
@@ -715,6 +799,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             ring(),
             head("h2", "Reserves", "What psi holds, what it owes, and how much new psi it has issued. psi pays from its reserves first and issues only what they do not cover.", "reserves"),
             h("div", { class: "tiles" }, tile("Reserves", `${psi(t.reserves)} psi`), tile("Owed on bonds", `${psi(t.owed)} psi`, `${psi(t.sold)} sold · ${psi(t.redeemed)} redeemed`), coverTile(), tile("Newly issued", `${psi(t.minted)} psi`)),
+            fallsDue(),
             head("h2", "Paid out", "Everything psi has paid, by what for, and how much of it had to be newly issued.", "reserves"),
             h(
                 "table",
@@ -807,6 +892,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         tellPanel = undefined;
         askQuote();
         askSupply();
+        askFalling();
         const now = place().id;
         $("tabs").replaceChildren(...SECTIONS.map(([id, name]) => h("a", { href: `#${id}`, class: id === now ? "tab on" : "tab", "aria-current": id === now ? "page" : null }, tabIcon(id), h("span", { class: "tab-label" }, name))));
         doc.title = `${now === "how" ? "How psi works" : SECTIONS.find(([id]) => id === now)![1]} · psi`;

@@ -54,6 +54,8 @@ pub struct Node {
     pub days: BTreeMap<u32, (u64, u64)>,
     /// maturity -> token.
     pub bonds: BTreeMap<u32, u32>,
+    /// maturity -> (sold, redeemed) of the bonds that mature then.
+    pub maturing: BTreeMap<u32, (u64, u64)>,
     /// account -> (closing, term) -> paid.
     pub bids: BTreeMap<String, BTreeMap<(u32, u8), u64>>,
     /// account -> day -> paid.
@@ -376,6 +378,18 @@ impl Host {
                 .days
                 .range(from..=to)
                 .map(|(&day, &(btc, psi))| json!({ "day": day, "btc": btc, "psi": psi }))
+                .collect();
+            data.insert(alias, json!(rows));
+        }
+        for (alias, from, to) in ranges(query, "maturing") {
+            assert!(
+                to >= from && to - from < 128,
+                "the query service refuses {query}"
+            );
+            let rows: Vec<Value> = node
+                .maturing
+                .range(from..=to)
+                .map(|(&maturity, &(sold, redeemed))| json!({ "maturity": maturity, "sold": sold, "redeemed": redeemed }))
                 .collect();
             data.insert(alias, json!(rows));
         }

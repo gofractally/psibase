@@ -10,6 +10,7 @@
 import type { BtcQuoteData } from "./generated/btcQuote.pql";
 import type { DaysData } from "./generated/days.pql";
 import type { DueData } from "./generated/due.pql";
+import type { MaturingData } from "./generated/maturing.pql";
 import type { MineData } from "./generated/mine.pql";
 import type { PoolsData } from "./generated/pools.pql";
 import type { PublicData } from "./generated/public.pql";
@@ -30,6 +31,8 @@ export type HeldBond = NonNullable<Mine["bonds"]>[number];
 export type Day = NonNullable<DaysData["days"]>[number];
 export type PastPool = NonNullable<PoolsData["pools"]>[number];
 export type Supply = NonNullable<SupplyData["supply"]>;
+export type Maturing = NonNullable<MaturingData["maturing"]>;
+export type Due = Maturing["closings"][number];
 
 export type Model = {
     /** The page's clock, in seconds since 1970. */
@@ -51,9 +54,11 @@ export type Model = {
     btcQuote: Answer<BtcQuoteData>;
     /** Where every psi is; waiting while the Supply section is not shown. */
     supply: Answer<SupplyData>;
+    /** What falls due and when; waiting while the Supply section is not shown. */
+    falling: Answer<MaturingData>;
 };
 
-export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING, quote: WAITING, btcQuote: WAITING, supply: WAITING });
+export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING, quote: WAITING, btcQuote: WAITING, supply: WAITING, falling: WAITING });
 
 /** How often what the lines are due is asked about anew, in seconds, while the chain's events arrive. */
 export const DUE_EVERY = 15;
@@ -144,6 +149,23 @@ export const supplyParts = (s: Supply): { key: "liquid" | "bonds" | "retired"; n
     { key: "bonds", name: "In bonds", value: s.bonds },
     { key: "retired", name: "Retired", value: s.retired },
 ];
+
+/**
+ * The closings the chart of what falls due spans, one column each: from the
+ * first after the time asked about to the last at which bonds mature, with
+ * the plugin's figure where some do. None: no bond is still to mature.
+ */
+export const dueSpan = (f: Maturing): { closing: number; due: Due | undefined }[] => {
+    const last = f.closings[f.closings.length - 1];
+    if (!last) return [];
+    const by = new Map(f.closings.map((due) => [due.maturity, due]));
+    const out = [];
+    for (let closing = Math.min(f.from, f.closings[0].maturity); closing <= last.maturity; closing++) out.push({ closing, due: by.get(closing) });
+    return out;
+};
+
+/** How many of the closings at which bonds fall due the table lists before it is asked for all. */
+export const DUE_SHOWN = 12;
 
 /** What a person asks of psi here: one method of the plugin each. */
 export type Ask =

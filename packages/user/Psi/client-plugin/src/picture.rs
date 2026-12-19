@@ -7,7 +7,8 @@
 //! IT IS HELD IN PARTS ([`Part`]), each read whole and each kept current
 //! by the service's events: what psi runs by with its totals and budget
 //! lines; the pools of one closing; one day's btc pool; one maturity's
-//! bond token; the person's own payments. A query selects parts; a part
+//! bond token; what falls due at a span of closings; the person's own
+//! payments. A query selects parts; a part
 //! that is not held is read from the node, once, and from then on the
 //! events say every change of it (`psi_core::ui::PsiUi`: each carries new
 //! values whole, so an event applied twice changes nothing).
@@ -53,6 +54,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const READ_AT_ONCE: usize = 48;
 /// The most of the person's payments held of each kind: the query service's page.
 pub const MAX_ROWS: usize = 64;
+/// The closings one [`Part::Due`] spans: the most the query service reads
+/// in one `maturing`.
+pub const DUE_SPAN: u32 = 128;
 
 /// A part of the picture: read whole, and kept current by its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +71,9 @@ pub enum Part {
     Bond(u32),
     /// The bonds that have a token: the first [`MAX_ROWS`] by maturity.
     Bonds,
+    /// What falls due at the closings `n * DUE_SPAN` to
+    /// `n * DUE_SPAN + 127`: the bonds that mature at each.
+    Due(u32),
     /// The signed-in person's own payments.
     Mine,
 }
@@ -246,6 +253,8 @@ struct State {
     /// that have one, and whether there are others after them.
     listed: BTreeMap<u32, u32>,
     more_listed: bool,
+    /// maturity -> (sold, redeemed) of the bonds that mature then.
+    due: BTreeMap<u32, (u64, u64)>,
     mine: Mine,
     /// Why the person's own could not be read, in the service's words.
     mine_failed: Option<String>,
@@ -365,6 +374,15 @@ pub fn bond(maturity: u32) -> Option<u32> {
 /// token), and whether psi has made others after them.
 pub fn bonds_listed() -> (BTreeMap<u32, u32>, bool) {
     with(|s| (s.listed.clone(), s.more_listed))
+}
+
+/// What is held of the bonds that mature at the closings `from` to `to`:
+/// maturity -> (sold, redeemed).
+pub fn due(from: u32, to: u32) -> BTreeMap<u32, (u64, u64)> {
+    if to < from {
+        return BTreeMap::new();
+    }
+    with(|s| s.due.range(from..=to).map(|(k, v)| (*k, *v)).collect())
 }
 
 /// The person's own payments as held; the service's words where they
@@ -976,6 +994,20 @@ impl State {
                 }
                 changed
             }
+            PsiUi::Maturing {
+                maturity,
+                sold,
+                redeemed,
+            } => {
+                let part = Part::Due(maturity / DUE_SPAN);
+                if !self.open_to(part, block)
+                    || self.due.insert(maturity, (sold, redeemed)) == Some((sold, redeemed))
+                {
+                    return false;
+                }
+                self.took(part, block);
+                true
+            }
         }
     }
 }
@@ -1012,6 +1044,12 @@ fn runs(numbers: &[u32], most: u32) -> Vec<(u32, u32)> {
     runs
 }
 
+/// The closings a [`Part::Due`] spans: the first and the last.
+fn closings_of(span: u32) -> (u32, u32) {
+    let from = span.saturating_mul(DUE_SPAN);
+    (from, from.saturating_add(DUE_SPAN - 1))
+}
+
 /// What one query asks, and under which names.
 #[derive(Debug, Default)]
 struct Plan {
@@ -1024,6 +1062,8 @@ struct Plan {
     bonds: Vec<u32>,
     /// `allBonds`: the first page of the bonds that have a token.
     listed: bool,
+    /// `m<i>`: what falls due at these spans of closings.
+    due: Vec<u32>,
     mine: bool,
 }
 
@@ -1039,6 +1079,7 @@ impl Plan {
                 Part::Day(d) => days.push(d),
                 Part::Bond(m) => plan.bonds.push(m),
                 Part::Bonds => plan.listed = true,
+                Part::Due(span) => plan.due.push(span),
                 Part::Mine => plan.mine = true,
             }
         }
@@ -1072,6 +1113,12 @@ impl Plan {
         }
         if self.listed {
             text.push_str(" allBonds { rows { maturity token } more }");
+        }
+        for (i, span) in self.due.iter().enumerate() {
+            let (from, to) = closings_of(*span);
+            text.push_str(&format!(
+                " m{i}: maturing(from: {from}, to: {to}) {{ maturity sold redeemed }}"
+            ));
         }
         if self.mine {
             text.push_str(&format!(
@@ -1254,6 +1301,19 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
                 .map(|b| (n(&b["maturity"]) as u32, n(&b["token"]) as u32))
                 .collect();
             s.more_listed = all["more"].as_bool().unwrap_or(false);
+        }
+        for (i, span) in plan.due.iter().enumerate() {
+            if !takes(s, Part::Due(*span)) {
+                continue;
+            }
+            let (from, to) = closings_of(*span);
+            s.due.retain(|maturity, _| !(from..=to).contains(maturity));
+            s.due.extend(rows(&data[format!("m{i}")]).iter().map(|due| {
+                (
+                    n(&due["maturity"]) as u32,
+                    (n(&due["sold"]), n(&due["redeemed"])),
+                )
+            }));
         }
         if plan.mine && takes(s, Part::Mine) {
             s.mine_failed = mine_failed;

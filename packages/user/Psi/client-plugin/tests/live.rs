@@ -1137,7 +1137,271 @@ fn where_the_wallet_cannot_say_how_much_psi_there_is_nothing_is_made_up() {
     assert!(!item.followed);
 }
 
-// ---- the page's own queries
+const MATURING: &str = "query($now: UInt64!) { maturing(at: $now) { from matured coming closings { maturity maturesAt name bonds } } }";
+
+/// A node whose bonds mature at closings 1 (300 of them redeemed), 3, 4 and 123.
+fn four_maturities() -> Host {
+    let mut host = Host::start();
+    host.node
+        .totals
+        .extend([("sold", 4 * FOR_SALE), ("redeemed", 300 * UNIT)]);
+    host.node.maturing.extend([
+        (1, (FOR_SALE, 300 * UNIT)),
+        (3, (FOR_SALE, 0)),
+        (4, (FOR_SALE, 0)),
+        (123, (FOR_SALE, 0)),
+    ]);
+    host
+}
+
+fn falls_due(maturity: u32, bonds: u64) -> serde_json::Value {
+    let matures_at = u64::from(ANCHOR) + u64::from(maturity) * u64::from(PERIOD);
+    json!({ "maturity": maturity, "maturesAt": matures_at, "name": psi_core::bond_name(matures_at, PERIOD), "bonds": bonds })
+}
+
+// THE FAULTS THIS CATCHES: bonds that have matured listed among those to come, or the other way; a
+// closing at the very second asked about counted as still to come; what was redeemed not taken off;
+// a figure that does not follow its event, or the node read again for it; an event of closings that
+// are not held put in, or read for; time passing causing a read.
+#[test]
+fn what_falls_due_is_said_closing_by_closing_and_follows_its_event() {
+    let mut host = four_maturities();
+    let query = Prepared::new(MATURING);
+    // The third closing is open (it closes at 13,000): the bonds of closing 1 have matured.
+    let page = host.open_with(&query, r#"{"now": 12350}"#);
+    let item = host.shown(page);
+    assert_eq!(
+        query.data(&item)["maturing"],
+        json!({
+            "from": 3,
+            // 1,000 matured at closing 1 and 300 of them were redeemed.
+            "matured": 700 * UNIT,
+            "coming": 3 * FOR_SALE,
+            "closings": [falls_due(3, FOR_SALE), falls_due(4, FOR_SALE), falls_due(123, FOR_SALE)],
+        })
+    );
+    assert!(item.followed && !item.pending);
+    // What psi runs by, and then the one span of closings those times are in.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    assert!(
+        host.reads[1].contains("m0: maturing(from: 0, to: 127) { maturity sold redeemed }")
+            && !host.reads[1].contains("config"),
+        "{}",
+        host.reads[1]
+    );
+
+    // A pool of the open closing takes its first payment: its 1,000 bonds mature at closing 4 too.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 4,
+            sold: 2 * FOR_SALE,
+            redeemed: 0,
+        },
+        totals(0, 5 * FOR_SALE, 300 * UNIT),
+    ]);
+    let item = host.shown(page);
+    let data = query.data(&item);
+    assert_eq!(
+        (
+            &data["maturing"]["matured"],
+            &data["maturing"]["coming"],
+            &data["maturing"]["closings"][1]
+        ),
+        (
+            &json!(700 * UNIT),
+            &json!(4 * FOR_SALE),
+            &falls_due(4, 2 * FOR_SALE)
+        )
+    );
+    assert_eq!(item.block, host.node.block);
+
+    // 200 more of the matured bonds are redeemed: less has matured and waits, and what comes is as it was.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 1,
+            sold: FOR_SALE,
+            redeemed: 500 * UNIT,
+        },
+        totals(0, 5 * FOR_SALE, 500 * UNIT),
+    ]);
+    let data = query.data(&host.shown(page));
+    assert_eq!(
+        (&data["maturing"]["matured"], &data["maturing"]["coming"]),
+        (&json!(500 * UNIT), &json!(4 * FOR_SALE))
+    );
+
+    // An event of closings that are not held is dropped, and so is one said twice.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 300,
+            sold: FOR_SALE,
+            redeemed: 0,
+        },
+        PsiUi::Maturing {
+            maturity: 4,
+            sold: 2 * FOR_SALE,
+            redeemed: 0,
+        },
+    ]);
+    assert!(host.items(page).is_empty());
+
+    // Asked of the very second of the third closing: its bonds have matured, and the next closing is the first to come.
+    let then = host.open_with(&query, r#"{"now": 13000}"#);
+    let at_the_second = query.data(&host.shown(then))["maturing"].clone();
+    assert_eq!(
+        at_the_second,
+        json!({
+            "from": 4,
+            "matured": 1_500 * UNIT,
+            "coming": 3 * FOR_SALE,
+            "closings": [falls_due(4, 2 * FOR_SALE), falls_due(123, FOR_SALE)],
+        })
+    );
+    // A second later it is the same answer; and a time before the first closing has them all to come.
+    let later = host.open_with(&query, r#"{"now": 13001}"#);
+    assert_eq!(query.data(&host.shown(later))["maturing"], at_the_second);
+    let before = host.open_with(&query, r#"{"now": 9000}"#);
+    let data = query.data(&host.shown(before));
+    assert_eq!(
+        (
+            &data["maturing"]["from"],
+            &data["maturing"]["matured"],
+            data["maturing"]["closings"].as_array().unwrap().len()
+        ),
+        (&json!(0), &json!(0), 4)
+    );
+    // All of it from what is held: nothing was read for an event or for another time.
+    assert_eq!(host.reads.len(), 2, "{:?}", &host.reads[2..]);
+    assert_eq!((host.subscriptions.len(), host.pauses), (1, 0));
+}
+
+// THE FAULTS THIS CATCHES: an event of a block the read already covers put in over what was read;
+// an answer that follows its event said as of an older block than the event's; a closing whose
+// bonds are all redeemed still listed; what was sold said where part of it was redeemed.
+#[test]
+fn what_falls_due_takes_an_event_once_and_says_what_is_still_owed() {
+    let mut host = four_maturities();
+    let query = Prepared::new(MATURING);
+    // Asked of a time before the first closing, every closing is still to come: the first with
+    // the 700 bonds of its 1,000 that are not redeemed.
+    let page = host.open_with(&query, r#"{"now": 9000}"#);
+    let first = host.shown(page);
+    assert_eq!(
+        query.data(&first)["maturing"],
+        json!({
+            "from": 0,
+            "matured": 0,
+            "coming": 3_700 * UNIT,
+            "closings": [falls_due(1, 700 * UNIT), falls_due(3, FOR_SALE), falls_due(4, FOR_SALE), falls_due(123, FOR_SALE)],
+        })
+    );
+    assert!(first.block != 0 && first.block == host.node.block);
+    // What was read is as of the node's block: an event of that block is in it already, and is not
+    // put in over it.
+    host.block(
+        first.block,
+        vec![PsiUi::Maturing {
+            maturity: 3,
+            sold: 9 * FOR_SALE,
+            redeemed: 0,
+        }],
+    );
+    assert!(host.items(page).is_empty());
+    // An event of the next block is put in, and the answer is as of that block: no other event
+    // of the block says so for it.
+    let block = host.next_block(vec![PsiUi::Maturing {
+        maturity: 3,
+        sold: 2 * FOR_SALE,
+        redeemed: 0,
+    }]);
+    let item = host.shown(page);
+    assert_eq!(
+        query.data(&item)["maturing"]["closings"][1],
+        falls_due(3, 2 * FOR_SALE)
+    );
+    assert_eq!((item.block, block), (first.block + 1, first.block + 1));
+    // The last of the first closing's bonds are redeemed: nothing falls due at it any more.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 1,
+            sold: FOR_SALE,
+            redeemed: FOR_SALE,
+        },
+        totals(0, 5 * FOR_SALE, FOR_SALE),
+    ]);
+    let data = query.data(&host.shown(page));
+    assert_eq!(
+        (
+            &data["maturing"]["coming"],
+            &data["maturing"]["closings"][0],
+            data["maturing"]["closings"].as_array().unwrap().len()
+        ),
+        (&json!(4 * FOR_SALE), &falls_due(3, 2 * FOR_SALE), 3)
+    );
+    assert_eq!(host.reads.len(), 2, "{:?}", &host.reads[2..]);
+}
+
+// THE FAULTS THIS CATCHES: a bond of the longest term sold at the closing that is open left out
+// (it matures 120 closings on, past the span the open closing is in); a span read twice; nothing
+// said before psi is started made up.
+#[test]
+fn what_falls_due_reaches_as_far_as_the_longest_term() {
+    let mut host = four_maturities();
+    host.node.totals.insert("sold", 5 * FOR_SALE);
+    host.node.maturing.insert(128, (FOR_SALE, 0));
+    let query = Prepared::new(MATURING);
+    // The eighth closing is open (it closes at 18,000): its pool of 120 moons matures at closing 128.
+    let page = host.open_with(&query, r#"{"now": 17500}"#);
+    let data = query.data(&host.shown(page));
+    assert_eq!(
+        data["maturing"],
+        json!({
+            "from": 8,
+            // Closings 1, 3 and 4: 3,000 sold and 300 redeemed.
+            "matured": 2_700 * UNIT,
+            "coming": 2 * FOR_SALE,
+            "closings": [falls_due(123, FOR_SALE), falls_due(128, FOR_SALE)],
+        })
+    );
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    assert!(
+        host.reads[1].contains("m0: maturing(from: 0, to: 127)")
+            && host.reads[1].contains("m1: maturing(from: 128, to: 255)"),
+        "{}",
+        host.reads[1]
+    );
+    // An earlier time needs the first span alone, which is held: nothing is read.
+    let earlier = host.open_with(&query, r#"{"now": 12350}"#);
+    assert_eq!(
+        query.data(&host.shown(earlier))["maturing"]["closings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(host.reads.len(), 2);
+    // The event of the far span is put in now that it is held.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 128,
+            sold: 2 * FOR_SALE,
+            redeemed: 0,
+        },
+        totals(0, 6 * FOR_SALE, 300 * UNIT),
+    ]);
+    assert_eq!(
+        query.data(&host.shown(page))["maturing"]["closings"][1],
+        falls_due(128, 2 * FOR_SALE)
+    );
+
+    // Psi not started: nothing is said, and nothing more is read than that.
+    let mut host = Host::start();
+    host.node.started = false;
+    let page = host.open_with(&query, r#"{"now": 12350}"#);
+    assert_eq!(query.data(&host.shown(page))["maturing"], json!(null));
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+}
+
 // ---- the page's own queries
 
 fn kept(name: &str, bytes: &[u8]) {
@@ -1176,6 +1440,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         Prepared::new(include_str!("../../ui/src/queries/btcQuote.graphql")),
     );
     let supply = Prepared::new(include_str!("../../ui/src/queries/supply.graphql"));
+    let maturing = Prepared::new(include_str!("../../ui/src/queries/maturing.graphql"));
     // Psi not started: what the page is told then.
     let mut host = Host::start();
     host.node.started = false;
@@ -1203,6 +1468,34 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         );
         kept(name, &item.answer);
     }
+
+    // Psi started and no bond sold yet: nothing falls due.
+    let mut host = Host::start();
+    let page = host.open_with(&maturing, r#"{"now": 12350}"#);
+    let item = host.shown(page);
+    assert_eq!(
+        maturing.data(&item)["maturing"],
+        json!({ "from": 3, "matured": 0, "coming": 0, "closings": [] })
+    );
+    kept("maturing.none.answer", &item.answer);
+    // Bonds that mature at each of fourteen closings to come, 10 more at each: more than the page lists at first.
+    let mut host = Host::start();
+    host.node.totals.insert("sold", 1_050 * UNIT);
+    host.node
+        .maturing
+        .extend((0..14).map(|k| (3 + k, (u64::from(10 * (k + 1)) * UNIT, 0))));
+    let page = host.open_with(&maturing, r#"{"now": 12350}"#);
+    let item = host.shown(page);
+    let data = maturing.data(&item);
+    assert_eq!(
+        (
+            &data["maturing"]["matured"],
+            &data["maturing"]["coming"],
+            data["maturing"]["closings"].as_array().unwrap().len()
+        ),
+        (&json!(0), &json!(1_050 * UNIT), 14)
+    );
+    kept("maturing.many.answer", &item.answer);
 
     // The third closing is open (it closes at 13,000) and day 123 (it ends at 12,400).
     let mut host = Host::start();
@@ -1253,6 +1546,15 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         .extend([(122, 1_500), (123, 1_000)]);
     // Bonds as tokens: one matured (closing 2), one not yet (closing 3).
     host.node.bonds.extend([(2, 9), (3, 11)]);
+    // What falls due: the bonds of closing 2 have matured (100 of them redeemed); those of closings
+    // 3, 4, 15 and 123 have not.
+    host.node.maturing.extend([
+        (2, (FOR_SALE, 100 * UNIT)),
+        (3, (FOR_SALE, 0)),
+        (4, (FOR_SALE, 0)),
+        (15, (FOR_SALE, 0)),
+        (123, (FOR_SALE, 0)),
+    ]);
     host.wallet.held = Some(
         [
             (PSI, 5 * UNIT),
@@ -1425,5 +1727,69 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(
         data["quote"],
         json!({ "closing": 4, "room": 1_000 * UNIT, "fits": true, "price": 250, "yearly": 100_000_000, "bonds": 1_000 * UNIT })
+    );
+
+    // What falls due, asked of the time the page first meant: 900 bonds have matured and wait; 4,000
+    // mature at four closings to come.
+    kept("maturing.request", &maturing.request(now));
+    let f = host.open_with(&maturing, now);
+    let (data, pending) = said(&mut host, &maturing, f, "maturing.answer");
+    assert_eq!(
+        (
+            &data["maturing"]["from"],
+            &data["maturing"]["matured"],
+            &data["maturing"]["coming"],
+            pending
+        ),
+        (&json!(3), &json!(900 * UNIT), &json!(4 * FOR_SALE), false)
+    );
+    assert_eq!(
+        data["maturing"]["closings"],
+        json!([
+            { "maturity": 3, "maturesAt": 13_000, "name": psi_core::bond_name(13_000, PERIOD), "bonds": FOR_SALE },
+            { "maturity": 4, "maturesAt": 14_000, "name": psi_core::bond_name(14_000, PERIOD), "bonds": FOR_SALE },
+            { "maturity": 15, "maturesAt": 25_000, "name": psi_core::bond_name(25_000, PERIOD), "bonds": FOR_SALE },
+            { "maturity": 123, "maturesAt": 133_000, "name": psi_core::bond_name(133_000, PERIOD), "bonds": FOR_SALE },
+        ])
+    );
+    // Somebody is the first to pay into the open closing's pool of 24 moons: its bonds mature at closing 27.
+    host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 27,
+            sold: FOR_SALE,
+            redeemed: 0,
+        },
+        PsiUi::Totals {
+            reserves: 901 * UNIT,
+            sold: 6 * FOR_SALE,
+            redeemed: 100 * UNIT,
+            paid_lines: 40 * UNIT,
+            paid_btc: 1_400 * UNIT,
+            minted_lines: 5 * UNIT,
+            minted_redeem: 0,
+            minted_btc: 0,
+            btc: 5_000,
+        },
+    ]);
+    let (data, _) = said(&mut host, &maturing, f, "maturing.sold.answer");
+    assert_eq!(
+        (
+            &data["maturing"]["matured"],
+            &data["maturing"]["coming"],
+            &data["maturing"]["closings"][3]["maturity"]
+        ),
+        (&json!(900 * UNIT), &json!(5 * FOR_SALE), &json!(27))
+    );
+    // The page's clock has passed the closing: asked of that time, the bonds of closing 3 have matured.
+    kept("maturing.later.request", &maturing.request(later));
+    let g = host.open_with(&maturing, later);
+    let (data, _) = said(&mut host, &maturing, g, "maturing.later.answer");
+    assert_eq!(
+        (
+            &data["maturing"]["from"],
+            &data["maturing"]["matured"],
+            &data["maturing"]["coming"]
+        ),
+        (&json!(4), &json!(1_900 * UNIT), &json!(4 * FOR_SALE))
     );
 }

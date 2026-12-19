@@ -32,11 +32,14 @@ pub const MAX_CLOSINGS: u32 = 12;
 pub const MAX_DAYS: u32 = 31;
 pub const MAX_BONDS: usize = 64;
 pub const MAX_ROWS: usize = 64;
+/// The most closings whose maturing bonds one query reads: more than the
+/// longest term in moons, so what is still to fall due is one query.
+pub const MAX_MATURING: u32 = 128;
 
 #[psibase::service(name = "psi+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
-    use crate::{MAX_BONDS, MAX_CLOSINGS, MAX_DAYS, MAX_ROWS};
+    use crate::{MAX_BONDS, MAX_CLOSINGS, MAX_DAYS, MAX_MATURING, MAX_ROWS};
     use psi::tables;
     use psibase::services::http_server;
     use psibase::*;
@@ -133,6 +136,16 @@ mod service {
     struct Bond {
         maturity: u32,
         token: u32,
+    }
+
+    /// The bonds that mature at a closing: `sold`, of every pool that
+    /// took a payment and matures then, and how many of them were
+    /// redeemed.
+    #[derive(psio::GraphqlObject)]
+    struct Maturing {
+        maturity: u32,
+        sold: u64,
+        redeemed: u64,
     }
 
     /// A page of the bonds that have a token, by maturity. `more`: there
@@ -437,6 +450,29 @@ mod service {
             let more = rows.len() > MAX_ROWS;
             rows.truncate(MAX_ROWS);
             Ok(BtcBids { rows, more })
+        }
+
+        /// WHAT FALLS DUE at the closings `from` to `to`, both included,
+        /// by closing: the bonds that mature at each (those at which
+        /// none do have no row). At most 128 closings. Changed by `bid`
+        /// (a pool's first payment), `redeem` and `redeemBonds` (event
+        /// `Maturing`).
+        fn maturing(&self, from: u32, to: u32) -> Result<Vec<Maturing>, String> {
+            if to < from {
+                return Ok(Vec::new());
+            }
+            if to - from >= MAX_MATURING {
+                return Err("at most 128 closings are read in one query".to_string());
+            }
+            Ok(tables::MaturingTable::with_service(PSI)
+                .get_index_pk()
+                .range(from..=to)
+                .map(|m| Maturing {
+                    maturity: m.maturity,
+                    sold: m.sold,
+                    redeemed: m.redeemed,
+                })
+                .collect())
         }
     }
 

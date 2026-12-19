@@ -269,6 +269,31 @@ pub mod tables {
         pub maturity: u32,
         pub token: u32,
     }
+
+    /// WHAT FALLS DUE AT A CLOSING: the bonds that mature then, of every
+    /// pool that took a payment (`sold`), and how many of them were
+    /// redeemed. It is there from the first such pool's first payment,
+    /// and stays. (Bonds sold before the service kept this table are not
+    /// in it: a row then counts what was sold since.)
+    #[table(name = "MaturingTable", index = 8)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Maturing {
+        #[primary_key]
+        pub maturity: u32,
+        pub sold: u64,
+        pub redeemed: u64,
+    }
 }
 
 /// The most a budget line is paid a day: with it, what is due over any
@@ -352,6 +377,26 @@ pub mod service {
             .get_index_pk()
             .get(&())
             .unwrap_or_default()
+    }
+
+    /// `sold` more bonds mature at `maturity`, and `redeemed` more of
+    /// those that do were paid: stored and said to everybody.
+    fn add_maturing(maturity: u32, sold: u64, redeemed: u64) {
+        let table = MaturingTable::new();
+        let mut row = table.get_index_pk().get(&maturity).unwrap_or(Maturing {
+            maturity,
+            sold: 0,
+            redeemed: 0,
+        });
+        row.sold = plus(row.sold, sold);
+        row.redeemed = plus(row.redeemed, redeemed);
+        table.put(&row).unwrap();
+        PsiUi::Maturing {
+            maturity,
+            sold: row.sold,
+            redeemed: row.redeemed,
+        }
+        .emit_public();
     }
 
     /// The totals, stored and said to everybody.
@@ -591,7 +636,8 @@ pub mod service {
     ///
     /// After: the psi is in the reserves; the pool and the sender's
     /// payment in it are `amount` higher. Emits `Pool` (public), `Bid`
-    /// (to the sender), `Totals` (public).
+    /// (to the sender), `Maturing` (public) where it was the pool's first
+    /// payment (its bonds are sold from then), `Totals` (public).
     ///
     /// Refused: "psi has not been started"; "no such term"; "amount must
     /// be more than zero"; "the pool has no room for that"; and the token
@@ -612,10 +658,12 @@ pub mod service {
             bonds: c.for_sale,
         });
         require(amount <= pool.bonds - pool.paid, NO_ROOM);
+        let maturity = some(closing.checked_add(term as u32), TOO_LARGE);
         mv(c.token, held(sender), own(), amount, "bond pool");
         let mut t = totals();
-        if pool.paid == 0 {
-            // Its bonds are sold now, whatever the price comes to.
+        // Its bonds are sold at its first payment, whatever the price comes to.
+        let first = pool.paid == 0;
+        if first {
             t.sold = plus(t.sold, pool.bonds);
         }
         pool.paid += amount;
@@ -647,6 +695,9 @@ pub mod service {
             paid: bid.paid,
         }
         .emit(&[sender]);
+        if first {
+            add_maturing(maturity, pool.bonds, 0);
+        }
         put_totals(&t);
     }
 
@@ -685,7 +736,8 @@ pub mod service {
     /// sender holds at psi; out of the reserves first, the rest newly
     /// issued.
     ///
-    /// Emits `Bid` (to the sender; nothing is left), `Totals` (public).
+    /// Emits `Bid` (to the sender; nothing is left), `Maturing` and
+    /// `Totals` (public).
     ///
     /// Refused: "nothing of yours is there"; "that bond has not matured".
     #[action]
@@ -702,6 +754,7 @@ pub mod service {
             let minted = pay(&c, &mut t, held(sender), bonds, "bonds redeemed");
             t.redeemed = plus(t.redeemed, bonds);
             t.minted_redeem = plus(t.minted_redeem, minted);
+            add_maturing(maturity, 0, bonds);
             put_totals(&t);
         }
     }
@@ -711,7 +764,7 @@ pub mod service {
     /// are retired and the sender is paid one psi each, into what it
     /// holds at psi; out of the reserves first, the rest newly issued.
     ///
-    /// Emits `Totals` (public).
+    /// Emits `Maturing` and `Totals` (public).
     ///
     /// Refused: "no such bond"; "that bond has not matured"; "amount must
     /// be more than zero"; the token service's words where the sender
@@ -734,6 +787,7 @@ pub mod service {
         let minted = pay(&c, &mut t, held(sender), amount, "bonds redeemed");
         t.redeemed = plus(t.redeemed, amount);
         t.minted_redeem = plus(t.minted_redeem, minted);
+        add_maturing(maturity, 0, amount);
         put_totals(&t);
     }
 

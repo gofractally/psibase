@@ -1,7 +1,7 @@
 // What the charts draw: the ring's angles, a line's stretches and points, and what a place along a line says.
 import { afterEach, describe, expect, it } from "vitest";
 
-import { captionLines, lineChart, ringChart, runs, sweeps } from "./chart";
+import { type Column, captionLines, columnChart, lineChart, ringChart, runs, sweeps } from "./chart";
 
 const TURN = 2 * Math.PI;
 const degrees = (values: number[]) => sweeps(values).map((sweep) => Number(((sweep / TURN) * 360).toFixed(3)));
@@ -158,5 +158,106 @@ describe("a line among others", () => {
         expect(tip(box)).toBeNull();
         stop();
         box.remove();
+    });
+});
+
+describe("columns of one series", () => {
+    const tidy = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+    const tip = (box: HTMLElement) => {
+        const node = box.querySelector(".tip") as HTMLElement;
+        return node.hidden ? null : [...node.children].map((row) => tidy([...row.children].map((part) => part.textContent).join(" ") || row.textContent));
+    };
+    const key = (box: HTMLElement, name: string) => box.dispatchEvent(new KeyboardEvent("keydown", { key: name }));
+    const point = (box: HTMLElement, x: number) => box.querySelector("svg")!.dispatchEvent(new MouseEvent("pointermove", { clientX: x }));
+    /** `count` columns, with a value (and something to say) at these places only. */
+    const columns = (count: number, valued: number[]): Column[] => Array.from({ length: count }, (_, i) => (valued.includes(i) ? { value: i + 1, tick: "", heading: `closing ${i}`, rows: [{ name: "psi falls due", value: `${i + 1}.0000` }] } : { value: 0, tick: "", heading: "", rows: [] }));
+    const drawn = (cols: Column[]) => {
+        const box = document.createElement("div");
+        document.body.append(box);
+        const stop = columnChart(box, { label: "what falls due", columns: cols, yFormat: String });
+        return { box, stop };
+    };
+    /** How wide a column is drawn: from the leftmost to the rightmost point of its outline. */
+    const wide = (bar: Element) => {
+        const xs = [...bar.getAttribute("d")!.matchAll(/(-?[\d.]+),/g)].map((found) => Number(found[1]));
+        return Number((Math.max(...xs) - Math.min(...xs)).toFixed(2));
+    };
+
+    // THE FAULTS THIS CATCHES: a column drawn where there is no value; a value with no column; columns too thin
+    // to see where there are many (121 closings in a phone's width leave each a pixel and a half).
+    it("draws a column at each value and nothing where there is none, never thinner than 2 pixels", () => {
+        const { box, stop } = drawn(columns(9, [0, 1, 8]));
+        const bars = [...box.querySelectorAll("path.bar")];
+        expect(bars.map((bar) => bar.getAttribute("d") !== "")).toEqual([true, true, false, false, false, false, false, false, true]);
+        // (The played box is 280 wide: 200 for nine columns, each as thick as its band less the gap.)
+        expect(wide(bars[0])).toBe(20.22);
+        stop();
+        box.remove();
+        const many = drawn(columns(121, [0, 1, 12, 120]));
+        const drawnBars = [...many.box.querySelectorAll("path.bar")].filter((bar) => bar.getAttribute("d") !== "");
+        expect(drawnBars.map(wide)).toEqual([2, 2, 2, 2]);
+        many.stop();
+        many.box.remove();
+    });
+
+    // THE FAULTS THIS CATCHES: a closing at which nothing matures stopped at (117 presses of a key to cross ten
+    // years); the keys running off an end; a column said under another's heading; the last said first.
+    it("says the first column first, steps by the arrow keys past those with nothing to say, and stops at the ends", () => {
+        const { box, stop } = drawn(columns(121, [0, 1, 12, 120]));
+        expect(tip(box)).toBeNull();
+        box.dispatchEvent(new FocusEvent("focus"));
+        expect(tip(box)).toEqual(["closing 0", "1.0000 psi falls due"]);
+        expect([...box.querySelectorAll("path.bar.lit")].length).toBe(1);
+        key(box, "ArrowLeft");
+        expect(tip(box)).toEqual(["closing 0", "1.0000 psi falls due"]);
+        key(box, "ArrowRight");
+        key(box, "ArrowRight");
+        expect(tip(box)).toEqual(["closing 12", "13.0000 psi falls due"]);
+        key(box, "ArrowRight");
+        key(box, "ArrowRight");
+        expect(tip(box)).toEqual(["closing 120", "121.0000 psi falls due"]);
+        expect(box.querySelector("path.bar.lit")).toBe(box.querySelectorAll("path.bar")[120]);
+        key(box, "Escape");
+        expect(tip(box)).toBeNull();
+        expect(box.querySelector("path.bar.lit")).toBeNull();
+        stop();
+        box.remove();
+        // Nothing to say anywhere: nothing is said, and no key throws.
+        const none = drawn(columns(5, []));
+        none.box.dispatchEvent(new FocusEvent("focus"));
+        key(none.box, "ArrowRight");
+        expect(tip(none.box)).toBeNull();
+        none.stop();
+        none.box.remove();
+    });
+
+    // THE FAULTS THIS CATCHES: a thin column that cannot be pointed at; a column far from the pointer said as
+    // if it were under it; something said outside the plot.
+    it("is said by the pointer nearest to it, within its band or 12 pixels", () => {
+        // (The plot is from 64 to 264: nine bands of 22.2, the columns' middles at 75.1, 97.3, … 252.9.)
+        const { box, stop } = drawn(columns(9, [0, 1, 8]));
+        point(box, 105);
+        expect(tip(box)).toEqual(["closing 1", "2.0000 psi falls due"]);
+        // Past the middle of the next band, which has nothing to say, and more than 12 pixels off: nothing.
+        point(box, 150);
+        expect(tip(box)).toBeNull();
+        point(box, 250);
+        expect(tip(box)).toEqual(["closing 8", "9.0000 psi falls due"]);
+        point(box, 60);
+        expect(tip(box)).toBeNull();
+        point(box, 264);
+        expect(tip(box)).toBeNull();
+        stop();
+        box.remove();
+        // Among 121 columns a pixel and a half apart, the nearest that has something to say, up to 12 pixels off.
+        const many = drawn(columns(121, [0, 1, 12, 120]));
+        point(many.box, 90);
+        expect(tip(many.box)).toEqual(["closing 12", "13.0000 psi falls due"]);
+        point(many.box, 66);
+        expect(tip(many.box)).toEqual(["closing 1", "2.0000 psi falls due"]);
+        point(many.box, 150);
+        expect(tip(many.box)).toBeNull();
+        many.stop();
+        many.box.remove();
     });
 });

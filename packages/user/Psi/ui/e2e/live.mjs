@@ -13,10 +13,13 @@
 //   5. EVERY SECTION is opened: it draws figures, nothing is wider than the window, no error is said; the reserves on
 //      the page are the reserves the terminal view shows; Supply's ring is drawn of three parts that make its whole,
 //      and the terminal view says the same three figures (how much psi there is is the Wallet's plugin's to say);
+//      under it, what falls due: a column for each closing at which bonds mature, the two sums that make what is
+//      owed, and the terminal view's line of the same;
 //      History's chart has a point for each closing at which its term sold, and says the table's newest figure;
 //   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
 //      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
-//      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured;
+//      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured, and that dump's
+//      line of what falls due has the pool's bonds where the payment was the pool's first (they are sold by it);
 //   7. THE TERMINAL TO THE PAGE: psi is paid into the same pool in the terminal view (the Wallet's terminal view asks
 //      there); the open page (nothing pressed in it, not loaded again) is watched for it;
 //   8. Yours: the page lists the payment under "In the pools";
@@ -204,7 +207,8 @@ await shot("auctions");
 say(`4. THE PAGE in Home (${added}; ${byItself ? "Home then opened psi by itself" : "the link followed again"}): seven pools for @${NAME}; in the dock: ${inDock.dock === "1" ? "yes" : "NO"}, its own top bar ${inDock.chrome.every((d) => d === "none") ? "hidden" : `SHOWN (${inDock.chrome})`}; its standing line: "${(await pageShows()).standing}"`);
 
 // 5. every section
-const wide = () => view.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, width: document.documentElement.clientWidth }));
+// (How much wider than the window the page is, or a table than the box it is moved along in: neither is wanted.)
+const wide = () => view.evaluate(() => ({ over: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[...document.querySelectorAll(".scroll")].map((box) => box.scrollWidth - box.clientWidth)), width: document.documentElement.clientWidth }));
 // (A section, gone to as a person does: its tab, or the foot's link; then waited for until it is drawn and nothing in it is still "…".)
 const HAS = { history: "h1:has-text('History')", supply: "h1:has-text('Supply')", budget: "h1:has-text('Budget')", how: "#how-auctions", yours: "h1:has-text('Yours')", auctions: ".markets" };
 const go = async (id) => {
@@ -218,6 +222,11 @@ const sections = async (label) => {
         const w = await wide();
         const notice = words(await view.locator("#view .notice").allInnerTexts().then((a) => a.join(" / ")));
         await shot(`${label}${id}`);
+        // (What falls due is drawn lower in Supply than a window shows: its picture is taken by itself.)
+        if (id === "supply" && label && (await view.locator("#due-chart").count())) {
+            await view.locator("#due-chart").scrollIntoViewIfNeeded();
+            await shot(`${label}supply-due`);
+        }
         out.push({ id, over: w.over, width: w.width, notice, head: words(await view.locator("#view h1, #view h2").first().innerText().catch(() => "")) });
     }
     return out;
@@ -249,14 +258,42 @@ const reservesPage = words(await view.locator(".tile").filter({ hasText: "Reserv
 const ring = await view.evaluate(() => ({ slices: [...document.querySelectorAll("#ring svg .slice")].map((s) => s.getAttribute("class").replace("slice ", "")), rows: [...document.querySelectorAll("#ring tbody tr")].map((r) => [...r.children].map((c) => c.textContent.trim())), said: document.getElementById("ring")?.textContent.trim().slice(0, 120) ?? "", issued: document.getElementById("issued")?.textContent ?? "" }));
 const ringParts = ring.rows.slice(0, 3).map((r) => r[1]), ringWhole = ring.rows[3]?.[1] ?? "?";
 const units = (s) => BigInt(String(s).replace(/[,.]/g, "") || "0");
+// (What falls due: the tiles' figures, the closings listed, the columns drawn, and what the first column says.)
+const owedPage = words(await view.locator(".tile").filter({ hasText: "Owed on bonds" }).first().locator(".tile-value").innerText());
+const due = await view.evaluate(() => {
+    const tile = (label) => [...document.querySelectorAll("#due .tile")].find((t) => t.querySelector(".tile-label")?.textContent.trim() === label);
+    const value = (label) => tile(label)?.querySelector(".tile-value")?.textContent.trim().replace(/ psi$/, "") ?? "";
+    return {
+        matured: value("Matured, not redeemed"), coming: value("Still to mature"), next: value("Next"),
+        closings: Number(/at (\d+) closing/.exec(tile("Still to mature")?.textContent ?? "")?.[1] ?? 0),
+        rows: [...document.querySelectorAll("#due-table tbody tr")].map((r) => [r.children[0]?.firstChild?.textContent.trim() ?? "", ...[...r.children].slice(1).map((c) => c.textContent.trim())]),
+        columns: [...document.querySelectorAll("#due-chart path.bar")].filter((b) => b.getAttribute("d")).length,
+        said: document.getElementById("due")?.textContent.trim().slice(0, 120) ?? "",
+    };
+});
+if (due.columns) {
+    await view.locator("#due-chart").scrollIntoViewIfNeeded();
+    await view.locator("#due-chart .chart").focus();
+    due.says = words(await view.locator("#due-chart .tip .tip-row").first().innerText().catch(() => ""));
+    due.at = words(await view.locator("#due-chart .tip .tip-head").innerText().catch(() => ""));
+    await shot("supply-due");
+    await view.locator("#due-chart .chart").blur();
+}
 await go("auctions");
 await unlock();
 const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"]);
 const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]+)/)?.[1] ?? "?";
 const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
+// (Its line of what falls due: what has matured, the next closing's, and all that is to come; a part that is nothing is not said.)
+// (The terminal view's line of what falls due, out of one dump of its screen.)
+const fallsDueOf = (dump) => words(dump).match(/Falls due: (.*?)(?= Liquid | Where every psi is|$)/)?.[1] ?? "";
+const comingOf = (line) => /to come in all ([\d,.]+)/.exec(line)?.[1] ?? "0.0000";
+const dueLine = fallsDueOf(termA.out.split("----\n")[0]);
+const dueTerm = { matured: /matured ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000", next: /next \S+ \S+ UTC ([\d,.]+)/.exec(dueLine)?.[1] ?? "", coming: /to come in all ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000" };
 say(`5. sections: ${first.map((s) => `${s.id} "${s.head}" (${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px${s.notice ? `; says: ${s.notice}` : ""})`).join("; ")}`);
 say(`   reserves: the page "${reservesPage}", the terminal view "${reservesTerm}"`);
 say(`   history: ${priced.none ? `no chart ("${priced.none}")` : `the chart is about ${priced.term}: ${priced.points} points, the table has that term sold at ${priced.sold} of ${priced.closings} closings; its newest place (${priced.at}) says "${priced.says}", the table's newest row "${priced.newest}"`}`);
+say(`   falls due: the page ${due.columns ? `${due.matured} matured, ${due.coming} to come at ${due.closings} closings (${due.columns} columns, ${due.rows.length} listed), next ${due.next}; its first column (${due.at}) says "${due.says}"` : `"${due.said}"`}; owed ${owedPage}; the terminal view "${dueLine}"`);
 say(`   supply: the page's ring ${ring.slices.join(", ") || `none ("${ring.said}")`}; ${ring.rows.map((r) => r.join(" ")).join("; ")}; ${ring.issued}; the terminal view ${supplyTerm.join(" / ") || "says none"}`);
 
 // (A closing that is about to pass would move the pools under the walk: wait for the next one.)
@@ -273,6 +310,7 @@ let outC = "", firstDumpAt = 0, seenAtC = 0;
 const moonRow = (dump) => dump.split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
 watching.stdout.on("data", (d) => { outC += d; if (!firstDumpAt && outC.includes("----\n")) firstDumpAt = Date.now(); if (!seenAtC && moonRow(outC.split("----\n").at(-2) ?? "").includes(afterPage)) seenAtC = Date.now(); });
 await until("the terminal view, open", async () => firstDumpAt, 60000);
+const comingBeforeC = comingOf(fallsDueOf(outC.split("----\n")[0]));
 const promptsBefore = soft.asked.length;
 await uncovered("before the press on the first pool");
 await rows.nth(0).locator("button").click();
@@ -299,6 +337,9 @@ await approval.locator("#approve").click();
 const paidC = await until('"Paid in." on the page', async () => { const s = await pageShows(); if (s.now.said && s.now.said !== "Paid in.") { say(`WALK STOPPED: the page said "${s.now.said}"`); await stop(1); } return s.log.find((d) => d.said === "Paid in."); }, 90000);
 const shownC = await until("the payment on the page", async () => (await pageShows()).log.find((d) => d.paid === afterPage && num(d.yours) === PAGE_PAYS), 30000);
 await until("the open terminal view to show the page's payment", async () => seenAtC, 150000, 100);
+// (A pool's bonds are sold at its first payment: from then on they are among what falls due. The dump that showed the
+// payment is the one read, so the sale is there by the same answer or it is not there.)
+const comingAfterC = comingOf(fallsDueOf(outC.split("----\n").at(-2) ?? ""));
 watching.kill();
 await shot("paid");
 // (Nobody else paid in meanwhile on this network: what was said before the press is what the pool then shows.)
@@ -308,6 +349,8 @@ say(`6. THE PAGE: "Pay in" on the first pool, ${PAGE_PAYS} typed, under it: "${t
 const felt = (ms) => (ms < 0 ? `${-ms} ms before` : `${ms} ms after`);
 say(`   after it the first pool's row says ${thenC.price} psi a bond and ≈ ${thenC.bonds} bonds for the account`);
 say(`   THE OPEN TERMINAL VIEW, no key sent, had it in a dump ${felt(seenAtC - paidC.at)} the page said "Paid in." (dumped once a second): ${words(moonRow(outC.split("----\n").at(-2) ?? ""))}`);
+const soldC = num(before.paid) === 0 ? num(quotedC[1] ?? "0") : 0;
+say(`   and in that dump what is still to fall due was ${comingAfterC} psi, ${comingBeforeC} before the press (${soldC ? `the pool's first payment: its ${fix(soldC)} bonds were sold by it` : "not the pool's first payment: no bond was sold by it"})`);
 
 // 7. the terminal to the page
 const afterTerm = fix(num(afterPage) + TERM_PAYS);
@@ -391,9 +434,12 @@ const checks = [
     [`5 History's chart has a point for each closing at which its term sold, and its newest place says the table's figure (${priced.none ? `none: ${priced.none}` : `${priced.term}: ${priced.points} / ${priced.sold}; "${priced.says}" / "${priced.newest}"`})`, priced.none ? /^(Nobody paid|No closing)/.test(priced.none) : priced.points > 0 && priced.points === priced.sold && (priced.newest === "–" ? priced.says.startsWith("–") : priced.says === `${priced.newest} psi a bond of ${priced.term}`)],
     [`5 Supply's ring is drawn, a slice for each part that is something, and the parts make the whole (${ringParts.join(" + ")} = ${ringWhole})`, ring.rows.length === 4 && ring.slices.length > 0 && ring.slices.length === ringParts.filter((p) => units(p) > 0n).length && ringParts.reduce((sum, p) => sum + units(p), 0n) === units(ringWhole)],
     [`5 the terminal view says the same three parts (${supplyTerm.join(" / ")})`, supplyTerm.length === 3 && supplyTerm.every((figure, i) => figure === ringParts[i])],
+    [`5 what falls due makes what is owed, with a column for each closing at which bonds mature, and the first column says the first row (${due.columns ? `${due.matured} + ${due.coming} = ${owedPage}; ${due.columns} / ${due.closings}; "${due.says}" / "${due.rows[0]?.[2]}"` : `none: ${due.said}`})`, due.columns ? units(due.matured) + units(due.coming) === units(owedPage.replace(/ psi$/, "")) && due.columns === due.closings && due.rows.length === Math.min(12, due.closings) && due.says === `${due.rows[0][2]} psi falls due` && due.at === due.rows[0][0] && due.next === due.rows[0][2] : /^No bond is owed/.test(due.said)],
+    [`5 the terminal view says the same of what falls due (${dueTerm.matured} matured, next ${dueTerm.next || "none"}, ${dueTerm.coming} to come)`, due.columns ? dueTerm.matured === due.matured && dueTerm.next === due.next && dueTerm.coming === due.coming : dueLine === "" || (dueTerm.matured === due.matured && dueTerm.coming === "0.0000")],
     [`6 what the page said ${PAGE_PAYS} psi would buy is what the pool showed once it was paid (${quotedC[2]} psi a bond, ${quotedC[1]} bonds / ${thenC.price}, ${thenC.bonds})`, !!quotedC[1] && quotedC[2] === thenC.price && quotedC[1] === thenC.bonds],
     ["6 the Wallet's own page asked, naming psi", /psi/.test(asks)],
     [`6 the page's payment is in the open terminal view within 5 s of the page's "Paid in." (${felt(seenAtC - paidC.at)})`, seenAtC - paidC.at <= 5000],
+    [`6 the open terminal view's "Falls due" grew by the bonds the payment sold, and by nothing where it sold none, no key sent (${comingBeforeC} then ${comingAfterC}; sold ${fix(soldC)})`, Math.abs(num(comingAfterC) - num(comingBeforeC) - soldC) < 1e-6],
     ['7 the terminal view said "Paid in."', saidB],
     [`7 the price the terminal view said ${TERM_PAYS} psi would come to is the pool's once it was paid (${quotedB[2]} / ${thenB})`, !!quotedB[2] && quotedB[2] === thenB],
     [`7 the terminal's payment is on the open page within 5 s of the terminal's command ending (${atB <= endB ? "before it ended" : `${atB - endB} ms`})`, atB - endB <= 5000],

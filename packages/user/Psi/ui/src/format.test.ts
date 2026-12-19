@@ -1,7 +1,7 @@
 // How figures and times are said, and what is taken as an amount.
 import { describe, expect, it } from "vitest";
 
-import { amount, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickOf, typedAmount, u64, when } from "./format";
+import { amount, axisShort, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
 
 describe("figures", () => {
     // THE FAULT THIS CATCHES: an amount written short of its places, or grouped from the wrong end.
@@ -13,6 +13,14 @@ describe("figures", () => {
         expect(amount(1234567n, 0)).toBe("1,234,567");
         // Beyond what a double holds exactly.
         expect(amount(18446744073709551615n, 4)).toBe("1,844,674,407,370,955.1615");
+    });
+
+    // THE FAULTS THIS CATCHES: dates years apart said by their day and month alone, so that two of them read
+    // the same; an axis value too long for the room beside the plot, or cut to the wrong unit.
+    it("says a far axis by the month, and an axis value in a few characters", () => {
+        const day = Date.UTC(2027, 11, 13) / 1000;
+        expect([tickFar(day, 28 * 86400), tickFar(day, 27 * 86400), tickFar(13000, 1000)]).toEqual(["2027-12", "12-13", "03:36"]);
+        expect([axisShort(0), axisShort(0.5), axisShort(250), axisShort(500000), axisShort(999999), axisShort(1500000), axisShort(2e9)]).toEqual(["0", "0.5", "250", "500,000", "1,000,000", "1.5M", "2B"]);
     });
 
     it("writes a yield kept in hundredths of a percent as a percentage", () => {

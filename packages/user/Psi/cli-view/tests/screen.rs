@@ -266,6 +266,8 @@ fn a_chain() -> Host {
         ("mintedLines", 5 * UNIT),
     ]);
     host.node.pools.insert((0, 12), (300 * UNIT, FOR_SALE));
+    // (Its bonds mature at closing 12; as the totals are played, 100 of them count as redeemed.)
+    host.node.maturing.insert(12, (FOR_SALE, 100 * UNIT));
     host.node
         .bids
         .entry("alice".into())
@@ -325,6 +327,8 @@ fn the_screen_says_what_is_open_what_is_yours_and_the_budget() {
             "   0  @producers   70.0000 psi a day   due 352.0000",
             "",
             "Reserves 300.0000   owed on bonds 900.0000   newly issued 5.0000",
+            // The pool's bonds mature at closing 12 (22,000 seconds after 1970); none has matured yet.
+            "Falls due: next 1970-01-01 06:06 UTC 900.0000   to come in all 900.0000",
             // Of the 1,000,000 psi the wallet says were issued, 13,000 are retired and 300 are psi's own.
             "Liquid 986,700.0000 98.6%   in bonds 900.0000 <0.1%   retired 13,000.0000 1.2%",
             "",
@@ -1055,6 +1059,78 @@ fn where_every_psi_is_is_said_as_the_plugin_says_and_follows_by_itself() {
             share(u64::MAX, u64::MAX),
         ],
         ["98.6%", "<0.1%", "<0.1%", "100.0%", "0.0%", "none", "100.0%"]
+    );
+}
+
+// THE FAULTS THIS CATCHES: bonds that have matured said as still to come, or the next closing's said
+// as all that comes; the line not following a sale with nothing pressed; the line left as it was
+// when the clock passes a closing; a line of noughts where nothing is owed; the node read for it as
+// time passes.
+#[test]
+fn what_falls_due_is_said_in_a_line_and_follows_by_itself() {
+    let mut host = a_chain();
+    host.node
+        .totals
+        .extend([("sold", 4 * FOR_SALE), ("redeemed", 100 * UNIT)]);
+    host.node.maturing = [
+        (1, (FOR_SALE, 100 * UNIT)),
+        (3, (FOR_SALE, 0)),
+        (4, (FOR_SALE, 0)),
+        (123, (FOR_SALE, 0)),
+    ]
+    .into();
+    // The third closing is open (it closes at 13,000): the bonds of closing 1 have matured.
+    let mut open = Open::new(host, 12_350);
+    assert_eq!(
+        open.line("Falls due"),
+        "Falls due: matured 900.0000   next 1970-01-01 03:36 UTC 1,000.0000   to come in all 3,000.0000"
+    );
+    // A pool of the open closing takes its first payment: 1,000 more mature at closing 4.
+    open.host.next_block(vec![
+        PsiUi::Maturing {
+            maturity: 4,
+            sold: 2 * FOR_SALE,
+            redeemed: 0,
+        },
+        PsiUi::Totals {
+            reserves: 350 * UNIT,
+            sold: 5 * FOR_SALE,
+            redeemed: 100 * UNIT,
+            paid_lines: 0,
+            paid_btc: 0,
+            minted_lines: 5 * UNIT,
+            minted_redeem: 0,
+            minted_btc: 0,
+            btc: 0,
+        },
+    ]);
+    open.pushed();
+    assert_eq!(
+        open.line("Falls due"),
+        "Falls due: matured 900.0000   next 1970-01-01 03:36 UTC 1,000.0000   to come in all 4,000.0000"
+    );
+    // The clock passes the closing: the view asks about the time it is, and its bonds have matured.
+    let reads = open.host.reads.len();
+    open.tick(13_001);
+    assert_eq!(
+        open.line("Falls due"),
+        "Falls due: matured 1,900.0000   next 1970-01-01 03:53 UTC 2,000.0000   to come in all 3,000.0000"
+    );
+    // (The node was read for the next closing's pools and its day, not for what falls due.)
+    assert!(
+        open.host.reads[reads..]
+            .iter()
+            .all(|read| !read.contains("maturing(")),
+        "{:?}",
+        &open.host.reads[reads..]
+    );
+
+    // Nothing sold: no line.
+    let open = Open::new(Host::start(), 12_350);
+    let text = open.text();
+    assert!(
+        text.iter().all(|line| !line.starts_with("Falls due")),
+        "{text:#?}"
     );
 }
 

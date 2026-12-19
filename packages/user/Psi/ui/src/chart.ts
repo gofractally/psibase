@@ -48,7 +48,7 @@ export type Column = {
     value: number;
     /** The text under it on the axis; "": none. */
     tick: string;
-    /** The tooltip's heading. */
+    /** The tooltip's heading. "": there is nothing to say there, and the pointer and the keys pass it by. */
     heading: string;
     /** The tooltip's lines: the first is the column's own figure. */
     rows: { name: string; value: string }[];
@@ -56,7 +56,10 @@ export type Column = {
 
 /**
  * columnChart(container, { label, columns, yFormat, height }): `label` says
- * what the chart is, for a screen reader. Returns what takes it down.
+ * what the chart is, for a screen reader. A column is never drawn thinner
+ * than 2 pixels: where there are more columns than that leaves room for,
+ * neighbours touch. The pointer says the column nearest to it that has
+ * something to say. Returns what takes the chart down.
  */
 export const columnChart = (container: HTMLElement, opts: { label: string; columns: Column[]; yFormat: (v: number) => string; height?: number }): (() => void) =>
     responsive(container, (width) => {
@@ -78,8 +81,9 @@ export const columnChart = (container: HTMLElement, opts: { label: string; colum
         container.append(root, tip);
 
         const band = (plot.right - plot.left) / Math.max(1, n);
-        const thick = Math.max(1, Math.min(24, band - 2));
+        const thick = Math.max(2, Math.min(24, band - 2));
         const cx = (i: number) => plot.left + band * (i + 0.5);
+        const stops = opts.columns.map((c, i) => (c.heading ? i : -1)).filter((i) => i >= 0);
 
         let lastEnd = -Infinity;
         opts.columns.forEach((c, i) => {
@@ -110,11 +114,11 @@ export const columnChart = (container: HTMLElement, opts: { label: string; colum
             tip.hidden = true;
         };
         const show = (i: number) => {
-            if (n === 0) return;
+            const c = opts.columns[i];
+            if (!c?.heading) return hide();
             if (at >= 0) bars[at].classList.remove("lit");
-            at = Math.max(0, Math.min(n - 1, i));
+            at = i;
             bars[at].classList.add("lit");
-            const c = opts.columns[at];
             tip.replaceChildren(
                 h("div", { class: "tip-head" }, c.heading),
                 ...c.rows.map((row, k) => h("div", { class: `tip-row${k === 0 ? " main" : ""}` }, h("span", { class: `key ${k === 0 ? "bar-key" : "none"}` }), h("strong", {}, row.value), h("span", { class: "tip-name" }, row.name))),
@@ -125,23 +129,31 @@ export const columnChart = (container: HTMLElement, opts: { label: string; colum
             tip.style.left = `${Math.max(0, x + 12 + w > width ? x - 12 - w : x + 12)}px`;
             tip.style.top = `${plot.top}px`;
         };
-        // The whole band is the column's target, not only its painted pixels.
+        /** To the column before or after that has something to say; from nowhere, to the first. */
+        const step = (by: number) => {
+            if (!stops.length) return;
+            const k = stops.indexOf(at);
+            show(stops[k < 0 ? 0 : Math.max(0, Math.min(stops.length - 1, k + by))]);
+        };
+        // A column's target is wider than its painted pixels: its whole band, and where its neighbours have nothing to say, 12 pixels either side.
         root.addEventListener("pointermove", (e) => {
-            const box = root.getBoundingClientRect();
-            const i = Math.floor(((e as PointerEvent).clientX - box.left - plot.left) / band);
-            if (i < 0 || i >= n) hide();
-            else show(i);
+            const x = (e as PointerEvent).clientX - root.getBoundingClientRect().left;
+            if (x < plot.left || x >= plot.right) return hide();
+            let near = -1;
+            for (const i of stops) if (near < 0 || Math.abs(cx(i) - x) < Math.abs(cx(near) - x)) near = i;
+            if (near < 0 || Math.abs(cx(near) - x) > Math.max(band / 2, 12)) hide();
+            else show(near);
         });
         root.addEventListener("pointerleave", hide);
         container.tabIndex = 0;
         container.onkeydown = (e) => {
-            if (e.key === "ArrowLeft") show(at < 0 ? 0 : at - 1);
-            else if (e.key === "ArrowRight") show(at < 0 ? 0 : at + 1);
+            if (e.key === "ArrowLeft") step(-1);
+            else if (e.key === "ArrowRight") step(1);
             else if (e.key === "Escape") hide();
             else return;
             e.preventDefault();
         };
-        container.onfocus = () => show(at < 0 ? 0 : at);
+        container.onfocus = () => (at < 0 ? step(1) : show(at));
         container.onblur = hide;
     });
 

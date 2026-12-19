@@ -409,6 +409,10 @@ describe("History, Supply, Budget and the write-up", () => {
             ["1970-01-01 03:20 UTC", "0.50001,000,000.00% a year", "–", "–", "–", "–", "0.999069.25% a year", "1.00000.00% a year"],
             ["1970-01-01 03:03 UTC", "0.20001,000,000.00% a year", "–", "–", "0.30001,000,000.00% a year", "–", "–", "–"],
         ]);
+        // Eight columns want room: the table of every term is in a box of its own, which is moved along where the
+        // window has none, and "a year" is never broken in two.
+        expect(tables[0].matches(".scroll > table.terms")).toBe(true);
+        expect(tables[0].querySelector(".sub")!.textContent).toBe("1,000,000.00% a\u00a0year");
         expect([...tables[1].querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)))).toEqual([
             ["1970-01-01 03:25open", "0.00004000", "700.0000", "0.00000005"],
             ["1970-01-01 03:23", "0.00003000", "700.0000", "0.00000004"],
@@ -492,6 +496,11 @@ describe("History, Supply, Budget and the write-up", () => {
             await page.go("#supply");
             page.say("supply");
             expect(watching).toBe(1);
+            // (The ring, and the columns of what falls due.)
+            page.say("maturing");
+            expect(watching).toBe(2);
+            page.say("maturing", "maturing.sold");
+            expect(watching).toBe(2);
             page.unmount();
             page = undefined;
             expect(watching).toBe(0);
@@ -570,6 +579,113 @@ describe("History, Supply, Budget and the write-up", () => {
         expect(text("#ring")).toEqual(["psi stopped"]);
     });
 
+    // THE FAULTS THIS CATCHES: bonds that have matured shown among those to come; a closing's figure under
+    // another closing's date or bond; a column where nothing matures, or none where something does; a figure
+    // the page worked out itself; what falls due kept as it was when a pool sells.
+    it("shows what falls due closing by closing as the plugin says it, and again when a pool sells", async () => {
+        page = await open("#supply");
+        page.answered();
+        // Nothing is said of it before the plugin has.
+        expect(text("#due")).toEqual(["…"]);
+        expect(document.getElementById("due-chart")).toBeNull();
+        page.say("maturing");
+        // 900 bonds matured at the closing before and wait to be redeemed; 4,000 mature at four closings to come.
+        expect(text("#due .tile")).toEqual(["Matured, not redeemed900.0000 psican be redeemed now", "Still to mature4,000.0000 psiat 4 closings", "Next1,000.0000 psiin 10m 50s · 1970-01-01 03:36 UTC"]);
+        const listed = () => rows("#due-table").map((row) => row.join(" | "));
+        expect(listed()).toEqual([
+            "1970-01-01 03:36 UTCin 10m 50s | b7001010336 | 1,000.0000",
+            "1970-01-01 03:53 UTCin 27m 30s | b7001010353 | 1,000.0000",
+            "1970-01-01 06:56 UTCin 3h 30m | b7001010656 | 1,000.0000",
+            "1970-01-02 12:56 UTCin 1d 9h | b7001021256 | 1,000.0000",
+        ]);
+        expect(document.getElementById("due-all")).toBeNull();
+        // The chart: a column for each closing from the next (the 3rd) to the last at which bonds mature (the
+        // 123rd), drawn at the four at which some do.
+        const chart = document.querySelector("#due-chart .chart") as HTMLElement;
+        expect(chart.querySelector("svg")!.getAttribute("aria-label")).toBe("What falls due on bonds at each of the next 121 closings, in psi");
+        const bars = [...chart.querySelectorAll("path.bar")];
+        expect(bars.map((bar, i) => (bar.getAttribute("d") ? i : -1)).filter((i) => i >= 0)).toEqual([0, 1, 12, 120]);
+        // The axis is in psi; along it, the times of some of the closings (a moon is 1,000 seconds here).
+        expect(text("#due-chart text.tick")).toEqual(expect.arrayContaining(["0", "1,000", "03:36"]));
+        // A date is asked for every sixteenth closing, eight in all, and at this width there is room for every other
+        // one of those. The first has bonds maturing at it; the others have none, and each is said at its own time
+        // all the same (the 51st closing at 16:56, the 83rd at 01:50 the day after, the 115th at 10:43).
+        expect(text("#due-chart text.tick").filter((t) => /^\d\d:\d\d$/.test(t))).toEqual(["03:36", "16:56", "01:50", "10:43"]);
+        // What a column says is the table's row of that closing.
+        chart.dispatchEvent(new FocusEvent("focus"));
+        expect(text("#due-chart .tip")).toEqual(["1970-01-01 03:36 UTC1,000.0000psi falls dueb7001010336the bond's token"]);
+        for (let k = 0; k < 3; k++) chart.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+        expect(text("#due-chart .tip")).toEqual(["1970-01-02 12:56 UTC1,000.0000psi falls dueb7001021256the bond's token"]);
+
+        // Somebody is the first to pay into the pool of 24 moons: the plugin answers again, and the page asked nothing.
+        page.say("maturing", "maturing.sold");
+        expect(text("#due .tile").slice(0, 2)).toEqual(["Matured, not redeemed900.0000 psican be redeemed now", "Still to mature5,000.0000 psiat 5 closings"]);
+        expect(listed()[3]).toBe("1970-01-01 10:16 UTCin 6h 50m | b7001011016 | 1,000.0000");
+        expect([...document.querySelectorAll("#due-chart path.bar")].map((bar, i) => (bar.getAttribute("d") ? i : -1)).filter((i) => i >= 0)).toEqual([0, 1, 12, 24, 120]);
+        expect(page.opened.filter((o) => hex(o.query) === hex(fixture("maturing.request"))).length).toBe(1);
+        // The reserves' tiles stand over it and what was paid out under it, as before.
+        expect(text(".tile")[0]).toBe("Reserves900.0000 psi");
+        expect(rows("table.rtable:not(#due-table)")[0]).toEqual(["The budget's lines", "40.0000", "35.0000", "5.0000"]);
+    });
+
+    // THE FAULTS THIS CATCHES: what falls due asked of a time other than the one the page's pools are of; not
+    // asked again once a closing is over (its bonds would stay "to come"); the figures blanked while the later
+    // answer is on its way; the query left open while nobody looks, or what it said shown as current afterwards.
+    it("asks what falls due of the time the page means, again once the closing is over, and only while the section is shown", async () => {
+        page = await open("#supply");
+        page.answered();
+        page.say("maturing");
+        const first = page.of("maturing");
+        // The clock passes the closing: the page asks what is open then, and of that time what falls due.
+        page.at(13001);
+        expect(first.stopped).toBe(false);
+        page.say("public.later");
+        expect(first.stopped).toBe(true);
+        // (Until that is answered, what was said stands.)
+        expect(text("#due .tile")[0]).toBe("Matured, not redeemed900.0000 psican be redeemed now");
+        page.say("maturing.later");
+        // The third closing's 1,000 bonds have matured; the next to come is the fourth's.
+        expect(text("#due .tile")).toEqual(["Matured, not redeemed1,900.0000 psican be redeemed now", "Still to mature4,000.0000 psiat 4 closings", "Next1,000.0000 psiin 16m 39s · 1970-01-01 03:53 UTC"]);
+        expect(rows("#due-table")[0]).toEqual(["1970-01-01 03:53 UTCin 16m 39s", "b7001010353", "1,000.0000"]);
+        // A late answer of the question the page no longer means draws nothing.
+        first.onItem({ block: 41, pending: false, followed: true, answer: fixture("maturing.none.answer") });
+        expect(text("#due .tile").length).toBe(3);
+
+        const later = page.of("maturing.later");
+        await page.go("#budget");
+        expect(later.stopped).toBe(true);
+        expect(() => page!.of("maturing.later")).toThrow("0 open queries are maturing.later");
+        await page.go("#supply");
+        expect(page.of("maturing.later")).not.toBe(later);
+        expect(text("#due")).toEqual(["…"]);
+    });
+
+    // THE FAULTS THIS CATCHES: a chart of nothing, or tiles of noughts, where no bond is owed; a failure hidden
+    // behind that; a long list that cannot be seen whole, or one that is always shown whole.
+    it("says that no bond is owed, why it cannot say, and lists the first closings until asked for all", async () => {
+        page = await open("#supply");
+        page.answered();
+        page.say("maturing", "maturing.none");
+        expect(text("#due")).toEqual(["No bond is owed."]);
+        expect(document.getElementById("due-chart")).toBeNull();
+        expect(document.getElementById("due-table")).toBeNull();
+
+        // Fourteen closings to come: the first twelve are listed, and all of them at a press.
+        page.say("maturing", "maturing.many");
+        expect(text("#due .tile")).toEqual(["Matured, not redeemed0.0000 psi", "Still to mature1,050.0000 psiat 14 closings", "Next10.0000 psiin 10m 50s · 1970-01-01 03:36 UTC"]);
+        expect(rows("#due-table").length).toBe(12);
+        expect(document.querySelectorAll("#due-chart path.bar").length).toBe(14);
+        button("Show all 14 closings").click();
+        expect(rows("#due-table").length).toBe(14);
+        expect(rows("#due-table")[13]).toEqual(["1970-01-01 07:13 UTCin 3h 47m", "b7001010713", "140.0000"]);
+        button("Show the first 12").click();
+        expect(rows("#due-table").length).toBe(12);
+
+        page.end("maturing", "psi stopped");
+        expect(text("#due")).toEqual(["psi stopped"]);
+        expect(document.getElementById("due-chart")).toBeNull();
+    });
+
     // THE FAULT THIS CATCHES: cover said of the wrong two figures, or what was paid from reserves and what was
     // newly issued not adding up to what was paid.
     it("shows the reserves against what is owed, and what was paid out", async () => {
@@ -581,6 +697,8 @@ describe("History, Supply, Budget and the write-up", () => {
             ["Bonds redeemed", "100.0000", "100.0000", "0.0000"],
             ["Sold for btc", "1,400.0000", "1,400.0000", "0.0000"],
         ]);
+        // (What falls due stands between them, once the plugin has said it.)
+        expect([...document.querySelectorAll("h2")].map((heading) => heading.firstChild?.textContent)).toEqual(["Reserves", "When the bonds fall due", "Paid out"]);
     });
 
     // THE FAULTS THIS CATCHES: the dues drawn again with the whole page at each answer (what is typed and open
@@ -613,7 +731,7 @@ describe("History, Supply, Budget and the write-up", () => {
         expect(document.querySelector("h1 .info-tip a")!.getAttribute("href")).toBe("#how/budget");
         expect(document.title).toBe("Budget · psi");
         await page.go("#supply");
-        expect([...document.querySelectorAll("h1 .info-tip a, h2 .info-tip a")].map((link) => link.getAttribute("href"))).toEqual(["#how/supply", "#how/reserves", "#how/reserves"]);
+        expect([...document.querySelectorAll("h1 .info-tip a, h2 .info-tip a")].map((link) => link.getAttribute("href"))).toEqual(["#how/supply", "#how/reserves", "#how/bonds", "#how/reserves"]);
         expect(document.getElementById("how-supply")).toBeNull();
         await page.go("#how/supply");
         expect(tidy(document.getElementById("how-supply")!.textContent)).toContain("psi paid in as fuel. Nothing public says how much that is, so it is counted as liquid.");

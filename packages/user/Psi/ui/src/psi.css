@@ -373,6 +373,17 @@ summary:focus-visible {
     color: var(--ink);
     font-weight: 600;
 }
+/* The table of every term has eight columns: a yield may take two lines under its price, and a closing's time stays whole. */
+.rtable.terms .sub {
+    white-space: normal;
+}
+.rtable.terms tbody th {
+    white-space: nowrap;
+}
+/* A table that still has no room is moved along inside its own box: the page is never wider than its window. */
+.scroll {
+    overflow-x: auto;
+}
 /* The widest table needs about 900px of the column it is in: below that a row is a card. */
 @container page (max-width: 920px) {
     .rtable thead {

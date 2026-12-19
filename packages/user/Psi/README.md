@@ -47,15 +47,24 @@ pay into it. psi moves only what is there.
 
 A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
 
+**What falls due.** Beside each pool the service keeps one row for each
+closing at which bonds mature: how many were sold that mature then (of
+every pool whose term ends there, counted at the pool's first payment, as
+`Totals.sold` is) and how many of them were redeemed. `bid`, `redeem` and
+`redeemBonds` keep it. Bonds sold before the table was there are not in
+it: on a chain that already had pools they are owed (`Totals`) and at no
+closing, so a view says them as matured.
+
 **UI events** (`core/src/lib.rs`, `PsiUi`): `Config`, `Totals`, `Pool`,
-`Day`, `Line`, `Bond` are public; `Bid` and `BtcBid` go to the payer alone.
-Each says whole values, so one heard twice changes nothing.
+`Day`, `Line`, `Bond`, `Maturing` are public; `Bid` and `BtcBid` go to the
+payer alone. Each says whole values, so one heard twice changes nothing.
 
 **Queries** (`psi+1`): `config`, `totals`, `pools(from, to)` (at most 12
 closings), `days(from, to)` (31), `lines`, `bonds(maturities)` (64),
-`allBonds(after)` (every bond that has a token, 64 a page), and, for the
-account itself, signed in, `bids(account, …)` and `btcBids(account, …)`
-(64 rows a page).
+`allBonds(after)` (every bond that has a token, 64 a page),
+`maturing(from, to)` (what falls due at each of at most 128 closings),
+and, for the account itself, signed in, `bids(account, …)` and
+`btcBids(account, …)` (64 rows a page).
 
 ## The client plugin
 
@@ -114,14 +123,25 @@ so `supply` fails `not-signed-in` for nobody; where the wallet fails later,
 what it said stands and the answer says it is not followed. Psi paid in as
 fuel is counted as liquid: nothing public says how much that is.
 
+`maturing(at)` says what falls due and when, as of the time the asker
+means: `matured`, the bonds that had matured then and are not redeemed
+(what is owed less what is still to come), `coming`, and `closings`, the
+closings after that time at which bonds mature, each with its time, its
+bond's name and how many. It is held in spans of 128 closings (one read of
+the query service's `maturing` each, then kept by the event `Maturing`): a
+question of the time it is needs the span the open closing is in and the
+one 120 closings on, the longest term. A person's own unconfirmed payment
+is not counted into it, as it is not into `totals`.
+
 ## The terminal view
 
 `clpsi open psi`: one screen. The bond pools of the closing that is open
 and the day's btc pool, each with what was paid in, its price (a bond
 pool's yield a year beside it) and the person's own part; what is the person's own (psi and btc held at psi, bond
 tokens, payments not yet taken); the budget's lines with what each is due;
-psi's totals, and where every psi is (liquid, in bonds, retired, each with
-its share). Keys act on the line pointed at: an amount typed and Enter
+psi's totals, what falls due on the bonds (what has matured and waits, the
+next closing's, and all that is to come), and where every psi is (liquid,
+in bonds, retired, each with its share). Keys act on the line pointed at: an amount typed and Enter
 pays into a pool (said back first: it is not taken back), `c` takes bonds
 or a day's psi, `r` redeems, `t` takes out to the person's own balance, `p`
 pays a budget line.
@@ -153,14 +173,20 @@ at its own address it hands the tab to Home). Five sections and a write-up:
 - **History.** What a bond of one term cost at each of the last 12
   closings, as a line (the term is picked by a press; the other terms are
   thin and gray behind it; a line is broken at a closing where its pool
-  took no payment), and every term's price and yield as a table; the btc
-  pool day by day. A pick draws the chart again in its box and nothing
-  else.
+  took no payment), and every term's price and yield as a table (eight
+  columns: a yield goes under its price in two lines where every term
+  sold, and where there is still no room the table is moved along inside
+  its own box, so the page is never wider than its window); the btc pool
+  day by day. A pick draws the chart again in its box and nothing else.
 - **Supply.** Where every psi is: a ring of three parts (liquid, in bonds,
   retired) with the same three as a table, as the plugin's `supply` says
   them, asked only while the section is shown. Then the reserves, what is
-  owed on bonds, how far the reserves cover it, what was newly issued; what
-  was paid out, from reserves and newly issued.
+  owed on bonds, how far the reserves cover it, what was newly issued;
+  when the bonds fall due (what has matured and is not redeemed, what is
+  still to mature, a column for each closing from the next to the last at
+  which bonds mature, and those closings listed with their bond: the
+  plugin's `maturing`, asked of the time the page's pools are of, while the
+  section is shown); what was paid out, from reserves and newly issued.
 - **Budget.** The lines, what each is due now, "Pay it".
 - **How psi works** (the foot's link, and the "i" beside a heading). The
   write-up, with this network's own figures. Its text is proposed: the
@@ -177,7 +203,10 @@ amount stands typed in a pool's panel: the line under the amount is the
 plugin's answer about that very amount, drawn in place when it comes and
 again when the pool is paid into, and "Pay" is off where the plugin says
 the pool has no room for it. An answer about another amount, or about a
-closing or a day that is over, is not shown.
+closing or a day that is over, is not shown. Two more, `supply` and
+`maturing`, are open only while the Supply section is shown; `maturing` is
+asked of the time `public` is open for, and again of a later time once a
+closing is over (what was said stands until that is answered).
 
 A section is gone to WITHOUT THE FRAME MOVING: a press on a link to a
 place of the page (`#history`) rewrites the address in place
@@ -206,9 +235,9 @@ Appearance set to Dark and back to Light. Chromium by default;
 
 - On the page, of the mock's design: the yield by term as a curve (each
   pool's yield a year is said as a figure; History's chart is of prices,
-  which mean something on a network of any calendar), the bonds maturing
-  at each coming closing. Accepting psi is not a part of the app's own
-  page: it is done at the foot of psi's terms page (`/token/psi/terms`,
+  which mean something on a network of any calendar). Accepting psi is
+  not a part of the app's own page: it is done at the foot of psi's terms
+  page (`/token/psi/terms`,
   the Tokens package's page with psi's text, which the page links to
   where a payment is made and from the write-up). A part of a holding
   cannot be taken out on the page (the whole of it is; the terminal view

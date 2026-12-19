@@ -10,10 +10,10 @@
 //! the answer then says so ([`Root::pending`]).
 
 use crate::api::live::{
-    self, Bid, Bond, BtcBid, BtcQuote, Config, Day, Held, HeldBond, Line, Mine, Open, Pool, Quote,
-    Supply, Totals,
+    self, Bid, Bond, BtcBid, BtcQuote, Config, Day, Due, Held, HeldBond, Line, Maturing, Mine,
+    Open, Pool, Quote, Supply, Totals,
 };
-use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads};
+use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads, DUE_SPAN};
 use psi_core::share;
 use psio::GraphqlObject;
 use std::cell::{Cell, RefCell};
@@ -591,6 +591,63 @@ impl Root {
             bonds,
             whole: liquid.saturating_add(bonds).saturating_add(retired),
         }))
+    }
+
+    /// WHAT FALLS DUE AND WHEN, as of the time `at`: the bonds that had
+    /// matured then and are not redeemed, and those that mature later,
+    /// by the closing at which they do. A bond that matures at the very
+    /// second `at` has matured. Null: psi has not been started.
+    ///
+    /// The answer is of that time whenever it is given, and it changes
+    /// as bonds are sold and redeemed. Nothing is read because time
+    /// passes: a view asks again with a later time once its clock has
+    /// passed the first of `closings` (or the closing `open(at)` names).
+    /// Asked of the time it is, it is of every bond: at no time does psi
+    /// sell a bond that matures more than 120 closings after the one
+    /// then open.
+    ///
+    /// - `at`: The time meant, in seconds since 1970, by the asker's clock.
+    fn maturing(&self, at: u64) -> Option<Maturing> {
+        let config = self.config_held()?;
+        if config.period == 0 || config.day == 0 {
+            return None;
+        }
+        let calendar = config.calendar();
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        // (A closing at the very second `at` is not after it.)
+        let from = calendar.closing_at(at.saturating_add(1));
+        let longest = psi_core::TERMS.iter().copied().max().unwrap_or(0);
+        let last = calendar.closing_at(at).saturating_add(u32::from(longest));
+        for span in from / DUE_SPAN..=last / DUE_SPAN {
+            self.note(Part::Due(span));
+        }
+        let to = (last / DUE_SPAN)
+            .saturating_mul(DUE_SPAN)
+            .saturating_add(DUE_SPAN - 1);
+        let closings: Vec<Due> = picture::due(from, to)
+            .into_iter()
+            .filter(|(_, (sold, redeemed))| sold > redeemed)
+            .map(|(maturity, (sold, redeemed))| {
+                let matures_at = calendar.time_of(maturity);
+                Due {
+                    maturity,
+                    matures_at,
+                    name: psi_core::bond_name(matures_at, config.period),
+                    bonds: sold - redeemed,
+                }
+            })
+            .collect();
+        let coming = closings
+            .iter()
+            .fold(0u64, |sum, due| sum.saturating_add(due.bonds));
+        // (The totals are of the part the calendar is of, noted above.)
+        let t = picture::totals();
+        Some(Maturing {
+            from,
+            matured: t.sold.saturating_sub(t.redeemed).saturating_sub(coming),
+            coming,
+            closings,
+        })
     }
 }
 

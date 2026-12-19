@@ -208,6 +208,48 @@ pub struct Supply {
     pub whole: u64,
 }
 
+/// The bonds that mature at one closing and are not yet redeemed: those
+/// of every pool whose term ends then. `bonds` from the service; the rest
+/// derived.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Due {
+    /// The closing at which they mature.
+    pub maturity: u32,
+    /// When that is, in seconds since 1970: from then on each is
+    /// redeemed for one psi. Derived.
+    pub matures_at: u64,
+    /// The name of their token as psi names it: `b271213`. (The token
+    /// itself is made when the first of them are taken as tokens.) Derived.
+    pub name: String,
+    /// How many they are: so much psi falls due then.
+    pub bonds: u64,
+}
+
+/// WHAT FALLS DUE AND WHEN, at a time: the bonds not yet redeemed, by
+/// the closing at which they mature. `matured` and `coming` together are
+/// `Totals.owed`.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Maturing {
+    /// The first closing after that time: what matures at it or later
+    /// has not matured yet.
+    pub from: u32,
+    /// The bonds that had matured at that time and are not redeemed:
+    /// each is paid one psi when its holder asks. Derived: what is owed
+    /// less `coming`.
+    pub matured: u64,
+    /// The bonds that mature after that time: those of `closings`
+    /// together. Derived.
+    pub coming: u64,
+    /// The closings after that time at which bonds mature, soonest
+    /// first, with how many. A closing at which none do is not among
+    /// them. At most 256.
+    pub closings: Vec<Due>,
+}
+
 /// A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,

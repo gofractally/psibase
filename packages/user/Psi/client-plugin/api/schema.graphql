@@ -96,6 +96,24 @@ type Query {
   token's details to a signed-in person).
   """
   supply: Supply
+  """
+  WHAT FALLS DUE AND WHEN, as of the time `at`: the bonds that had
+  matured then and are not redeemed, and those that mature later,
+  by the closing at which they do. A bond that matures at the very
+  second `at` has matured. Null: psi has not been started.
+
+  The answer is of that time whenever it is given, and it changes
+  as bonds are sold and redeemed. Nothing is read because time
+  passes: a view asks again with a later time once its clock has
+  passed the first of `closings` (or the closing `open(at)` names).
+  Asked of the time it is, it is of every bond: at no time does psi
+  sell a bond that matures more than 120 closings after the one
+  then open.
+  """
+  maturing(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): Maturing
 }
 
 "What psi runs by. From the service, but `terms`."
@@ -472,4 +490,56 @@ type Supply {
   promised. Derived.
   """
   whole: UInt64!
+}
+
+"""
+WHAT FALLS DUE AND WHEN, at a time: the bonds not yet redeemed, by
+the closing at which they mature. `matured` and `coming` together are
+`Totals.owed`.
+"""
+type Maturing {
+  """
+  The first closing after that time: what matures at it or later
+  has not matured yet.
+  """
+  from: Int!
+  """
+  The bonds that had matured at that time and are not redeemed:
+  each is paid one psi when its holder asks. Derived: what is owed
+  less `coming`.
+  """
+  matured: UInt64!
+  """
+  The bonds that mature after that time: those of `closings`
+  together. Derived.
+  """
+  coming: UInt64!
+  """
+  The closings after that time at which bonds mature, soonest
+  first, with how many. A closing at which none do is not among
+  them. At most 256.
+  """
+  closings: [Due!]!
+}
+
+"""
+The bonds that mature at one closing and are not yet redeemed: those
+of every pool whose term ends then. `bonds` from the service; the rest
+derived.
+"""
+type Due {
+  "The closing at which they mature."
+  maturity: Int!
+  """
+  When that is, in seconds since 1970: from then on each is
+  redeemed for one psi. Derived.
+  """
+  maturesAt: UInt64!
+  """
+  The name of their token as psi names it: `b271213`. (The token
+  itself is made when the first of them are taken as tokens.) Derived.
+  """
+  name: String!
+  "How many they are: so much psi falls due then."
+  bonds: UInt64!
 }
