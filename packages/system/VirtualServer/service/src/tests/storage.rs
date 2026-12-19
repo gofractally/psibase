@@ -243,7 +243,8 @@ fn each_root_action_is_settled_in_order(chain: Chain) -> Result<(), psibase::Err
     // No tokens are ever paid for freed storage: it is hers, reserved.
     let held = super::disk::disk_of(&chain, ALICE);
     assert_eq!(held.reserved, 9156 + 5000);
-    assert_eq!(held.paid, 2 * 4156);
+    // (and the log entry of the one transfer she had sent before)
+    assert_eq!(held.paid as i64, 2 * 4156 + super::helpers::TRANSFER_LOG);
 
     // And a net increase, in both orders: both draw on the reservation.
     let add_first = run(&chain, vec![put(7, 20, 7000), remove(3, 20)]);
@@ -277,7 +278,12 @@ fn a_net_decrease_returns_to_the_reservation(chain: Chain) -> Result<(), psibase
         (freed.billed.net_cost + freed.billed.cpu_cost) as i64
     );
     let held = super::disk::disk_of(&chain, ALICE);
-    assert_eq!((held.reserved, held.paid), (48_000, 1156 + 2156));
+    // (Her paid bytes: the two rows that stand, and the log entry of the
+    // one transfer she had sent before, which she bought like any byte.)
+    assert_eq!(
+        (held.reserved, held.paid as i64),
+        (48_000, 1156 + 2156 + super::helpers::TRANSFER_LOG)
+    );
     // What giving the 48000 bytes back would pay: nine tenths of what
     // they cost her, whatever the price is now.
     let give_back = super::disk::quote_give_back(&chain, ALICE, 48_000);
@@ -375,9 +381,10 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     let system = |told: &Told| {
         told.settled.system.objectiveAdded as i64 - told.settled.system.objectiveRemoved as i64
     };
+    // (And the log entry of the transfer that took her escrow.)
     assert_eq!(
         system(&first) - before.net_of_one(&chain),
-        row,
+        row + super::helpers::TRANSFER_LOG,
         "{:?}",
         first.settled.system
     );

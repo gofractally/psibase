@@ -1,4 +1,4 @@
 {
   user
-  figures(first: 100) { edges { node { token { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll uncancellable proxies mayProxy cancelled } tokenName route figures { id label figure zero } waiting toClaim status names } } pageInfo { hasNextPage } }
+  figures(first: 100) { edges { node { token { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll keepsHistory uncancellable proxies mayProxy cancelled } tokenName route figures { id label figure zero } waiting toClaim status names } } pageInfo { hasNextPage } }
 }

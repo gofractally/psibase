@@ -1411,14 +1411,28 @@ struct GraphQlError {
 #[derive(Deserialize)]
 struct Response<T> {
     data: Option<T>,
-    errors: Option<Vec<GraphQlError>>,
+}
+
+/// What the service refused, if it refused anything: the first refusal's
+/// words. READ BEFORE THE DATA: a refused field is null in the data, and
+/// an answer is not held to its shape before it is known to be one.
+fn refusal(json: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Refusals {
+        errors: Option<Vec<GraphQlError>>,
+    }
+    let said: Refusals = serde_json::from_str(json).map_err(query_error)?;
+    Ok(said
+        .errors
+        .and_then(|errors| errors.into_iter().next())
+        .map(|error| error.message))
 }
 
 fn data<T: DeserializeOwned>(json: &str) -> Result<T> {
-    let response: Response<T> = serde_json::from_str(json).map_err(query_error)?;
-    if let Some(error) = response.errors.as_ref().and_then(|errors| errors.first()) {
-        return Err(query_error(&error.message));
+    if let Some(words) = refusal(json)? {
+        return Err(query_error(words));
     }
+    let response: Response<T> = serde_json::from_str(json).map_err(query_error)?;
     response.data.ok_or_else(|| query_error("no data"))
 }
 
@@ -2074,6 +2088,10 @@ pub struct TokenDetails {
     /// The issuer may read every balance and transfer of the token:
     /// fixed when the token was created.
     pub issuer_sees_all: bool,
+    /// The issuer keeps a record of every transfer of the token (the
+    /// service's setting 8, `setHistory`): only then is there a list of
+    /// its transfers for its issuer to read.
+    pub keeps_history: bool,
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
@@ -2238,6 +2256,7 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         may_proxy: info.may_proxy,
         cancelled: info.cancelled,
         issuer_sees_all: info.flags & token_flag::ISSUER_SEES_ALL != 0,
+        keeps_history: info.flags & token_flag::KEEPS_HISTORY != 0,
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
@@ -2525,6 +2544,28 @@ pub struct ActivityPageData {
 pub fn history_from_json(json: &str) -> Result<RawHistory> {
     let data: HistoryData = data(json)?;
     Ok(RawHistory(data.history, data.head_block))
+}
+
+/// What a token's issuer is answered when it asks for every transfer of
+/// its token ([`token_history_query`]).
+pub enum TokenHistory {
+    /// A page of the record.
+    Kept(RawHistory),
+    /// THE TOKEN KEEPS NO RECORD OF ITS TRANSFERS (yet): its issuer has
+    /// not turned it on (`setHistory`). A state of the token, which a
+    /// view says in a plain sentence; not a failure.
+    NotKept,
+}
+
+/// The answer to [`token_history_query`]: a page, or that the token keeps
+/// no record (the service's refusal `tokens_core::log::NO_HISTORY`, by
+/// that one constant). Any other refusal is an error in the service's
+/// words.
+pub fn token_history_from_json(json: &str) -> Result<TokenHistory> {
+    if refusal(json)?.as_deref() == Some(tokens_core::log::NO_HISTORY) {
+        return Ok(TokenHistory::NotKept);
+    }
+    history_from_json(json).map(TokenHistory::Kept)
 }
 
 impl PlaceJson {

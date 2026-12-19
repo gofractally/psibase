@@ -376,6 +376,15 @@ type TokenInfo {
   since 1970) from which anyone may remove what is left of it.
   """
   cancelled: Int!
+  """
+  THE TOKEN KEEPS A RECORD OF EVERY TRANSFER OF IT FOR ITS ISSUER
+  (the service's setting 8). Only a token whose issuer sees all can;
+  its issuer turns it on and off ([`Wallet::set_history`]), and a
+  token created here to let its issuer see all is created keeping
+  it. While it is off there is no list for `token_history` to read:
+  transfers made meanwhile are never in it.
+  """
+  keepsHistory: Boolean!
 }
 
 type PageInfo {

@@ -18,6 +18,7 @@ const token = (id: number, label: string) => ({
     approvesHolders: false,
     openToAll: true,
     issuerSeesAll: false,
+    keepsHistory: false,
     uncancellable: false,
     proxies: 0,
     mayProxy: 0,

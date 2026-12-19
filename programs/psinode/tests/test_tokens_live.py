@@ -57,6 +57,8 @@ UNRECALLABLE, UNFREEZABLE, UNCANCELLABLE = 1, 2, 4
 # (`createWith`'s may_proxy, `setProxies`)
 PROXY_TRANSFER, PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ = 1, 2, 4, 8
 ISSUER_SEES_ALL = 16
+# The issuer keeps a list of every transfer of the token (`setHistory`): a setting of the token as well.
+KEEPS_HISTORY = 8
 # What an issuer recorded for an account (`allowHolder`, `denyHolder`,
 # `forgetHolder`), as the query says it
 HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 'none', 'approved', 'rejected'
@@ -582,7 +584,7 @@ class TestTokensLive(unittest.TestCase):
             answer = asked(user, '{ issuedTokens(user: "%s", first: 10) { edges { node { id issuer flags } } pageInfo { hasNextPage } } }' % user)
             return [(e['node']['id'], e['node']['issuer'], e['node']['flags']) for e in answer['issuedTokens']['edges']]
         self.assertEqual(issued('alice'), [(1, 'alice', 3)])
-        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL)])
+        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL | KEEPS_HISTORY)])
         with self.assertRaises(Exception):
             asked('bob', '{ issuedTokens(user: "alice", first: 10) { edges { node { id } } } }')
         # Refused actions emit nothing.

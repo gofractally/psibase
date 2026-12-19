@@ -2093,12 +2093,15 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
         memos(&range(&format!("&token={}", token + 1)).unwrap()),
         Vec::<String>::new()
     );
-    // A COUNTERPARTY IS REFUSED, for the party itself too: there is no
-    // index of counterparties, and nothing is gone through in its place.
-    let refused = range("&counterparty=carol").unwrap_err();
-    assert!(
-        refused.contains("ti-hold has not turned on its counterparty index"),
-        "{refused}"
+    // WITH A COUNTERPARTY: the chain of the two accounts. None of these
+    // rows is linked (their terms have not the bit 8), so the pair has no
+    // chain: an empty page, and nothing is gone through in its place.
+    // (The chain itself: `history_tests`.)
+    let page = range("&counterparty=carol").unwrap();
+    assert_eq!(memos(&page), Vec::<String>::new());
+    assert_eq!(
+        (page["more"].as_bool(), page["last"].as_str()),
+        (Some(false), Some("0"))
     );
 
     // TRANSFERS BY THEIR NUMBERS (`transfersOf`), in the order asked: a
@@ -2170,14 +2173,10 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
         );
         assert!(!page.more);
         assert_eq!(page.last, Seq(numbers[0]));
-        let refused = r_tokens::Wrapper::push_from(&chain, asker)
+        let none = r_tokens::Wrapper::push_from(&chain, asker)
             .transfersIn(bob, None, Some(alice), Seq::NONE, 10)
-            .get();
-        let refused = format!("{:#}", refused.unwrap_err());
-        assert!(
-            refused.contains("bob has not turned on its counterparty index"),
-            "{asker}: {refused}"
-        );
+            .get()?;
+        assert!(none.transfers.is_empty() && !none.more, "{asker}");
         let found = r_tokens::Wrapper::push_from(&chain, asker)
             .transfersOf(bob, vec![nobodys, Seq(numbers[1])])
             .get()?;
