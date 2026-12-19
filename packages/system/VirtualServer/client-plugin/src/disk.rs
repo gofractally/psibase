@@ -486,8 +486,8 @@ pub fn summary(data: &[u8]) -> Option<Figures> {
 // ---------------------------------------------------------------------
 // The bars: what the charts draw
 
-/// One bar of the network's resources, as the service keeps them (as the
-/// exchange keeps its candles): each price at the bar's start and end with
+/// One bar of the network's resources, as the service keeps them: each
+/// price at the bar's start and end with
 /// its highest and lowest, and the disk's allocation at its end. Prices
 /// are decimals of the billing token: disk per MB, CPU per ms, network per kB.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

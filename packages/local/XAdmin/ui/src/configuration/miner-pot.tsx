@@ -95,7 +95,7 @@ export const MinerPotContent = () => {
                     </p>
                     <div className="grid gap-1">
                         <Label htmlFor="miner-pot-amount">
-                            Amount{pot.tokenName ? ` (${pot.tokenName})` : ""}
+                            Amount{pot.tokenLabel ? ` (${pot.tokenLabel})` : ""}
                         </Label>
                         <Input
                             id="miner-pot-amount"

@@ -13,7 +13,7 @@ apart as the app's; the setting is called **Background transactions** wherever a
 reads it; and **every transaction sent in the background is told to the person**.
 
 The first two sections are the CONTRACT. The rest is where it lives, what Home's builder
-and the terminal host's owner need, and what is not built.
+needs, how the terminal host keeps it, and what is not built.
 
 ## The calls
 
@@ -260,9 +260,16 @@ refused as before.
   is written and read under Home, where the app's page runs. A page of the app at its own
   address does not see it there: not found is off (and nothing is sent in the background
   from there in any browser: condition 14).
-- **clpsi:** not built. A file beside `outside.json`
-  (`<home>/<chain id>/<user>/background.json`, 0600) with the same rows is the natural
-  place.
+- **clpsi:** the file `<home>/<chain id>/<user>/background.json` (0600), beside
+  `outside.json` and written as it is (`rust/clpsi/src/background.rs`): a list of rows,
+  one for each app that asked,
+  `[{ "app": "exchange1", "on": true, "reason": "…", "at": 1800000000000 }]`. No row: never
+  asked. Only `"on": true` is on. Of two rows of one app (a file somebody edited) any that
+  is not on wins: a doubled row never allows. A file that is not a list of rows, one row
+  that is not a row among them, or a file that cannot be read, is no rows and allows
+  nothing. Read at every use. Its writers are the person's answer to the question and
+  `clpsi background on|off <app>`, and a write leaves one row for an app (doubled rows
+  go, each app with what the rule made of them).
 
 ## For Home (its sheet, its settings and its notices are built on Home's own branch)
 
@@ -373,23 +380,126 @@ from it, with no question. To ANSWER a question that is up, a test posts
 `background-answer` (above) from Home's top page to the frame it holds; that needs no
 sheet.
 
-## For the terminal host
+## In the terminal host
 
-`rust/clpsi` does not keep this rule yet, and has none of the three calls (it answers them
-"no such method"). To keep it:
+`rust/clpsi` keeps the same rule and has the three calls: `src/background.rs` (the limits,
+the one test of plain words, the switch, and clpsi's own words: the setting's name, the
+question, what a person is told) and `src/driver.rs` (`in_background`, `submit`,
+`approved`, `push`; the calls in `plugin_call`; `background_over`; the telling: `acted`,
+`run_ended`), with `src/tui.rs` and `src/screen.rs` for where a screen shows it. Where the
+browser has a PAGE and its CALL, a terminal has a VIEW and its REQUEST, and its sentences
+say so: a refusal of a transaction no view asked for begins `host: no view asked for this
+transaction: ` and goes on with the sentence of the table above.
 
-- the rule above, on the broker's fields as named: `call.root == 0`, `call.confirm`,
-  `call.joined`, `call.under`, `call.from`, `call.app`, `call.origin`,
-  `broker.permission_of(call.id)`; evidence as `submit` is handed it;
-- "a page of the app is open" is, in a terminal, a view of the app open at a terminal of
-  this run; the transaction is that terminal's;
-- the switch, by (chain id, user, app), written only by the person (`clpsi background`,
-  and the question at the terminal whose view asked); a script is not asked;
-- `wake_at` by the run's clock, one per app, ended when the app's last view closes.
+- **The rule** is read from the broker's fields as named: `call.root == 0`,
+  `call.confirm`, `call.joined`, `call.under`, `call.from`, `call.app`, `call.origin`,
+  `call.fuel`, `broker.permission_of(call.id)`; evidence as `submit` is handed it. The
+  conditions are looked at in the order 1, 2, 3, 4, 13, 5, 7, 8, 11, 10, before anything
+  is packed.
+- **Condition 7 is a view of the app open at a terminal of this run.** In a broker
+  process: a terminal that is attached and has the app's view running, by the process's
+  own record. In a clpsi with a broker of its own (a script: `clpsi <app> <command>`,
+  `clpsi call`, `clpsi session`; or a screen that is no terminal of a broker process): its
+  one terminal, where the app's view is open, or where the run's own command stands in for
+  the app's view (a script is the person's own command for that app, for as long as it
+  runs).
+- **The transaction is that terminal's** (the first that has the view). The passphrase its
+  person gave beforehand, or lent, opens a locked key as for its own transaction; another
+  terminal's does not. Nobody is asked for one: a key that stays locked refuses it, "the
+  key is locked: its passphrase is not asked for in the background".
+- **Conditions 7 and 8 are looked at again where the key is reached**, since the chain's
+  head may have been fetched in between.
+- **`--yes` changes nothing.** The switch alone decides, at a terminal or in a script.
+- **Nobody signed in:** "nobody is signed in".
+- Conditions 6, 9 and 12 hold by themselves: clpsi has no role in use, makes every
+  action's sender the account signed in and signs with that account's one key, and
+  publishes nothing with a transaction.
+- **Condition 14 needs no condition of its own here.** The terminal that has the app's
+  view open (condition 7) is where the person is told, and the transaction is signed for
+  that terminal. With no such terminal it is refused by condition 7, before anything is
+  signed.
+- **`background_ask`** is taken only inside a request the app's own view made that is
+  still open. A row answers it, on or off, with no question. Never asked: clpsi's own
+  question at the terminal whose view asked. THE QUESTION IS CLPSI'S OWN, in the same
+  fixed sentences as Home's; the app's reason is set apart as what the app says, every row
+  of it behind `│`, all of it, and it words nothing of what is approved:
 
-Today `driver.rs` `submit` signs any transaction with `confirm` false (the guarded
-services apart), so a `submit_under` that no view asked for is signed there without this
-rule.
+  ```
+  clpsi asks, for the app exchange1
+  Background transactions
+
+  exchange1 would like to submit transactions in the background
+  for the following purposes:
+
+    exchange1 says:
+    │ Cancel your orders when they expire
+
+  These may use your fuel.
+  You will be notified each time it acts.
+  You can change this at any time with `clpsi background`.
+
+  Allow / Not now
+  ```
+
+  "Allow" and "Not now" are kept; closed with neither, nothing is kept and the answer is
+  no. A second ask while it is up waits for the same answer. The question is over, and the
+  call fails with "background_ask: the request this was asked in ended before the person
+  answered", when that request ends, when the terminal leaves, or when the plugin no
+  longer waits for the call. A request's time is not counted while a question of clpsi is
+  open, so it is not the two minutes that end it here.
+- **A run nobody sits at** (a script, or a terminal opened with `--yes`) is not asked:
+  "background_ask: nobody is here to be asked: open <app> at a terminal to be asked", and
+  nothing is kept. A row that is there answers it as anywhere.
+- **`wake_at`** is a timer of the run for what is left on its clock, and the clock is read
+  again when it comes. One per app; kept while a view of the app is open ("wake_at: a wake
+  is kept while a view of <app> is open: none is"; "wake_at: the last view of <app>
+  closed").
+- **Every background transaction is told**, once, when its answer is known (`Msg::Done`
+  for one that `push` signed and handed to the node). What is told has two parts that are
+  never mixed: clpsi's own sentence, and the app's words (exactly what its plugin gave
+  `submit_under`) behind `<app> says: `.
+
+  ```
+  exchange1 sent a background transaction. It was applied. exchange1 says: cancel order 7 at its time
+  ```
+
+  - clpsi's sentence ends with one of: "It was applied." / "It was not applied." (a
+    service refused it, the account had no fuel, its key was replaced, or the node did
+    not try it) / "No answer: it may still be applied." (`unknown-outcome`: the node
+    ended the wait, or the connection ended) / "This run ended before the answer: it may
+    still be applied." It does not say why one was not applied: those are a service's
+    words, and the plugin has them.
+  - **Who is told:** the terminal it was signed for. If that terminal has left since,
+    every terminal that is attached. If none is, nobody is there: the developer's log
+    has the line.
+  - **A command's run** (`clpsi <app> <command>`, `call`, `session`: a terminal with no
+    screen) has it as one line on its error stream, `clpsi: <the line>`, at once. A
+    transaction that has no answer when the run ends is told then, as that; nothing is
+    waited for.
+  - **A screen** has it on both bars, in the colour only clpsi draws in, from end to end:
+    the title bar has clpsi's sentence and `F1: seen`, the status bar has `⚠ <app> says:
+    <its words>`. The oldest is shown, and how many more wait. It stays until THE PERSON
+    lets it go with the client's own key (F1 or Ctrl-G) or a press on the title bar; the
+    key then does nothing else. Nothing an app does lets it go or covers it: not a key
+    that goes to a view, not an app's `notice` (which is not shown meanwhile), not an app
+    that comes to the front. While a question, the sign-in screen or a view presented for
+    another app's request has the bars, it waits behind them, both parts or neither.
+  - **Never told:** one refused before it was signed (here or where the key is reached),
+    and a transaction a view asked for.
+- **The switches are seen and changed with a command** (clpsi's screen has no settings
+  view). The setting is called "Background transactions" there too:
+
+  ```
+  clpsi background              the apps that asked, and what each said it is for
+  clpsi background on <app>     only for an app that asked
+  clpsi background off <app>
+  ```
+
+  ```
+  Background transactions:
+    exchange1: on
+        exchange1 says: Cancel your orders when they expire
+  ```
 
 ## Not built
 
@@ -408,13 +518,22 @@ rule.
 - An app's page under Home that holds its own supervisor frame (not a page Home carries
   on its own channel): it is a page at its own address to this rule, and refused by
   condition 14.
+- A settings view in clpsi's screen (the command is there).
+- In the terminal: no fuel in what is told (as above). A screen that closes before the
+  answer comes, or with a line its person has not let go, prints nothing afterwards; the
+  other attached terminals are told of an answer that comes later, and with none attached
+  only the developer's log has it. There is no list of what was told earlier (no client
+  log). Words longer than the status bar are cut with an ellipsis (120 characters need a
+  screen about 140 wide).
 - **Step two:** Home starting the plugins of the switched-on apps at sign-in, so that an
   app sends with no page of it open. It comes after a fuel budget for each app (#2531);
   until then condition 7 holds, and a wake ends with the app's last page.
 - A fuel budget for an app (#2531). Until it is there a background transaction buys no
   fuel (condition 13), and there is no limit of count on what an app sends.
-- The terminal host.
 - The question for a page at its own address.
+- In a clpsi with a broker of its own, the end of a question with the view's request: that
+  process keeps no record of its views' requests beside the broker's, so there the
+  question ends with the plugin's call or the terminal.
 
 ## Tests
 
@@ -433,8 +552,64 @@ the real `supervisor.wasm` and a real plugin).
 `rust/psibase_client_plugin/tests/background.rs` (the plugin's side of the calls),
 `rust/psibase_broker` (`permission_of`).
 
+The terminal host, in `rust/clpsi` (`cargo test -p clpsi`): `src/background.rs` `tests`
+(the limits and the refusal's words, plain words, the rows, the file; the question's
+lines; what is told), `src/driver.rs` `tests` from
+`a_transaction_no_view_asked_for_is_sent_in_the_background_…` to
+`a_wake_comes_by_the_runs_own_clock_…` (the send rule condition by condition, `background`,
+`background_ask`, `wake_at`: the cases of `host-background.test.ts` that a terminal has,
+on a driver with a real broker, fake modules, and a key store and a home of the test's
+own; and the telling: once, at the terminal it was signed for, not before the answer;
+not applied and no answer; never for a view's own and not when refused before signing;
+the error stream of a terminal with no screen; the terminal that left; the end of a
+run), `src/screen.rs` and `src/tui.rs` `tests` (both bars in clpsi's colour; behind a
+question, the sign-in screen and a presented view; let go only by the person), and
+`src/main.rs` `clpsi_background_shows_the_apps_that_asked_and_switches_only_those` (the
+command).
+
+The terminal host ON A CHAIN, in a real terminal: `rust/clpsi/tests/pty_test.py`, phase
+P11 (a live driver: `tools/landing/clpsi-drivers.sh` runs it with the others, `pty_test.py
+--only p11` alone; in no default test pattern). The real `clpsi open` in a pseudo-terminal,
+a real plugin module and view (`rust/clpsi/tests/echo-plugin` with
+`rust/clpsi/tests/background-view`, given with `--dev` as the app `nft`: the plugin sends
+`nft.mint` from a wake, with no request of a view at its root, and asks), a real key in a
+real vault, a real push to a node. By what the screen shows and what the chain answers:
+
+- A. the app opens and asks: what it sent before any answer is refused; clpsi's question
+  is on the screen in the fixed sentences, the app's reason under `nft says:` with every
+  row behind `│`; nothing reached the chain, and `clpsi background` has no row yet.
+- B. "Not now": the plugin is answered no, its next send is refused, nothing reached the
+  chain, and `clpsi background` lists the app as off.
+- C. `clpsi background on nft` (after a no the app's asking again is answered no with no
+  question, so the command is the way), the app opened again: one transaction, with no
+  key pressed and no question, APPLIED ON THE CHAIN (the NFT it minted is the person's,
+  and the next id is nobody's), by the broker process that refused before; the person is
+  told on both bars, clpsi's sentence and `nft says: <the plugin's words>`, until F1.
+- D. `clpsi background off nft`, the app opened again: refused, nothing more on the chain,
+  the person told of nothing.
+- E. a second person of the same home: no row, refused, asked afresh, "Allow", one
+  transaction applied as that person and told; each person's answers in a file of their
+  own (mode 0600), and the first person's stand.
+
+It prints the keys pressed in each step (none for a transaction), and checks that nothing
+after the sign-in asked for a passphrase or a key. Whether something was applied is asked
+of the chain (Nft's query service), two blocks later where nothing should be. Each of
+these was seen to fail from a fault planted in `src/background.rs` or `src/driver.rs`: the
+switch on when never asked, "Not now" kept as on, `background off` not written, the
+switch read once by a running process, what is told not shown, the answers kept by app
+and not by person, the app's reason inside clpsi's own sentence, a background transaction
+put to the person as a question, and "applied" said of one that was never pushed.
+
 NOT tested: a browser (real windows, IndexedDB, BroadcastChannel; the store runs on an
-in-memory IndexedDB in the tests), Safari, Home's side, a node.
+in-memory IndexedDB in the tests), Safari, Home's side, and for the browser's host a node.
+Of the terminal host ON A NODE, only what P11 runs is: one applied transaction of an app
+that a screen's person is told of. Not on a node: an outcome other than applied (not
+applied, no answer), a wake for a later time (P11's is for now), a key that is locked, a
+terminal that left before the answer, two terminals, a run nobody sits at, the bars'
+colour (the driver reads text), a plugin fetched from the node (P11's modules are given
+with `--dev`), and the lines of `main.rs` and `reflect.rs` that need a plugin from a
+node: that `clpsi <app> <command>`, `call` and `session` stand in for the app's view, and
+that they call `run_ended` when the run is over.
 
 ## Open
 

@@ -2,14 +2,17 @@
 //
 //     node account-page.mjs <https port>      PSIBASE_HOST, PSIBASE_CA as Home's walks; SHOTS: where pictures go
 //
-// It is run from a directory that also holds Home's walk library (packages/user/Home/ui/e2e/lib.mjs) and playwright.
+// It is run from a directory that also holds Home's walk library (packages/user/Home/ui/e2e/lib.mjs), the tree's
+// account codec (packages/shared-ui/lib: account-codec.ts, account-model.ts, account-form.ts; node 22.18 or later
+// runs them as they are) and playwright.
 //
 // THE STORY. A signs up. A makes an invite and B signs up with it, so A is B's recovery partner. Each opens the
 // account page at Home's address for the account service (home/@auth-sig/) and it is held to the chain's own record:
 // status, the two keys, the recovery partner, the two waits, whom A can help. B asks for a change that waits for the
 // partner (in "Account & keys", where the passkey is: this page opens it and signs nothing); B's page says the
 // account is paused and why; A's page shows the request under "People you can help", A presses Confirm, and the
-// chain and both pages show the change made. Then People and Waiting, which are sample data and say so.
+// chain and both pages show the change made. Then People and Waiting, which are sample data and say so. (The
+// drawing of Waiting is the one auth-multi's page draws, with the service's own data there: main.js is shared.)
 //
 // WHAT B ASKS FOR is a new recovery partner, not a new owner key: nothing on the network can ask for a new owner
 // key today (NOTES.md), and the page says so on its disabled button, which is walked.
@@ -22,9 +25,11 @@
 //   PLANT=no-reread        main.js never reads again by itself                 -> "A's page shows it under "People you can help" without a reload"
 //   PLANT=sample-as-live   main.js marks every tab "Live data"                -> "People is sample data and says so"
 // (The runner: forum-build/roles-page/deploy.sh plant <name>; see NOTES.md.)
-import { execFileSync } from "node:child_process";
+// And one in the drawing this page shares with auth-multi's, planted by hand (the page packed and installed with it):
+//   main.js: a card's "Review" goes nowhere                                   -> "Waiting is sample data and says so: a card has "Review" alone ..."
 import { mkdirSync } from "node:fs";
-import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { accountNumber } from "./account-codec.ts";
+import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpStatus, step } from "./lib.mjs";
 
 const APP = "auth-sig";
 /** Pictures for the board: flat, lowercase names. */
@@ -34,8 +39,21 @@ const shot = (p, name) => p.page.screenshot({ path: `${BOARD}/social-rolesdemo-$
 
 const a = await person();
 const b = await person();
-const A = `a${rand()}ap`;
-const B = `b${rand()}ap`;
+// THE TWO NAMES: nine characters, a letter first, with a digit (a name a person can have for nothing), AND OF THE
+// READABLE KIND (gofractally/psibase#2608): an account's number keeps the name's spelling only where the name's code
+// fits it, and any other name is stored hashed: of the nine letters this walk drew before (a or b, six letters, "ap")
+// a quarter and four in ten; of this shape, with its digit, nine in ten. A name is drawn until one is readable (by
+// the tree's own codec), so that a run does not differ from the next by the kind of its people's names; what the
+// page shows of an account whose name is hashed is not what this walk holds.
+const named = (first) => {
+    for (let i = 0; i < 10000; i += 1) {
+        const name = `${first}${rand().slice(0, 5)}${Math.floor(Math.random() * 10)}ap`;
+        if (accountNumber(name) < 1n << 63n) return name;
+    }
+    throw new Error(`no readable name was found under ${first} in 10000 tries`);
+};
+const A = named("a");
+const B = named("b");
 
 const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
 /** The chain's own record of an account, asked by a signed-in page through its own host. */
@@ -94,7 +112,10 @@ const heldToChain = async (f, who, r) => {
 
 let signup;
 await step(a, `${A} signs up by passkey and is in Home`, async () => {
-    signup = JSON.parse(execFileSync("curl", ["-sS", "-m", "20", "--unix-socket", process.env.PSIBASE_SOCKET, `http://x-signup.${process.env.PSIBASE_HOST}/inviter`], { encoding: "utf8" }));
+    // (The account that invites here, as the sign-up service says it to anybody: its `/status`. Its `/inviter` is
+    // the administrator's, and a node started as an operator starts one answers that to nobody else.)
+    signup = { account: (await signUpStatus()).inviter };
+    check(typeof signup.account === "string" && signup.account.length > 0, `the sign-up service names no account that invites: ${JSON.stringify(signup)}`);
     await a.page.goto(`${originOf("x-signup")}/?${new URLSearchParams({ app: "home", path: "/" })}`);
     await a.page.waitForSelector("#providers button", { timeout: T });
     a.arrived = undefined;
@@ -218,7 +239,9 @@ await step(b, `${B} presses "Change" on the Recovery card: Account & keys opens;
     await b.page.waitForFunction(() => window.__home?.active === "supervisor", null, { timeout: T });
     const keys = await keysOf(b);
     await keys.click('#view-manage .si-tab:has-text("Security")');
-    await keys.fill('#view-manage input[placeholder="new partner\'s account"]', signup.account);
+    // (The field is found as a person finds it: the one beside "Change recovery partner". Its placeholder is an
+    // example of a name now, Supervisor's name-fields.ts, and says nothing a walk could hold it by.)
+    await keys.fill('#view-manage form:has(button:has-text("Change recovery partner")) input', signup.account);
     await keys.click('#view-manage button:has-text("Change recovery partner")');
     // The tab goes to the vault's page for the passkey and comes back to the dock; whatever it shows on the way is answered.
     for (const end = Date.now() + 120000; ; ) {
@@ -297,23 +320,50 @@ await step(a, "People is sample data and says so; Sign-in & security says its da
     return `"${await textOf(note)}"`;
 });
 
-await step(a, 'Waiting is sample data and says so: a proposal opens to its page, "Approve and send" ends in "Sent", and nothing was sent', async () => {
+await step(a, 'Waiting is sample data and says so: a card has "Review" alone, which opens the proposal; what it would do is said in full, the proposer\'s reason set apart as theirs, with the approving controls in the window; "Approve and send" ends in "Sent", and nothing was sent', async () => {
     fa = await open(a, A, "waiting");
     const note = fa.locator(".data-note");
     check((await note.getAttribute("data-source")) === "sample", `the Waiting tab's line: "${await textOf(note)}"`);
-    const rows = await fa.locator("[data-proposal]").count();
+    const cards = fa.locator(".card[data-proposal]");
+    const rows = await cards.count();
     check(rows >= 2, `the Waiting tab shows ${rows} proposals`);
+    // ONE CONTROL ON A CARD, "Review": a card approves nothing. The reason is the proposer's, quoted under their name.
+    for (let i = 0; i < rows; i += 1) {
+        const offers = await cards.nth(i).locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+        check(offers.length === 1 && offers[0] === "Review", `the card of proposal ${await cards.nth(i).getAttribute("data-proposal")} offers ${JSON.stringify(offers)}`);
+        check((await cards.nth(i).locator("blockquote.said[data-said-by] q").count()) === 1, `the card of proposal ${await cards.nth(i).getAttribute("data-proposal")} does not quote its proposer's reason`);
+    }
     await shot(a, "waiting");
-    await fa.locator('[data-proposal] [data-do="open"]').first().click();
+    const first = await cards.first().getAttribute("data-proposal");
+    const reason = await textOf(cards.first().locator("blockquote.said q"));
+    await cards.first().locator('[data-do="open"]').click();
     await fa.locator(".finish [data-do=approve]").waitFor({ timeout: T });
+    check(new URL(fa.url()).hash.endsWith(`/waiting/${first}`), `"Review" of proposal ${first} opened ${new URL(fa.url()).hash}`);
     check((await fa.locator(".data-note").getAttribute("data-source")) === "sample", "the proposal's page does not say it is sample data");
+    // WHAT IT WOULD DO, IN FULL: every action is said (its lines, or plainly that this page cannot say), and the
+    // reason is quoted under the proposer's name, never in the page's own voice.
+    const actions = await fa.locator(".told .says[data-action]").evaluateAll((all) => all.map((one) => ({ known: one.dataset.known, lines: one.querySelectorAll("[data-line]").length, cannot: one.querySelector("[data-cannot-say]")?.textContent ?? null })));
+    check(actions.length >= 1 && actions.every((one) => (one.known === "true" ? one.lines > 0 && one.cannot === null : one.lines === 0 && one.cannot === "This page cannot say what this does.")), `what proposal ${first} would do, as its page says it: ${JSON.stringify(actions)}`);
+    check((await fa.locator(".facts blockquote.said[data-said-by] q").count()) === 1 && (await textOf(fa.locator(".facts blockquote.said q"))) === reason, `the reason on the proposal's page: ${JSON.stringify(await fa.locator("blockquote.said").allInnerTexts())}`);
+    const ownVoice = await fa.locator("#page").evaluate((root) => {
+        const copy = root.cloneNode(true);
+        copy.querySelectorAll("[data-said-by]").forEach((theirs) => theirs.remove());
+        return copy.textContent;
+    });
+    check(!ownVoice.includes(reason), "the reason is said in the page's own words too");
+    // THE APPROVING CONTROLS ARE IN THE WINDOW, without scrolling.
+    const offers = await fa.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+    check(offers.length === 2 && offers[0] === "Reject" && offers[1] === "Approve and send", `the proposal's page offers ${JSON.stringify(offers)}`);
+    const box = await fa.locator(".finish [data-do=approve]").boundingBox();
+    const win = a.page.viewportSize();
+    check(box && box.y >= 0 && box.y + box.height <= win.height && box.x >= 0 && box.x + box.width <= win.width, `"Approve and send" is not in the window (${win.width}x${win.height}): ${JSON.stringify(box)}`);
     await shot(a, "proposal");
     await fa.locator(".finish [data-do=approve]").click();
     await fa.locator(".finish button", { hasText: "Sent" }).waitFor({ timeout: T });
     const said = await textOf(fa.locator("#said"));
     check(/^Sample data: nothing was sent/.test(said), `after approving: "${said}"`);
     await shot(a, "proposal-sent");
-    return `${rows} sample proposals; "${said}"`;
+    return `${rows} sample proposals, each with "Review" alone; proposal ${first}: ${actions.length} action(s) said, [${offers.join(", ")}] at y ${Math.round(box.y)} to ${Math.round(box.y + box.height)} of ${win.height}; "${said}"`;
 });
 
 await step(b, "on a phone (390 pt wide) the tabs are a bar along the bottom of at least 49 pt, every button is at least 44 pt tall, and nothing is wider than the screen", async () => {

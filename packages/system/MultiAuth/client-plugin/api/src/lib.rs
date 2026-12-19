@@ -5,6 +5,10 @@
 //!
 //! - READS, each the query of the same name of `auth-multi+1`, answered
 //!   to whoever is signed in under that service's own rules;
+//! - THE NAMES OF ACCOUNTS (`names`): those reads, and the service, say an
+//!   account as the text of its number, which is no name where the name
+//!   does not fit the number (`#...`); a page asks here for the names of
+//!   the accounts it holds, all of one drawing together;
 //! - COMMANDS, each one action of `auth-multi` sent by the signed-in
 //!   person: `approve`, `reject`, `withdraw`, `propose_set_record`,
 //!   `propose_invite_members`, `create`, `accept_invite`,
@@ -167,6 +171,26 @@ pub struct Proposal {
 /// read only are always billed to the user doing the viewing not the role." THERE IS NO LESSER PUBLIC: no word
 /// and no code here may suggest a part of the account can be opened. Said wherever the account is made public,
 /// before it is proposed, and to every approver. (The page's plugin keeps the same words, `logic::PUBLIC_MEANS`.)
+/// THE PLAIN LINE OF AN ACTION that no plugin says more of: its service and
+/// its method (gofractally/psibase#2718 item 8).
+///
+/// A METHOD IS A NUMBER, and what the service answers of an action is the
+/// text of that number: the name in small letters where the name fits the
+/// number, and `#` and the digits of a hash where it does not. That second
+/// text is no name and tells a person nothing. No call of the host gives a
+/// plugin or a page another service's own spelling of its method (the
+/// node's tools read it from the service's installed schema:
+/// rust/psibase/src/schema.rs, `method_name`), so the line of such an
+/// action says its service alone. The number itself is said where the
+/// action is shown whole (Details), and is what is packed and hashed.
+pub fn plain_line(service: &str, method: &str) -> String {
+    if method.starts_with('#') {
+        service.to_string()
+    } else {
+        format!("{service} · {method}")
+    }
+}
+
 pub const PUBLIC_MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -228,9 +252,12 @@ pub struct Wrapped {
 /// What `render` answers for one of this service's own actions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Rendered {
-    /// At most 60 characters.
+    /// At most 60 characters. An account is said by its name; one the host
+    /// has no name for, as the text of its number.
     pub headline: String,
-    /// A path on this service's own site that shows it in full.
+    /// A path on this service's own site that shows it in full. EMPTY:
+    /// NONE (an account's page is addressed by the account's name: there is
+    /// no address for an account the host has no name for).
     pub detail: String,
 }
 
@@ -240,6 +267,7 @@ pub struct Working {
     /// `none`, `deciding`, `sent` or `declined`.
     pub state: String,
     pub headline: String,
+    /// A path on this service's own site; empty: none (as [`Rendered::detail`]).
     pub link: String,
 }
 
@@ -296,6 +324,20 @@ interface! {
         fn ready_count(person: String, role: String) -> u32;
         fn send_outcome(account: String, person: String) -> Outcome;
 
+        // ---- what accounts are called ----
+        /// THE NAMES OF ACCOUNTS, for the app's own view. Each of
+        /// `accounts` is an account's text as a page holds it: a name, or
+        /// the text of a number (`#...`: how the reads above and the
+        /// service say an account whose name does not fit its number).
+        /// The answer is each one's NAME, in the same order, and it is the
+        /// same whichever of its texts an account came as: so two texts
+        /// are of one account exactly if their answers are equal. An
+        /// account the host has no spelling for is answered as the text of
+        /// its number; a text that is no account's, as it came. The host
+        /// is asked for all of them together (one call for every 64
+        /// accounts it has not named yet); the node is not asked.
+        fn names(accounts: Vec<String>) -> Vec<String>;
+
         // ---- what is read live ----
         /// A LIVE QUERY (the module [`live`]): `query` is a prepared
         /// request against the schema the plugin publishes
@@ -336,6 +378,8 @@ interface! {
         fn wrap(account: String, parent: String, actions: Vec<Act>) -> Wrapped;
         fn render(action: Act) -> Rendered;
         fn working_on(account: String, action: Act) -> Working;
+        /// The path of `account`'s own page on this service's site; empty:
+        /// none (as [`Rendered::detail`]).
         fn page(account: String) -> String;
         fn level(account: String, person: String) -> String;
 

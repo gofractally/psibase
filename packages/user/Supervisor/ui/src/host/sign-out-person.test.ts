@@ -261,6 +261,14 @@ describe("ending the account's session at another app (`endSessionAs`)", () => {
         expect(done.dropped).toEqual(["https://chat.net.test"]);
     });
 
+    // LONG NAMES (gofractally/psibase#2718 item 8): an app's name has up to 24 characters, and its address is made of the name.
+    it("the same for an app whose name is long, at the address of its name", async () => {
+        const { done, supervisor, drop } = world("alice");
+        await endSessionAs("my-long-named-app-2026", "alice", supervisor, drop, MINE);
+        expect(done.asked).toEqual([["https://my-long-named-app-2026.net.test", "alice"]]);
+        expect(done.dropped).toEqual(["https://my-long-named-app-2026.net.test"]);
+    });
+
     it("the key store knew nobody there (a session another frame made): the host is told to drop it all the same", async () => {
         const { done, supervisor, drop } = world(undefined);
         await endSessionAs("chat", "alice", supervisor, drop, MINE);
@@ -281,7 +289,8 @@ describe("ending the account's session at another app (`endSessionAs`)", () => {
         expect(dropped).toEqual([]);
         const { supervisor } = world("alice");
         await expect(endSessionAs("chat", "alice", supervisor, async () => Promise.reject(new Error("the app's host kept its session (500)")), MINE)).rejects.toThrow(/kept its session/);
-        for (const bad of ["", "Chat", "chat.evil.example", "evil.example/", "a/b", "chat:8443", "x".repeat(19)]) {
+        // (An app's name has up to 24 characters, and no hyphen last: origin.ts `originOfApp`.)
+        for (const bad of ["", "Chat", "chat.evil.example", "evil.example/", "a/b", "chat:8443", "x".repeat(25), "chat-"]) {
             const { done, supervisor: s, drop } = world("alice");
             await expect(endSessionAs(bad, "alice", s, drop, MINE), bad).rejects.toThrow(/not an app/);
             expect(done.asked).toEqual([]);

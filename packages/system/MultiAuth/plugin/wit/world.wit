@@ -4,7 +4,7 @@ package auth-multi:plugin;
 /// the same name from the current user. Callable only by auth-multi's own pages.
 interface api {
     use host:types/types.{error};
-    use supervisor:roles/types.{action, rendered};
+    use supervisor:roles/types.{action};
 
     /// A member as `setRecord` takes it: an account, or a key (its verify service and
     /// the key as that service reads it). `level` is `view`, `propose` or `approve`.
@@ -45,15 +45,59 @@ interface api {
     /// (seconds; 0: the record's setting), packed by this plugin, which reads them.
     pack-said: func(reason: string, lifetime: u32) -> result<list<u8>, error>;
 
-    /// What `action` says, for the service's own pages: the host's `render-action` (the plugin of the
-    /// service that owns the action, where it exports `render`; otherwise the plain line "service: method",
-    /// with no error). A page never asks another service's plugin itself.
-    describe: func(action: action) -> result<rendered, error>;
+    /// One line of what an action would do.
+    record line {
+        /// What the line is about: a person's account, a key, a rule ("To send").
+        name: string,
+        /// What it would be.
+        value: string,
+        /// What it is now, where that is not the same. None: as now, or what it is now is not known.
+        now: option<string>,
+        /// How the line stands against the record as it is now: "" (as now, or not compared), "added",
+        /// "removed" or "changed".
+        change: string,
+        /// A member's label: whoever proposed it wrote it. THEIR words, shown as theirs. Empty: none.
+        label: string,
+        /// The label now, where it is not the same (empty there: none now).
+        label-now: option<string>,
+    }
 
-    /// What an approver must be told about `action` beyond what it says of itself (`describe`), for the
-    /// service's own pages; empty for most. For a `setRecord` of this service that leaves the account public:
-    /// what public opens.
-    cautions: func(action: action) -> result<list<string>, error>;
+    record section {
+        title: string,
+        lines: list<line>,
+    }
+
+    /// What ONE action would do, for the page that takes the approval.
+    record described {
+        /// False: this plugin cannot say what the action does (another service's action, a method it does not
+        /// know, data it cannot read). Then `title` is the plain "service: method", there are no sections,
+        /// and nothing of the action's data is shown.
+        known: bool,
+        /// One line, in this service's own fixed words.
+        title: string,
+        /// In full: for a `setRecord` every member as they would be (changed or not), who would be taken out,
+        /// the approvals a send and a change of control would need, public or not, how long proposals stay
+        /// open; for an `inviteMembers` who is invited and at which level. Each line that differs from the
+        /// record as it is now says what it is now.
+        sections: list<section>,
+        /// What an approver must be told before approving; empty for most. For a `setRecord` that leaves the
+        /// account public: what public opens.
+        cautions: list<string>,
+        /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
+        quoted: option<string>,
+        /// The line another service's own plugin says of its action (the host's `render-action`), where it
+        /// says one. THAT SERVICE'S words, never this page's description.
+        says: option<string>,
+        /// False: the action changes a record and that record as it is now could not be read (it is not shown
+        /// to whoever is signed in), so no line says what differs.
+        compared: bool,
+    }
+
+    /// What `action` would do, for the service's own pages, which draw it and decode nothing themselves. An
+    /// action of this service is described from its own data and the record as it is now, in this plugin's
+    /// fixed words. Of an action of another service only its service and method are said (`known` is false):
+    /// no description is made up for it, and its data is not shown.
+    describe: func(action: action) -> result<described, error>;
 
     /// The rule of `account` as the ask page states it; none where the account is not
     /// shown to whoever is signed in.
