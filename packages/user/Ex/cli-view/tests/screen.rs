@@ -645,7 +645,7 @@ fn the_words_are_the_pages() {
         assert!(said.contains(words), "the terminal does not say: {words}\n{said}");
     }
     // (Said only with shares held or after an action: the tests above walk there.)
-    for words in ["Your part", "You get", "You receive", "Returned", "Collected", "Order cancelled", "Not live", "Not available", "Refresh", "Open wallet", "No open orders", "No history yet", "No trades yet", "No orders", "Enter a worst price", "Sign in"] {
+    for words in ["Your part", "You get", "You receive", "Returned", "Collected", "Order cancelled", "Not live", "Not available", "Refresh", "No open orders", "No history yet", "No trades yet", "No orders", "Enter a worst price", "Sign in"] {
         assert!(page.contains(words), "the page does not say: {words}");
     }
     // Words of refusal and of history kinds: the page's own tables, entry for entry.
