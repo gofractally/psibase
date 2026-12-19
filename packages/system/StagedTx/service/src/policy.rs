@@ -64,6 +64,37 @@ fn is_reject_sys(
 
 type CheckFn = fn(&ServiceCaller, AccountNumber, Vec<AccountNumber>, Option<ServiceMethod>) -> bool;
 
+/// The most accounts that may stand behind a responder (see
+/// [`standing_behind`]).
+pub const MAX_BACKERS: usize = 64;
+
+/// The accounts that stand behind `account`: those its auth service names as
+/// its delegates, whatever the action, and theirs in turn. A response to a
+/// staged transaction is kept with the auth sequence of each (what the
+/// account sends may be signed with their keys), so there is a bound: an
+/// account with more than [`MAX_BACKERS`] behind it gives no response.
+pub fn standing_behind(account: AccountNumber) -> Vec<AccountNumber> {
+    let mut found: Vec<AccountNumber> = Vec::new();
+    let mut pending = vec![account];
+    while let Some(next) = pending.pop() {
+        let Some(auth_service) = get_auth_service(next) else {
+            continue;
+        };
+        for delegate in get_delegations(&auth_caller(auth_service), next, None) {
+            if delegate != account && !found.contains(&delegate) {
+                if found.len() == MAX_BACKERS {
+                    psibase::abort_message(&format!(
+                        "more than {MAX_BACKERS} accounts stand behind {account}: it cannot respond to a staged transaction"
+                    ));
+                }
+                found.push(delegate);
+                pending.push(delegate);
+            }
+        }
+    }
+    found
+}
+
 /// The accounts that responded. An accepter does not stand for other accounts
 /// by having accepted (gofractally/psibase#2666): whoever accepted did so with
 /// whatever its own auth service asks for a routine action, and that service
