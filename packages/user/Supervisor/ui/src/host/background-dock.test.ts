@@ -1,12 +1,13 @@
 // @vitest-environment node
-// The dock's four actions on the person's switches "May send in the background" (background-dock.ts;
+// The dock's four actions on the person's switches "Background transactions" (background-dock.ts;
 // ../../../BACKGROUND-SEND.md): only the dock's top page reaches them, the list is of who is signed in and comes
-// again when a switch changes, and an answer is handed to the host of the page the question was put on.
+// again when a switch changes, and an answer is handed to the host of the page the question was put on. And who may
+// hear that an app sent a transaction in the background: the same top page, entered as the account it was sent as.
 import { describe, expect, it } from "vitest";
 
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
-import { type DockBackgroundAnswer, type DockBackgroundDeps, dockBackgroundMessage, dockBackgrounds, isDockBackgroundRequest } from "./background-dock";
+import { type DockBackgroundAnswer, type DockBackgroundDeps, dockBackgroundMessage, dockBackgrounds, hearsActed, isDockBackgroundRequest } from "./background-dock";
 import { memoryBackground } from "./background-store";
 import { SHOWN_AT_LEAST_MS, isDockOutsideRequest } from "./outside-dock";
 
@@ -305,5 +306,43 @@ describe("`background-answer`: the dock's answer to an app's question", () => {
         const h = made();
         expect(await h.answer("allow", 1500, { channel: "dock/ex" })).toEqual({ id: 1, ok: false, why: "not-a-page" });
         expect(await h.answer("allow", 1500, { channel: "dock" })).toEqual({ id: 2, ok: false, why: "not-a-page" });
+    });
+});
+
+describe("who may hear that an app sent a transaction in the background (`dock-background-acted`)", () => {
+    it("THE DOCK'S TOP PAGE, entered now as the account it was sent as: yes", async () => {
+        const h = made();
+        expect(await hearsActed(h.deps, { origin: DOCK, window: h.top }, "alice")).toBe(true);
+    });
+
+    it("NOT ANOTHER WINDOW: an app's page (in the top window at its own address, or in a frame of the dock), a page of the dock's origin that is not this frame's parent, the dock framed by another page, the dock at another scheme", async () => {
+        const h = made();
+        const frame = { name: "a frame of the dock" };
+        // (Each is who the frame would otherwise tell: a window that opened a channel here.)
+        expect(await hearsActed(h.deps, { origin: "https://ex.net.example", window: h.top }, "alice")).toBe(false);
+        expect(await hearsActed(h.deps, { origin: "https://ex.net.example", window: frame }, "alice")).toBe(false);
+        expect(await hearsActed(h.deps, { origin: DOCK, window: frame }, "alice")).toBe(false);
+        expect(await hearsActed(h.deps, { origin: DOCK, window: null }, "alice")).toBe(false);
+        expect(await hearsActed(h.deps, { origin: "http://home.net.example", window: h.top }, "alice")).toBe(false);
+        // The dock is this frame's parent, and another site's page is above it.
+        const framed = made({ frame: { parent: frame, top: { name: "another site" } } });
+        expect(await hearsActed(framed.deps, { origin: DOCK, window: frame }, "alice")).toBe(false);
+    });
+
+    it("NOT A DOCK ENTERED AS ANOTHER ACCOUNT, as nobody, or one whose record cannot be read; and what no account sent is told to nobody", async () => {
+        const h = made();
+        h.who.user = "bob";
+        expect(await hearsActed(h.deps, { origin: DOCK, window: h.top }, "alice")).toBe(false);
+        const nobody = made({ user: async () => "" });
+        expect(await hearsActed(nobody.deps, { origin: DOCK, window: nobody.top }, "alice")).toBe(false);
+        // (A host that runs as nobody says it, and the dock is entered as nobody: still not told.)
+        expect(await hearsActed(nobody.deps, { origin: DOCK, window: nobody.top }, "")).toBe(false);
+        expect(await hearsActed(nobody.deps, { origin: DOCK, window: nobody.top }, undefined)).toBe(false);
+        const unread = made({
+            user: async () => {
+                throw new Error("the record cannot be read");
+            },
+        });
+        expect(await hearsActed(unread.deps, { origin: DOCK, window: unread.top }, "alice")).toBe(false);
     });
 });

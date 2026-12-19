@@ -1,7 +1,7 @@
 // @vitest-environment node
 // THE CHECK's branch BACKGROUND (consent.ts; ../../../BACKGROUND-SEND.md): a transaction no page asked for, that the
-// app's own plugin sent of its own accord, is signed only for an app the person switched on, and only if it is
-// that app's own service's actions and nothing else.
+// app's own plugin sent of its own accord, is signed only for an app the person switched on, only if it is
+// that app's own service's actions and nothing else, and only from a page the dock carries, where the person is told.
 import { describe, expect, it } from "vitest";
 
 import { WORDS_MAX } from "./background";
@@ -40,8 +40,9 @@ const world = (options: { on?: string[] | "no reader"; entered?: Record<string, 
     };
     return { stores, asked };
 };
-/** A background transaction of ex's plugin as the host hands it on. */
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "ex", opener: "ex", under: "ex", fuel: 0, confirm: false, background: { words: WORDS }, ...change });
+/** A background transaction of ex's plugin as the host hands it on: through a page of ex that the dock carries. */
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "ex", shell: "home", opener: "ex", under: "ex", fuel: 0, confirm: false, background: { words: WORDS }, ...change });
+const NOT_TOLD = "no page of ex is open in Home, where the person is told of each transaction sent in the background";
 const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
     const result = await checkHostTransaction(packed(actions), claims(change), world(options).stores);
     return result.ok ? result.checked.branch : result.why;
@@ -61,7 +62,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
     });
 
     it("REFUSED: THE SWITCH IS OFF (nobody has it on; a place that cannot read it)", async () => {
-        const rx = /^"May send in the background" is not switched on for ex as alice on this device$/;
+        const rx = /^"Background transactions" is not switched on for ex as alice on this device$/;
         expect(await check(cancel, {}, { on: [] })).toMatch(rx);
         expect(await check(cancel, {}, { on: "no reader" })).toMatch(rx);
     });
@@ -70,12 +71,12 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         expect(await check(cancel, {}, { on: ["bob ex"] })).toMatch(/not switched on for ex as alice/);
         expect(await check(cancel, {}, { on: ["alice tokens"] })).toMatch(/not switched on for ex as alice/);
         // Bob signs: alice's switch is not his.
-        const result = await checkHostTransaction(packed(cancel, "bob"), claims({ user: "bob" }), world({ entered: { ex: "bob" } }).stores);
+        const result = await checkHostTransaction(packed(cancel, "bob"), claims({ user: "bob" }), world({ entered: { home: "bob" } }).stores);
         expect(!result.ok && result.why).toMatch(/not switched on for ex as bob/);
     });
 
-    it("REFUSED: the key store has the app entered as another account than the one that signs", async () => {
-        expect(await check(cancel, {}, { entered: { ex: "bob" } })).toMatch(/^not-signed-in: ex is not entered as alice/);
+    it("REFUSED: the key store has the dock entered as another account than the one that signs", async () => {
+        expect(await check(cancel, {}, { entered: { home: "bob" } })).toMatch(/^not-signed-in: home is not entered as alice/);
     });
 
     it("REFUSED: ONE ACTION IS ANOTHER SERVICE'S (first, last, the wallet's)", async () => {
@@ -149,9 +150,14 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         expect(await check(refilled)).toMatch(/another service is not sent in the background/);
     });
 
-    it("IN THE DOCK it is signed under the dock's session; from the terminal page, at its own address or in the dock, never", async () => {
+    it("ONLY FROM A PAGE THE DOCK CARRIES, under the dock's session: the person is told there. From the app's page at its own address, never, though the app is entered there and its switch is on; from the terminal page, at its own address or in the dock, never", async () => {
         expect(await check(cancel, { shell: "home" }, { entered: { home: "alice" } })).toBe("background");
         expect(await check(cancel, { shell: "home" }, { entered: { ex: "alice" } })).toMatch(/^not-signed-in: home is not entered as alice/);
+        // AT ITS OWN ADDRESS there is no dock above the page to tell the person: refused, and the switch is not read for it.
+        const { stores, asked } = world({ entered: { ex: "alice" } });
+        const own = await checkHostTransaction(packed(cancel), claims({ shell: undefined }), stores);
+        expect(!own.ok && own.why).toBe(NOT_TOLD);
+        expect(asked).toEqual([]);
         expect(await check(cancel, { shell: "cli" })).toMatch(/not used from the terminal page/);
         expect(await check(cancel, { shell: "home", terminal: true })).toMatch(/not used from the terminal page/);
     });
@@ -161,12 +167,14 @@ describe("the mark as each place that hands a transaction on carries it (`checkS
     const tx = { actions: cancel, confirm: false, under: "ex", fuel: 0, opener: "ex" };
     it("with the mark: BACKGROUND; without it the same transaction is refused as before", async () => {
         const { stores } = world();
-        expect((await checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", stores)).branch).toBe("background");
+        expect((await checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", stores, "home")).branch).toBe("background");
         await expect(checkSubmit(tx, "ex", "alice", stores)).rejects.toThrow(/^host: a standing permission is another app's$/);
     });
     it("a refusal of the branch is a `host` failure with its sentence", async () => {
-        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", world({ on: [] }).stores)).rejects.toThrow(
-            /^host: "May send in the background" is not switched on for ex as alice on this device$/,
+        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", world({ on: [] }).stores, "home")).rejects.toThrow(
+            /^host: "Background transactions" is not switched on for ex as alice on this device$/,
         );
+        // (And where no dock carries the page: the sentence every place says it in.)
+        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", world().stores)).rejects.toThrow(`host: ${NOT_TOLD}`);
     });
 });

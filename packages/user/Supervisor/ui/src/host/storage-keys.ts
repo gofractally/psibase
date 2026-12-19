@@ -208,7 +208,7 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
     });
 
 /**
- * The user's switches "May send in the background" (background-store.ts): one app's, of every user and network, or
+ * The user's switches "Background transactions" (background-store.ts): one app's, of every user and network, or
  * all. Whoever watches the switches is told (the channel of the database's name). Never rejects.
  */
 const removeBackground = (idb: IDBFactory, app?: string) =>
@@ -312,7 +312,7 @@ const dropTables = (idb: IDBFactory) =>
  *     records of the host's own running and of who was here.
  *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables, the
  *     standing permissions among them), `outside` (the person's own settings the host keeps, neither a key: their
- *     list of outside hosts, and their switches "May send in the background"), `tables` (the tables' database itself). SIGNING OUT
+ *     list of outside hosts, and their switches "Background transactions"), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
  *     act (the sign-in page's "Erase what this browser kept").
  */

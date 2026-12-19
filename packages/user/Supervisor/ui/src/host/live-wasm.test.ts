@@ -242,7 +242,8 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
 // the person once (`host::background_ask`), asks for one wake (`host::wake_at`) and, when the wake comes, sends its
 // own action under its words with nobody's call behind it (`submit_under`). What the broker stamps on that
 // transaction and hands on beside it (`permission`: rust/psibase_broker/src/wasm.rs, `host_call`) is the real one
-// here, and so is the JSON of the three calls and of their answers.
+// here, and so is the JSON of the three calls and of their answers. The dock is told of what was sent, once, in the
+// words the real plugin gave and the real broker handed on.
 // The clock and every wait of a second or more are the test's own; each wait here is for the thing itself.
 describe.skipIf(!built)("sending in the background through the real supervisor.wasm and a real plugin", () => {
     /** The host's clock at the start (ms), and the board's time: an hour on (unix seconds). */
@@ -250,7 +251,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
     const AT = T0 / 1000 + 3600;
     const WORDS = "stamp the board at its time";
     const REASON = "Stamp the board when its time comes";
-    const OFF = `host: no page asked for this transaction: "May send in the background" is not switched on for board as alice on this device`;
+    const OFF = `host: no page asked for this transaction: "Background transactions" is not switched on for board as alice on this device`;
     type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
 
     /** A host for alice (no fuel app, no node) whose app `board` has the plugin, with a page of it open in the dock. */
@@ -349,6 +350,9 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         h.clock.now = AT * 1000;
         second.run();
         expect(await h.call("sent", { count: 1 })).toEqual(["applied tx1"]);
+        // THE DOCK IS TOLD, on the board's page's channel: the board, when, applied, no fuel figure, and the board's words as the board gave them.
+        const told = [{ kind: "dock-background-acted", session: 1, app: "board", at: AT * 1000, fuel: "", applied: true, words: WORDS }];
+        expect(h.of("dock-background-acted")).toEqual(told);
         // What was signed: the board's own action, as the board's own (nobody's call at its root, nothing to
         // confirm, no other app's part), through the board's open page, marked with the words it was sent under.
         expect(h.submitted).toEqual([
@@ -369,6 +373,8 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         await h.call("arm", { at: AT - 60, words: WORDS });
         expect(await h.call("sent", { count: 2 })).toEqual(["applied tx1", OFF]);
         expect(h.submitted).toHaveLength(1);
+        // (Nothing was sent for it, and nothing more is told.)
+        expect(h.of("dock-background-acted")).toEqual(told);
         h.host.end();
     });
 
@@ -385,7 +391,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
             "host: no page asked for this transaction: the words it is sent under: no words",
         ]);
         expect(first.cleared).toBe(true);
-        expect(h.submitted).toEqual([]);
+        expect([h.submitted, h.of("dock-background-acted")]).toEqual([[], []]);
         h.host.end();
     });
 });

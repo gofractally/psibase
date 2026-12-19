@@ -20,8 +20,39 @@ export const WAKE_LATEST_S = 9_999_999_999;
  */
 export const notInBackground = (why: string) => `host: no page asked for this transaction: ${why.replace(/^host: /, "")}`;
 
+/** THE SETTING'S NAME, wherever a person reads it: the switch an app asks for, and the one Home's settings show (Home says the same: its `BACKGROUND_NAME`). */
+export const SETTING_NAME = "Background transactions";
+
 /** How it is said that the switch is not on: by the check where a transaction is signed (consent.ts) and by the host before it (host.ts), in the same words. */
-export const switchOff = (app: string, user: string) => `"May send in the background" is not switched on for ${app} as ${user} on this device`;
+export const switchOff = (app: string, user: string) => `"${SETTING_NAME}" is not switched on for ${app} as ${user} on this device`;
+
+/**
+ * How it is said that THE PERSON COULD NOT BE TOLD (../../../BACKGROUND-SEND.md, condition 14): every transaction sent
+ * in the background is told to the person in Home when the network has answered, so one is signed only through a page
+ * of the app THAT HOME CARRIES, on whose channel Home's top page is told. A page of the app at its own address has no
+ * Home above it. Said by the host (host.ts), by the check (consent.ts) and by the frame that signs (frame.ts), in the
+ * same words.
+ */
+export const notTold = (app: string) => `no page of ${app} is open in Home, where the person is told of each transaction sent in the background`;
+
+/**
+ * WHAT BECAME OF A BACKGROUND TRANSACTION THAT THIS HOST HANDED ON TO BE SIGNED AND DID NOT HEAR APPLIED, for the
+ * telling (host.ts `toldOf`): whether it LEFT THIS BROWSER. `failed` is what the signing side rejected with.
+ *   - it carries the mark `sent` (failure.ts `wasSent`): the key store's side saw the signed transaction leave for
+ *     the node (supervisor.ts `hostSubmit`: a push passed its door) and it was not applied: the network refused it,
+ *     the node could not be reached, or its answer could not be read;
+ *   - its text is `unknown-outcome: `: whoever was signing it went away (remote.ts): it may have been sent, and no
+ *     answer will come.
+ * True for these: the person is told it was not applied. False for everything else, which is A REFUSAL WHERE IT IS
+ * SIGNED, BEFORE ANYTHING WAS SENT (the check made again, the session, the vault, a plugin that failed while the
+ * transaction was made: that one says `chain: ` too, and nothing left): nothing was done, and nothing is told.
+ * THE TEXT OF A FAILURE DOES NOT SAY WHICH: only the mark does.
+ */
+export const leftThisBrowser = (failed: unknown): boolean => {
+    // (The mark, read as failure.ts `wasSent` reads it: this file imports nothing.)
+    if (typeof failed === "object" && failed !== null && (failed as { sent?: unknown }).sent === true) return true;
+    return /^unknown-outcome: /.test(String((failed as { message?: unknown } | null)?.message ?? failed));
+};
 
 /**
  * How it is said that a background transaction would BUY FUEL (the broker put a fuel prefix on it): by the host before

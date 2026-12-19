@@ -51,7 +51,7 @@ import type { Page, TableStore, Write } from "./tables";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
-import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, notInBackground, switchOff, wordsFault } from "./background";
+import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
 import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
@@ -124,6 +124,18 @@ export type Payload =
     | { kind: "dock-background-ask"; session: number; ask: number; app: string; reason: string }
     /** TO THE DOCK ONLY: that question is over without the dock's answer (the call it was asked in ended): it is taken away, and an answer to it is not taken. */
     | { kind: "dock-background-over"; session: number; ask: number }
+    /**
+     * TO THE DOCK ONLY (../../../BACKGROUND-SEND.md, "Every background transaction is told"): `app` SENT A TRANSACTION
+     * IN THE BACKGROUND, and the network's answer is known. Said ONCE for each one this host signed and sent, on the
+     * channel of the page it was signed through (that page gone since: on another channel the dock's top page has to
+     * this host). `at`: when the answer was known, ms since 1970, by this host's clock. `applied`: the network applied
+     * it; false: the network refused it, or no answer will come. `fuel`: what the network's answer says it was billed,
+     * a whole number of the fuel token's smallest unit in digits; "": the answer does not say (it never does yet:
+     * nothing is estimated). `words`: what the app's plugin said it was, as it gave them to `submit_under` (plain
+     * text, at most `WORDS_MAX` characters): THE APP'S OWN, to be shown as the app's and as text. `app` is the
+     * broker's stamp. The frame posts it to the dock's top page and to no other window (background-dock.ts `hearsActed`).
+     */
+    | { kind: "dock-background-acted"; session: number; app: string; at: number; fuel: string; applied: boolean; words: string }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }
@@ -262,7 +274,8 @@ export type SubmitRequest = {
     /**
      * NO PAGE ASKED FOR THIS TRANSACTION: `app`'s own plugin sent it of its own accord by `submit_under`, and
      * `words` is what it said it is sent under (the host's word, `inBackground`; consent.ts BACKGROUND). Then
-     * `channel` is a page of the app that is attached now: the page it is signed through. Absent: a page asked.
+     * `channel` is a page of the app THAT THE DOCK CARRIES and that is attached now: the page it is signed through,
+     * and the channel the dock is told on when the network has answered. Absent: a page asked.
      */
     background?: { words: string };
     /**
@@ -319,14 +332,18 @@ export type HostDeps = {
      * `chain` is told the chain's id as that answer says it, where it says one.
      */
     headStamp(chain?: (id: string) => void): Promise<number>;
-    /** Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a failure's text. */
+    /**
+     * Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a
+     * failure's text; and WITH `sent: true` ON THE ERROR where the signed transaction left for the node before it
+     * failed (supervisor.ts `hostSubmit`; background.ts `leftThisBrowser`).
+     */
     submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
     tables: TableStore;
     /** The user's list of outside hosts (outside-store.ts). */
     outsideStore: OutsideStore;
     /**
-     * The user's switches "May send in the background" (background-store.ts). None: this host has no such
+     * The user's switches "Background transactions" (background-store.ts). None: this host has no such
      * setting: nothing is sent in the background, and a plugin that asks is answered "no such method".
      */
     backgroundStore?: BackgroundStore;
@@ -1216,7 +1233,12 @@ export class ClientHost {
                                   })
                                 : checked;
                         })
-                        .then(() => ((handedOn = true), this.deps.submit(request)))
+                        .then(() => {
+                            handedOn = true;
+                            const sent = this.deps.submit(request);
+                            // IN THE BACKGROUND: THE PERSON IS TOLD, ONCE, when the network's answer is known (`toldOf`).
+                            return background ? this.toldOf(sent, channel, call.app, background.words) : sent;
+                        })
                         .then(
                             (applied) => {
                                 // (Nothing is read for it: the read before the next append finds what the rows hold.)
@@ -1675,8 +1697,11 @@ export class ClientHost {
      *     IN THE BACKGROUND): where a refill would be needed the transaction is refused here, before the switch is
      *     read or anything is prepared, and the plugin is told that it needs fuel;
      *   - `permission`: the plugin's words for it, plain, at most `WORDS_MAX` characters;
-     * and on what this host knows itself: no role is in use, and A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
-     * dock's own channel to the app's plugin is not one, nor is the terminal page).
+     * and on what this host knows itself: no role is in use, A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
+     * dock's own channel to the app's plugin is not one, nor is the terminal page), and THE PERSON CAN BE TOLD: one
+     * such page is a page THE DOCK CARRIES (`dockedPage`), which is the page it is signed through and the channel
+     * the dock is told on when the network has answered (`toldOf`). With the app open at its own address only, it
+     * is refused (`notTold`): telling is a condition of sending.
      * What is left is THE SWITCH (`switchedOn`) and the actions themselves (the check, consent.ts BACKGROUND).
      */
     private inBackground(call: HostCall, args: any): { page: Channel; words: string } | string {
@@ -1692,13 +1717,71 @@ export class ClientHost {
         if (this.deps.told !== undefined) return "nothing is sent in the background while a role is in use";
         const words = wordsFault(call.permission, WORDS_MAX);
         if (words) return `the words it is sent under: ${words}`;
-        const page = this.appPage(app);
-        if (!page) return `no page of ${app} is open`;
+        if (!this.appPage(app)) return `no page of ${app} is open`;
+        // THE PERSON CAN BE TOLD: it is signed through a page of the app that the dock carries, and the dock is told
+        // on that page's channel when the network has answered (`acted`). A page at its own address has no dock above it.
+        const page = this.dockedPage(app);
+        if (!page) return notTold(app);
         return { page, words: call.permission as string };
     }
 
+    /** A page of `app` THAT THE DOCK CARRIES and that is attached now (`Channel.page` under the dock's mark; never the terminal page there): the first there is. */
+    private dockedPage(app: string): Channel | undefined {
+        for (const channel of this.channels) if (channel.app === app && channel.page === true && isDocked(channel)) return channel;
+        return undefined;
+    }
+
     /**
-     * THE SWITCH, read now: resolves if this host's user has "May send in the background" ON for the app of
+     * A BACKGROUND TRANSACTION WAS HANDED ON TO BE SIGNED (`sent`: what becomes of it): THE PERSON IS TOLD, ONCE, WHEN
+     * THE NETWORK'S ANSWER IS KNOWN (../../../BACKGROUND-SEND.md, "Every background transaction is told").
+     *   - applied: told, `applied` true;
+     *   - it left this browser and was not applied (background.ts `leftThisBrowser`: the network refused it, or
+     *     whoever was signing it went away and no answer will come): told, `applied` false;
+     *   - refused where it is signed, before anything was sent (the check made again, the session, the vault): NOT
+     *     told. Nothing was done.
+     * NOTHING IS WAITED FOR ON A CLOCK: `sent` settles with the node's own answer to the push (it answers when the
+     * block is published, at once when the trial fails, and ends a wait it cannot keep itself), with the end of the
+     * connection, or when the frame that signs is gone (remote.ts `gone`). What it settles with is passed on as it is.
+     */
+    private toldOf(sent: Promise<Submitted>, page: Channel, app: string, words: string): Promise<Submitted> {
+        return sent.then(
+            (applied) => {
+                this.acted(page, app, words, true);
+                return applied;
+            },
+            (e) => {
+                if (leftThisBrowser(e)) this.acted(page, app, words, false);
+                throw e;
+            },
+        );
+    }
+
+    /**
+     * THE DOCK IS TOLD that `app` sent a transaction in the background and what the network made of it
+     * (`dock-background-acted`): on the channel of the page it was signed through; that page gone since, on another
+     * channel the dock's top page has to this host (a page of the app it carries first, then any other of the dock's).
+     * None: the dock closed between the sending and the answer, and nobody is here to be told (said in the log).
+     * `words` are the app's own, exactly as its plugin gave them; `fuel` is "": the answer to a push does not say
+     * what was billed, and nothing is estimated.
+     */
+    private acted(page: Channel, app: string, words: string, applied: boolean) {
+        const to = this.channels.has(page) ? page : this.docks(app);
+        if (!to) return this.deps.log(`${app} sent a transaction in the background (${applied ? "applied" : "not applied"}), and the dock is not open to be told`);
+        to.send({ kind: "dock-background-acted", session: this.deps.session, app, at: this.deps.now(), fuel: "", applied, words });
+    }
+
+    /** A channel THE DOCK'S TOP PAGE has to this host now: a page of `app` that it carries, else another channel it made as the dock (a page it carries, its channel to an app's plugin), else the dock's own page's. */
+    private docks(app: string): Channel | undefined {
+        const all = [...this.channels];
+        return (
+            this.dockedPage(app) ??
+            all.find((channel) => channel.shell === DOCK_APP) ??
+            all.find((channel) => channel.app === DOCK_APP && channel.shell === undefined)
+        );
+    }
+
+    /**
+     * THE SWITCH, read now: resolves if this host's user has "Background transactions" ON for the app of
      * `page`, and the page is still attached when that is known; rejects with the refusal.
      */
     private async switchedOn(page: Channel): Promise<void> {

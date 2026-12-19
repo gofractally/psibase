@@ -1,5 +1,5 @@
 // @vitest-environment node
-// The person's switch "May send in the background" (background-store.ts; ../../../BACKGROUND-SEND.md): what a row
+// The person's switch "Background transactions" (background-store.ts; ../../../BACKGROUND-SEND.md): what a row
 // is, whose it is, who is told of a change, and what signing out and erasing do to it (storage-keys.ts).
 // The IndexedDB form runs on a fake of IndexedDB (idb-fake.ts), not on a browser's.
 import { afterEach, describe, expect, it, vi } from "vitest";

@@ -1,7 +1,8 @@
 // @vitest-environment node
 // SENDING IN THE BACKGROUND, in the host (host.ts; ../../../BACKGROUND-SEND.md): a transaction no page asked for is
 // signed only by the rule, and refused with which condition failed; a plugin can know whether the person's switch is
-// on, its app can ask the person once, and it can be woken at a time.
+// on, its app can ask the person once, and it can be woken at a time. And every one that is signed and sent is told
+// to the person in the dock, once, when the network's answer is known.
 //
 // No broker runs here: the host is handed the broker's host calls as records, and what it would answer is recorded.
 // Nothing waits on a clock: the clock and the timers are the test's own, and every wait is for the thing itself.
@@ -10,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { REASON_MAX, TIMER_MAX_MS, WORDS_MAX, notInBackground } from "./background";
 import { type BackgroundStore, memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, pageThatAsked } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, pageThatAsked } from "./host";
 
 const CHAIN = "c0ffee";
 /** The host's clock at the start (ms). */
@@ -33,6 +34,9 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     const clock = { now: T0 };
     const timers: Timer[] = [];
     const submitted: SubmitRequest[] = [];
+    /** What becomes of each transaction handed on to be signed, in turn. None said: applied in block 12. */
+    const fates: ((request: SubmitRequest) => Promise<Submitted>)[] = [];
+    const logged: string[] = [];
     const answers = new Map<number, Answer>();
     const waiting = new Map<number, (answer: Answer) => void>();
     /** For each transaction, whether the person's waiting keys were allowed to ride it. */
@@ -42,7 +46,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         ...(options.told ? { told: options.told } : {}),
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx", block: 12 }),
+        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ id: "tx", block: 12 })))(request)),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
@@ -57,7 +61,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         clearTimeout: (handle: unknown) => {
             if (handle) (handle as Timer).cleared = true;
         },
-        log: () => undefined,
+        log: (line: string) => void logged.push(line),
         ...(store ? { backgroundStore: store } : {}),
     } as unknown as HostDeps);
     const inner = host as unknown as {
@@ -111,7 +115,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     const answerTo = (id: number) => new Promise<Answer>((resolve) => (answers.has(id) ? resolve(answers.get(id)!) : void waiting.set(id, resolve)));
     /** The timers that are set and not cleared. */
     const pending = () => timers.filter((t) => !t.cleared);
-    return { host, store, clock, timers, pending, submitted, answers, publishedWith, page, call, callIn, over, answerTo };
+    return { host, store, clock, timers, pending, submitted, fates, logged, answers, publishedWith, page, call, callIn, over, answerTo };
 };
 
 /** The broker's `submit` body: bytes in hex text. */
@@ -119,7 +123,9 @@ const tx = (...services: string[]) => ({ actions: services.map((service) => ({ s
 /** What the broker says of a `submit_under` that `ex`'s plugin sent of its own accord (rust/psibase_broker: `under` is the plugin's own app, `permission` its words). */
 const UNDER = { under: "ex", joined: [], fuel: 0, permission: WORDS };
 const no = (why: string): Answer => ({ method: "error", value: `host: no page asked for this transaction: ${why}` });
-const OFF = `"May send in the background" is not switched on for ex as alice on this device`;
+const OFF = `"Background transactions" is not switched on for ex as alice on this device`;
+/** Why it is not signed where the app is open at its own address only: the person could not be told of it. */
+const NOT_TOLD = "no page of ex is open in Home, where the person is told of each transaction sent in the background";
 
 /** A host for alice with a page of ex open in the dock and the switch as said. */
 const ready = async (on: boolean | "never asked" = true, options: Parameters<typeof made>[0] = {}) => {
@@ -175,7 +181,7 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         await store.set("another-chain", "bob", "ex", true, REASON);
         const h = made({ user: "bob", store });
         h.page("ex");
-        expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no(`"May send in the background" is not switched on for ex as bob on this device`));
+        expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no(`"Background transactions" is not switched on for ex as bob on this device`));
         expect(h.submitted).toEqual([]);
     });
 
@@ -201,10 +207,24 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         h.page("chat");
         expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no("no page of ex is open"));
         expect(h.submitted).toEqual([]);
-        // With a page of the app at its own address: sent, through that page.
+    });
+
+    it("REFUSED: THE APP IS OPEN AT ITS OWN ADDRESS ONLY, with no Home above it to tell the person: not signed; with a page of it that Home carries, sent through that one", async () => {
+        const h = made();
+        await h.store!.set(CHAIN, "alice", "ex", true, REASON);
         const own = h.page("ex", {}, "own address");
-        await h.answerTo(h.call("submit", tx("ex"), UNDER));
-        expect(h.submitted.map((s) => s.channel)).toEqual([own.channel]);
+        // (Home is open beside it, and carries another app's page: neither is a page of ex that Home carries.)
+        h.page("home", {}, "own address");
+        h.page("chat");
+        expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no(NOT_TOLD));
+        expect(h.submitted).toEqual([]);
+        // (Refused before the switch's check prepared anything.)
+        expect(h.publishedWith).toEqual([]);
+        // A page of ex that Home carries, opened after the one at its own address: signed through that one, not the first.
+        const docked = h.page("ex");
+        expect((await h.answerTo(h.call("submit", tx("ex"), UNDER))).method).toBe("ok");
+        expect(h.submitted.map((s) => s.channel)).toEqual([docked.channel]);
+        expect(own.of("dock-background-acted")).toEqual([]);
     });
 
     it("REFUSED: the app's page closed while the switch was read", async () => {
@@ -312,6 +332,144 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.publishedWith).toEqual([false]);
         await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex")));
         expect(h.publishedWith).toEqual([false, true]);
+    });
+});
+
+describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, when the network's answer is known", () => {
+    type H = Awaited<ReturnType<typeof ready>>;
+    /** What the dock is told of one that ex sent under `WORDS`, answered while the host's clock says `T0`. */
+    const acted = (applied: boolean, change: { at?: number; words?: string } = {}) => ({ kind: "dock-background-acted", session: 3, app: "ex", at: T0, fuel: "", applied, words: WORDS, ...change });
+    /** The next transaction handed on to be signed is answered when the test says, and as it says. */
+    const heldSubmit = (h: H) => {
+        let settle!: { applied: (answer: Submitted) => void; failed: (why: unknown) => void };
+        const reached = new Promise<void>((there) => h.fates.push(() => (there(), new Promise<Submitted>((applied, failed) => (settle = { applied, failed })))));
+        return { reached, applied: () => settle.applied({ id: "tx", block: 12 }), failed: (why: unknown) => settle.failed(why) };
+    };
+    /** A failure of where it is signed that says the signed transaction had left for the node (failure.ts `markSent`). */
+    const afterItWasSent = (text: string) => Object.assign(new Error(text), { sent: true });
+    const failing = (h: H, why: unknown) =>
+        void h.fates.push(async () => {
+            throw why;
+        });
+
+    it("APPLIED: the dock is told on the channel of the page it was signed through, not before the answer, once, with the time the answer was known and no fuel figure; no other channel is told", async () => {
+        const h = await ready();
+        const rest = [h.page("ex"), h.page("ex", {}, "own address"), h.page("ex", { page: false }), h.page("ex", { terminal: true }), h.page("chat"), h.page("home", {}, "own address")];
+        const wait = heldSubmit(h);
+        const id = h.call("submit", tx("ex"), UNDER);
+        await wait.reached;
+        // Signed and on its way: nobody is told yet.
+        expect(h.p.of("dock-background-acted")).toEqual([]);
+        h.clock.now = T0 + 4000;
+        wait.applied();
+        expect((await h.answerTo(id)).method).toBe("ok");
+        expect(h.p.of("dock-background-acted")).toEqual([acted(true, { at: T0 + 4000 })]);
+        for (const other of rest) expect(other.of("dock-background-acted"), `${other.channel.app} ${JSON.stringify(other.channel)}`).toEqual([]);
+        // A second one is told as a second one.
+        h.clock.now = T0 + 9000;
+        await h.answerTo(h.call("submit", tx("ex"), UNDER));
+        expect(h.p.of("dock-background-acted")).toEqual([acted(true, { at: T0 + 4000 }), acted(true, { at: T0 + 9000 })]);
+    });
+
+    it("A TRANSACTION A PAGE ASKED FOR (the person is there and pressed) is never told, applied or refused by the network, with the switch on", async () => {
+        const h = await ready();
+        expect((await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex")))).method).toBe("ok");
+        failing(h, afterItWasSent("chain: the order is gone"));
+        expect(await h.answerTo(h.callIn(h.p.channel, 8, "submit", tx("ex")))).toEqual({ method: "error", value: "chain: the order is gone" });
+        expect(h.submitted).toHaveLength(2);
+        expect(h.p.of("dock-background-acted")).toEqual([]);
+    });
+
+    it("REFUSED BEFORE IT WAS SIGNED: not told. By the rule in this host (the switch off, each other condition), where nothing is handed on; and by the check where it is signed, where nothing left this browser", async () => {
+        // The switch is off, or was never asked for: nothing sent, nothing told.
+        for (const on of ["never asked", false] as const) {
+            const h = await ready(on);
+            expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no(OFF));
+            expect([h.submitted, h.p.of("dock-background-acted")]).toEqual([[], []]);
+        }
+        const h = await ready();
+        // Another condition of the rule fails in this host.
+        expect((await h.answerTo(h.call("submit", tx("ex", "tokens"), UNDER))).method).toBe("error");
+        expect((await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, permission: "" }))).method).toBe("error");
+        expect((await h.answerTo(h.call("submit", tx("vserver", "ex"), { ...UNDER, fuel: 1 }))).method).toBe("error");
+        expect(h.submitted).toEqual([]);
+        // Handed on, and refused where it is signed before anything was sent: the check made again there (the switch
+        // turned off in that moment), nobody entered, the vault; and a plugin that failed while the transaction was
+        // made, which is said in the network's word though nothing left (only the mark says that something did).
+        const refusals = [notInBackground(OFF), "not-signed-in: sign in first", "needs-user: the vault is locked", "host: the page that asked is gone", "chain: the action could not be added", "out-of-fuel: alice has no fuel left"];
+        for (const refusal of refusals) {
+            failing(h, new Error(refusal));
+            expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual({ method: "error", value: refusal });
+        }
+        expect(h.submitted).toHaveLength(refusals.length);
+        expect(h.p.of("dock-background-acted")).toEqual([]);
+    });
+
+    it("SENT AND NOT APPLIED: told `applied: false`, once: it left for the node (the mark of where it was sent) and the network refused it or its answer never came; or whoever was signing it went away and no answer will come", async () => {
+        const fates = [
+            afterItWasSent("chain: the order is gone"),
+            afterItWasSent("out-of-fuel: alice has no fuel left"),
+            // (The key store's side saw it leave, and what came back is none of the network's words.)
+            afterItWasSent("host: the node's answer could not be read"),
+            afterItWasSent("needs-user: this needs a question the supervisor cannot ask from here"),
+            new Error("unknown-outcome: the page that was signing this closed"),
+        ];
+        for (const failed of fates) {
+            const h = await ready();
+            failing(h, failed);
+            h.clock.now = T0 + 7;
+            // (The plugin is answered as it always was: with the failure's own text.)
+            expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual({ method: "error", value: failed.message });
+            expect(h.p.of("dock-background-acted"), failed.message).toEqual([acted(false, { at: T0 + 7 })]);
+        }
+    });
+
+    it("THE WORDS ARE THE APP'S, exactly as its plugin gave them: nothing added, nothing taken away, nothing cut", async () => {
+        for (const words of ["  cancel order #7 <b>now</b> for “Ålice” & co  ", "w".repeat(WORDS_MAX)]) {
+            const h = await ready();
+            expect((await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, permission: words }))).method).toBe("ok");
+            expect(h.p.of("dock-background-acted")).toEqual([acted(true, { words })]);
+        }
+    });
+
+    it("THE PAGE IT WAS SIGNED THROUGH CLOSED BEFORE THE ANSWER: told once all the same, on another channel the dock's top page has here (a page of the app it carries, else another it carries, else the dock's own); never on a page at its own address", async () => {
+        /** One sent through `h.p`, which closes before the network answers. */
+        const closedMeanwhile = async (h: H) => {
+            const wait = heldSubmit(h);
+            const id = h.call("submit", tx("ex"), UNDER);
+            await wait.reached;
+            h.host.detach(h.p.channel);
+            wait.applied();
+            await h.answerTo(id);
+        };
+        const told = (...pages: ReturnType<H["page"]>[]) => pages.map((page) => page.of("dock-background-acted"));
+        {
+            const h = await ready();
+            const [own, chat, dock, second] = [h.page("ex", {}, "own address"), h.page("chat"), h.page("home", {}, "own address"), h.page("ex")];
+            await closedMeanwhile(h);
+            expect(told(second, h.p, own, chat, dock)).toEqual([[acted(true)], [], [], [], []]);
+        }
+        {
+            const h = await ready();
+            const [own, dock, chat] = [h.page("ex", {}, "own address"), h.page("home", {}, "own address"), h.page("chat")];
+            await closedMeanwhile(h);
+            expect(told(chat, h.p, own, dock)).toEqual([[acted(true)], [], [], []]);
+        }
+        {
+            const h = await ready();
+            const [own, dock] = [h.page("ex", {}, "own address"), h.page("home", {}, "own address")];
+            await closedMeanwhile(h);
+            expect(told(dock, h.p, own)).toEqual([[acted(true)], [], []]);
+            expect(h.logged).toEqual([]);
+        }
+        {
+            // The dock is not open here any more: nobody is told, and the host's log says so.
+            const h = await ready();
+            const [own, other] = [h.page("ex", {}, "own address"), h.page("chat", {}, "own address")];
+            await closedMeanwhile(h);
+            expect(told(h.p, own, other)).toEqual([[], [], []]);
+            expect(h.logged).toEqual(["ex sent a transaction in the background (applied), and the dock is not open to be told"]);
+        }
     });
 });
 

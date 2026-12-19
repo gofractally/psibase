@@ -1,8 +1,9 @@
 // @vitest-environment node
 // SENDING IN THE BACKGROUND across the port between a tab's frame and the host its user's tabs share (remote.ts;
 // ../../../BACKGROUND-SEND.md): the frame's word that a channel is a page of its app reaches the host, the dock's
-// answer to an app's question reaches the host for the page it was put on, and the mark of a background
-// transaction reaches the frame that signs.
+// answer to an app's question reaches the host for the page it was put on, the mark of a background
+// transaction reaches the frame that signs, a failure comes back with whether the signed transaction had left for the
+// node, and the host's word that an app sent one reaches the frame's channel for that page and no other.
 import { describe, expect, it } from "vitest";
 
 import type { Channel, ClientHost, Payload, SubmitRequest } from "./host";
@@ -47,8 +48,14 @@ const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }> = async () =>
     connect(ports.host);
     const refused: string[] = [];
     const host = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" }, sign, async () => undefined, (r) => void refused.push(r));
-    const channel = (app: string, rest: Partial<Channel> = {}): Channel => ({ app, send: (_: Payload) => undefined, ...rest });
-    return { host, port: ports.frame, attached, answered, channel, services: () => services };
+    /** What each of the frame's channels was sent by the host. */
+    const got = new Map<Channel, Payload[]>();
+    const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
+        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        got.set(made, []);
+        return made;
+    };
+    return { host, port: ports.frame, attached, answered, channel, got, services: () => services };
 };
 
 describe("a channel that is a page of its app (the frame's word)", () => {
@@ -119,5 +126,31 @@ describe("a transaction sent in the background", () => {
         expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ id: "tx" });
         expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ id: "tx" });
         expect(signed.map((r) => [r.channel === page, r.background])).toEqual([[true, { words: "cancel order 7 at its time" }], [true, undefined]]);
+    });
+
+    it("A FAILURE COMES BACK WITH WHETHER THE SIGNED TRANSACTION HAD LEFT FOR THE NODE: the mark of where it was signed crosses the port with the failure's text, and a failure without the mark comes back without it", async () => {
+        const REFUSED = 'host: no page asked for this transaction: "Background transactions" is not switched on for ex as alice on this device';
+        const fates: unknown[] = [Object.assign(new Error("chain: the order is gone"), { sent: true }), new Error(REFUSED)];
+        const s = setup(async () => {
+            throw fates.shift();
+        });
+        s.host.attach(s.channel("ex", { shell: "home", page: true }));
+        const at = await until(() => s.attached[0]);
+        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", fuel: 0, background: { words: "cancel order 7 at its time" }, channel: at };
+        const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error & { sent?: unknown }) => [e.message, e.sent]);
+        expect(await failedWith()).toEqual(["chain: the order is gone", true]);
+        expect(await failedWith()).toEqual([REFUSED, undefined]);
+    });
+
+    it("THE HOST'S WORD THAT THE APP SENT ONE reaches the frame's channel for the page it says it on, as it is, and no other channel of that frame", async () => {
+        const s = setup();
+        const [other, page] = [s.channel("chat", { shell: "home", page: true }), s.channel("ex", { shell: "home", page: true })];
+        s.host.attach(other);
+        s.host.attach(page);
+        await until(() => (s.attached.length === 2 ? true : undefined));
+        const acted: Payload = { kind: "dock-background-acted", session: 3, app: "ex", at: 1_800_000_000_000, fuel: "", applied: false, words: "cancel order 7 at its time" };
+        s.attached[1].send(acted);
+        await until(() => s.got.get(page)![0]);
+        expect([s.got.get(page), s.got.get(other)!.filter((p) => p.kind === "dock-background-acted")]).toEqual([[acted], []]);
     });
 });

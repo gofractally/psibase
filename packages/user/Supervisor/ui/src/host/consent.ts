@@ -54,12 +54,15 @@
 //                evidence, AND the caller's mark `background` (the host's
 //                word that NO PAGE ASKED for this transaction: `p`'s own
 //                plugin sent it of its own accord by `submit_under`, with
-//                words). Signed only if the person switched "May send in
-//                the background" ON for `p` (`stores.background`, read
+//                words). Signed only if the person switched "Background
+//                transactions" ON for `p` (`stores.background`, read
 //                now, for `u`); NO FUEL PREFIX (`fuel` 0); every action's
 //                service is `p` (or a service whose FRONT is `p`); `p` is
 //                not on the DENYLIST; the words are plain and short; nothing
-//                is published with it; never from the terminal page. See
+//                is published with it; and ONLY FROM A PAGE THE DOCK
+//                CARRIES (`shell` = the dock, not its terminal page), where
+//                the person is told of it: never from the app's page at its
+//                own address, never from the terminal page. See
 //                SENT IN THE BACKGROUND, below. Without the mark, `under`
 //                = `p` is refused as it always was.
 //   The branches are exclusive on the broker's fields: `under` with
@@ -80,6 +83,12 @@
 //     plugin's to say: a plugin that sends with no page behind it is
 //     exactly what the person is asked about, so the answer is kept where
 //     no plugin writes (background-store.ts) and read here each time.
+//   - that the person is TOLD of it: every one is told to the dock's top
+//     page when the network has answered (host.ts `toldOf`), so one is
+//     signed only where there is a dock to tell: the page is one the dock
+//     carries (`shell` is the dock's, by the word of whoever read the
+//     page's ORIGIN). From the app's page at its own address it is refused
+//     (`notTold`): telling is a condition of sending.
 // What it never carries: another service's action, a FUEL prefix (below),
 // an account-control service's action, evidence, a joined service, a
 // publication, a question.
@@ -261,7 +270,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import type { OwnKeys } from "./app-keys";
-import { NEEDS_FUEL, WORDS_MAX, switchOff, wordsFault } from "./background";
+import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
@@ -431,7 +440,7 @@ export type ConsentStores = {
      */
     ownKeys?(user: string, app: string): Promise<OwnKeys | undefined>;
     /**
-     * Whether `user` has "May send in the background" switched ON for `app` on this device, read NOW
+     * Whether `user` has "Background transactions" switched ON for `app` on this device, read NOW
      * (./background-store.ts): true only for a row that says on. Asked only for a BACKGROUND transaction; a place
      * that has no such reader sends nothing in the background.
      */
@@ -800,6 +809,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // above). Everything that is read from the bytes and the names first; THE SWITCH LAST, read now.
         if (background) {
             // (From the terminal page nothing is signed with `under` at all: refused above.)
+            // ONLY FROM A PAGE THE DOCK CARRIES: the dock is where the person is told of it (host.ts `toldOf`).
+            if (!dock) return no(notTold(page));
             if (denied(page)) return no(`an action of ${page} is sent from its own page with the person there, never in the background`);
             if (suffix.length > 0) return no("a publication rides a transaction the person is making, never one sent in the background");
             if (rest.some((a) => ownerNumber(a.service) !== number(page))) return no(`an action of another service is not sent in the background for ${page}`);
