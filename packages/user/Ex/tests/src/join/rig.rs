@@ -227,9 +227,26 @@ impl Rig {
     // ------------------------------------------------------- the world
 
     pub fn person(&mut self, name: &str) -> AccountNumber {
+        self.try_person(name, super::super::people::number)
+            .unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    /// A person of both sides. The mock orders people by name and the
+    /// chain's tables by account number, and the rig names both alike
+    /// (their events are compared byte for byte): a person whose name and
+    /// number disagree with the people it has is refused
+    /// (`tests/src/people.rs`). `number`: a name's account number.
+    pub fn try_person(
+        &mut self,
+        name: &str,
+        number: impl Fn(&str) -> u64,
+    ) -> Result<AccountNumber, String> {
+        let mut names: Vec<String> = self.b.accounts.iter().map(|a| a.to_string()).collect();
+        names.push(name.to_string());
+        super::super::people::in_both_orders(&names, number)?;
         let account = self.b.account(name);
         self.roll();
-        account
+        Ok(account)
     }
 
     /// A listable token of the issuer, under the same number in both.

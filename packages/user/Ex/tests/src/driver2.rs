@@ -571,6 +571,12 @@ pub struct Tally {
 
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
 pub fn run(chain: Chain, vector: &Value) -> Result<Tally, String> {
+    // The vector's people under chain names whose account numbers are in the order of the model's names.
+    let (vector, people) = super::people::on_chain(vector)?;
+    played(chain, &vector).map_err(|why| format!("{why}\n  ({})", people.legend()))
+}
+
+fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
     let mut run = setup(chain, vector)?;
     let config = &vector["config"];
     // Before step 0: the defaults new markets start with, then the parts.

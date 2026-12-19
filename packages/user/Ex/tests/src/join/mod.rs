@@ -192,3 +192,30 @@ impl World {
         })
     }
 }
+
+/// The rig's people are named for the model and the chain alike, so it
+/// takes no person whose name and account number disagree with the people
+/// it has. Its own three agree by the chain's numbers; under numbers that
+/// do not follow the text (a name read from its end) the second of two
+/// names is refused and gets no account.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_rig_takes_no_person_whose_name_and_number_disagree(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    use super::people::{from_the_end, in_both_orders, number};
+    let people: Vec<String> = PEOPLE.iter().map(|p| p.to_string()).collect();
+    assert_eq!(in_both_orders(&people, number), Ok(()));
+
+    let mut rig = Rig::new(chain);
+    assert!(rig.try_person("ab", from_the_end).is_ok());
+    let refused = rig.try_person("ba", from_the_end);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("ab") && why.contains("ba")),
+        "the rig took a second person out of the order of the numbers: {refused:?}"
+    );
+    assert_eq!(rig.b.accounts.len(), 1, "the refused person has an account");
+    assert!(rig.try_person("cz", from_the_end).is_ok());
+    Ok(())
+}

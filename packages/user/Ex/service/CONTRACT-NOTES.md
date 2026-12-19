@@ -579,10 +579,31 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
   from another account's margin row at all: S2's function has a unit test instead).
 - THE PLANTED FAULTS of stage 2 are `service/tests/faults/` (`faults.py`, its list `fault_list.py`): one
   fault a build, each with the test that must go red from it and no change of the interface.
-  `faults.py --check` names the faults whose text a change of the code removed. A table moved to an
+  Every plant is whole lines of the source as rustfmt leaves it and is in its file EXACTLY ONCE:
+  `faults.py` looks at the whole list before it plants anything, and a text that is not there or is
+  there twice fails the run (`faults.py --check` is that look alone). A table moved to an
   index no table has cannot be planted: the table macro refuses a gap, so the upgrade's fault of that
   kind is two tables changing places, which the chain's check refuses. A change that no input can tell
   from the code as it is is no fault: the list keeps it, with the reason, under EQUIVALENT.
+- THE MODEL'S PEOPLE ON A CHAIN (`tests/src/people.rs`, 2026-12-19). Where a tie is broken the model
+  orders people by name; a chain's table lists accounts by account number, and the numbers need not
+  stand in the order of the names. Decided: the model and the vectors do not change, a name of theirs
+  stands for a person, and the people stand in the order of their account numbers. So BOTH vector
+  drivers play a vector under other names: a pool of names no vector uses is put in the order of its
+  ACCOUNT NUMBERS and handed to the vector's people in the order of the model's names, and the
+  vector is rewritten in every place it names a person before it is played (`people::on_chain`; a
+  failure's words end with who is who). The look is made again before each vector, from the numbers:
+  an order that disagrees plays nothing. THE JOIN RIG cannot rename: it gives the chain and the mock
+  the same names and compares their events byte for byte. `Rig::person` refuses a person whose
+  name and number disagree with the people it has; its three (`alice1`, `bob2`, `carol3`) agree
+  under the numbers of this tree, and under other numbers the join tests stop there with the words
+  for naming them anew.
+  IN THIS TREE the numbers DO follow the text (`rust/psibase_names`: a name's rank in the dictionary),
+  so nothing here can show a rig that sorts the pool by NAME to be wrong on a chain. The rule is
+  therefore also held under numbers that do not follow the text (a name read from its end), which
+  both a pool handed out as it comes and a pool sorted by name fail. Nothing in 2a, 2b or 2f reads
+  a table of accounts in its own order but the audits, which sum; the first rule that does is the
+  weakest position's tie (2d).
 
 ## Stage 2, sub-stage 2f: the exit queue (rules 18, 18s, 18b, 18c, 4n; events 12, 14)
 

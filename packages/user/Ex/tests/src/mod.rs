@@ -15,6 +15,7 @@ mod events;
 mod indexed;
 mod join;
 mod measure2;
+mod people;
 mod proportion;
 mod proportion2;
 mod queries;
