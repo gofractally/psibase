@@ -114,7 +114,12 @@ describe("an account that arrived where the app's pages have no keys of it (arri
 });
 
 describe("what the arriving frame keeps of an arrival (keepArrival)", () => {
-    const noted = () => document.cookie.includes("ARRIVED=") && !/ARRIVED=(;|$)/.test(document.cookie);
+    // (ONE reading of the cookies: a cookie just cleared with Max-Age=0 is still listed, empty, until the clock's next
+    // millisecond in this test DOM, so two readings either side of that edge disagree and said "still noted".)
+    const noted = () => {
+        const cookies = document.cookie;
+        return cookies.includes("ARRIVED=") && !/ARRIVED=(;|$)/.test(cookies);
+    };
     const rows = () => (JSON.parse(window.localStorage.getItem(DEVICE) ?? "null") as { accounts: Record<string, unknown>[] } | null)?.accounts ?? null;
     const ENTRY = { name: "bob", ownerSeq: "0", activeSeq: "0", held: true, credentialId: "cred" };
 

@@ -1,7 +1,13 @@
 #include "AdminLogin.hpp"
 
+// Botan's internal headers include public ones that announce, with a
+// #pragma message, that they will be internal one day. Nothing to act on
+// here: these two headers are the internal interface this file is written on.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-W#pragma-messages"
 #include <botan/internal/pcurves.h>
 #include <botan/internal/pcurves_instance.h>
+#pragma clang diagnostic pop
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/api.hpp>
 #include <psibase/base64.hpp>

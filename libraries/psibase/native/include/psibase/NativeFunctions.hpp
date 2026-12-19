@@ -243,7 +243,8 @@ namespace psibase
       // (gofractally/psibase#2580): the block the run belongs to in the
       // high half, then a byte for the database root the caller writes (0:
       // the main state), then how many calls the block has answered before
-      // this one. For a transaction; any service.
+      // this one. For a transaction; any service. One execution is answered
+      // sequenceShare times and no more.
       std::uint64_t getSequence();
 
       // Plain files of the calling node-local service (FileStore.hpp)
