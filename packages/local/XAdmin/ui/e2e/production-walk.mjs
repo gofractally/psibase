@@ -646,8 +646,10 @@ export const close = async ({ keep = false } = {}) => {
     if (W.madeDir) fs.rmSync(W.chainDir, { recursive: true, force: true });
 };
 
+// (The command line trusts the CA it is told of, `--ca` or PSIBASE_CA, a directory or the file; on macOS it does not
+// read SSL_CERT_FILE. A walk that starts part 1 from its own script (partOne({ ca })) has no PSIBASE_CA of its own.)
 const cli = (args, input) =>
-    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert }, timeout: 120000 });
+    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert, PSIBASE_CA: W.caCert }, timeout: 120000 });
 const cliRefused = (args, input) => {
     try {
         cli(args, input);

@@ -1299,6 +1299,343 @@ pub mod site_policy {
     }
 }
 
+/// THE PATHS OF A SINGLE-PAGE SITE THAT ARE ITS APP'S TO ROUTE WHATEVER
+/// THEIR ENDING (SITES.md, "Settings"; gofractally/psibase#2740). The one
+/// copy of the rule, and THE ONE READER of the file: the store's query
+/// service (`query-service/src/site.rs`) asks it what a site lists, and
+/// whoever else must know whether a site's file is good asks it too,
+/// never a rule of their own.
+///
+/// In single-page mode (`_spa`) a path that names no file is answered
+/// with the site's `index.html` only if its last name has no ending: a
+/// name with a `.` is taken for a file's, and a file that is not there is
+/// "Not found". A site whose app has places that end like a file
+/// (`/@auth-multi/new.html`, in the dock's address) says so in `_routes`,
+/// a file of its folder like the other settings:
+///
+/// ```text
+/// /@
+/// /docs/v1.2/
+/// ```
+///
+/// One prefix a line. A path that names no file and BEGINS WITH A LINE is
+/// the app's to route, whatever its last name's ending.
+///
+/// THE MATCH IS OF THE CHARACTERS, AS WRITTEN: the path as the site has it
+/// (`/` and its names, each once, percent-decoded: [`site_policy::sent_path`])
+/// begins with the line. A name is no boundary: `/@` is `/@app/new.html`,
+/// `/@app/a/b.js` and `/@x.js`, and `/docs` is `/docs.html` too. Who means
+/// what is under a folder writes its `/` (`/docs/`).
+///
+/// THE FILE IS USED WHOLE OR NOT AT ALL ([`site_routes::read`]). Good: at
+/// most 4096 bytes ([`site_routes::MAX_BYTES`]), at most 32 lines that are
+/// not empty ([`site_routes::MAX_PREFIXES`]), each of them a prefix (it
+/// begins with `/`, and a path of a site can begin with it:
+/// [`site_routes::prefix_fault`]). Any other file lists NOTHING: the site
+/// is answered exactly as one without the file. Never the lines that are
+/// good, never the first 32. (Not a closed site, as with a policy that
+/// cannot be read: there closing is the safe side; here the safe side is
+/// the "Not found" the path had before.)
+pub mod site_routes {
+    pub const ROUTES_FILE: &str = "_routes";
+    /// A `_routes` longer than this lists nothing.
+    pub const MAX_BYTES: usize = 4096;
+    /// A `_routes` of more prefixes (lines that are not empty) lists nothing.
+    pub const MAX_PREFIXES: usize = 32;
+
+    /// Why a `_routes` lists nothing. Lines are counted from 1, the empty
+    /// ones too, as an editor numbers them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fault {
+        /// The file's length in bytes, over [`MAX_BYTES`].
+        TooLong(usize),
+        /// The line of the first prefix over [`MAX_PREFIXES`].
+        TooMany(usize),
+        /// A line that is not empty and is no prefix, and why.
+        NoPrefix(usize, &'static str),
+    }
+
+    impl std::fmt::Display for Fault {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Fault::TooLong(bytes) => {
+                    write!(f, "it is {bytes} bytes, and at most {MAX_BYTES} are read")
+                }
+                Fault::TooMany(line) => write!(
+                    f,
+                    "line {line} is one prefix more than the {MAX_PREFIXES} it may list"
+                ),
+                Fault::NoPrefix(line, why) => write!(f, "line {line} is no prefix: {why}"),
+            }
+        }
+    }
+
+    /// Why no path of a site begins with `line`; none: one can. It begins
+    /// with `/`; each name in it that is whole (a `/` follows it) is a name
+    /// a path can have ([`super::name_fault`]: so no `//`, no `.` or `..`),
+    /// and what follows the last `/` is how a name can begin (nothing, or
+    /// at most 255 bytes without a control character); and the path it
+    /// begins has at most 16 names ([`super::MAX_DEPTH`]), the one after
+    /// its last `/` among them.
+    pub fn prefix_fault(line: &str) -> Option<&'static str> {
+        let Some(rest) = line.strip_prefix('/') else {
+            return Some("it does not begin with /");
+        };
+        let mut names: Vec<&str> = rest.split('/').collect();
+        let begun = names.pop().unwrap_or("");
+        if let Some(fault) = names.iter().find_map(|name| super::name_fault(name)) {
+            return Some(fault);
+        }
+        if begun.len() > super::NAME_MAX || begun.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Some("a name is at most 255 bytes and has no control character");
+        }
+        if names.len() >= super::MAX_DEPTH {
+            return Some("a path has at most 16 names");
+        }
+        None
+    }
+
+    /// What a good `_routes` lists.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct Routes(Vec<String>);
+
+    /// THE ONE VERDICT on the bytes of a `_routes`: what it lists, or why
+    /// it lists nothing. A line ends at `\n`; one `\r` before it is not of
+    /// the line; an empty line is skipped.
+    pub fn read(bytes: &[u8]) -> Result<Routes, Fault> {
+        if bytes.len() > MAX_BYTES {
+            return Err(Fault::TooLong(bytes.len()));
+        }
+        let mut prefixes = Vec::new();
+        for (at, line) in bytes.split(|b| *b == b'\n').enumerate() {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(line) = std::str::from_utf8(line) else {
+                return Err(Fault::NoPrefix(at + 1, "it is not text (UTF-8)"));
+            };
+            if let Some(why) = prefix_fault(line) {
+                return Err(Fault::NoPrefix(at + 1, why));
+            }
+            if prefixes.len() == MAX_PREFIXES {
+                return Err(Fault::TooMany(at + 1));
+            }
+            prefixes.push(line.to_string());
+        }
+        Ok(Routes(prefixes))
+    }
+
+    impl Routes {
+        /// Whether `path` is the app's to route: it begins with a listed
+        /// prefix. `path`: as the site has it ([`super::site_policy::sent_path`]).
+        pub fn covers(&self, path: &str) -> bool {
+            self.0
+                .iter()
+                .any(|prefix| path.starts_with(prefix.as_str()))
+        }
+
+        pub fn prefixes(&self) -> &[String] {
+            &self.0
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A line of `n` bytes with its `\n`: a prefix.
+        fn line(n: usize) -> String {
+            format!("/{}\n", "f".repeat(n - 2))
+        }
+
+        fn listed(text: &str) -> Vec<String> {
+            read(text.as_bytes()).unwrap().prefixes().to_vec()
+        }
+
+        #[test]
+        fn a_good_file_lists_its_lines_and_a_path_that_begins_with_one_is_a_route() {
+            assert_eq!(listed("/@\n/docs/v1.2/\n"), ["/@", "/docs/v1.2/"]);
+            // (No `\n` after the last line; `\r\n`; empty lines.)
+            assert_eq!(listed("/@"), ["/@"]);
+            assert_eq!(listed("\r\n/@\r\n\n\n/a b/\r\n"), ["/@", "/a b/"]);
+            // (A file of nothing is good and lists nothing.)
+            assert_eq!(listed(""), Vec::<String>::new());
+            assert_eq!(listed("\n\r\n"), Vec::<String>::new());
+
+            let routes = read(b"/@\n/docs/v1.2\n/files/\n").unwrap();
+            // AS WRITTEN: a name is no boundary.
+            for path in [
+                "/@app/new.html",
+                "/@app/a/b.js",
+                "/@x.js",
+                "/@",
+                "/docs/v1.2",
+                "/docs/v1.2/a.css",
+                "/docs/v1.25.html",
+                "/files/a.txt",
+            ] {
+                assert!(routes.covers(path), "{path}");
+            }
+            for path in [
+                "/assets/x.js",
+                "/",
+                "/x/@app/new.html",
+                "/a@.js",
+                "/docs/v1.1",
+                "/docs/v1.js",
+                "/Docs/v1.2",
+                // (A line that ends in `/` is what is under the folder, not its own name.)
+                "/files",
+                "/files.txt",
+            ] {
+                assert!(!routes.covers(path), "{path}");
+            }
+            assert!(read(b"/\n").unwrap().covers("/any/thing.js"));
+            assert!(!read(b"").unwrap().covers("/any/thing.js"));
+        }
+
+        #[test]
+        fn a_file_over_either_cap_lists_nothing_and_one_at_the_cap_lists_all_of_it() {
+            // BYTES. 32 prefixes in exactly 4096 bytes: good, all 32.
+            let full = format!("{}{}/@\n", line(132).repeat(30), line(133));
+            assert_eq!(full.len(), MAX_BYTES);
+            assert_eq!(listed(&full).len(), MAX_PREFIXES);
+            assert!(read(full.as_bytes()).unwrap().covers("/@app/new.html"));
+            // One byte more (the same lines): nothing.
+            let over = format!("{}{}/@\n", line(132).repeat(30), line(134));
+            assert_eq!(over.len(), MAX_BYTES + 1);
+            assert_eq!(read(over.as_bytes()), Err(Fault::TooLong(4097)));
+            // (Whatever the bytes are: an empty line more is a byte more.)
+            assert_eq!(
+                read(format!("{full}\n").as_bytes()),
+                Err(Fault::TooLong(4097))
+            );
+
+            // PREFIXES. 32: good. 33: nothing, not the first 32.
+            let most = "/f\n".repeat(MAX_PREFIXES);
+            assert_eq!(listed(&most).len(), 32);
+            assert_eq!(
+                read(format!("{most}/@\n").as_bytes()),
+                Err(Fault::TooMany(33))
+            );
+            // (Empty lines are not prefixes: they are counted as lines, for the report, and no more.)
+            assert_eq!(listed(&format!("\n\n{most}\n\n")).len(), 32);
+            assert_eq!(
+                read(format!("\n\n{most}\n/@\n").as_bytes()),
+                Err(Fault::TooMany(36))
+            );
+        }
+
+        #[test]
+        fn one_line_that_is_no_prefix_and_the_file_lists_nothing() {
+            for (text, fault) in [
+                (
+                    "/@\nassets\n/docs/\n",
+                    Fault::NoPrefix(2, "it does not begin with /"),
+                ),
+                ("/@\n\n @\n", Fault::NoPrefix(3, "it does not begin with /")),
+                ("@\n", Fault::NoPrefix(1, "it does not begin with /")),
+                // (No path of a site begins so: its names are each once, none is `.` or `..`.)
+                (
+                    "/@\n//docs\n",
+                    Fault::NoPrefix(2, "a name is 1 to 255 bytes"),
+                ),
+                ("/a/../b\n", Fault::NoPrefix(1, "a name is not . or ..")),
+                ("/a/./\n", Fault::NoPrefix(1, "a name is not . or ..")),
+                (
+                    "/@\n/a\tb/c\n",
+                    Fault::NoPrefix(2, "a name has no / and no control character"),
+                ),
+                (
+                    "/@\n/a\tb\n",
+                    Fault::NoPrefix(
+                        2,
+                        "a name is at most 255 bytes and has no control character",
+                    ),
+                ),
+                (
+                    "/@\r\r\n",
+                    Fault::NoPrefix(
+                        1,
+                        "a name is at most 255 bytes and has no control character",
+                    ),
+                ),
+            ] {
+                assert_eq!(read(text.as_bytes()), Err(fault), "{text:?}");
+            }
+            assert_eq!(
+                read(b"/@\n/\xff\n"),
+                Err(Fault::NoPrefix(2, "it is not text (UTF-8)"))
+            );
+            // A name's length, and the names of a path: both sides (the good side: below).
+            assert!(read(format!("/{}/\n", "n".repeat(255)).as_bytes()).is_ok());
+            assert!(read(format!("/{}\n", "n".repeat(255)).as_bytes()).is_ok());
+            assert_eq!(
+                read(format!("/{}/\n", "n".repeat(256)).as_bytes()),
+                Err(Fault::NoPrefix(1, "a name is 1 to 255 bytes"))
+            );
+            assert_eq!(
+                read(format!("/{}\n", "n".repeat(256)).as_bytes()),
+                Err(Fault::NoPrefix(
+                    1,
+                    "a name is at most 255 bytes and has no control character"
+                ))
+            );
+            let deep = "/n".repeat(15);
+            for bad in [format!("{deep}/n/\n"), format!("{deep}/n/n\n")] {
+                assert_eq!(
+                    read(bad.as_bytes()),
+                    Err(Fault::NoPrefix(1, "a path has at most 16 names")),
+                    "{bad}"
+                );
+            }
+            // WHAT IS GOOD BEGINS A PATH OF A SITE: with a letter more it is a path `split_path` takes, and
+            // that path, as the site has it, is under the line.
+            let longest = format!("/{}", "n".repeat(254));
+            for good in [
+                "/",
+                "/@",
+                "/.",
+                "/..",
+                "/.well-known/",
+                "/a b/c d",
+                "/docs/v1.2",
+                &format!("{deep}/"),
+                &format!("{deep}/n"),
+                &format!("{longest}/"),
+                &longest,
+            ] {
+                assert_eq!(listed(&format!("{good}\n")), [good]);
+                let path = format!("{good}x");
+                let names =
+                    super::super::split_path(&path).unwrap_or_else(|why| panic!("{good}: {why}"));
+                let routes = read(good.as_bytes()).unwrap();
+                assert!(
+                    routes.covers(&super::super::site_policy::sent_path(&names)),
+                    "{good}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_fault_says_the_line_and_why() {
+            assert_eq!(
+                Fault::TooLong(4097).to_string(),
+                "it is 4097 bytes, and at most 4096 are read"
+            );
+            assert_eq!(
+                Fault::TooMany(36).to_string(),
+                "line 36 is one prefix more than the 32 it may list"
+            );
+            assert_eq!(
+                read(b"/@\nassets\n").unwrap_err().to_string(),
+                "line 2 is no prefix: it does not begin with /"
+            );
+        }
+    }
+}
+
 /// Compressed storage (gofractally/psibase#2430): THE UPLOADER compresses
 /// a whole file with Brotli before it is cut into chunks, and what is
 /// stored, hashed, named by a content id and billed is the compressed
@@ -1327,6 +1664,7 @@ pub mod compress {
         "_csp",
         super::site_policy::PATHS_FILE,
         "_immutable.txt",
+        super::site_routes::ROUTES_FILE,
     ];
     /// A file is stored compressed only if that saves at least this much
     /// of it, in percent.
@@ -1587,6 +1925,9 @@ pub mod compress {
             // The settings of a site are read by the service, which does not decompress.
             assert!(!candidate("_csp") && !candidate("/site/_spa") && candidate("_csp.txt"));
             assert!(!candidate("/site/_immutable.txt"));
+            assert!(
+                !candidate("_routes") && !candidate("/site/_routes") && candidate("_routes.txt")
+            );
             // A candidate that does not compress is stored as it is; one that does, compressed.
             let mut seed = 0x2545_f491_4f6c_dd1du64;
             let noise: Vec<u8> = (0..100_000)

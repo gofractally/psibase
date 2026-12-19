@@ -1,7 +1,7 @@
 // WHAT THE PAGE SAYS, AND WHEN. Decisions only: nothing here touches a window, a frame or the network, so
 // tests/ways.test.cjs runs them under node. js/data.js asks; js/app.js draws.
 //
-// Activity shows the person the log their supervisor keeps of what this device sent as them (packages/user/
+// Activity shows the person the log their supervisor keeps of what this browser sent as them (packages/user/
 // Supervisor/ui/src/host/signed-rows.ts). A row's `state` is THE NETWORK'S WORD for what became of a transaction;
 // nothing on this page is proven yet, and every label that repeats the network's word says so.
 (function (root) {
@@ -27,7 +27,7 @@
     const refusal = (code, message) => {
         if (code === "no-leave") return { leave: true, sentence: "Activity has not been given leave to read what you sent.", more: "Switch it on in Home, under Settings, Apps. Or be asked again; Home asks at most once a minute." };
         if (code === "another-account") return { sentence: "Sign in to Home to see what you sent." };
-        if (code === "unavailable" && /no call that reads the log/.test(String(message))) return { sentence: "Home does not pass the log to apps yet.", more: "The log is being kept on this device all the same." };
+        if (code === "unavailable" && /no call that reads the log/.test(String(message))) return { sentence: "Home does not pass the log to apps yet.", more: "The log is being kept in this browser all the same." };
         if (code === "unavailable") return { sentence: "The log could not be read just now.", detail: String(message || "") };
         return { sentence: "The log was not read.", detail: String(message || code || "") };
     };
@@ -145,11 +145,11 @@
 
     /** What each "i" says: one sentence, and the part of "How this works" it links to. */
     const TIPS = {
-        head: { text: "Each transaction is written here before it leaves this device.", to: "how-kept" },
+        head: { text: "Each transaction is written here before it leaves this browser.", to: "how-kept" },
         in: { text: "The network said these are in a block. That is its word: nothing here is proven yet.", to: "how-word" },
         notIn: { text: "The network said these were refused, failed or expired. That is its word too.", to: "how-word" },
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
-        list: { text: "This device only. Another browser or phone keeps a list of its own.", to: "how-device" },
+        list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
     };
 
     /** What the page says while Home has its question up. */
