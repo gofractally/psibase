@@ -43,64 +43,46 @@ using namespace psibase;
 namespace
 {
    const psibase::storage::database_config config{1 << 27, 1 << 27, 1 << 27, 1 << 27};
-   std::filesystem::path           directory(std::string_view name)
+   // Every case makes a database of its own, and each is some hundred
+   // megabytes. All of them go into ONE folder of this run of the program,
+   // made new in the temporary folder ($TMPDIR) when the run starts and
+   // removed when it ends. A run that is killed removes nothing: its folder
+   // goes with the temporary folder it was given (tests/run-suite.sh gives
+   // the whole test run one and removes it).
+   std::filesystem::path& testRoot()
+   {
+      static std::filesystem::path root;
+      return root;
+   }
+   std::filesystem::path directory(std::string_view name)
    {
       static std::atomic<unsigned> count = 0;
-      auto                         path =
-          std::filesystem::path(PSIBASE_STORAGE_TEST_ROOT) /
-          (std::string(name) + "-" + std::to_string(::getpid()) + "-" + std::to_string(count++));
-      if (std::filesystem::exists(path))
-         throw std::runtime_error("test directory already exists");
-      return path;
+      if (testRoot().empty())
+         throw std::runtime_error("the folder of the test run was not made");
+      return testRoot() / (std::string(name) + "-" + std::to_string(count++));
    }
    std::span<const char> span(std::string_view s)
    {
       return {s.data(), s.size()};
    }
 
-   // Every case makes a database of its own under PSIBASE_STORAGE_TEST_ROOT,
-   // named `<case>-<pid>-<n>`, and each is some hundred megabytes. They were
-   // never removed: a build directory grew by about 2 GB at every run of
-   // this binary (one had 261 GB of them). This run's are removed when the
-   // run ends, and at its start those of processes that no longer exist (a
-   // run that crashed, and everything from before this cleanup existed).
-   // Another run's that is still alive are left alone.
-   void sweepTestDatabases(bool ownToo)
-   {
-      std::error_code       ec;
-      std::filesystem::path root{PSIBASE_STORAGE_TEST_ROOT};
-      if (!std::filesystem::is_directory(root, ec))
-         return;
-      std::vector<std::filesystem::path> gone;
-      for (const auto& entry : std::filesystem::directory_iterator(root, ec))
-      {
-         // <case>-<pid>-<n>
-         auto name = entry.path().filename().string();
-         auto last = name.rfind('-');
-         if (last == std::string::npos || last == 0)
-            continue;
-         auto before = name.rfind('-', last - 1);
-         if (before == std::string::npos)
-            continue;
-         long pid   = 0;
-         auto first = name.data() + before + 1;
-         auto end   = name.data() + last;
-         if (std::from_chars(first, end, pid).ptr != end || pid <= 0)
-            continue;
-         bool own  = pid == static_cast<long>(::getpid());
-         bool dead = !own && ::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH;
-         if ((own && ownToo) || dead)
-            gone.push_back(entry.path());
-      }
-      for (const auto& path : gone)
-         std::filesystem::remove_all(path, ec);
-   }
-
    struct TestDatabaseCleanup : Catch::EventListenerBase
    {
       using Catch::EventListenerBase::EventListenerBase;
-      void testRunStarting(const Catch::TestRunInfo&) override { sweepTestDatabases(false); }
-      void testRunEnded(const Catch::TestRunStats&) override { sweepTestDatabases(true); }
+      void testRunStarting(const Catch::TestRunInfo&) override
+      {
+         auto pattern =
+             (std::filesystem::temp_directory_path() / "psibase-storage-tests-XXXXXX").string();
+         if (!::mkdtemp(pattern.data()))
+            throw std::system_error(errno, std::generic_category(), "mkdtemp " + pattern);
+         testRoot() = pattern;
+      }
+      void testRunEnded(const Catch::TestRunStats&) override
+      {
+         std::error_code ec;
+         if (!testRoot().empty())
+            std::filesystem::remove_all(testRoot(), ec);
+      }
    };
    CATCH_REGISTER_LISTENER(TestDatabaseCleanup)
    std::string value(Database& db, DbId id, std::string_view key = "contract")

@@ -15,6 +15,8 @@
 #include <set>
 #include <string>
 
+#include "TempDirectory.hpp"
+
 using namespace psibase;
 using namespace psibase::state_delta;
 
@@ -139,24 +141,8 @@ namespace
 
    // ---- the schedule with its files ----
 
-   struct TempDir
-   {
-      TempDir()
-      {
-         static int n = 0;
-         path = std::filesystem::temp_directory_path() /
-                ("psibase-state-delta-tests-" + std::to_string(::getpid()) + "-" +
-                 std::to_string(n++));
-         std::filesystem::remove_all(path);
-         std::filesystem::create_directories(path);
-      }
-      ~TempDir()
-      {
-         std::error_code ec;
-         std::filesystem::remove_all(path, ec);
-      }
-      std::filesystem::path path;
-   };
+   // A folder of the test's own: made new, removed with the object
+   using TempDir = TempDirectory;
 
    Bytes readFile(const std::filesystem::path& path)
    {

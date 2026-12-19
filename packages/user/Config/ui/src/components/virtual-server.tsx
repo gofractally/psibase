@@ -514,7 +514,6 @@ export const VirtualServer = () => {
                                                             className="w-36"
                                                         />
                                                         <form.Field name="objStorageUnit">
-                                                            {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
                                                             {(
                                                                 unitField: any,
                                                             ) => (
