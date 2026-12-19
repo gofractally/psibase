@@ -77,7 +77,8 @@ const WATCHED: [name: string, open: (hooks: HomeHooks) => Watch<unknown>, asks: 
     ["rolesOf", (h) => h.rolesOf("alice1"), [["roles", "roles_of", { who: "alice1" }]]],
     ["settingsFile", (h) => h.settingsFile, [["home", "settings_read", undefined]]],
 ];
-/** What is read once, and what the person does: the same. */
+/** What is read once, and what the person does (`PRESSED`: those, by name): the same. */
+const PRESSED = ["addApp", "removeApp", "adoptKey", "dismissKey", "writeSettings"];
 const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks: Asked][] = [
     ["claimants", (h) => h.claimants("files.example"), ["hosts", "claimants", { domain: "files.example" }]],
     ["myHosts", (h) => h.myHosts(), ["hosts", "hosts_of", { account: "" }]],
@@ -289,7 +290,7 @@ describe("another account (the dock closed its channels): every watch that is op
 });
 
 describe("what the person does comes back as a receipt, never as a failure thrown", () => {
-    const pressed: [string, (hooks: HomeHooks) => Promise<unknown>][] = CALLED.slice(4).map(([name, call]) => [name, call]);
+    const pressed: [string, (hooks: HomeHooks) => Promise<unknown>][] = CALLED.filter(([name]) => PRESSED.includes(name)).map(([name, call]) => [name, call]);
     it.each(pressed)("%s: applied where the plugin did it; refused, in the plugin's words, where it did not", async (_name, press) => {
         const { hooks, answers } = made();
         answers(() => true);
