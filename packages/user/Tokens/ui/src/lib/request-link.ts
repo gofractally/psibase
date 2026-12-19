@@ -3,6 +3,7 @@
 // A link names the token by its number, which never changes.
 // Nothing about it is on chain, and it is the only place this app puts
 // anything in an address.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { MAX_MEMO_BYTES, byteLength } from "./decimal";
 
 export type PaymentRequest = {
@@ -12,7 +13,7 @@ export type PaymentRequest = {
     memo?: string;
 };
 
-const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 // An amount as a person writes one. The digits before the point may be
 // left out (".1"); those after it may not ("1.").
 const DECIMAL = /^(?:\d{1,20}(?:\.\d{1,18})?|\.\d{1,18})$/;

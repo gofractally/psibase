@@ -12,7 +12,7 @@
 //
 //   node install-package.mjs <build-dir> <https-port> <chain-dir>
 //   PSIBASE_HOST, PSIBASE_CA   as production-handover.mjs
-//   INSTALL_APPS               the packages to install through Config, in order (default "Exchange": an app that is
+//   INSTALL_APPS               the packages to install through Config, in order (default "UnionVote": an app that is
 //                              NOT in the Production set; one that is has a row that says "Up to date" before anything
 //                              is pressed, and the walk fails there)
 //   PRESENT_APPS               the packages held to be there from Create (default "Chat,Teams,Mail,Forum"); empty
@@ -48,8 +48,8 @@
 import path from "node:path";
 
 /** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) | `asks`: the path the service answers a query at (default /graphql; null: the service has no query, its one answer is its site: Teams keeps nothing on chain) */
-const APPS = { Chat: { account: "chat", held: true, store: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true, asks: null }, Mail: { account: "mail", held: true, store: true }, Exchange: { account: "exchange", held: true, store: true } };
-const wanted = (process.env.INSTALL_APPS ?? "Exchange").split(",").map((name) => name.trim()).filter(Boolean);
+const APPS = { Chat: { account: "chat", held: true, store: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true, asks: null }, Mail: { account: "mail", held: true, store: true }, UnionVote: { account: "union-vote", held: true, store: true } };
+const wanted = (process.env.INSTALL_APPS ?? "UnionVote").split(",").map((name) => name.trim()).filter(Boolean);
 /** The apps the Production set carries: there after Create, with nothing installed by anybody. */
 const present = (process.env.PRESENT_APPS ?? "Chat,Teams,Mail,Forum").split(",").map((name) => name.trim()).filter(Boolean);
 

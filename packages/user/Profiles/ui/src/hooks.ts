@@ -68,6 +68,9 @@ export interface ProfilesHooks {
     /** The apps allowed, refused and asking: now, and whenever that changes. Returns the stop. */
     watchDecisions(onItem: (item: Live<Decisions>) => void): () => void;
 
+    /** What is watched is asked for again, now: after an answer that could not be read. Each watcher is answered anew. */
+    retry(): void;
+
     /** One press of Save: the words where they changed, the provider where it changed. Rejects with the reason in words. */
     save(change: { words: { displayName: string; bio: string } | null; provider: string | null }): Promise<void>;
     /** The person chooses a picture; it is made small and square on the device, and nothing is sent. Null: none chosen. */

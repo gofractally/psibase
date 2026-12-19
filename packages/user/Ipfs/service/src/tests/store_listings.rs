@@ -154,7 +154,6 @@ fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
 #[test]
 fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
     let mut development = PRODUCTION.to_vec();
-    development.push(("exchange", "Exchange"));
     development.push(("union-vote", "Union Vote"));
     let chain = booted("DevDefault");
     assert_eq!(store(&chain), cards(&development));
@@ -162,18 +161,15 @@ fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
 }
 
 /// The signer module the build made for `verify-384` (the file the tools
-/// ship), and the vectors of the tree.
+/// ship).
 const P384_SIGNER: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../system/VerifyP384/signer/dist/signer.wasm"
 ));
-const P384_VECTORS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../system/VerifyP384/listing/signer-vectors.json"
-));
 
-/// The store's door answers a visitor the module and the vectors of the
-/// P-384 key type, byte for byte, and its icon.
+/// The store's door answers a visitor the module of the P-384 key type,
+/// byte for byte, and its icon. The module only: its vectors are not
+/// served, and the listed folder does not have them.
 fn the_store_serves_the_p384_signer(chain: &Chain) {
     let store = account!("appstore");
     let signer = chain
@@ -192,13 +188,23 @@ fn the_store_serves_the_p384_signer(chain: &Chain) {
     let vectors = chain
         .get_auth(store, "/listing/verify-384/signer-vectors", "")
         .unwrap();
-    assert_eq!(
-        (vectors.status, vectors.contentType.as_str()),
-        (200, "application/json")
-    );
+    assert_eq!(vectors.status, 404);
+    let folder: serde_json::Value = chain
+        .graphql(
+            account!("ipfs"),
+            r#"query { folder(account: "verify-384", path: "/site") { entries { name } } }"#,
+        )
+        .unwrap();
+    let names: Vec<&str> = folder["data"]["folder"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("verify-384 has no folder `site`: {folder}"))
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"signer.wasm"), "{names:?}");
     assert!(
-        &vectors.body[..] == P384_VECTORS,
-        "the vectors served are not the tree's"
+        !names.iter().any(|name| name.contains("vectors")),
+        "the listing folder of verify-384 has the vectors: {names:?}"
     );
     let icon = chain
         .get_auth(store, "/listing/verify-384/icon", "")

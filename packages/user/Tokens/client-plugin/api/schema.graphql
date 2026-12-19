@@ -312,6 +312,12 @@ type TokenInfo {
   token `psi` of the account `psi`); else `issuer.name`
   ("mybank.usd-savings"); and "alice.#7" while its issuer has not
   named it. A view shows this and decides nothing.
+
+  THE ISSUER IN IT IS THE ACCOUNT'S SPELLING wherever the plugin
+  answers or tells a token (an issuer whose name is hashed is asked
+  of the host). In a ROW of the plugin's tables it is the text of
+  the issuer's NUMBER (`#...` for a hashed issuer): nothing stored
+  holds a spelling.
   """
   label: String!
   "The issuer gave up its right to transfer from any address."
@@ -376,6 +382,15 @@ type TokenInfo {
   since 1970) from which anyone may remove what is left of it.
   """
   cancelled: Int!
+  """
+  THE TOKEN KEEPS A RECORD OF EVERY TRANSFER OF IT FOR ITS ISSUER
+  (the service's setting 8). Only a token whose issuer sees all can;
+  its issuer turns it on and off ([`Wallet::set_history`]), and a
+  token created here to let its issuer see all is created keeping
+  it. While it is off there is no list for `token_history` to read:
+  transfers made meanwhile are never in it.
+  """
+  keepsHistory: Boolean!
 }
 
 type PageInfo {
@@ -697,7 +712,9 @@ type GroupRow {
 
 """
 A tokens address, as text: the trustee holds for the beneficiary; an
-account's own balance is that account as both, type 0, no tag.
+account's own balance is that account as both, type 0, no tag. Its
+accounts are the text of their numbers (a spelling, or `#...` for a
+hashed account), and two addresses are the same by those NUMBERS.
 """
 type Address {
   "The account that holds the amount: an account name."

@@ -1,14 +1,22 @@
-//! The Accounts view on a terminal, as text, with a dummy answering its
-//! asks from memory: the same states as the page's tests
-//! (packages/system/Accounts/ui/src/page.test.ts), key by key.
+//! The Accounts view on a terminal, as text: the same states as the page's
+//! tests (packages/system/Accounts/ui/src/page.test.ts), key by key.
+//!
+//! WHAT THE VIEW SHOWS it is handed: its two prepared queries are answered
+//! here by the plugin's own schema over decisions kept in memory (no host,
+//! no node), so the bytes the view reads are the bytes the plugin writes.
+//! WHAT THE VIEW ASKS ITS PLUGIN TO DO is answered by the dummy, which then
+//! has the open queries answered anew, as the plugin does by itself.
 
 use accounts_cli_view::model::{
     fingerprint_words, lines, refusal_words, size_words, when, Ask, Heard, Model, ProgramState,
-    Step, PROGRAM,
+    Step, NOT_FOLLOWED, PROGRAM,
 };
+use accounts_cli_view::queries;
 use accounts_client_api::{always, question, Asking, Chosen, TrustedApp};
+use accounts_client_plugin::query::{Decisions, Root};
+use psibase_client_plugin::live::Live;
 
-/// The dummy hooks: what the plugin would answer, from memory.
+/// The dummy: the plugin's rows, from memory.
 #[derive(Default)]
 struct Dummy {
     program: ProgramState,
@@ -19,40 +27,39 @@ struct Dummy {
     /// Why sending fails; none: it does not.
     send_fails: Option<String>,
     answer_fails: Option<String>,
-    /// Every ask that changes something, in order; and every read.
+    /// The plugin has not said what became of a decision yet: the open
+    /// queries are not answered anew until the test says so (`Open::pushed`).
+    silent: bool,
+    /// The answers say changes made elsewhere do not arrive by themselves.
+    unfollowed: bool,
+    /// Every ask that changes something, in order.
     did: Vec<String>,
-    reads: Vec<String>,
 }
 
 const NOW: u64 = 1_781_000_000;
 
 impl Dummy {
-    fn answer(&mut self, ask: Ask) -> Option<Heard> {
-        Some(match ask {
-            Ask::Program { account } => {
-                self.reads.push(format!("program {account}"));
-                Heard::Program(self.program.clone())
-            }
-            Ask::ChooseProgram => Heard::Chosen(match self.picks.is_empty() {
-                true => None,
-                false => Some(self.picks.remove(0)),
-            }),
+    /// What became of `ask`, and whether the rows changed by it.
+    fn answer(&mut self, ask: Ask) -> (Option<Heard>, bool) {
+        // EVERY ASK THERE IS: none of them reads. (A read that comes back
+        // among the asks does not build here.)
+        match ask {
+            Ask::ChooseProgram => (
+                Some(Heard::Chosen(match self.picks.is_empty() {
+                    true => None,
+                    false => Some(self.picks.remove(0)),
+                })),
+                false,
+            ),
             Ask::ReplaceProgram { account, chosen } => {
                 self.did.push(format!("replace {account} {}", chosen.name));
-                Heard::Replaced(match self.send_fails.clone() {
-                    Some(why) => Err(why),
+                match self.send_fails.clone() {
+                    Some(why) => (Some(Heard::Replaced(Err(why))), false),
                     None => {
                         self.program = ProgramState::Runs { since: Some(NOW) };
-                        Ok(())
+                        (Some(Heard::Replaced(Ok(()))), true)
                     }
-                })
-            }
-            Ask::Requests => {
-                self.reads.push("requests".into());
-                Heard::Requests(self.requests.clone())
-            }
-            Ask::PendingRequest { id } => {
-                Heard::Presented(self.requests.iter().find(|r| r.id == id).cloned())
+                }
             }
             Ask::AnswerRequest { id, allow, always } => {
                 self.did.push(format!(
@@ -61,7 +68,7 @@ impl Dummy {
                     if always { " always" } else { "" }
                 ));
                 if let Some(why) = self.answer_fails.take() {
-                    return Some(Heard::Answered(Err(why)));
+                    return (Some(Heard::Answered(Err(why))), false);
                 }
                 let at = self.requests.iter().position(|r| r.id == id).unwrap();
                 let request = self.requests.remove(at);
@@ -72,34 +79,32 @@ impl Dummy {
                         since: NOW,
                     });
                 }
-                Heard::Answered(Ok(()))
-            }
-            Ask::Trusted => {
-                self.reads.push("trusted".into());
-                Heard::Trusted(self.trusted.clone())
+                (Some(Heard::Answered(Ok(()))), true)
             }
             Ask::Distrust { account, app } => {
                 self.did.push(format!("distrust {account} {app}"));
                 self.trusted
                     .retain(|t| t.account != account || t.app != app);
-                Heard::Distrusted(Ok(()))
+                (Some(Heard::Distrusted(Ok(()))), true)
             }
             Ask::Leave => {
                 self.did.push("leave".into());
-                return None;
+                (None, false)
             }
-        })
+        }
     }
 }
 
-/// The view and its dummy; asks are answered until the view rests.
+/// The view and its dummy.
 struct Open {
     model: Model,
     dummy: Dummy,
+    /// How often the open queries were answered.
+    pushes: usize,
 }
 
 impl Open {
-    /// Signed in as `user`, on the Program tab, everything read.
+    /// Signed in as `user`, on the Services tab, both queries answered.
     fn new(user: &str, dummy: Dummy) -> Open {
         let mut open = Open {
             model: Model {
@@ -108,16 +113,57 @@ impl Open {
                 ..Model::default()
             },
             dummy,
+            pushes: 0,
         };
-        let reads = open.model.signed_in(user);
-        open.run(reads);
+        open.sign_in(user);
         open
     }
 
-    fn run(&mut self, mut asks: Vec<Ask>) {
-        while !asks.is_empty() {
-            if let Some(heard) = self.dummy.answer(asks.remove(0)) {
-                asks.extend(self.model.heard(heard));
+    fn sign_in(&mut self, user: &str) {
+        self.model.signed_in(user);
+        self.pushed();
+    }
+
+    /// THE PLUGIN ANSWERS THE OPEN QUERIES ANEW, by itself: the view asked nothing.
+    fn pushed(&mut self) {
+        self.pushes += 1;
+        self.model.program_is(self.dummy.program.clone());
+        let root = Root {
+            user: self.model.user.clone(),
+            decisions: Decisions {
+                asked: self.dummy.requests.clone(),
+                trusted: self.dummy.trusted.clone(),
+            },
+        };
+        let followed = !self.dummy.unfollowed;
+        let item = |request: Vec<u8>| Live {
+            block: 0,
+            pending: false,
+            followed,
+            answer: psio::graphql::service::answer(
+                &root,
+                &request,
+                &psio::graphql::Limits::default(),
+            ),
+        };
+        let requests = item(queries::requests::Variables {}.request().unwrap());
+        let trusted = item(queries::trusted::Variables {}.request().unwrap());
+        // (Nobody signed in: the view opens no query, and is handed nothing.)
+        if !self.model.user.is_empty() {
+            self.model.requests_item(Ok(requests));
+            self.model.trusted_item(Ok(trusted));
+        }
+    }
+
+    fn run(&mut self, asks: Vec<Ask>) {
+        for ask in asks {
+            let (heard, changed) = self.dummy.answer(ask);
+            // (The plugin says what changed before it answers the call.)
+            if changed && !self.dummy.silent {
+                self.pushed();
+            }
+            if let Some(heard) = heard {
+                self.model.heard(heard);
             }
         }
     }
@@ -172,21 +218,17 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
     let text = open.text();
     assert!(text.starts_with("psinet / Accounts / alice\n"), "{text}");
     // Only the tabs the view can answer: no tab that says where else to go.
-    assert!(text.contains("\n Profile  [Program]\n"), "{text}");
+    assert!(text.contains("\n Profile  [Services]\n"), "{text}");
 
     assert!(open.press("1").text().contains("[Profile]"));
     let profile = open.text();
-    assert!(
-        profile
-            .contains("  @alice\n  You can act as this account because you are signed in as it."),
-        "{profile}"
-    );
-    assert!(!profile.contains("Trusted apps"));
-    assert!(open.press("Right").text().contains("[Program]"));
+    assert!(profile.ends_with("  @alice\n  Signed in"), "{profile}");
+    assert!(!profile.contains("Apps you always trust"));
+    assert!(open.press("Right").text().contains("[Services]"));
     assert!(open.press("Right").text().contains("[Profile]"));
-    assert!(open.press("Left").text().contains("[Program]"));
+    assert!(open.press("Left").text().contains("[Services]"));
     // A key for a tab there is not does nothing.
-    assert!(open.press("3").press("4").text().contains("[Program]"));
+    assert!(open.press("3").press("4").text().contains("[Services]"));
     let mut all = open.text() + &open.press("1").text();
     all.make_ascii_lowercase();
     for gone in [
@@ -222,34 +264,24 @@ fn nobody_signed_in_reads_nothing_and_another_account_shows_nothing_of_the_one_b
         open.text(),
         "psinet / Accounts\n\nSign in to see your account."
     );
-    assert!(open.dummy.reads.is_empty());
+    assert!(open.model.requests.is_empty() && !open.model.requests_known);
     assert_eq!(open.model.hint(), "Esc leave");
     assert!(open.model.press("Enter").is_empty());
 
-    // alice, with a request; then bob: at once, before anything is read again.
-    let reads = open.model.signed_in("alice");
-    open.run(reads);
+    // alice, with a request; then bob: at once, before any answer for bob has come.
+    open.sign_in("alice");
     assert!(open
         .text()
         .contains("Allow shop to replace the program of alice?"));
     open.model.press("t");
-    let reads = open.model.signed_in("bob");
+    open.model.signed_in("bob");
     let text = open.text();
     assert!(
         text.starts_with("psinet / Accounts / bob\n") && !text.contains("shop"),
         "{text}"
     );
     assert!(!open.model.always);
-    assert_eq!(
-        reads,
-        [
-            Ask::Program {
-                account: "bob".into()
-            },
-            Ask::Requests,
-            Ask::Trusted
-        ]
-    );
+    assert!(open.model.requests.is_empty() && open.model.trusted.is_empty());
 }
 
 #[test]
@@ -265,20 +297,20 @@ fn whether_the_account_runs_a_program_is_said_only_where_known() {
         .text()
     };
     let none = with(ProgramState::None);
-    assert!(none.contains("  @alice runs no program.\n"), "{none}");
+    assert!(none.contains("  @alice runs no service.\n"), "{none}");
     // It has none to replace: the action is to add one.
     assert!(
-        none.contains("  Adding one takes effect at once.\n\n  Enter   Add a program")
+        none.contains("  Adding its program takes effect at once.\n\n  Enter   Add a program")
             && !none.contains("Replace")
             && none.contains("  No app is trusted."),
         "{none}"
     );
-    assert!(with(ProgramState::Runs { since: None }).contains("  @alice runs a program.\n"));
+    assert!(with(ProgramState::Runs { since: None }).contains("  @alice runs a service.\n"));
     let since = with(ProgramState::Runs {
         since: Some(1_776_000_000),
     });
     assert!(
-        since.contains("  @alice runs a program, since 2026-04-12.\n"),
+        since.contains("  @alice runs a service, since 2026-04-12.\n"),
         "{since}"
     );
     let unknown = with(ProgramState::Unknown);
@@ -370,13 +402,13 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     // Cancelled: nothing sent, nothing said.
     open.press("Esc");
     assert!(open.dummy.did.is_empty() && open.model.message.is_empty());
-    assert!(open.text().contains("  @alice runs a program."));
+    assert!(open.text().contains("  @alice runs a service."));
 
     // Chosen again and confirmed: sent once, and the account runs it.
     let done = open.press("Enter").press("Enter").text();
     assert_eq!(open.dummy.did, ["replace alice service.wasm"]);
     assert!(
-        done.contains("  @alice runs a program, since 2026-06-09."),
+        done.contains("  @alice runs a service, since 2026-06-09."),
         "{done}"
     );
     assert!(done.ends_with("\n  The program was replaced."), "{done}");
@@ -501,7 +533,9 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
         "{text}"
     );
     assert!(
-        !text.contains("[Program]") && !text.contains("Trusted apps") && !text.contains("2048"),
+        !text.contains("[Services]")
+            && !text.contains("Apps you always trust")
+            && !text.contains("2048"),
         "{text}"
     );
     assert!(open.press("i").text().contains("2.0 KB (2048 bytes)"));
@@ -513,7 +547,7 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
     let after = open.press("a").text();
     assert_eq!(open.dummy.did, ["answer r1 allow"]);
     assert!(
-        after.contains("[Program]") && after.contains("  No app is trusted."),
+        after.contains("[Services]") && after.contains("  No app is trusted."),
         "{after}"
     );
 }
@@ -573,8 +607,7 @@ fn the_presented_request_comes_first_and_a_failed_answer_leaves_the_question() {
         },
     );
     assert!(open.text().contains("Allow shop to replace"));
-    let asks = open.model.present("r2");
-    open.run(asks);
+    open.model.present("r2");
     assert!(open
         .text()
         .contains("Allow market to replace the program of alice?"));
@@ -591,8 +624,7 @@ fn the_presented_request_comes_first_and_a_failed_answer_leaves_the_question() {
     assert!(open.text().contains("Allow shop to replace"));
 
     // A request that was decided elsewhere before it could be shown.
-    let asks = open.model.present("gone");
-    open.run(asks);
+    open.model.present("gone");
     assert!(
         open.text().contains("Allow shop to replace")
             && open
@@ -696,32 +728,17 @@ fn the_words_are_the_pages() {
     );
     assert_eq!(fingerprint_words("93a44bbb96c7"), "93a4 4bbb 96c7");
     assert_eq!(when(1_781_000_000), "2026-06-09");
-    // What both views say in the same words: read from the page's source.
+    // What both views say in the same words: read from the page's source. (Replacing the program from a file
+    // is the terminal's alone now: the page's design has it in the App Store, ui/SPEC.md `services.replace`.
+    // The page explains nothing in sentences any more; the terminal's two explaining lines are its own.)
     let page =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
-    for words in [
-        "You can act as this account because you are signed in as it.",
-        "This file is not a program an account can run.",
-        "What the check said",
-        "Add a program",
-        "Add program",
-        "The program was added.",
-        "Not added",
-        " as the program of ",
-        "The program was replaced.",
-        "The file was checked on this device and is a program.",
-        " The one that runs now stops being used.",
-        "These apps replace the program without asking you each time.",
-        "No app is trusted.",
-        "Replace program",
-        "Choose another file",
-        "Try again",
-        "Don't allow",
-        "Not replaced",
-        "Replace the program of ",
-        "this file is not a program this network can run.",
-        "What the network said",
-    ] {
+    // (Why the person may act as the account: the page's word for "signed in as it", as its table has it.)
+    assert!(
+        page.contains("    self: \"Signed in\",\n"),
+        "the page's ACCESS_WORDS does not say: Signed in"
+    );
+    for words in ["Apps you always trust", "No app is trusted.", "Don't allow"] {
         assert!(page.contains(words), "the page does not say: {words}");
     }
     let mut open = Open::new(
@@ -738,12 +755,14 @@ fn the_words_are_the_pages() {
     said += &open.press("Enter").text();
     open.model.step = Step::Idle;
     for tab in ["1", "2"] {
+        said += "\n";
         said += &open.press(tab).text();
     }
+    // (The whole line under the name is the page's word, and no more.)
+    assert!(said.lines().any(|line| line == "  Signed in"), "{said}");
     for words in [
-        "You can act as this account because you are signed in as it.",
         "The file was checked on this device and is a program. The one that runs now stops being used.",
-        "These apps replace the program without asking you each time.",
+        "These apps update a service of yours without asking you each time.",
         "No app is trusted.",
         "Replace program",
         "Try again",
@@ -752,4 +771,99 @@ fn the_words_are_the_pages() {
     ] {
         assert!(said.contains(words), "the terminal does not say: {words}\n{said}");
     }
+}
+
+#[test]
+fn what_is_shown_is_what_the_plugin_last_said_and_the_view_asks_for_nothing_to_be_read() {
+    let mut open = Open::new("alice", Dummy::default());
+    assert!(open.text().contains("  No app is trusted."));
+    // Another app asks, elsewhere: the plugin says so by itself, and the question is on the screen.
+    open.dummy.requests.push(request("r9", "shop", "alice"));
+    assert!(!open.text().contains("Allow shop"), "nothing was said yet");
+    open.pushed();
+    assert!(open
+        .text()
+        .contains("Allow shop to replace the program of alice?"));
+    // It is decided elsewhere, and a trust is given elsewhere: the same.
+    open.dummy.requests.clear();
+    open.dummy.trusted.push(TrustedApp {
+        account: "alice".into(),
+        app: "market".into(),
+        since: 1_779_000_000,
+    });
+    open.pushed();
+    let text = open.text();
+    assert!(
+        !text.contains("Allow shop") && text.contains("> @market"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_decision_changes_nothing_on_the_screen_until_the_plugin_says_what_became_of_it() {
+    let mut open = Open::new(
+        "alice",
+        Dummy {
+            requests: vec![request("r1", "shop", "alice")],
+            trusted: vec![TrustedApp {
+                account: "alice".into(),
+                app: "market".into(),
+                since: 1_779_000_000,
+            }],
+            silent: true,
+            ..Dummy::default()
+        },
+    );
+    let pushes = open.pushes;
+    // Allowed, and the call is answered; the plugin has not answered the open query anew.
+    open.press("a");
+    assert_eq!(open.dummy.did, ["answer r1 allow"]);
+    assert_eq!(open.pushes, pushes);
+    assert!(
+        open.text()
+            .contains("Allow shop to replace the program of alice?"),
+        "the view took the request away itself"
+    );
+    open.pushed();
+    assert!(open.text().contains("[Services]") && open.text().contains("> @market"));
+    // The same for a trust that is taken back.
+    open.press("x");
+    assert_eq!(open.dummy.did[1], "distrust alice market");
+    assert!(
+        open.text().contains("> @market"),
+        "the view took the row away itself"
+    );
+    open.pushed();
+    assert!(open.text().contains("  No app is trusted."));
+}
+
+#[test]
+fn the_view_says_it_is_not_updating_by_itself_only_while_the_answer_says_so() {
+    let mut open = Open::new("alice", Dummy::default());
+    let note = format!("\n  {NOT_FOLLOWED}\n");
+    assert!(!open.text().contains(&note), "{}", open.text());
+    open.dummy.unfollowed = true;
+    open.pushed();
+    assert!(open.text().contains(&note), "{}", open.text());
+    open.dummy.unfollowed = false;
+    open.pushed();
+    assert!(!open.text().contains(&note));
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_is_said_and_what_was_shown_stays() {
+    let mut open = Open::new(
+        "alice",
+        Dummy {
+            requests: vec![request("r1", "shop", "alice")],
+            ..Dummy::default()
+        },
+    );
+    open.model.requests_item(Err("It ended.".into()));
+    let text = open.text();
+    assert!(
+        text.contains("Allow shop to replace") && text.ends_with("\n  It ended."),
+        "{text}"
+    );
+    assert!(open.model.failed);
 }

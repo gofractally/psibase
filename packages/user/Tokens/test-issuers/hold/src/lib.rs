@@ -48,7 +48,11 @@ pub mod service {
         let tokens = Tokens::call();
         let mut last = 0;
         for i in 0..n {
-            let (from, to) = if i % 2 == 0 { (own, pocket) } else { (pocket, own) };
+            let (from, to) = if i % 2 == 0 {
+                (own, pocket)
+            } else {
+                (pocket, own)
+            };
             last = tokens
                 .transfer(
                     token_id,

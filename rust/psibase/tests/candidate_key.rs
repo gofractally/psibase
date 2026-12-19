@@ -1,8 +1,7 @@
 //! The digest a candidate's key signs to show that the account holds it
 //! (gofractally/psibase#2484): `psibase::candidate_key_digest` against the
-//! vector the Producers service's test reads. The vector is the node
-//! session's, doc/consensus/vectors/candidate-key.json at commit 5ac62029d
-//! of the branch claude/rs-sync, copied beside the service's test.
+//! vector the Producers service's test reads. The node and the service
+//! must agree on the encoded account and verifier in the signed bytes.
 
 use psibase::{candidate_key_digest, candidate_key_preimage, AccountNumber, Claim};
 
@@ -19,6 +18,11 @@ fn unhex(text: &str) -> Vec<u8> {
 
 #[test]
 fn the_digest_of_a_candidates_key_is_as_the_vector_says() {
+    assert_eq!(
+        VECTOR,
+        include_str!("../../../doc/consensus/vectors/candidate-key.json"),
+        "refresh the Producers fixture alongside the consensus vector"
+    );
     let vector: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
     let text = |name: &str| vector[name].as_str().unwrap().to_string();
     let account: AccountNumber = text("account").parse().unwrap();

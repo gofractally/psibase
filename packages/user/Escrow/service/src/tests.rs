@@ -502,13 +502,15 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
         .get()?;
     chain.finish_block();
 
-    // The seller reads the token service's history of the ticket's rows (it is their beneficiary).
+    // The seller reads its own history of the token from the token service
+    // (which takes no filter) and keeps the movements into the ticket's
+    // rows, of which it is the beneficiary.
     let login = chain.login(bob, tokens::Wrapper::SERVICE)?;
     let mut steps = Vec::new();
     let mut all = 0;
     for kind in [KIND_HELD, KIND_RELEASED] {
         let query = format!(
-            "query {{ history(user: \"bob\", tokenId: {}, address: {{trustee: \"escrow\", beneficiary: \"bob\", kind: {kind}, tag: \"{t1}\"}}, last: 50) {{ edges {{ node {{ seq transfer {{ from to amount memo data by }} }} }} }} }}",
+            "query {{ history(user: \"bob\", tokenId: {}, last: 50) {{ edges {{ node {{ seq transfer {{ from to amount memo data by }} }} }} }} }}",
             d.token
         );
         let reply: serde_json::Value =
@@ -526,6 +528,8 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
             // Each movement out of HELD is listed under both rows: count it once, where the funds arrive.
             if node["to"]["kind"].as_u64() != Some(u64::from(kind))
                 || node["to"]["trustee"] != "escrow"
+                || node["to"]["beneficiary"] != "bob"
+                || node["to"]["tag"].as_str() != Some(t1.to_string().as_str())
             {
                 continue;
             }

@@ -30,10 +30,48 @@ window's size, and reads what clpsi writes back, through a small terminal
   P5  the broker process killed under a terminal: the terminal says so
       on the whole screen, and Enter starts another
   P6  the same as P1 and P2 with `--private` (no broker process)
+  P7  the vault process is no terminal's; P8 signing in with the browser,
+      in a pty; P9 another app asks the wallet for a payment; P10 a browser
+      is each terminal's own
+  P11 SENDING IN THE BACKGROUND, end to end on the chain
+      (packages/user/Supervisor/BACKGROUND-SEND.md), with a real plugin: the
+      echo test plugin and the view of tests/background-view, run as the
+      app `nft`. That app's plugin sends a transaction OF ITS OWN ACCORD (a
+      wake, then `submit_under`) every time its view opens, whatever the
+      person's switch says, and asks the person when the switch is off;
+      nobody presses a key in it. What the chain applied is ASKED OF THE
+      CHAIN (the nft service's own queries, over the node's socket, as
+      nobody), two blocks later where nothing is expected. Two people of
+      one home of the phase's own:
+        A  the first opens the app: clpsi's OWN question is on the screen,
+           in its fixed sentences, the app's reason set apart as the app's
+           (`nft says:`, every row behind `│`); the send made before the
+           answer was refused; nothing reached the chain, nothing is kept
+        B  "Not now": the plugin is answered no, its next send is refused
+           in the host's words, nothing reaches the chain, `clpsi
+           background` lists the app as off with its reason
+        C  `clpsi background on nft` (after a no the app's own asking is
+           answered no with no question, so the command is the way), and
+           the app opened again: it sends ONE transaction with no key
+           pressed and nothing asked; it is applied ON THE CHAIN (the NFT
+           is that person's), and the person is told on both bars, clpsi's
+           sentence and `nft says: <its words>`, until F1 lets it go; one
+           broker process from A on read the switch the command wrote
+        D  `clpsi background off nft`, the app opened again: refused,
+           nothing more on the chain, nobody told, no question put
+        E  the first person's switch on again, the SECOND person signs in:
+           the list says no app has asked, the send is refused, the
+           question is put afresh; Allow: applied on the chain as that
+           person, and told; each person's answers are a file of their own
+      and it says, for each of A to E, which keys were pressed in clpsi's
+      screens and what was typed at the shell, and checks that nothing
+      asked for a passphrase, a password or a passkey.
 
 Nothing here waits by sleeping: every wait is for what the screen shows,
-for a process to end, or (once, P5) for the 700 ms in which clpsi itself
-does not take Enter on a notice, counted from when the notice was SEEN.
+for a process to end, (once, P5) for the 700 ms in which clpsi itself
+does not take Enter on a notice, counted from when the notice was SEEN, or
+(P11) for the chain's own answer, asked again a few times a second, with
+a bound.
 
 Every clpsi of this test has its own home (CLPSI_HOME: a directory beside
 the test's chain, never the user's `~/.clpsi`), its own node (a unix
@@ -43,8 +81,13 @@ The processes it ends are the ones it started: it knows their pids.
   CLPSI, CLPSI_NODE, CLPSI_DEV, CLPSI_ECHO, CLPSI_APPS as wallet_test.py;
   CLPSI_PORT [8778], CLPSI_CHAIN [$TMPDIR/clpsi-pty-chain].
   --keep leaves the chain running.
+  --only p11 runs P11 alone, on a chain of its own as ever (it has a home
+  and people of its own); --from p11 runs it alone on the chain a run with
+  --keep left, with new people (for working on that phase: no chain is
+  booted).
 """
 import codecs
+import copy
 import fcntl
 import os
 import re
@@ -484,6 +527,14 @@ class Broker:
             wait_exit(pid, WAIT)
 
 
+def net_row(s):
+    """The wallet's list has the row of the network's token: the token's
+    label at the start of a line, then its figures. The label is the
+    wallet's plugin's word for it (`w.net_label()`, read once in `main`),
+    never written here."""
+    return re.search(r'(?m)^\s*%s +[0-9]' % re.escape(w.net_label()), s.text()) is not None
+
+
 def landing(terminal, second_view=False):
     """The landing page of a signed-in user, drawn: its bar. (Nothing is
     read off the screen but by `until`: what was written is read in
@@ -659,7 +710,7 @@ def p3_nobodys_terminal(bob, broker, transcripts):
     b.send(b'\x1b[A')
     b.until(lambda s: '▸ 1  Wallet' in s.text(), 'and again')
     b.send(b'\r')
-    b.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
+    b.until(lambda s: 'Held for you' in s.text() and net_row(s) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
     check(alive(pid) and broker.pid() == pid and 'broker process of this session ended' not in b.screen.text(),
           'the other terminal keeps working (keys, the wallet opens) with the same broker process (pid %d): the hang-up was not its to hear' % pid)
     leaves(b, 'the other terminal')
@@ -694,7 +745,7 @@ def p4_an_app_that_does_not_open(bob, broker, transcripts):
     check(private[0] == 1 and private[1] == said, 'a private clpsi says the same words: %s' % (private[1] and private[1][-1][:140]))
     # The next terminal attaches to the process that stayed, and works.
     terminal = Terminal(bob, 'tokens')
-    terminal.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
+    terminal.until(lambda s: 'Held for you' in s.text() and net_row(s) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
     check(broker.pid() == pid and broker.started() == started, 'the next terminal attaches to the same process (pid %d) and its app opens' % pid)
     leaves(terminal, 'that terminal')
     transcripts.append(terminal.screen.transcript)
@@ -1021,6 +1072,438 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
     broker.none_left(pid, 'after both left')
 
 
+# ---------------------------------------------------------------------------
+# P11: sending in the background (packages/user/Supervisor/BACKGROUND-SEND.md)
+
+# The test app: the echo test plugin with the view of rust/clpsi/tests/background-view, run as the app `nft`,
+# whose service has an action anybody may send (`mint`): what the chain applied is read back from the chain.
+BG_APP = 'nft'
+# The app's own words (they are written in that view; here as a person reads them on the screen).
+BG_REASON = 'Mint a test NFT when this view opens. These will never use your fuel.'
+BG_WORDS = 'mint one test NFT, as the view opened'
+# clpsi's own sentences, as BACKGROUND-SEND.md fixes them.
+BG_NAME = 'Background transactions'
+BG_WOULD_LIKE = '%s would like to submit transactions in the background for the following purposes:'
+BG_MEANS = ['These may use your fuel.', 'You will be notified each time it acts.', 'You can change this at any time with `clpsi background`.']
+BG_KEYS = '↑↓ or a number, then Enter    Esc: refuse'
+BG_REFUSED = 'host: no view asked for this transaction: "Background transactions" is not switched on for %s as %s on this device'
+# What clpsi asks a person for before it uses a key: none of it may come up in this phase.
+BG_PROMPTS = ("vault's password", 'passphrase', 'passkey', 'password', 'sign this transaction')
+
+
+def bg_sure(condition, expected, found='', terminal=None):
+    """A check of this phase. Failed, it says what was expected, what was found instead, and (of a terminal)
+    what its screen held."""
+    if condition:
+        return check(True, expected)
+    held = '' if terminal is None else '\n--- the screen held (%dx%d) ---\n%s' % (terminal.screen.cols, terminal.screen.rows, terminal.screen.text())
+    raise AssertionError('%s%s%s' % (expected, '\n    BUT: %s' % found if found else '', held))
+
+
+def bg_app_says(screen, label):
+    """What the test app's view shows after `label` (its lines are `  <label><what>`, from the left edge);
+    None while it has not said it."""
+    for y in range(1, screen.rows - 1):
+        row = screen.row(y)
+        if row.startswith('  ' + label):
+            return row[2 + len(label):]
+    return None
+
+
+def bg_box(screen):
+    """The question clpsi has on the screen, as a person reads it: (what its top border says, its rows from
+    the top). None: no question is drawn whole."""
+    rows = [''.join(cells) for cells in screen.cells]
+    for y, top in enumerate(rows):
+        left, right = top.find('┏'), top.find('┓')
+        if left < 0 or right < left:
+            continue
+        lines = []
+        for row in rows[y + 1:]:
+            if len(row) <= right or row[right] not in '┃┛':
+                return None
+            if row[left] == '┗':
+                return top[left + 1:right].strip('━ '), lines
+            if row[left] != '┃':
+                return None
+            lines.append(row[left + 2:right].rstrip())
+        return None
+    return None
+
+
+def bg_question_fault(box, app, reason, selected):
+    """Why what `bg_box` read is NOT clpsi's own question for `app`, with the app's `reason` set apart as the
+    app's and the choice `selected` marked; '' where it is. Read as a person reads it, whatever the width of
+    the box: clpsi's sentence is the rows above `<app> says:`, the app's words are the rows under it, EVERY
+    one behind `│`, and nothing of the app's is anywhere else."""
+    header, lines = box
+    if header != 'clpsi asks, for the app %s' % app:
+        return 'its border says `%s`, not that clpsi asks, and for which app' % header
+    if lines[:2] != [BG_NAME, '']:
+        return 'it is not headed `%s`: %r' % (BG_NAME, lines[:2])
+    says = '  %s says:' % app
+    if says not in lines:
+        return 'no row `%s` sets the app\'s words apart: %r' % (says.strip(), lines)
+    at = lines.index(says)
+    own = ' '.join(lines[2:at - 1])
+    if lines[at - 1] != '' or own != BG_WOULD_LIKE % app:
+        return 'clpsi\'s own sentence above `%s` reads `%s`, not `%s` and an empty row' % (says.strip(), own, BG_WOULD_LIKE % app)
+    end = lines.index('', at) if '' in lines[at:] else len(lines)
+    theirs = lines[at + 1:end]
+    if not theirs or not all(row.startswith('  │ ') for row in theirs):
+        return 'not every row of the app\'s words is behind `│`: %r' % theirs
+    if ' '.join(row[4:] for row in theirs) != reason:
+        return 'the app\'s words under `%s` read `%s`, not `%s`' % (says.strip(), ' '.join(row[4:] for row in theirs), reason)
+    choices = ['%s %d. %s' % ('▶' if i == selected else ' ', i + 1, choice) for i, choice in enumerate(('Allow', 'Not now'))]
+    rest = [''] + BG_MEANS + [''] + choices + ['', BG_KEYS]
+    if lines[end:] != rest:
+        return 'under the app\'s words it reads %r, not clpsi\'s three sentences, Allow / Not now and the keys %r' % (lines[end:], rest)
+    return ''
+
+
+def bg_told(screen, app, words):
+    """Whether the bars tell of ONE applied background transaction of `app`, in clpsi's fixed sentence on the
+    title bar (and the key that lets it go) and the app's words, apart, on the last row."""
+    return (re.fullmatch(r' clpsi  ⚠ %s sent a background transaction\. It was applied\. +F1: seen' % re.escape(app), screen.row(0)) is not None
+            and screen.row(screen.rows - 1) == ' ⚠ %s says: %s' % (app, words))
+
+
+def bg_chain(home, service, path, body=None):
+    """What the CHAIN answers, asked OUTSIDE clpsi: the node's own door, over its socket. A query is sent with
+    the token of whoever is signed in on `home` (the network answers no query of nobody's: "sign-in
+    required"); what is asked for is what anybody signed in is told."""
+    command = ['curl', '-sS', '--max-time', '30', '--unix-socket', w.CHAIN + '/socket', 'http://%s.%s%s' % (service, w.HOSTNAME, path)]
+    if body is not None:
+        token = w.json.load(open(home + '/session.json'))['token']
+        command += ['-H', 'Content-Type: application/graphql', '-H', 'Authorization: Bearer ' + token, '-d', body]
+    reply = subprocess.run(command, capture_output=True, text=True)
+    try:
+        return w.json.loads(reply.stdout)
+    except ValueError:
+        raise AssertionError('the chain did not answer %s%s (%s): %r %r' % (service, path, body, reply.stdout[:300], reply.stderr[:300]))
+
+
+def bg_head(home):
+    """The number of the chain's head block."""
+    return int(bg_chain(home, 'transact', '/common/tapos/head')['blockNum'])
+
+
+def bg_blocks_on(home, count=2):
+    """Waits until the chain has made `count` more blocks: a transaction that was sent before this was called
+    is in one of them, if it is in any. (Asked of the chain a few times a second, with a bound; not slept.)"""
+    start, end = bg_head(home), time.time() + WAIT
+    while bg_head(home) < start + count:
+        if time.time() > end:
+            raise AssertionError('the chain made no %d blocks in %d s (its head is %d)' % (count, WAIT, bg_head(home)))
+        time.sleep(0.2)
+
+
+def bg_nft(home, nft):
+    """An NFT's id as the chain has it: `available` (never minted), or (`active`, its owner, its issuer)."""
+    said = bg_chain(home, BG_APP, '/graphql', 'query{nftStatus(nftId:%d){state nftDetail{owner{account} issuer{account}}}}' % nft)
+    status = (said.get('data') or {}).get('nftStatus')
+    if not status:
+        raise AssertionError('the chain did not say what NFT %d is: %r' % (nft, said))
+    detail = status.get('nftDetail')
+    return (status['state'], detail['owner']['account'], detail['issuer']['account']) if detail else status['state']
+
+
+def bg_next(home):
+    """The id the next `mint` with no id named takes (ids are given in order, and none is given twice)."""
+    said = bg_chain(home, BG_APP, '/graphql', 'query{firstAvailableId(begin:1)}')
+    try:
+        return int(said['data']['firstAvailableId'])
+    except (KeyError, TypeError, ValueError):
+        raise AssertionError('the chain did not say which NFT id is next: %r' % said)
+
+
+def bg_minted(home, first, by, more, what):
+    """A check: THE CHAIN has exactly the NFTs `by` names, in order, from id `first` on, and none after them
+    (each is one applied `mint` of that account, which owns it and issued it). `more`: one more than the
+    chain had is expected now, and is waited for (asked again, with a bound). Either way the answer that
+    counts is the one the chain gives once it has made two more blocks: nothing came after."""
+    read = lambda: ([bg_nft(home, first + i) for i in range(len(by) + 1)], bg_next(home))
+    wanted = ([('active', who, who) for who in by] + ['available'], first + len(by))
+    end = time.time() + WAIT
+    while more and read() != wanted and read()[0][-1] == 'available' and time.time() < end:
+        time.sleep(0.2)
+    bg_blocks_on(home)
+    found, following = read()
+    if (found, following) != wanted:
+        raise AssertionError('%s\n    BUT: asked of the chain, the NFT ids %d to %d are %r, and the next id is %d'
+                             % (what, first, first + len(by), found, following))
+    check(True, what)
+
+
+def bg_broker(user):
+    """The pid of the broker process of `user.name` on that home (it holds that person's lock, and wrote its
+    pid there), or None."""
+    for directory, _, files in os.walk(user.home):
+        if 'broker.lock' in files and os.path.basename(directory) == user.name:
+            with open(os.path.join(directory, 'broker.lock'), 'r+') as file:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    text = file.read().strip()
+                    return int(text) if text.isdigit() else None
+                fcntl.flock(file, fcntl.LOCK_UN)
+    return None
+
+
+def p11_background_send(transcripts):
+    print('P11: an app sends in the background only where the person switched that on: asked in clpsi\'s own sentences, '
+          'kept for each person, and the person is told of each transaction (a real plugin, a real chain)')
+    # A HOME OF THIS PHASE'S OWN, WITH TWO PEOPLE IN IT, made as the other phases make theirs: a key in the home's
+    # vault, an account on it, funded, signed in. (New ones every run, so that a run on a chain that was kept,
+    # `--from p11`, finds nobody who was asked before.)
+    run = 1
+    while os.path.exists('%s-homes/bg%d' % (w.CHAIN, run)):
+        run += 1
+    one = w.User('bg%d' % run)
+    one.name = 'ann%d' % run
+    one.dev = ['%s=%s/background' % (BG_APP, w.APPS) if word.startswith(BG_APP + '=') else word for word in one.dev] + ['--dev', 'www=' + w.APPS + '/www']
+    # One broker process for a person through all of it: what the person switches with a command between two
+    # of the app's sends is read by a process that was already running.
+    one.env['CLPSI_BROKER_GRACE_MS'] = LONG_GRACE
+    two = copy.copy(one)
+    two.name = 'ben%d' % run
+    presses, typed, mine = {}, {}, []
+
+    def press(terminal, phase, data, name, control):
+        """One key, of a control the screen shows at that moment (it is not pressed otherwise)."""
+        if control not in terminal.screen.text():
+            bg_sure(False, '%s: `%s` is on the screen, for %s to be pressed' % (phase, control, name), terminal=terminal)
+        presses.setdefault(phase, []).append(name)
+        terminal.send(data)
+
+    def command(user, phase, *words):
+        """One command line a person types at their shell: what it printed."""
+        typed.setdefault(phase, []).append('clpsi ' + ' '.join(words))
+        result = user.clpsi(*words, ok=False)
+        if result.returncode != 0:
+            bg_sure(False, '%s: `clpsi %s` ends well' % (phase, ' '.join(words)), '(exit %d) %s' % (result.returncode, result.stderr.strip()))
+        mine.append(result.stdout + result.stderr)
+        return result.stdout.rstrip('\n')
+
+    def app_bars(s, user):
+        """The bars are the app's own: clpsi's bar names the app and the person, the last row has the view's hint and the way out."""
+        return s.row(0).startswith(' clpsi  %s │ %s @ ' % (BG_APP, user.name)) and 'q leave' in s.row(s.rows - 1) and s.row(s.rows - 1).endswith('Ctrl-C leaves')
+
+    # (A screen is whole when its last row is the one that goes with it: rows are written from the top.)
+    asking = lambda s: bg_box(s) is not None and s.row(s.rows - 1).startswith(' ⚠ clpsi asks, for the app ') and s.row(s.rows - 1).endswith('(Esc refuses)')
+    done = lambda s, user: (bg_app_says(s, 'done') is not None and bg_box(s) is None
+                            and (app_bars(s, user) or s.row(s.rows - 1).startswith(' ⚠ %s says: ' % BG_APP)))
+
+    def opened(user, phase):
+        """The person opens the app, by its name, at their shell: its view answers. No key is pressed in it."""
+        typed.setdefault(phase, []).append('clpsi open ' + BG_APP)
+        terminal = Terminal(user, BG_APP, cols=160, rows=40)
+        terminal.until(lambda s: asking(s) or done(s, user),
+                       '%s: %s\'s view, and then a question of clpsi\'s or the view\'s `done`' % (phase, BG_APP))
+        return terminal
+
+    def unasked(terminal, phase):
+        """A check: the app opened and NOTHING IS ASKED of the person: no question of clpsi's is on the screen, and none was."""
+        box = bg_box(terminal.screen)
+        bg_sure(box is None and 'clpsi asks' not in terminal.screen.transcript, '%s: opened again, nothing is asked of the person: no question of clpsi\'s is on the screen, and none was' % phase,
+                'clpsi asks: %r' % (box,), terminal)
+
+    def settled(terminal, phase):
+        terminal.until(lambda s: done(s, terminal.user), '%s: the app\'s view has said all it does (`done`), and no question is up' % phase)
+
+    def keys_of(phase, why):
+        """What the person pressed in clpsi's screens in a phase, and what they typed at their shell: said, from this phase's own record of it."""
+        pressed = presses.get(phase, [])
+        print('  keys  %s: %d pressed%s. %s Typed at the shell: %s' % (phase, len(pressed), ' (%s)' % ', '.join(pressed) if pressed else '', why, '; '.join(typed.get(phase, [])) or 'nothing'))
+
+    def left(terminal, phase, what):
+        press(terminal, phase, b'\x03', 'Ctrl-C', 'Ctrl-C leaves')
+        code = terminal.ended()
+        bg_sure(code == 0 and not terminal.as_found(), '%s: Ctrl-C leaves %s (exit %d), the tty as it was found' % (phase, what, code), terminal.as_found())
+        transcripts.append(terminal.screen.transcript)
+        mine.append(terminal.screen.transcript)
+        terminal.close()
+
+    def signed(user):
+        """How many transactions of the app clpsi signed for this home, by its own log (one line for each it packs)."""
+        return w.log_of(user).count('transaction for %s (origin %s): %s.mint' % (BG_APP, BG_APP, BG_APP))
+
+    def listed(user, phase, rows, what):
+        said = command(user, phase, 'background')
+        bg_sure(said.split('\n') == rows, '%s: `clpsi background` %s: %r' % (phase, what, rows), 'it printed %r' % said.split('\n'))
+
+    no_app = ['%s: no app has asked' % BG_NAME]
+    row_of = lambda on: ['%s:' % BG_NAME, '  %s: %s' % (BG_APP, 'on' if on else 'off'), '      %s says: %s' % (BG_APP, BG_REASON)]
+    try:
+        one.create()
+        two.create()
+        check('signed in as ' + one.name in one.clpsi('login', one.name), '%s and %s are two people of one home (%s); %s is signed in' % (one.name, two.name, one.home, one.name))
+        first = bg_next(one.home)
+        bg_minted(one.home, first, [], False, 'before anything: the chain\'s next NFT id is %d, and nobody has it' % first)
+        before = signed(one)
+
+        # ---- A: the app is opened; it asks; nothing is sent before an answer
+        listed(one, 'A', no_app, 'as %s, before the app is opened, says that no app has asked' % one.name)
+        a = opened(one, 'A')
+        pid = bg_broker(one)
+        refused = BG_REFUSED % (BG_APP, one.name)
+        bg_sure(bg_app_says(a.screen, 'send 1: ') == 'REFUSED ' + refused,
+                'A: nothing is sent before an answer: the transaction the app\'s plugin sent of its own accord when it opened was refused, and the plugin was told why: `%s`' % refused,
+                'the app\'s view says `send 1: %s`' % bg_app_says(a.screen, 'send 1: '), a)
+        bg_sure(bg_app_says(a.screen, 'switch: ') == 'off', 'A: the app is told the switch is off for it: nobody was asked yet',
+                'its view says `switch: %s`' % bg_app_says(a.screen, 'switch: '), a)
+        box = bg_box(a.screen)
+        fault = 'no question is on the screen' if box is None else bg_question_fault(box, BG_APP, BG_REASON, 0)
+        bg_sure(not fault, 'A: clpsi\'s own question is on the screen, in its fixed sentences, with the app\'s reason SET APART as the app\'s (under `%s says:`, every row behind `│`), and Allow / Not now'
+                % BG_APP, fault, a)
+        print('\n'.join('        ' + line for line in ['┏━ %s' % box[0]] + ['┃ ' + line for line in box[1]]))
+        last = a.screen.row(a.screen.rows - 1)
+        bg_sure(last == ' ⚠ clpsi asks, for the app %s: %s  (Esc refuses)' % (BG_APP, BG_NAME) and 'sent a background transaction' not in a.screen.text()
+                and bg_app_says(a.screen, 'asked: ') is None,
+                'A: the last row says who asks (clpsi, for the app %s); the person is told of no transaction; the app waits for the answer' % BG_APP, 'the last row is `%s`' % last, a)
+        bg_minted(one.home, first, [], False, 'A: nothing reached the chain before an answer (asked of the chain, two blocks later: NFT %d is nobody\'s)' % first)
+        bg_sure(signed(one) == before, 'A: and clpsi signed nothing for the app (its log)', 'its log has %d more' % (signed(one) - before))
+        listed(one, 'A', no_app, 'still says that no app has asked: nothing is kept before an answer')
+        keys_of('A', 'The app was opened by its name and asked by itself.')
+
+        # ---- B: Not now: the app's send is refused, nothing reaches the chain, the list says off
+        press(a, 'B', b'\x1b[B', 'Down', '↑↓ or a number, then Enter')
+        a.until(lambda s: bg_box(s) is not None and not bg_question_fault(bg_box(s), BG_APP, BG_REASON, 1), 'B: Down marks `2. Not now` (the question otherwise as it was)')
+        press(a, 'B', b'\r', 'Enter', '▶ 2. Not now')
+        settled(a, 'B')
+        bg_sure(bg_app_says(a.screen, 'asked: ') == 'NOT NOW', 'B: Not now: the app\'s plugin is answered no', 'the app\'s view says `asked: %s`' % bg_app_says(a.screen, 'asked: '), a)
+        bg_sure(bg_app_says(a.screen, 'send 2: ') == 'REFUSED ' + refused,
+                'B: the transaction the app\'s plugin then sent of its own accord was refused, and the plugin was told why: `%s`' % refused,
+                'the app\'s view says `send 2: %s`' % bg_app_says(a.screen, 'send 2: '), a)
+        bg_sure(app_bars(a.screen, one) and 'sent a background transaction' not in a.screen.transcript,
+                'B: the question is gone, the bars are the app\'s again, and the person was told of no transaction', 'the bars are `%s` and `%s`' % (a.screen.row(0), a.screen.row(a.screen.rows - 1)), a)
+        bg_minted(one.home, first, [], False, 'B: nothing reached the chain (asked of the chain, two blocks later: NFT %d is nobody\'s)' % first)
+        bg_sure(signed(one) == before, 'B: and clpsi signed nothing for the app (its log)', 'its log has %d more' % (signed(one) - before))
+        listed(one, 'B', row_of(False), 'lists the app as off, with the app\'s reason as the app\'s')
+        keys_of('B', 'Both in clpsi\'s question.')
+
+        # ---- C: switched on with clpsi's command (after a no the app's asking again is answered no, unasked: D
+        # shows it; the command is what turns it on); the app then sends ONE transaction with no press
+        left(a, 'C', 'the app')
+        said = command(one, 'C', 'background', 'on', BG_APP)
+        bg_sure(said == '%s: on for %s. %s %s' % (BG_NAME, BG_APP, BG_MEANS[0], BG_MEANS[1]), 'C: `clpsi background on %s` says it is on, that it may use the person\'s fuel, and that they are told each time' % BG_APP,
+                'it printed `%s`' % said)
+        listed(one, 'C', row_of(True), 'lists the app as on')
+        c = opened(one, 'C')
+        unasked(c, 'C')
+        settled(c, 'C')
+        sent = bg_app_says(c.screen, 'send 1: ') or ''
+        bg_sure(bg_app_says(c.screen, 'switch: ') == 'on' and re.fullmatch(r'APPLIED [0-9a-f]{64}', sent) is not None,
+                'C: the app is told the switch is on, and the transaction its plugin sends of its own accord is applied: no key was pressed in the app',
+                'the app\'s view says `switch: %s` and `send 1: %s`' % (bg_app_says(c.screen, 'switch: '), sent), c)
+        bg_sure(bg_app_says(c.screen, 'asked: ') is None and bg_app_says(c.screen, 'send 2: ') is None,
+                'C: it sent ONE (the app does not ask, nor send again, where the switch is on)', terminal=c)
+        try:
+            c.until(lambda s: bg_told(s, BG_APP, BG_WORDS), 'the bars', seconds=20)
+            told = True
+        except AssertionError:
+            told = False
+        bg_sure(told, 'C: THE PERSON IS TOLD of it, in clpsi\'s fixed sentence on the title bar (`%s sent a background transaction. It was applied.` and `F1: seen`), '
+                'and the app\'s words for it apart, on the last row: `⚠ %s says: %s`' % (BG_APP, BG_APP, BG_WORDS),
+                'within 20 s of the app\'s own line the bars are `%s` and `%s`' % (c.screen.row(0), c.screen.row(c.screen.rows - 1)), c)
+        print('        %s\n        %s' % (c.screen.row(0), c.screen.row(c.screen.rows - 1)))
+        bg_minted(one.home, first, [one.name], True, 'C: IT IS APPLIED ON THE CHAIN, once (asked of the chain: NFT %d is %s\'s, minted by %s; NFT %d is nobody\'s)' % (first, one.name, one.name, first + 1))
+        bg_sure(signed(one) == before + 1, 'C: and clpsi signed one transaction for the app (its log)', 'its log has %d more' % (signed(one) - before))
+        bg_sure(bg_broker(one) == pid and pid is not None, 'C: by the broker process that refused the two before (pid %s): the switch a command wrote was read when the app sent' % pid, 'it is pid %s now' % bg_broker(one))
+        press(c, 'C', b'\x1bOP', 'F1', 'F1: seen')
+        c.until(lambda s: app_bars(s, one), 'C: F1 lets what was told go: the bars are the app\'s again')
+        bg_sure(bg_app_says(c.screen, 'send 1: ') == sent and bg_app_says(c.screen, 'done') is not None, 'C: F1 let it go and did nothing else: the app\'s view is as it was', terminal=c)
+        keys_of('C', 'Ctrl-C left the app before the command, F1 let go of what was told: none was pressed for the transaction.')
+
+        # ---- D: switched off with the command: the same send is refused, nothing reaches the chain, nobody is told
+        left(c, 'D', 'the app')
+        said = command(one, 'D', 'background', 'off', BG_APP)
+        bg_sure(said == '%s: off for %s.' % (BG_NAME, BG_APP), 'D: `clpsi background off %s` says it is off' % BG_APP, 'it printed `%s`' % said)
+        d = opened(one, 'D')
+        unasked(d, 'D')
+        settled(d, 'D')
+        said = [bg_app_says(d.screen, label) for label in ('switch: ', 'send 1: ', 'asked: ', 'send 2: ')]
+        bg_sure(said == ['off', 'REFUSED ' + refused, 'NOT NOW', 'REFUSED ' + refused],
+                'D: the app is told the switch is off, the same send is refused, its asking again is answered no (unasked: after a no, only the command turns it on), '
+                'and its next send is refused: `%s`' % refused, 'the app\'s view says %r' % said, d)
+        bg_sure(app_bars(d.screen, one) and 'sent a background transaction' not in d.screen.transcript, 'D: the person is told of no transaction: the bars are the app\'s', terminal=d)
+        bg_minted(one.home, first, [one.name], False, 'D: nothing more reached the chain (asked of the chain, two blocks later: NFT %d is still nobody\'s)' % (first + 1))
+        bg_sure(signed(one) == before + 1, 'D: and clpsi signed nothing more for the app (its log)', 'its log has %d more than the one' % (signed(one) - before - 1))
+        bg_sure(bg_broker(one) == pid, 'D: by the same broker process (pid %s)' % pid, 'it is pid %s now' % bg_broker(one))
+        listed(one, 'D', row_of(False), 'lists the app as off')
+        keys_of('D', 'Ctrl-C left the app before the command.')
+
+        # ---- E: the answer is each person's own: the second person of the home is asked afresh
+        left(d, 'E', 'the app')
+        command(one, 'E', 'background', 'on', BG_APP)
+        listed(one, 'E', row_of(True), 'as %s lists the app as on: the first person\'s yes stands' % one.name)
+        # (With the grace this phase gave it, the first person's broker process would outlive the change of
+        # person: the driver ends it, as the phases above end theirs. Not something the person types.)
+        one.clpsi('broker', 'stop')
+        if pid and not wait_exit(pid, WAIT):
+            raise AssertionError('E: %s\'s broker process (pid %s) did not end when it was asked to' % (one.name, pid))
+        said = command(two, 'E', 'login', two.name)
+        bg_sure('signed in as ' + two.name in said, 'E: the second person of the home signs in: %s' % two.name, 'it printed `%s`' % said)
+        listed(two, 'E', no_app, 'as %s says that no app has asked: the first person\'s yes is not this person\'s' % two.name)
+        e = opened(two, 'E')
+        theirs = BG_REFUSED % (BG_APP, two.name)
+        said = [bg_app_says(e.screen, label) for label in ('switch: ', 'send 1: ')]
+        bg_sure(said == ['off', 'REFUSED ' + theirs], 'E: %s\'s yes does not switch it on for %s: the app is told the switch is off, and what its plugin sent of its own accord is refused: `%s`'
+                % (one.name, two.name, theirs), 'the app\'s view says %r' % said, e)
+        box = bg_box(e.screen)
+        fault = 'no question is on the screen' if box is None else bg_question_fault(box, BG_APP, BG_REASON, 0)
+        bg_sure(not fault, 'E: and %s is asked afresh: clpsi\'s own question, as %s had it' % (two.name, one.name), fault, e)
+        bg_minted(one.home, first, [one.name], False, 'E: nothing reached the chain for %s before the answer (asked of the chain, two blocks later)' % two.name)
+        press(e, 'E', b'\r', 'Enter', '▶ 1. Allow')
+        settled(e, 'E')
+        sent = bg_app_says(e.screen, 'send 2: ') or ''
+        bg_sure(bg_app_says(e.screen, 'asked: ') == 'ALLOWED' and re.fullmatch(r'APPLIED [0-9a-f]{64}', sent) is not None,
+                'E: Allow: the app\'s plugin is answered yes, and the transaction it then sends of its own accord is applied',
+                'the app\'s view says `asked: %s` and `send 2: %s`' % (bg_app_says(e.screen, 'asked: '), sent), e)
+        try:
+            e.until(lambda s: bg_told(s, BG_APP, BG_WORDS), 'the bars', seconds=20)
+            told = True
+        except AssertionError:
+            told = False
+        bg_sure(told, 'E: and %s is told of it, as %s was' % (two.name, one.name), 'the bars are `%s` and `%s`' % (e.screen.row(0), e.screen.row(e.screen.rows - 1)), e)
+        bg_minted(one.home, first, [one.name, two.name], True, 'E: it is applied on the chain, once, as %s (asked of the chain: NFT %d is %s\'s; NFT %d is nobody\'s)' % (two.name, first + 1, two.name, first + 2))
+        press(e, 'E', b'\x1bOP', 'F1', 'F1: seen')
+        e.until(lambda s: app_bars(s, two), 'E: F1 lets what was told go: the bars are the app\'s again')
+        left(e, 'E', 'the app')
+        listed(two, 'E', row_of(True), 'as %s lists the app as on' % two.name)
+        files = sorted(os.path.join(directory, 'background.json')[len(one.home):] for directory, _, names in os.walk(one.home) if 'background.json' in names)
+        modes = [stat.S_IMODE(os.stat(one.home + path).st_mode) for path in files]
+        bg_sure([path.split('/')[-2] for path in files] == [one.name, two.name] and modes == [0o600, 0o600],
+                'E: the answers are kept for each person, in a file of their own that only the home\'s owner reads: %s' % ', '.join(files), 'found %r with modes %r' % (files, ['%o' % mode for mode in modes]))
+        two.clpsi('broker', 'stop')
+        command(one, 'E', 'login', one.name)
+        listed(one, 'E', row_of(True), 'as %s again still lists the app as on' % one.name)
+        keys_of('E', 'Ctrl-C left the app as %s; as %s, Enter was on `Allow`, F1 let go of what was told, Ctrl-C left.' % (one.name, two.name))
+
+        # ---- and nothing of a key was asked for anywhere in it
+        asked = sorted({prompt for prompt in BG_PROMPTS for text in mine if prompt in text.lower()})
+        bg_sure(not asked, 'A to E: no passphrase, password or passkey was asked for on any screen or by any command of this phase (%d screens and commands read): '
+                'the people signed in as the other phases\' do, and nothing after that asked for a key' % len(mine), 'found: %s' % ', '.join(asked))
+        secrets_kept(one, mine)
+    finally:
+        # What this phase started, and nothing else: its terminals, and the broker process of each of its two
+        # people (by the pid that process wrote under its own lock).
+        for terminal in [t for t in TERMINALS if t.user in (one, two)]:
+            try:
+                terminal.close()
+            except Exception:
+                pass
+        for user in (one, two):
+            try:
+                pid = bg_broker(user)
+                if pid and not wait_exit(pid, 0):
+                    os.kill(pid, signal.SIGTERM)
+                    if not wait_exit(pid, 10):
+                        os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+
+
 OPENER = None
 
 
@@ -1054,16 +1537,40 @@ def main():
     if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home == own or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
         sys.exit('this test runs on a chain, a port and clpsi homes of its own: not port %s, not homes in %s, and with no CLPSI_HOME given' % (w.PORT, home))
     for path in [w.CLPSI, os.path.join(os.path.dirname(w.CLPSI), 'vault.wasm'), w.PSIBASE, w.DEV + '/client/client-plugin.wasm', w.DEV + '/cli/cli.wasm',
-                 w.APPS + '/profiles/cli/cli.wasm', w.APPS + '/shop/cli/cli.wasm', w.APPS + '/www/client/client-plugin.wasm', w.APPS + '/www/cli/cli.wasm']:
+                 w.APPS + '/profiles/cli/cli.wasm', w.APPS + '/shop/cli/cli.wasm', w.APPS + '/www/client/client-plugin.wasm', w.APPS + '/www/cli/cli.wasm',
+                 w.APPS + '/background/client/client-plugin.wasm', w.APPS + '/background/cli/cli.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (rust/clpsi/dev-build.sh builds the modules; see the head of wallet_test.py)' % path)
+    # `--only p11`, `--from p11`: P11 alone (it has a home and people of its own, and needs nothing of the
+    # phases before it); `--from`, on the chain a run with --keep left.
+    alone = [sys.argv[i + 1:i + 2] for i, word in enumerate(sys.argv) if word in ('--only', '--from')]
+    if alone and alone != [['p11']]:
+        sys.exit('--only and --from name the one phase that runs alone: p11')
     stand_in_for_the_opener()
-    w.boot()
+    if '--from' not in sys.argv:
+        w.boot()
+    if alone:
+        try:
+            p11_background_send([])
+            print('\n%d checks passed (P11 alone)' % w.checks)
+        finally:
+            for terminal in list(TERMINALS):
+                try:
+                    terminal.close()
+                except Exception:
+                    pass
+            w.stop_vaults()
+            if '--keep' not in sys.argv:
+                w.stop()
+        return
     bob = w.User('bob')
     broker = Broker(bob)
     transcripts = []
     try:
         bob.create()
+        # (The network token's label, asked of the wallet's plugin here, in a
+        # clpsi of its own, before any broker process is counted.)
+        w.net_label()
         bob.dev = bob.dev + ['--dev', 'www=' + w.APPS + '/www']
         p1_attached(bob, broker, transcripts)
         p2_hang_up(bob, broker, transcripts)
@@ -1075,6 +1582,7 @@ def main():
         p10_a_browser_is_each_terminals_own(bob, broker, transcripts)
         p8_the_link_at_once(bob, broker, transcripts)
         p9_another_app_asks_for_a_payment(bob, broker, transcripts)
+        p11_background_send(transcripts)
         secrets_kept(bob, transcripts)
         print('\n%d checks passed' % w.checks)
     finally:

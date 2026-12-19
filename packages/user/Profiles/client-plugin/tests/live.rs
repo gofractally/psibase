@@ -104,7 +104,8 @@ fn a_save_shows_at_once_as_not_yet_confirmed_and_then_as_the_chain_says_in_every
         );
     }
     assert_eq!(host.reads.len(), reads);
-    assert_eq!(host.told("profile_changed"), 1);
+    // No view was sent an event to read by: the plugin has none.
+    assert_eq!(host.events, Vec::<String>::new());
 }
 
 #[test]
@@ -604,4 +605,169 @@ fn a_request_written_down_before_requests_had_a_reason_is_still_read() {
         (row.app.as_str(), row.asked_at, row.why),
         ("forum", 7, None)
     );
+}
+
+/// How often the plugin had the host read each table of the user's
+/// decisions whole since last asked: (Permission, Declined, Asked).
+fn ranged(host: &mut Host) -> (usize, usize, usize) {
+    (
+        host.ranged("Permission"),
+        host.ranged("Declined"),
+        host.ranged("Asked"),
+    )
+}
+
+#[test]
+fn the_users_decisions_reach_the_open_query_by_themselves_and_nothing_is_read_again() {
+    let mut host = Host::start();
+    let decisions = Prepared::new(DECISIONS);
+    let own = host.open("profiles", VIEW, decisions.request("{}"));
+    let item = host.item(own);
+    assert_eq!(
+        decisions.read(&item.answer),
+        json!({"data": {"permissions": [], "declined": [], "requests": []}})
+    );
+    // Read once: each table, whole.
+    assert_eq!(ranged(&mut host), (1, 1, 1));
+
+    // Another app asks. The view asked nothing more, and its query says the request.
+    broker::set_now(1_700_000_000_000);
+    let ask = psio::to_pssz(&("profiles".to_string(), "to greet you".to_string()));
+    let asked = host
+        .call_on("shop", "shop", "request_permission", ask)
+        .unwrap_err();
+    let answer = decisions.read(&host.item(own).answer);
+    assert_eq!(
+        answer["data"]["requests"],
+        json!([{"id": id_of(&asked), "app": "shop", "origin": "shop", "what": "profiles", "account": "", "why": "to greet you", "askedAt": 1700000000}])
+    );
+    // (Whether a request of that app is on record is the asking call's own read, once.)
+    assert_eq!(ranged(&mut host), (0, 0, 1));
+
+    // The user gives two apps a permission in their own view: in the order of the apps' names.
+    for app in ["wallet", "bank"] {
+        host.view("grant", psio::to_pssz(&(app.to_string(),)))
+            .unwrap();
+    }
+    let answer = decisions.read(&host.items(own).pop().unwrap().answer);
+    assert_eq!(
+        answer["data"]["permissions"],
+        json!([{"app": "bank", "what": "profiles", "since": 1700000000}, {"app": "wallet", "what": "profiles", "since": 1700000000}])
+    );
+    // The user says no to the app that asked: the request is gone and the no is listed, in ONE answer.
+    host.view("answer_request", psio::to_pssz(&(id_of(&asked), false)))
+        .unwrap();
+    let answer = decisions.read(&host.item(own).answer);
+    assert_eq!(answer["data"]["requests"], json!([]));
+    assert_eq!(
+        answer["data"]["declined"],
+        json!([{"app": "shop", "what": "profiles", "since": 1700000000}])
+    );
+    // A permission is taken back, and the no is forgotten.
+    host.view("revoke", psio::to_pssz(&("bank".to_string(),)))
+        .unwrap();
+    let answer = decisions.read(&host.item(own).answer);
+    assert_eq!(
+        answer["data"]["permissions"],
+        json!([{"app": "wallet", "what": "profiles", "since": 1700000000}])
+    );
+    host.view("ask_again", psio::to_pssz(&("shop".to_string(),)))
+        .unwrap();
+    let item = host.item(own);
+    assert_eq!(decisions.read(&item.answer)["data"]["declined"], json!([]));
+    // A no turned into a yes in the user's own view: one answer.
+    let asked = host
+        .call_on(
+            "shop",
+            "shop",
+            "request_permission",
+            psio::to_pssz(&("profiles".to_string(), String::new())),
+        )
+        .unwrap_err();
+    host.items(own);
+    host.ranges.clear();
+    host.view("grant", psio::to_pssz(&("shop".to_string(),)))
+        .unwrap();
+    let answer = decisions.read(&host.item(own).answer);
+    assert_eq!(answer["data"]["requests"], json!([]), "{asked}");
+    assert_eq!(
+        answer["data"]["permissions"][0]["app"],
+        json!("shop"),
+        "{answer}"
+    );
+    // What is held was never read again, and no view was sent an event to read by.
+    assert_eq!(ranged(&mut host), (0, 0, 0));
+    assert_eq!(host.events, Vec::<String>::new());
+    // A query opened now is answered from what is held: the same, and nothing is read for it.
+    let second = host.open("profiles", VIEW, decisions.request("{}"));
+    assert_eq!(decisions.read(&host.item(second).answer), answer);
+    assert_eq!(ranged(&mut host), (0, 0, 0));
+}
+
+#[test]
+fn a_decision_changes_what_is_answered_only_when_the_host_has_written_it() {
+    let mut host = Host::start();
+    let decisions = Prepared::new(DECISIONS);
+    let people = Prepared::new(PEOPLE);
+    let asked = host
+        .call_on(
+            "shop",
+            "shop",
+            "request_permission",
+            psio::to_pssz(&("profiles".to_string(), String::new())),
+        )
+        .unwrap_err();
+    let own = host.open("profiles", VIEW, decisions.request("{}"));
+    let shop = host.open("shop", "shop", people.request(&accounts(&[])));
+    assert_eq!(
+        decisions.read(&host.item(own).answer)["data"]["requests"][0]["id"],
+        json!(id_of(&asked))
+    );
+    assert_eq!(
+        people.read(&host.item(shop).answer)["data"]["permission"]["state"],
+        "asked"
+    );
+
+    // The user allows it. The host has not written the rows yet: nothing is said to anybody.
+    host.hold_writes = true;
+    let deciding = host.send(
+        "profiles",
+        VIEW,
+        "answer_request",
+        psio::to_pssz(&(id_of(&asked), true)),
+    );
+    assert!(host.reply(deciding).is_none(), "the decision is still out");
+    assert!(!host.held_writes.is_empty());
+    assert!(host.items(own).is_empty() && host.items(shop).is_empty());
+    // Written: both queries say so, by themselves, once.
+    host.release_writes();
+    assert!(host.reply(deciding).is_some());
+    let answer = decisions.read(&host.item(own).answer);
+    assert_eq!(answer["data"]["requests"], json!([]));
+    assert_eq!(answer["data"]["permissions"][0]["app"], "shop");
+    assert_eq!(
+        people.read(&host.item(shop).answer)["data"]["permission"]["state"],
+        "granted"
+    );
+
+    // Taken back: the same, written first.
+    host.hold_writes = true;
+    let taking = host.send(
+        "profiles",
+        VIEW,
+        "revoke",
+        psio::to_pssz(&("shop".to_string(),)),
+    );
+    assert!(host.reply(taking).is_none());
+    assert!(host.items(own).is_empty() && host.items(shop).is_empty());
+    host.release_writes();
+    assert_eq!(
+        decisions.read(&host.item(own).answer)["data"]["permissions"],
+        json!([])
+    );
+    assert_eq!(
+        people.read(&host.item(shop).answer)["data"]["permission"]["state"],
+        "none"
+    );
+    assert_eq!(host.events, Vec::<String>::new());
 }

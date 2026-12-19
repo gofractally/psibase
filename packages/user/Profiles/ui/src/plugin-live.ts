@@ -56,6 +56,18 @@ const said = (message: string | undefined) =>
  * Keeps one prepared query open for as long as somebody is signed in. `pick` takes what the page shows out of the
  * answer's data; undefined: the answer does not have it (the first field error is the reason).
  */
+/** Each open watch's way to ask again (`retry`). */
+const asksAgain = new Set<() => void>();
+
+/**
+ * EVERY WATCH IS ASKED FOR AGAIN, now: the person pressed for it after an answer that could not be read (the plugin
+ * could not be started, or the query ended). A live query asked for is what has the supervisor start the plugin if
+ * it is not started; nothing is asked on a timer.
+ */
+export const retry = () => {
+    for (const again of [...asksAgain]) again();
+};
+
 const watch = <Variables extends object, Data, T>(artifact: PqlArtifact, values: Variables, pick: (data: Data) => T | undefined, onItem: (item: Live<T>) => void): (() => void) => {
     const prepared = loadPrepared<Variables, Data>(artifact);
     let stop: (() => void) | undefined;
@@ -88,7 +100,12 @@ const watch = <Variables extends object, Data, T>(artifact: PqlArtifact, values:
         stop = undefined;
         if (user) open();
     };
+    const again = () => {
+        if (user) open();
+    };
+    asksAgain.add(again);
     const stops = [
+        () => void asksAgain.delete(again),
         plugin.onState(follow),
         // The plugin was started again, or the account changed: what was read is void, and it is asked anew.
         plugin.onSession((state) => {

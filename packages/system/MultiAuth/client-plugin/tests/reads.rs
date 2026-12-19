@@ -3,7 +3,7 @@
 //! `PROPOSAL_FIELDS`, `CLOSED_FIELDS`) and to the arguments the service's
 //! actions take.
 
-use auth_multi_client_plugin::api::{Act, Member, WrapAsk};
+use auth_multi_client_plugin::api::{Act, Invite, InvitedPerson, Member, WrapAsk};
 use auth_multi_client_plugin::*;
 use psibase::{AccountNumber, Action, MethodNumber};
 use serde_json::json;
@@ -33,6 +33,7 @@ fn a_record_is_read_as_the_service_wrote_it() {
             { "account": "", "keyService": "verify-sig", "key": "0aff10", "level": "view", "label": "auditor" },
         ],
         "membersHidden": true, "definedBy": "auth-multi",
+        "invited": [{ "person": "erin", "level": 3, "by": "alice" }, { "person": "frank", "level": 1, "by": "bob" }],
         "approvalsNeeded": 2, "approvers": 3, "public": false, "controlNeeded": 3,
         "lifetime": 604800, "changes": 4, "changed": "2026-12-14T02:15:00Z", "yourLevel": "approve",
     }))
@@ -42,6 +43,22 @@ fn a_record_is_read_as_the_service_wrote_it() {
         ("larimerllc", "active")
     );
     assert_eq!(record.members.len(), 2);
+    // Who is invited is said apart: no members.
+    assert_eq!(
+        record.invited,
+        [
+            InvitedPerson {
+                account: "erin".into(),
+                level: "approve".into(),
+                by: "alice".into()
+            },
+            InvitedPerson {
+                account: "frank".into(),
+                level: "view".into(),
+                by: "bob".into()
+            },
+        ]
+    );
     assert_eq!(
         (
             record.members[0].account.as_str(),
@@ -272,6 +289,49 @@ fn names_are_checked_before_they_go_into_a_query_or_an_action() {
 }
 
 #[test]
+fn people_to_invite_are_packed_as_invite_members_takes_them() {
+    let invite = |person: &str, level: &str| Invite {
+        person: person.to_string(),
+        level: level.to_string(),
+    };
+    let args = invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("frank", "view")],
+    )
+    .unwrap();
+    // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
+    let (role, invites) =
+        psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&args).unwrap();
+    assert_eq!(role, name("larimerllc"));
+    assert_eq!(
+        invites,
+        [
+            (name("erin"), 3, String::new()),
+            (name("frank"), 1, String::new())
+        ]
+    );
+    // What it says where an approver reads it.
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &args)),
+        "Invite 2 people to larimerllc"
+    );
+    let one = invite_members_args("larimerllc", &[invite("erin", "approve")]).unwrap();
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &one)),
+        "Invite erin to larimerllc"
+    );
+    // Nobody; somebody twice; the account itself; no level.
+    assert!(invite_members_args("larimerllc", &[]).is_err());
+    assert!(invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("erin", "view")]
+    )
+    .is_err());
+    assert!(invite_members_args("larimerllc", &[invite("larimerllc", "approve")]).is_err());
+    assert!(invite_members_args("larimerllc", &[invite("erin", "owner")]).is_err());
+}
+
+#[test]
 fn a_change_of_the_people_is_packed_as_set_record_takes_it() {
     let members = [
         Member {
@@ -424,13 +484,18 @@ fn a_viewer_and_a_stranger_are_refused_before_anybody_is_asked() {
 
 #[test]
 fn an_action_is_asked_about_by_the_hash_of_service_method_and_arguments() {
-    // The same pinned value as the page-side plugin's test: sha256 over
-    // "tokens" and "credit" as their numbers (least significant byte first)
-    // and the arguments 01 02 03, worked out apart from this code.
+    // A pinned value, the same as the page-side plugin's test has (../plugin/tests/logic.rs, PINNED_HASH),
+    // worked out apart from this code (Python's hashlib): sha256 over these 19 bytes,
+    //   00 00 00 00 f4 6a a6 1f   "tokens" as its number 0x1fa66af400000000, least significant byte first
+    //                             (doc/consensus/vectors/account-names.json, the row of `tokens`)
+    //   00 00 00 00 00 00 48 3b   "credit" as its number 0x3b48000000000000, least significant byte first
+    //                             (psio's Python coder: external/psio/python/src/psio/_names.py,
+    //                             `method_to_number`)
+    //   01 02 03                  the arguments
     let pay = act("larimerllc", "tokens", "credit", &[1, 2, 3]);
     assert_eq!(
         action_hash(&pay).unwrap(),
-        "cfa3a30f9f8932102eb27975998518787ae4f3e5c767e7e26eeb80fe09e995e7"
+        "d9d2398cd6835e6efdfb0d4c0fc3715e11626c514bc1b2107ebbb8d1edea7ef2"
     );
     assert_eq!(
         action_hash(&act("alice", "tokens", "credit", &[1, 2, 3])).unwrap(),

@@ -23,6 +23,12 @@ use quote::quote;
 use std::str::FromStr;
 use syn::{parse_quote, AttrStyle, Attribute, Item, ItemMod, ReturnType};
 
+/// A raw Rust identifier like `r#type` names the RPC method `type`, as in PSIO.
+fn method_name(ident: &syn::Ident) -> String {
+    use syn::ext::IdentExt;
+    ident.unraw().to_string()
+}
+
 /// `method_number` is the coder that gives an action its method number.
 pub fn service_macro_impl(
     attr: TokenStream,
@@ -162,7 +168,7 @@ fn process_mod(
         let mut psio_fns = Vec::new();
         for fn_index in action_fns.iter() {
             if let Item::Fn(f) = &mut items[*fn_index] {
-                check_method_number(method_number, f, &mut method_numbers);
+                check_method_number(method_number, "action", f, &mut method_numbers);
                 psio_fns.push(psio_interface_fn(f));
                 let mut invoke_args = quote! {};
                 let mut invoke_struct_args = quote! {};
@@ -181,7 +187,7 @@ fn process_mod(
                     invoke_struct_args,
                 );
                 let name = &f.sig.ident;
-                let name_str = name.to_string();
+                let name_str = method_name(name);
                 let output = match &f.sig.output {
                     ReturnType::Default => quote! {()},
                     ReturnType::Type(_, t) => quote! {#t},
@@ -281,6 +287,18 @@ fn process_mod(
         // of an event is `psio_history_events::args::<event>` (or
         // `psio_merkle_events`).
         for (kind, fns) in &event_fns {
+            // An event is stored under the number of its name: two of
+            // one kind may not share one, and none is 0.
+            let what = match kind {
+                EventType::History => "history event",
+                EventType::Merkle => "merkle event",
+            };
+            let mut event_numbers = IndexMap::new();
+            for (fn_index, _) in fns.iter() {
+                if let Item::Fn(f) = &items[*fn_index] {
+                    check_method_number(method_number, what, f, &mut event_numbers);
+                }
+            }
             let (trait_name, module_name, suffix) = match kind {
                 EventType::History => ("PsioHistoryEvents", "psio_history_events", "history"),
                 EventType::Merkle => ("PsioMerkleEvents", "psio_merkle_events", "merkle"),
@@ -472,6 +490,7 @@ fn process_mod(
                 type Database = #database_wrapper;
                 type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
+                const SERVICE_NAME: &'static str = #service_account;
                 #query_sdl
             }
         });

@@ -1192,6 +1192,41 @@ Each with the alternative that was not taken.
     installed app is its documented behaviour; a headless browser
     installs nothing.
 
+46. **Every app is used in Home, never at its own address** (the owner,
+    2026-12-17: "all apps need to be done within home, not own address").
+    The node answers a whole-page visit to an app's host by sending the
+    tab to `home.<network>/@<app>/<path>`, so the dock hands the tab, or
+    a new tab, to NO app's own address:
+    - a link that asks for a tab of its own and names an app's place
+      opens a tab AT THE DOCK'S ADDRESS for that place (its own app), or
+      shows that app in the dock (another app): `desk.ts` `linkWay`,
+      `tabAddress`; `ownTab` is the one place a tab is opened;
+    - an app that asks for the tab (`leave`) gets it only if its host
+      keeps its own address; for any other the page it names is a place
+      in its frame (`appMayLeave`, `leaveInDock`).
+    NOT CHANGED, and to be decided with the node's half: the line for an
+    address that names AN ACCOUNT THAT IS NOT AN APP (an issuer's terms,
+    a person's own site) still has its one link, "Open it", to that
+    account's own address in a tab of its own (`strayWords`). If the node
+    sends such a visit to Home as well, that link leads back to the same
+    line.
+    THE HOSTS THAT KEEP THEIR OWN ADDRESS are one list, the node's, said
+    once: `desk.ts` `keepsOwnAddress` (the dock, the sign-in page's host,
+    the vault, the front page, an invitation's page, and a node's own
+    `x-` services).
+    THE NETWORK'S OWN PAGES are framed without being in anybody's list
+    (the owner, 2026-12-13: an app is trusted as the producers are where
+    the producers speak for its account): an account the store does NOT
+    list is framed where the chain says its account is owned, one owner
+    above another, by an account of the producers' own (`roles-hooks.ts`
+    `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
+    page, "Account settings" in the account's menu, is shown that way, at
+    `/@accounts/<account>/<tab>`. An app the store lists is unchanged
+    (decision 45). A site of the network's own whose page does not come
+    up in the dock's frame (its policy does not let the dock frame it)
+    is not one of the dock's pages: the frame is taken away and the
+    address has the plain line it had before. NOT SHOWN ON A CHAIN YET.
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
@@ -1588,14 +1623,14 @@ it, each with what it needs.
 | In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
-| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
+| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
 | A text screen in the Terminal that needs the wallet's approval is told so and not shown the approval there | The Terminal's screens are held to a narrower rule than an app's page (decision 15) | The owner's decision whether a text screen may have the wider rule |
 | A window of another network opens as a separate browser window, after the dock's own question each time | That page must be signed in on its own network, which a frame cannot be; the dock asks so that nothing opens unasked | Nothing planned. Remembering a yes per app and host is possible |
 | In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |
 | The answer after a payment reads "paid" with no transaction id | The browser's key store hands back the block, not the id | The key store's side returning the id (Supervisor) |
 | Safari: nothing here is verified | The demo's `.localhost` names rule Safari out; no run on Safari itself | A run by hand on a network under a name Safari accepts |
 | An app cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
-| Files keeps one line of its own controls at the top of its page (search, upload); Exchange's sections are a line of tabs at the top on a wide screen and a 49 pt tab bar at the bottom on a phone | Their header strips are gone in the dock (12-10: Files, Contacts, Exchange; `data-dock-hide`, Exchange `html[data-dock]`); what a strip held that the person needs moved into the page | Nothing, unless the owner wants them elsewhere |
+| Files keeps one line of its own controls at the top of its page (search, upload) | Their header strips are gone in the dock (12-10: Files, Contacts; `data-dock-hide`); what a strip held that the person needs moved into the page | Nothing, unless the owner wants them elsewhere |
 | An account with MORE THAN ONE PASSKEY has settings that do not open under the second passkey | Each passkey makes its own vault secret; the bridge between them (a wrapper kept with the passkey list) is not built (Vault README) | The bridge; a decision |
 | The account's panel shows the account's name, not the name and picture of its profile | The dock does not read Profiles | A decision: one more read through a channel as Profile's view (decision 17) |
 | "Fill now" for a new account answers "nothing was added" | A new account's fuel is full, or it has no balance to buy fuel with: the plugin's own answer, said in words. A fill that moves tokens was not exercised on the demo chain | An account with a balance and fuel used up |
