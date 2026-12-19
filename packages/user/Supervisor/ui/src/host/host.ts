@@ -158,7 +158,7 @@ export type Payload =
      * top page once), on a channel the dock's top page has to this host; the frame posts it to the dock's top page
      * and to no other window (background-dock.ts `hearsActed`).
      */
-    | { kind: "dock-signed-elsewhere"; session: number; account: string; id: string; block: number; at: number }
+    | { kind: "dock-signed-elsewhere"; session: number; account: string; id: string; block: number; at: number; name: string }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }

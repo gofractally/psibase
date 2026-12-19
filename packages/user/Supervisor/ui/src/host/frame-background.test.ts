@@ -356,7 +356,7 @@ describe("TOLD: the host's word that an app sent a transaction in the background
 });
 
 describe("TOLD: a transaction applied as the account that this browser did not send (`dock-signed-elsewhere`; signed-applied.ts) goes through the same gate, AND AN ID ONCE", () => {
-    const elsewhere = (id: string, account = "alice") => ({ kind: "dock-signed-elsewhere" as const, session: 1, account, id, block: 379, at: 1_800_000_000_000 });
+    const elsewhere = (id: string, account = "alice") => ({ kind: "dock-signed-elsewhere" as const, session: 1, account, id, block: 379, at: 1_800_000_000_000, name: id.slice(0, 24) });
     const heard = (w: ReturnType<typeof aWindow>) => w.got.filter((g) => g.message?.payload?.kind === "dock-signed-elsewhere");
     const [A, B, C, D] = ["a1", "b2", "c3", "d4"].map((h) => h.repeat(32));
 

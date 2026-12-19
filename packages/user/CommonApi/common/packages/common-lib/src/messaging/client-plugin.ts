@@ -112,9 +112,12 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * `close`, said in its ready message (`answers`). The protocol grows by
  * adding: a frame that does not name a request is not sent it (the page
  * answers for it: "unavailable"), so a newer page works with an older
- * frame and the other way round.
+ * frame and the other way round. ("signed-elsewhere" is no request of a
+ * page's: it says the frame tells the dock of a transaction applied as
+ * the person that this browser did not send, and answers the dock's
+ * `signed-missed` and `signed-told`. Supervisor/SIGNED-LOG.md.)
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed", "signed-elsewhere"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 /**

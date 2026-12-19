@@ -37,7 +37,7 @@ import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
-import { isDockSignedRequest } from "./host/signed-dock";
+import { SIGNED_READER_APP, isDockSignedRequest } from "./host/signed-dock";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
@@ -319,5 +319,6 @@ window.addEventListener("message", (event) => {
 // The page waits for this before it opens its channel. It says nothing but
 // that this is the host-only frame and which messages it speaks.
 // `answers`: what this frame answers besides protocol 1's requests (a page asks only for what is named).
+// `signedReader`: the app that shows the person the log of what was sent (./host/signed-dock.ts `SIGNED_READER_APP`).
 if (window.parent !== window)
-    window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL, answers: [...CLIENT_HOST_ANSWERS] }, "*");
+    window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL, answers: [...CLIENT_HOST_ANSWERS], signedReader: SIGNED_READER_APP }, "*");

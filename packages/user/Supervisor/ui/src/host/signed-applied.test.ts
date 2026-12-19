@@ -258,7 +258,8 @@ describe("a transaction applied as the account that this browser did not send", 
         expect(h.told).toEqual([]);
         await time.pass(20);
         await h.reader.settled();
-        expect(h.told).toEqual([{ account: "alice", id, block: 400, at: heard }]);
+        // (`at` and `name` are the row's place: what a page reads that one row by.)
+        expect(h.told).toEqual([{ account: "alice", id, block: 400, at: heard, name: id.slice(0, 24) }]);
         expect(await store.list(CHAIN, "alice")).toEqual([{ v: 1, name: id.slice(0, 24), at: heard, path: "elsewhere", app: "", account: "alice", to: "", id, actions: [], actionCount: 0, claims: 0, proofs: 0, size: 0, applied: { block: 400, at: heard } }]);
         expect(stateOf((await store.list(CHAIN, "alice"))[0])).toBe("in-block");
     });
@@ -347,7 +348,7 @@ describe("a transaction applied as the account that this browser did not send", 
             for (const body of order === "the others' first" ? events : events.reverse()) h.hear(410, body);
             await time.pass(LAST_MS + 10);
             await h.reader.settled();
-            expect(h.told, order).toEqual([{ account: "alice", id, block: 410, at: heard }]);
+            expect(h.told, order).toEqual([{ account: "alice", id, block: 410, at: heard, name: id.slice(0, 24) }]);
             expect(await rowsOf(store), order).toEqual([{ path: "elsewhere", id, applied: 410, state: "in-block" }]);
             // One this browser sent: the event is written on its row, and nobody is told.
             const own = memorySigned();

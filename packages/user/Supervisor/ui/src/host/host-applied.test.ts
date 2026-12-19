@@ -175,7 +175,7 @@ describe("NOT SENT FROM THIS BROWSER is told to the dock, once, and to nobody el
         await h.pass(LAST_MS - 1);
         expect(carried.of("dock-signed-elsewhere")).toEqual([]);
         await h.pass(2);
-        expect(carried.of("dock-signed-elsewhere")).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice", id: ID, block: 11, at: T0 + 1000 }]);
+        expect(carried.of("dock-signed-elsewhere")).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice", id: ID, block: 11, at: T0 + 1000, name: ID.slice(0, 24) }]);
         expect(own.of("dock-signed-elsewhere")).toEqual([]);
         expect((await h.store!.list(CHAIN, "alice")).map((row) => [row.path, row.id, row.applied])).toEqual([["elsewhere", ID, { block: 11, at: T0 + 1000 }]]);
         // The node says the block's events again (its filter changed hands within the block): nothing more.

@@ -922,7 +922,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
     };
     /**
-     * The dock's five actions on the leave to read the person's log (./signed-dock.ts): given or taken back on an
+     * The dock's five actions on the leave to read the person's log, and its two on what the person was not told of (./signed-dock.ts): given or taken back on an
      * app's own channel `dock/<app>` or on the channel of a page the dock carries, and listed and switched on the
      * dock's own channel `dock`. Checked as the three above are, and answered the same way.
      */
@@ -1103,7 +1103,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
-        // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
+        // hosts, or one of its four on the background switches, or one of its seven on the log of what
         // was sent, or nothing: an action that is none of them is dropped, on every channel.)
         handle: (event: MessageEvent) =>
             void (isClientPluginRequest(event.data)

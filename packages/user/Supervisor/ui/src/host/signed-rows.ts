@@ -117,6 +117,8 @@ export type SignedRow = {
     answer?: NotedAnswer;
     /** The chain's event named this id (./signed-applied.ts). */
     applied?: SeenApplied;
+    /** On a row "elsewhere": when the dock said the person was told of it (ms; ./signed-dock.ts `signed-told`). None: nobody said so. */
+    told?: number;
 };
 
 export { type SeenApplied, type SignedState, idDiffers, stateOf } from "./signed-log";
@@ -204,13 +206,17 @@ export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow 
     if (answer) base = { ...base, answer };
     // (Nor is the chain's event lost to a note folded again: a note never has it.)
     const applied = row.applied ?? there.applied;
-    return applied ? { ...base, applied } : base;
+    if (applied) base = { ...base, applied };
+    // (Nor what the dock said of it.)
+    const told = row.told ?? there.told;
+    return told === undefined ? base : { ...base, told };
 };
 
 /** The row of a transaction this browser did not send: what the chain's event said, and when. Its name is the start of its id (a name is hex digits: signed-reader.ts). */
+export const elsewhereName = (id: string) => id.slice(0, 24);
 export const elsewhereRow = (account: string, id: string, seen: SeenApplied): SignedRow => ({
     v: 1,
-    name: id.slice(0, 24),
+    name: elsewhereName(id),
     at: seen.at,
     path: "elsewhere",
     app: "",
@@ -262,6 +268,17 @@ export type SignedStore = {
      * written on it; where there is none and `insert` is set, a row "elsewhere" is written.
      */
     sawApplied(chain: string, account: string, id: string, seen: SeenApplied, insert: boolean): Promise<SawApplied>;
+    /**
+     * The account's rows "elsewhere" that nobody has said the person was told of (`told` is not on them), newest
+     * first, `most` at the most; `more`: there are others.
+     */
+    missed(chain: string, account: string, most: number): Promise<{ rows: SignedRow[]; more: boolean }>;
+    /**
+     * THE PERSON WAS TOLD of the transactions with these ids (the dock's word): `at` is written on each row
+     * "elsewhere" of the account that has one of them and is not marked yet. Says how many were marked. A row this
+     * browser sent is never marked, nor is an id with no row.
+     */
+    told(chain: string, account: string, ids: string[], at: number): Promise<number>;
     /** The apps that asked, of this account on this network, by name: those with leave and those without. */
     readers(chain: string, account: string): Promise<Reader[]>;
     /** The app's line; undefined: it never asked. */
@@ -475,6 +492,43 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                     };
                 };
             }),
+        missed: (chain, account, most) =>
+            inStore<{ rows: SignedRow[]; more: boolean }>(HOST_SIGNED_STORE, "readonly", (store, done) => {
+                const found = { rows: [] as SignedRow[], more: false };
+                done(found);
+                const cursor = store.openCursor(ofAccount(chain, account), "prev");
+                cursor.onsuccess = () => {
+                    const at = cursor.result;
+                    if (!at) return;
+                    const row = at.value as SignedRow;
+                    if (row.path === "elsewhere" && row.told === undefined) {
+                        // (One past the most is enough to say there are others.)
+                        if (found.rows.length >= most) return void (found.more = true);
+                        found.rows.push(asked(row, account));
+                    }
+                    at.continue();
+                };
+            }),
+        told: (chain, account, ids, at) =>
+            inStore<number>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
+                let marked = 0;
+                done(0);
+                for (const id of new Set(ids)) {
+                    const mark = store.get(markOf(chain, account, id));
+                    mark.onsuccess = () => {
+                        const place = mark.result as Mark | undefined;
+                        if (!place) return;
+                        const key = [chain, filedAs(account), place.at, place.name];
+                        const got = store.get(key);
+                        got.onsuccess = () => {
+                            const row = got.result as SignedRow | undefined;
+                            if (!row || row.path !== "elsewhere" || row.told !== undefined) return;
+                            store.put({ ...row, told: at }, key);
+                            done(++marked);
+                        };
+                    };
+                }
+            }),
         readers: (chain, account) =>
             inStore<Reader[]>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 const found: Reader[] = [];
@@ -581,6 +635,25 @@ export const memorySigned = (): SignedStore => {
             rows.set(key(chain, filed, row.at, row.name), { chain, row });
             marks.set(mark, { at: row.at, name: row.name });
             return "inserted";
+        },
+        missed: async (chain, account, most) => {
+            const all = of(chain, account)
+                .filter((r) => r.path === "elsewhere" && r.told === undefined)
+                .sort(newest);
+            return { rows: all.slice(0, Math.max(0, most)), more: all.length > most };
+        },
+        told: async (chain, account, ids, at) => {
+            const filed = filedAs(account);
+            let marked = 0;
+            for (const id of new Set(ids)) {
+                const place = marks.get(key(chain, filed, id));
+                const k = place && key(chain, filed, place.at, place.name);
+                const row = k === undefined ? undefined : rows.get(k)?.row;
+                if (!row || row.path !== "elsewhere" || row.told !== undefined) continue;
+                rows.set(k!, { chain, row: { ...row, told: at } });
+                ++marked;
+            }
+            return marked;
         },
         readers: async (chain, account) =>
             [...leave.values()]

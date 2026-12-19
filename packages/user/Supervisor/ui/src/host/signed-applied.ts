@@ -50,7 +50,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { KIND_HISTORY, eventOf } from "./codec";
 import type { Listener } from "./events";
 import { type SeenApplied, type SignedSaid, fromBase64 } from "./signed-log";
-import { MOST_ROWS, type SignedStore, readSent } from "./signed-rows";
+import { MOST_ROWS, type SignedStore, elsewhereName, readSent } from "./signed-rows";
 import { HOST_SIGNED_SENDING } from "./storage-keys";
 
 const { record, list, tuple, bool, u64, fixedBytes } = psio;
@@ -94,7 +94,8 @@ export const appliedOf = (body: Uint8Array): { id: string; readers: bigint[] } |
 };
 
 /** A transaction applied as `account` that this browser did not send: what is known of it. `at`: when this host heard the event (ms). */
-export type Elsewhere = { account: string; id: string; block: number; at: number };
+/** `at` and `name`: the row's place in the log (what a page reads one row by). */
+export type Elsewhere = { account: string; id: string; block: number; at: number; name: string };
 
 /** This context's end of the channel of what is being sent (signed-log.ts). */
 export type SaidChannel = { post(what: SignedSaid): void; listen(heard: (what: unknown) => void): void; close(): void };
@@ -209,7 +210,7 @@ export const appliedReader = (deps: AppliedDeps): { listener: Listener; end(): v
         // one context whose writing made the row tells the person.
         if ((await write(true)) !== "inserted") return;
         await deps.store.trim(deps.chain, deps.account, MOST_ROWS).catch(() => 0);
-        deps.elsewhere({ account: deps.account, id, block, at: seen.at });
+        deps.elsewhere({ account: deps.account, id, block, at: seen.at, name: elsewhereName(id) });
     };
 
     return {

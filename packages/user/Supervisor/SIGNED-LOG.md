@@ -20,6 +20,7 @@ surprises").
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 | the chain's event | on a row, `applied: { block, at }`: `transact` said the transaction was applied as the account in that block; `at` is when this browser heard it |
 | a row "elsewhere" | `path: "elsewhere"`: a transaction applied as the account that this browser did not send. Its id, the block, when it was heard. No bytes, no app, no action: the event names none |
+| told | on a row "elsewhere", `told` (ms): when Home said the person had been shown it (`signed-told`). Until then Home is given the row when it asks what was missed |
 | a mark | store `sent`, at `[chain, ":" + account, id]`: where the row with that id is. It is how the event finds its row. (No text of an account has a `:` in it. `account` here and in a row's place is the account's one key, `filedAs`: a long name and the text of its number are the same.) |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
@@ -123,6 +124,22 @@ Home's top page talks to the `/host.html` frame it holds, in the envelope of its
 for the outside hosts and the background switches (`host/signed-dock.ts`; the frame answers
 ONLY the dock's top page, and tells only it).
 
+**What this frame has** is in its ready message, and Home sends it nothing that is not named
+there:
+
+```ts
+{ type: "CLIENT_HOST_READY", protocol, answers: [...], signedReader: "activity" }
+```
+
+| in `answers` | the frame has |
+|---|---|
+| `"signed"` | a page's `signed`, the question, and the five actions on the leave |
+| `"signed-elsewhere"` | the notice below, and `signed-missed` and `signed-told` |
+
+`signedReader` is THE APP FOR THE RECORD: the one app made to show the person this log. Home's
+own code names no app, so the frame names it. It says nothing of leave (that app asks as any
+other does) nor of whether the app is installed on this network.
+
 **Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
 `CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
 such call and asks nothing.
@@ -136,7 +153,7 @@ THAT PAGE's channel:
 ```
 
 The words of the question are Home's. What must be true in them: the app will see every
-transaction this device sent as the person, each app they used and each action; it is all or
+transaction this browser sent as the person, each app they used and each action; it is all or
 nothing; it can be taken back in Settings. `session` is the frame's own number (a question of
 a frame that was replaced is not this one's). `dock-signed-over` comes once when the question
 ends, whatever ended it (Home's own answer included), except where the page's channel closed.
@@ -177,17 +194,36 @@ A refusal is `{ id, ok: false, why }` and nothing changed:
 **The notice.** A transaction applied as the person that this browser did not send:
 
 ```ts
-{ kind: "dock-signed-elsewhere", session, account, id, block, at }
+{ kind: "dock-signed-elsewhere", session, account, id, block, at, name }
 ```
 
 `id` is the transaction's (64 hex digits), `block` the block the node named, `at` when this
 browser heard it (ms). It comes on one of the channels Home's top page holds to the host,
 whichever (on a node it came on `dock/appstore`): Home listens on all of them. It is posted
 only to the dock's top page entered as `account`, and an id once to a frame. Each notice is
-one transaction; nothing is batched here. The row is `signedLog`'s, at `path` "elsewhere"
-with that `id`. What must be true in Home's words: it was applied as the account and was not
-sent from this browser. Not "not by you" (their phone may have sent it), and not "final".
-With Home closed nobody is told; the row is there, and Activity shows it.
+one transaction; nothing is batched here. What must be true in Home's words: it was applied
+as the account and was not sent from this browser. Not "not by you" (their phone may have
+sent it), and not "final".
+
+**The row's place** is `at` and `name`: the row is `signedLog`'s, at `path` "elsewhere" with
+that `id`, and one row is read by `signedLog(account, { at, name })`. The app for the record
+shows it at `#/tx/<at>/<name>`, so a press on Home's line opens `<signedReader>` there. If
+that app has no leave yet, its first reading puts Home's question.
+
+**Posted once, and asked for after.** The notice is posted once for a browser, when the
+transaction is found, and only where Home's top page is open then: a page loaded again is not
+posted it again, and one found while Home was closed (another app's page was open) is a row
+and no notice. So Home asks, on `dock`, when it loads, and says when the person was shown:
+
+| action | Home sends | answered |
+|---|---|---|
+| `signed-missed` | on `dock`: `{ id }` | `{ id, ok: true, missed: [{ id, block, at, name }], more }`: the rows "elsewhere" of who is signed in that Home has not said the person was told of, newest first, 50 at the most. `more` is true or false: there are others |
+| `signed-told` | on `dock`: `{ id, ids }` | `{ id, ok: true }`. `ids`: transaction ids, 64 at the most a call (more, or anything that is not such a list: `not-a-line`). An id with no such row changes nothing |
+
+Home says `signed-told` for what a notice brought and for what `signed-missed` listed alike,
+once its line has been in view. A row that was told keeps when (`told`, ms) and is not listed
+again; it stays in the log. Refusals are the table's above (`not-the-dock` on any channel but
+`dock`). What was applied while no page at all was open is not found by either (#2719).
 
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
@@ -216,7 +252,7 @@ No page of an app and no plugin can reach that object.
   page of it is open in Home and it claims a press each time. Each question is Home's, in
   Home's words, and "Not now" holds for the next minute.
 - It cannot name another app or another account in a request.
-- With leave it reads everything of that account on that network on this device: each app
+- With leave it reads everything of that account on that network in this browser: each app
   the person used, each action, the bytes.
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log: older rows go past 5,000. It cannot pick which.
@@ -225,6 +261,9 @@ No page of an app and no plugin can reach that object.
   one from being raised: the channel is this origin's, and what an app sends through the
   supervisor has a row. A transaction an app sends as the person is the person's own row,
   with the app's name on it.
+- It cannot ask what the person was not told of, and cannot say they were told so that Home
+  stays silent: `signed-missed` and `signed-told` are answered only to the dock's top page,
+  on `dock`, for who is signed in. With leave it reads `told` on a row, as it reads the rest.
 
 WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
 
@@ -256,9 +295,9 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
   connection is back, from the block it last heard.
 - A person's devices telling each other what they send ("no surprises", the owner,
   2026-12-19). Until then every send from another device is "not sent from this browser".
-- Home's notification itself (its words, the system notification) is Home's. With Home
-  closed, nothing is shown until Activity is opened; a notice with no page open is the push
-  service's.
+- Home's notification itself (its words, the system notification) is Home's, and so is
+  asking `signed-missed` when it loads. With Home closed, nothing is shown until Home or
+  Activity is opened; a notice with no page open is the push service's.
 - More than 64 senders in one transaction: the chain tells the first 64, until
   gofractally/psibase#2720's fix is on it.
 - An action a service takes AS the account inside another's transaction is not announced:
@@ -292,7 +331,9 @@ No surprises: `signed-applied.test.ts` (the event as a node sent it, pinned; own
 asked, elsewhere, twice, several hosts, the late row), `signed-said.test.ts` (the channel, on
 a real `BroadcastChannel`), `host-applied.test.ts` (the host opens its connection and tells
 the dock, and only it), `frame-background.test.ts` (the frame's gate), `signed-erase.test.ts`
-(the eraser).
+(the eraser), `signed-missed.test.ts` (what the person was not told of: both stores, the
+dock's two actions and who they are answered to, the app the frame names),
+`signed-long-names.test.ts` (an account whose name is too long for its number).
 
 ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
