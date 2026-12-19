@@ -1517,3 +1517,119 @@ fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
     assert_eq!(here(&chain), card("To do"));
     Ok(())
 }
+
+/// The UI events of this service since they were last taken, as they were
+/// emitted: (index, audience, data).
+fn own_ui_events(chain: &Chain) -> Vec<(u8, event_wire::Audience, Vec<u8>)> {
+    chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == IPFS && e.kind == event_wire::Kind::Ui as u32)
+        .map(|emitted| {
+            let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
+            let (_, index, data) = event_wire::unpack_body(body).unwrap();
+            (index, audience, data.to_vec())
+        })
+        .collect()
+}
+
+/// WHO HEARS THAT A SITE CHANGED (gofractally/psibase#2705): everybody,
+/// where the site itself is served to everybody, which is the account's own
+/// word in the http service (`setPublic`: its host answers who is not
+/// signed in); the account alone otherwise. The event is the one it was:
+/// index 1, the account and then the folder, 40 bytes.
+///
+/// The fault this is for: a site that is NOT public told to everybody
+/// (bob's below, and alice's once she takes her word back), and the event
+/// of an account's FILES, which is never anybody else's.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_change_of_a_public_site_is_told_to_everybody_and_of_any_other_to_its_account_alone(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use event_wire::Audience;
+    // The site folder that holds `index.html` = `<p>one</p>` and nothing
+    // else, and the one that has `about.html` = `<p>about</p>` too: a
+    // folder's id is of its content, whoever's it is.
+    const ONE: &str = "d39309619100cdb68bce767d9bafbb8e04a678c65cbc073461c206a95d335535";
+    const TWO: &str = "1320b1a43ae7ca8925ca457e58ffe9ffc1f1d448841a64c3eca31059dfd49d9c";
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let (alice, bob) = people(&chain);
+    assert!(!http_server::Wrapper::push(&chain).isPublic(alice).get()?);
+    http_server::Wrapper::push_from(&chain, alice)
+        .setPublic(true)
+        .get()?;
+    chain.finish_block();
+    chain.take_events();
+
+    // The same site made by both, and the same file put into each: alice's
+    // is public, bob's is not.
+    for who in [alice, bob] {
+        let first = put_tree(&chain, who, &[("index.html", b"<p>one</p>")]);
+        Wrapper::push_from(&chain, who)
+            .setPath("/site".into(), first.to_string())
+            .get()?;
+        put(&chain, who, "/site/about.html", b"<p>about</p>");
+    }
+    chain.finish_block();
+    let events = own_ui_events(&chain);
+    let site_of = |who: AccountNumber| -> Vec<(Audience, String)> {
+        events
+            .iter()
+            .filter(|(index, _, data)| *index == 1 && data[..8] == who.value.to_le_bytes())
+            .map(|(_, audience, data)| {
+                assert_eq!(data.len(), 40, "the account, then the folder");
+                (audience.clone(), hex(&data[8..]))
+            })
+            .collect()
+    };
+    assert_eq!(
+        site_of(alice),
+        vec![
+            (Audience::Public, ONE.to_string()),
+            (Audience::Public, TWO.to_string())
+        ],
+        "a public site's change is told to everybody, with the data it had"
+    );
+    assert_eq!(
+        site_of(bob),
+        vec![
+            (Audience::of(&[bob.value]), ONE.to_string()),
+            (Audience::of(&[bob.value]), TWO.to_string())
+        ],
+        "a site that is not served to everybody is told to its account and nobody else"
+    );
+    assert_eq!(hex(&site_now(&chain, alice)), TWO);
+    // Nothing but the two accounts' site events has index 1, and the event
+    // of an account's files is that account's alone, public site or not.
+    assert_eq!(events.iter().filter(|(index, ..)| *index == 1).count(), 4);
+    let files: Vec<_> = events.iter().filter(|(index, ..)| *index == 0).collect();
+    assert!(!files.is_empty());
+    for (_, audience, data) in files {
+        let account = u64::from_le_bytes(data[..8].try_into().unwrap());
+        assert_eq!(
+            *audience,
+            Audience::of(&[account]),
+            "an account's files are told to it alone"
+        );
+    }
+
+    // She takes her word back: the next change is hers alone to hear.
+    http_server::Wrapper::push_from(&chain, alice)
+        .setPublic(false)
+        .get()?;
+    chain.finish_block();
+    chain.take_events();
+    Wrapper::push_from(&chain, alice)
+        .unpin("/site/about.html".into())
+        .get()?;
+    chain.finish_block();
+    let events = own_ui_events(&chain);
+    let site: Vec<_> = events.iter().filter(|(index, ..)| *index == 1).collect();
+    assert_eq!(site.len(), 1);
+    assert_eq!(
+        (site[0].1.clone(), hex(&site[0].2[8..])),
+        (Audience::of(&[alice.value]), ONE.to_string()),
+        "no longer public: no longer told to everybody"
+    );
+    Ok(())
+}
