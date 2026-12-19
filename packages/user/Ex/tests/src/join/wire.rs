@@ -259,27 +259,48 @@ fn asked_and_refused(w: &mut World) {
         &wire::mine_query(ALICE),
     );
     rig.both("mine, asked by nobody", None, &wire::mine_query(ALICE));
+    // The person's transfers with the exchange are the person's too: the same refusal, before the token
+    // service is asked anything.
     rig.both(
-        "transfers",
-        Some(ALICE),
+        "transfers, asked by another",
+        Some(BOB),
         &wire::transfers_query(ALICE, None),
     );
     rig.both(
-        "transfers before",
-        Some(ALICE),
-        &wire::transfers_query(ALICE, Some(7 << 32)),
+        "transfers, asked by nobody",
+        None,
+        &wire::transfers_query(ALICE, None),
     );
+    // Asked by the person: both ANSWER, and answer NO ROW (`PAIR_READS_EMPTY`), newest and before a time.
+    for (what, before) in [("transfers", None), ("transfers before", Some(7 << 32))] {
+        let (service, mock) = rig.both(what, Some(ALICE), &wire::transfers_query(ALICE, before));
+        for (who, body) in [("the service", service), ("the mock", mock)] {
+            let said: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                said["data"]["me"]["transfers"],
+                serde_json::json!({ "rows": [], "upTo": 0, "more": false }),
+                "{what}: {who}: {PAIR_READS_EMPTY}: {body}"
+            );
+        }
+    }
 }
 
 /// Where the real query service and the mock part, and what is said there:
 /// nowhere. (`me.transfers` is the token service's range read of the pair
-/// on both; the token service of today refuses it, and so does the mock's,
-/// in the same words: `asked_and_refused`.)
+/// on both: `PAIR_READS_EMPTY`.)
 const EXPECTED: [(&str, &str); 0] = [];
 
-/// What the token service refuses a read of one pair's transfers with, for
-/// every party: its links per pair are not built.
-pub const NO_PAIR_READ: &str = "ex has not turned on its counterparty index";
+/// OPEN (2026-12-19, with the owner). The token service answers one pair's
+/// transfers from the pair's chain, which holds only the transfers of rows
+/// opened with `Terms::LINKS`; a pair with no chain reads EMPTY and
+/// nothing is refused (Tokens/query-service, `transfersIn`). `ex` opens
+/// its rows without the bit (service/src/rules.rs, `TERMS_SPOT`), so the
+/// read of a person's transfers with the exchange answers no row on a
+/// chain, though the person has them
+/// ([`the_token_services_log_is_the_mocks`]: the party's own read holds
+/// them). The mock's token service answers the same where no trustee
+/// links (`MockTokens::links`). Red the day the rows are linked.
+pub const PAIR_READS_EMPTY: &str = "the pair (ex, a person) has no chain: ex's rows are not linked";
 
 /// THE TOKEN SERVICE'S LOG OF THE EXCHANGE'S TRANSFERS WITH PEOPLE against
 /// the mock's: the newest pages `ex` is a party of, read by the token
@@ -419,30 +440,25 @@ fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(
     for (what, service, mock) in &w.rig.refusals {
         eprintln!("NOTE join wire: both refuse {what}: the service {service:?}, the mock {mock:?}");
     }
-    // The person's root is the person's: asked by another or by nobody, both refuse. And the person's
-    // transfers with the exchange: `ex+1` asks the token service for the pair's, which it refuses
-    // today whoever asks; the mock's token service says the same words.
+    // The person's root is the person's: asked by another or by nobody, both refuse, the orders and the
+    // transfers alike, in the same words.
     let refused: Vec<&str> = w.rig.refusals.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         refused,
         [
             "mine, asked by another",
             "mine, asked by nobody",
-            "transfers",
-            "transfers before"
+            "transfers, asked by another",
+            "transfers, asked by nobody"
         ]
     );
     assert!(
-        w.rig.refusals[..2]
+        w.rig
+            .refusals
             .iter()
-            .all(|(_, service, mock)| service == mock && service.starts_with("permission denied")),
-        "{:?}",
-        w.rig.refusals
-    );
-    assert!(
-        w.rig.refusals[2..]
-            .iter()
-            .all(|(_, service, mock)| service == mock && service == NO_PAIR_READ),
+            .all(|(_, service, mock)| service == mock
+                && service
+                    == "permission denied: this is answered to 'alice1' only, signed in to ex"),
         "{:?}",
         w.rig.refusals
     );
