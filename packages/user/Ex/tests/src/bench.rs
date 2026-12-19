@@ -848,7 +848,9 @@ impl Bench {
         faults
     }
 
-    /// Everything a refused action must leave as it was: `ex`'s rows and
+    /// Everything a refused action, and a read, must leave as it was:
+    /// `ex`'s rows, stage 2's with them (the parts, each market's
+    /// parameters, clock and exit queue, every position and exit), and
     /// every row of the token service that `ex` or an account holds.
     pub fn picture(&self) -> String {
         let mut out = format!(
@@ -860,7 +862,20 @@ impl Bench {
         );
         for m in self.markets() {
             out += &format!("{:?}\n", self.pool(m.id));
+            out += &format!(
+                "{:?}\n{:?}\n{:?}\n{:?}\n",
+                self.params(m.id),
+                self.clock(m.id),
+                self.queue(m.id),
+                self.qgens(m.id)
+            );
         }
+        out += &format!(
+            "{:?}\n{:?}\n{:?}\n",
+            self.config2(),
+            self.positions(),
+            self.exits()
+        );
         for t in &self.tokens {
             for a in &self.accounts {
                 out += &format!("{t} {a} {} {}\n", self.spot(*a, *t), self.wallet(*a, *t));

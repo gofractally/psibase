@@ -221,6 +221,23 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
         .is_none());
     said(&b.chain);
 
+    // RULE 4b's READ on a market from before the upgrade: answered from the pool's row as it stands. The
+    // read is no clock step: the market still has no row of stage 2 after it, and it said nothing.
+    let p = b.pool(m1);
+    let answer = crate::Wrapper::push_from(&b.chain, bob)
+        .inProportion(m1, base, 1_000)
+        .get()?;
+    assert_eq!(
+        answer as u128,
+        (1_000 * (p.y as u128 + p.fy as u128)).div_ceil(p.x as u128 + p.fx as u128),
+        "the read's answer on market {m1}"
+    );
+    assert_eq!(
+        (b.params(m1), b.clock(m1), said(&b.chain)),
+        (None, None, Vec::new()),
+        "the read gave market {m1} a row of stage 2 or said an event"
+    );
+
     // `exitPool` AS STAGE 1 DECLARED IT (market, shares, atLeast), by a member from before the upgrade:
     // accepted, and it pays. It is market 1's first action: 16 and 8 come first.
     let (had_base, had_quote, pool) = (b.spot(bob, base), b.spot(bob, quote), b.pool(m1));

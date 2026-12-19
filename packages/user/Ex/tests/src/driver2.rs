@@ -77,6 +77,8 @@ const TEXTS2: &[&str] = &[
 enum Out {
     Nothing,
     Number,
+    /// A u64: the read's answer (rule 4b).
+    Amount,
     Take,
     Place,
     Enter,
@@ -235,6 +237,12 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
         "openMargin" => one(ex.openMargin(market(), tk("token")), Out::Nothing),
         "credit" => one(ex.credit(market()), Out::Nothing),
         "poke" => one(ex.poke(market()), Out::Nothing),
+        // Rule 4b, the read. (No vector this build plays has it under stage 2: `hold-read-answers` needs
+        // covers. It is not among STEPS_CLOCK, so the audit holds it to moving no clock.)
+        "inProportion" => one(
+            ex.inProportion(market(), tk("token"), arg(args, "amount")),
+            Out::Amount,
+        ),
         "setOpen" => one(ex.setOpen(arg(args, "bits") as u32), Out::Nothing),
         "setParams" => {
             let params = params_over(&args["params"], MarginParams::DEFAULTS)
@@ -442,7 +450,7 @@ fn audit_step(
         "take" if margin_mode => Some(was.max_levels as usize + 5),
         "take" | "payBack" => Some(was.max_levels as usize + 3),
         "toMargin" | "toSpot" | "withdrawMargin" | "credit" => Some(2),
-        "poke" | "openMargin" | "setOpen" | "setParams" => Some(0),
+        "poke" | "openMargin" | "setOpen" | "setParams" | "inProportion" => Some(0),
         // Rule 18: the shares; 18b: the two payments and the burn; 18c: and the shares that return.
         "exitPool" if config.open & part::QUEUE != 0 => Some(1),
         "claimExit" => Some(3),
@@ -685,6 +693,7 @@ pub fn run(chain: Chain, vector: &Value) -> Result<Tally, String> {
             let result = match out {
                 Out::Nothing => Value::Null,
                 Out::Number => returned::<u32>(&trace).map_or(Value::Null, |n| json!(n)),
+                Out::Amount => returned::<u64>(&trace).map_or(Value::Null, |n| json!(n)),
                 Out::Take => returned::<TakeResult>(&trace).map_or(Value::Null, |t| take_json(&t)),
                 Out::Place => returned::<PlaceResult>(&trace).map_or(Value::Null, |p| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned })),
                 Out::Enter => returned::<EnterResult>(&trace)

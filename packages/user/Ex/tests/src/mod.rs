@@ -16,5 +16,6 @@ mod indexed;
 mod join;
 mod measure2;
 mod proportion;
+mod proportion2;
 mod queries;
 mod upgrade;

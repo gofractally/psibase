@@ -466,6 +466,25 @@ What the service adds to that:
   runs, so the second amount is the answer of a read made just before, and the read inside the
   transaction is held to answer the same. Code calling from inside its own action needs a test
   service: a crate, a lock file entry and a build step outside what this package has.
+- UNDER STAGE 2 (`actions-2.md`, the note of 19 Dec at rule 4; `tests/src/proportion2.rs`). The
+  rule is not changed, and the service's read was already what the note asks: it answers from
+  `ex`'s own figures and makes no `Act`, so it steps no clock and is stopped by nothing. What
+  stage 2 adds is two ways to get it wrong that no test of stage 1 could see. (1) THE POOL'S ROW
+  OF THE TOKEN SERVICE IS NO LONGER THE MEASURE: it also holds what the exit queue has put aside
+  (I1'; with debt, more). The test puts dues aside, moves the price so that the row is in another
+  proportion than the pool, and holds the read to the figures; then ONE TRANSACTION of `poke`,
+  the read and `enterPool` with its answer converts nothing. (2) THE READ IS NO CLOCK STEP: with
+  shares waiting and the price off its average, a read in a later block leaves every row of `ex`
+  as it was (`Bench::picture` now holds stage 2's rows too) and says nothing, and the `poke`
+  after it finds the whole step still to be made. The same is held on a market from before the
+  upgrade (`tests/src/upgrade.rs`: the read gives it no row of stage 2), by the four
+  `proportion-` vectors through the picture, and by the world that writes down what it is asked
+  (it has stage 2's rows now, each saying its name).
+  NOT HELD HERE: when an answer is exact for a later entry once covers exist. In this build the
+  only thing a clock step moves in a pool is the exit queue's slice, and after a `poke` in the
+  same transaction nothing is left of it; what a cover made before the entry's legs does to the
+  answer is 2d's, and the model's text on it was still moving on 19 Dec. The stage 2 driver
+  knows the action; no vector this build plays has it (`hold-read-answers` needs covers).
 
 ## Building and testing
 

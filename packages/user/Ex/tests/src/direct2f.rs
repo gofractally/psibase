@@ -15,17 +15,17 @@ fn none() -> Pair {
     Pair { base: 0, quote: 0 }
 }
 
-fn ex(b: &Bench, who: AccountNumber) -> crate::Actions<ChainPusher<'_>> {
+pub(super) fn ex(b: &Bench, who: AccountNumber) -> crate::Actions<ChainPusher<'_>> {
     crate::Wrapper::push_from(&b.chain, who)
 }
 
 /// An action that must be accepted.
-fn sent(what: &str, trace: &TransactionTrace) {
+pub(super) fn sent(what: &str, trace: &TransactionTrace) {
     assert_eq!(refusal(trace), None, "{what}");
 }
 
 /// The market's parameters, by `ex`.
-fn set_params(b: &Bench, market: u32, params: MarginParams) {
+pub(super) fn set_params(b: &Bench, market: u32, params: MarginParams) {
     sent("setParams", &ex(b, EX).setParams(market, params).trace);
 }
 
@@ -34,7 +34,7 @@ fn open_queue(b: &Bench) {
 }
 
 /// `exitPool` behind QUEUE: `who` asks to leave with `shares`.
-fn ask(b: &Bench, who: AccountNumber, market: u32, shares: u64) {
+pub(super) fn ask(b: &Bench, who: AccountNumber, market: u32, shares: u64) {
     sent(
         "exitPool",
         &ex(b, who).exitPool(market, shares, none()).trace,
@@ -42,7 +42,7 @@ fn ask(b: &Bench, who: AccountNumber, market: u32, shares: u64) {
 }
 
 /// `enterPool` with `base` and `quote`: the shares it minted.
-fn enter(b: &Bench, who: AccountNumber, market: u32, base: u64, quote: u64) -> u64 {
+pub(super) fn enter(b: &Bench, who: AccountNumber, market: u32, base: u64, quote: u64) -> u64 {
     ex(b, who)
         .enterPool(market, base, quote, 0)
         .get()
