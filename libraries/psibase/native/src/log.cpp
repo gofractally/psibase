@@ -1236,8 +1236,13 @@ namespace psibase::loggers
                socket.bind(boost::asio::local::datagram_protocol::endpoint(tmp), ec);
                if (!ec)
                {
+                  // (what the destructor removes)
+                  mypath = tmp;
                   break;
                }
+               // (Never true inside this loop: when all five names fail, the
+               // socket stays unbound and still sends. Left as it is; giving
+               // up here would refuse a logger that works today.)
                else if (tries >= 5)
                {
                   throw std::system_error(ec);

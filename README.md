@@ -83,9 +83,11 @@ git submodule update --init --recursive
 mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=psidk ..
 make -j $(nproc)
-ctest -j $(nproc)
+../tests/run-suite.sh . -j $(nproc)
 make install
 ```
+
+`tests/run-suite.sh <build-dir> [ctest arguments]` runs `ctest` with one new folder as every test's temporary folder and removes it when the run ends, so a test that was killed leaves nothing behind (the folder is made in `/tmp`, or in `PSIBASE_TEST_ROOT`).
 
 The built product lives in `CMAKE_INSTALL_PREFIX` (`$CMAKE_BINARY_DIR/psidk` in the above example).
 

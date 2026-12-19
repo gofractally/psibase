@@ -1187,3 +1187,143 @@ fn a_line_through_a_relay_goes_on() {
         sim.assert_one_head();
     }
 }
+
+// ---- a node that follows a BFT chain is made one of its producers ----
+// (https://github.com/gofractally/psibase/issues/2679)
+
+/// A BFT chain of `start` and one more node, the one name of `change` that
+/// `start` has not, which follows the chain and is no producer. Its peers
+/// are the nodes `peers` names, or every node if that is empty. The view is
+/// moved on until `leads` leads it, and then the producers are set to
+/// `change`. Returns the lines "invalid view change" that were logged from
+/// the change on, and the words that say what the run was.
+fn a_follower_joins_a_bft_set(
+    seed: u64,
+    start: &[&str],
+    change: &[&str],
+    leads: &str,
+    peers: &[&str],
+) -> (Vec<String>, String) {
+    let joiner = change
+        .iter()
+        .find(|name| !start.contains(name))
+        .expect("a name that joins");
+    let mut sim = Sim::new(seed_or(seed));
+    sim.add_producers(&bft(start));
+    let joining = sim.add(joiner);
+    let count = sim.nodes.len();
+    let connect = |sim: &mut Sim| {
+        sim.connect_all();
+        if peers.is_empty() {
+            return;
+        }
+        for index in (0..count).filter(|&index| index != joining) {
+            if !peers.contains(&sim.nodes[index].name.to_string().as_str()) {
+                sim.disconnect(index, joining);
+            }
+        }
+    };
+    connect(&mut sim);
+    sim.boot(0, &bft(start));
+    sim.run_for(secs(15));
+    let leader_now =
+        |sim: &Sim| -> Option<usize> { (0..count).find(|&index| sim.is_leader(index)) };
+    for round in 0.. {
+        let leader = leader_now(&sim).unwrap_or_else(|| panic!("nobody leads\n{}", sim.describe()));
+        if sim.nodes[leader].name == account(leads) {
+            break;
+        }
+        assert!(round < 8, "{leads} never led\n{}", sim.describe());
+        // The leader is cut off until the others are in the next view.
+        let term = sim.node(leader).current_term;
+        sim.partition_by(|index| (index != leader).then_some(0));
+        let moved = sim.run_until(secs(120), millis(100), |sim| {
+            (0..count)
+                .filter(|&index| index != leader)
+                .all(|index| sim.node(index).current_term > term)
+        });
+        assert!(moved, "the view did not move on\n{}", sim.describe());
+        connect(&mut sim);
+        sim.run_for(secs(15));
+    }
+    sim.assert_one_head();
+    let term = sim.node(0).current_term;
+    let what = format!(
+        "BFT {} -> BFT {}: {joiner} joins in term {term}, which {leads} leads; its peers: {}",
+        start.join(" "),
+        change.join(" "),
+        if peers.is_empty() {
+            "every node".to_string()
+        } else {
+            peers.join(" ")
+        }
+    );
+    note(&what);
+    let before = warned().len();
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let producing = sim
+        .producing()
+        .unwrap_or_else(|| panic!("{what}: nobody is producing\n{}", sim.describe()));
+    sim.set_producers(producing, &bft(change));
+    sim.run_for(secs(15));
+    assert_final(&sim, &what);
+    let state = sim.node(0).chain.get_head_state();
+    assert!(
+        same_set(&state.producers, &bft(change)),
+        "{what}: the producers are {}\n{}",
+        state.producers,
+        sim.describe()
+    );
+    let lines = warned()[before..]
+        .iter()
+        .filter(|line| line.contains("invalid view change"))
+        .cloned()
+        .collect();
+    (lines, what)
+}
+
+fn assert_none(lines: &[String], what: &str) {
+    assert!(
+        lines.is_empty(),
+        "{what}: {} lines, the first (the node that logged it is in brackets):\n{}",
+        lines.len(),
+        lines[..lines.len().min(8)].join("\n")
+    );
+}
+
+/// The sets of the run in the issue, in the order of their account
+/// numbers: the old set's last producer leads and leaves, and the one that
+/// joins is second in the new set. (There the names are ra rb ca cb and
+/// ra rc rb ca, and they have that order only with long names; these
+/// have it without.)
+const ISSUE_2679: (&[&str], &[&str], &str) = (&["a", "c", "d", "e"], &["a", "b", "c", "d"], "e");
+
+/// The producer that joins announces its view at once, and the block it
+/// names is the last one it knows to be irreversible (a later block's
+/// data said so), with the prepares it happens to hold. A node that is
+/// no producer is sent no votes but those a peer holds when it passes
+/// the block on. Here its only peer is the leader, so it holds the
+/// leader's prepare and no other. A node checks the prepares of every
+/// view change of the term for as long as the term is not ready for the
+/// new set, and the node that joins keeps its own: when the first view
+/// change of another producer comes in it says "invalid view change ...
+/// Not enough confirmations: 1/3" about itself. No producer did anything
+/// wrong, and nothing above info is to be logged.
+#[test]
+fn no_node_refuses_the_view_change_of_a_producer_that_joins_a_bft_set() {
+    let (start, change, leads) = ISSUE_2679;
+    let (lines, what) = a_follower_joins_a_bft_set(2679, start, change, leads, &["e"]);
+    assert_none(&lines, &what);
+}
+
+/// Every node is its peer: each producer that passes the block on gives
+/// its votes with it, and the view change of the one that joins carries a
+/// quorum. (This is why the order of the names alone does not show the
+/// fault: what it takes is a node that is sent the block by fewer
+/// producers than a quorum.)
+#[test]
+fn no_node_refuses_the_view_change_of_a_producer_all_nodes_are_peers_of() {
+    let (start, change, leads) = ISSUE_2679;
+    let (lines, what) = a_follower_joins_a_bft_set(2679, start, change, leads, &[]);
+    assert_none(&lines, &what);
+}
