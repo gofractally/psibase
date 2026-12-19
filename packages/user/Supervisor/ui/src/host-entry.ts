@@ -38,7 +38,7 @@ import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
-import { noteLeft, noteSignedOut } from "./left-list";
+import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp } from "./signed-mark";
@@ -219,7 +219,7 @@ const host = createClientPluginHost(
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
+        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), forgetLeft, (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
     },
     chainId,
 );

@@ -8,12 +8,14 @@
 //     token the key store holds before it asks the vault to sign for a new one (Host auth `set-logged-in-user`),
 //     so a token left behind enters the app as its account with no key. LOGGING OUT retires the token at the node,
 //     has the host drop its cookie and forgets both (Host accounts `logout`, auth `log-out-user`).
-// What is under test is everything between the dock's page asking and those effects.
+// What is under test is everything between the dock's page asking and those effects, and what a sign-in page then
+// does with what the frame noted for it (../left-list.ts `takeUpLeft`, `endLeft`, as sign-in/main.ts wires them).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountFor, signedOutHere } from "../sign-in/device";
+import { endLeft, forgetLeft, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
+import { accountFor, appsEnteredAs, markSignedOut, rememberChoice, signedOutHere } from "../sign-in/device";
 import { serviceFromOrigin } from "./origin";
-import { browserDoors, endSession, endSessionAs, signOutOf } from "./sign-out";
+import { browserDoors, dropHostSession, endSession, endSessionAs, notes, signOutOf } from "./sign-out";
 
 const MINE = "https://supervisor.net.test";
 const originOf = (app: string) => `https://${app}.net.test`;
@@ -30,6 +32,8 @@ const world = () => {
     const tokens = new Map<string, string>();
     /** The hosts that do not answer (a request to one fails). */
     const down = new Set<string>();
+    /** An app at which the key store's part never comes back: where the frame is when its tab is closed. */
+    const stuck = { at: undefined as string | undefined };
     let made = 0;
     const logout = (app: string) => {
         const user = entered.get(app);
@@ -48,6 +52,7 @@ const world = () => {
         entered,
         tokens,
         down,
+        stuck,
         /** A sign-in page's round, or this frame's for an app the dock shows: `app` is entered as `account`, and the record says so. */
         enter: (app: string, account: string) => {
             let token = tokens.get(`${account} ${app}`);
@@ -85,6 +90,7 @@ const world = () => {
             },
             hostSignOutAs: async (origin: string, account: string) => {
                 const app = serviceFromOrigin(origin, MINE)!;
+                if (app === stuck.at) await new Promise<never>(() => undefined);
                 const was = entered.get(app);
                 if (was === account) logout(app);
                 return was;
@@ -103,28 +109,35 @@ const world = () => {
     };
 };
 
-/** The frame's sign-out for the page at `origin`, with the doors a document of the supervisor's origin has. */
-const signOut = (w: ReturnType<typeof world>, origin: string) => {
-    const noted: string[] = [];
-    const done = signOutOf(
+/** The frame's sign-out for the page at `origin`, with the doors a document of the supervisor's origin has (host-entry.ts, main.ts). */
+const signOut = (w: ReturnType<typeof world>, origin: string) =>
+    signOutOf(
         origin,
         browserDoors(
             (of) => endSession(of, w.supervisor),
             (app, account) => endSessionAs(app, account, w.supervisor, undefined, MINE),
+            forgetLeft,
             // (The vault forgets the account's key: Vault keystore.ts `ks/left` with the account.)
             async (_app, account) => void (account && w.keys.delete(account)),
-            (app, account) => void noted.push(account ? `${app} ${account}` : app),
+            notes(noteLeft, noteSignedOut),
             () => undefined,
         ),
         MINE,
     );
-    return { done, noted };
-};
+
+/** A sign-in page starts (sign-in/main.ts `start`): what was noted is taken up into its record, and each such app's session is ended from its side. Answers the apps whose host kept its session. */
+const signInPage = (w: ReturnType<typeof world>) =>
+    endLeft(takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }), {
+        logout: (app) => w.supervisor.hostSignOut(originOf(app)),
+        drop: (app) => dropHostSession(originOf(app)),
+    });
 
 describe("after Sign out in Home", () => {
     let w: ReturnType<typeof world>;
     beforeEach(() => {
         window.localStorage.clear();
+        takeLeft();
+        takeSignedOut();
         w = world();
         vi.stubGlobal("fetch", w.fetch);
         // ALICE is signed in at Home and has opened three apps; BOB, another account of this browser, is in a fourth.
@@ -136,7 +149,7 @@ describe("after Sign out in Home", () => {
     it("NO APP'S HOST ANSWERS AS THE PERSON WHO LEFT: the cookie of each is gone, the node takes none of that account's tokens, and the key store keeps none", async () => {
         // (Until then each answers a personal query as the person who is signed in.)
         for (const app of ["home", "ex", "chat", "files"]) expect(w.personal(app), app).toBe("1,000 AURUM");
-        expect(await signOut(w, originOf("home")).done).toBe(true);
+        expect(await signOut(w, originOf("home"))).toBe(true);
         for (const app of ["home", "ex", "chat", "files"]) {
             expect(w.personal(app), app).toBe("sign-in required");
             expect(w.cookies.has(app), app).toBe(false);
@@ -145,10 +158,12 @@ describe("after Sign out in Home", () => {
         }
         expect(w.nodeTakes("alice")).toBe(false);
         expect(w.keys.has("alice")).toBe(false);
+        // (All were ended here: nothing is left for a sign-in page to do.)
+        expect(takeLeft()).toEqual([]);
     });
 
     it("A SECOND PERSON WHO THEN SIGNS IN IS SHOWN NONE OF THE FIRST PERSON'S FIGURES: not at an app the first one had open, under Home or at its own address, and no sign-in page enters one as the first again", async () => {
-        await signOut(w, originOf("home")).done;
+        await signOut(w, originOf("home"));
         w.keys.add("carol");
         w.enter("home", "carol");
         // (An app Home shows asks its own host with the browser's cookies: nobody's, until it is entered as carol.)
@@ -163,7 +178,7 @@ describe("after Sign out in Home", () => {
     });
 
     it("ANOTHER ACCOUNT OF THIS BROWSER IS NOT TOUCHED: its app's host answers as it did, and the record says so", async () => {
-        await signOut(w, originOf("home")).done;
+        await signOut(w, originOf("home"));
         expect(w.personal("tokens")).toBe("7 AURUM");
         expect(w.entered.get("tokens")).toBe("bob");
         expect(w.nodeTakes("bob")).toBe(true);
@@ -173,7 +188,7 @@ describe("after Sign out in Home", () => {
     });
 
     it("AN APP'S OWN \"Log out\" LEAVES THAT APP ONLY: the dock and the other apps answer as the person still, and the key stays", async () => {
-        expect(await signOut(w, originOf("chat")).done).toBe(true);
+        expect(await signOut(w, originOf("chat"))).toBe(true);
         expect(w.personal("chat")).toBe("sign-in required");
         for (const app of ["home", "ex", "files"]) expect(w.personal(app), app).toBe("1,000 AURUM");
         expect(w.keys.has("alice")).toBe(true);
@@ -183,8 +198,7 @@ describe("after Sign out in Home", () => {
 
     it("A PAGE THAT IS NOT HOME'S CANNOT HAVE IT DONE: asked by any other app's page, signed in as the same account, no other app's session ends", async () => {
         for (const app of ["ex", "files", "tokens"]) {
-            const asked = signOut(w, originOf(app));
-            expect(await asked.done, app).toBe(true);
+            expect(await signOut(w, originOf(app)), app).toBe(true);
         }
         // (Each left its own. Home and chat, which did not ask, stand; alice's key is kept; she is not marked.)
         expect(w.personal("home")).toBe("1,000 AURUM");
@@ -198,22 +212,60 @@ describe("after Sign out in Home", () => {
         const record = window.localStorage.getItem(RECORD)!;
         w.enter("files", "bob");
         window.localStorage.setItem(RECORD, record);
-        expect(await signOut(w, originOf("home")).done).toBe(true);
+        expect(await signOut(w, originOf("home"))).toBe(true);
         expect(w.personal("files")).toBe("7 AURUM");
         expect(w.personal("ex")).toBe("sign-in required");
     });
 
-    it("AN APP WHOSE HOST DOES NOT ANSWER: not done, said to the sign-in pages by a note of that app; every other app's session is ended, the key is forgotten, and no token is left to enter that app with", async () => {
+    it("AN APP WHOSE HOST DOES NOT ANSWER: not done; every other app's session is ended, the key is forgotten, and no token is left to enter that app with; the app stays noted, and a sign-in page ends its session once the host answers", async () => {
         w.down.add("chat");
-        const asked = signOut(w, originOf("home"));
-        expect(await asked.done).toBe(false);
-        expect(asked.noted).toEqual(["chat"]);
+        expect(await signOut(w, originOf("home"))).toBe(false);
         for (const app of ["home", "ex", "files"]) expect(w.personal(app), app).toBe("sign-in required");
         expect(w.keys.has("alice")).toBe(false);
         // (The token was given up at the node before the host was asked: its cookie, which could not be dropped, opens nothing.)
+        expect(w.cookies.has("chat")).toBe(true);
         expect(w.personal("chat")).toBe("sign-in required");
         expect(w.nodeTakes("alice")).toBe(false);
         expect(accountFor("chat") || undefined).toBeUndefined();
         expect(signedOutHere("alice")).toBe(true);
+        // The sign-in page the dock's page then visits: the host still does not answer, and the app is noted again.
+        expect(await signInPage(w)).toEqual(["chat"]);
+        expect(w.cookies.has("chat")).toBe(true);
+        // The next one, the host answering: its cookie is gone, and nothing is noted any more.
+        w.down.delete("chat");
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.cookies.has("chat")).toBe(false);
+        expect(w.entered.has("chat")).toBe(false);
+        expect(takeLeft()).toEqual([]);
+        // (Bob's app, which none of this was about, is as it was.)
+        expect(w.personal("tokens")).toBe("7 AURUM");
+    });
+
+    it("THE TAB IS CLOSED WHILE IT IS AT WORK: the key is forgotten and nobody is entered anywhere by the record already; the apps it had not reached answer as the person until a sign-in page is opened, which ends them before anybody signs in", async () => {
+        w.stuck.at = "chat";
+        void signOut(w, originOf("home"));
+        for (let i = 0; i < 50; ++i) await Promise.resolve();
+        // (Where it was: `home` and `ex` ended; `chat` being ended, `files` not reached.)
+        expect(w.personal("ex")).toBe("sign-in required");
+        expect(w.keys.has("alice")).toBe(false);
+        expect(signedOutHere("alice")).toBe(true);
+        for (const app of ["home", "ex", "chat", "files"]) expect(accountFor(app) || undefined, app).toBeUndefined();
+        expect(w.personal("chat")).toBe("1,000 AURUM");
+        expect(w.personal("files")).toBe("1,000 AURUM");
+        // The sign-in page, which whoever signs in next passes first.
+        w.stuck.at = undefined;
+        expect(await signInPage(w)).toEqual([]);
+        for (const app of ["home", "ex", "chat", "files"]) expect(w.personal(app), app).toBe("sign-in required");
+        expect(w.nodeTakes("alice")).toBe(false);
+        expect(w.personal("tokens")).toBe("7 AURUM");
+        expect(accountFor("tokens")).toBe("bob");
+    });
+
+    it("MORE APPS THAN THE NOTE HOLDS, and the first of them could not be ended: it is among those noted for the sign-in pages all the same", async () => {
+        const many = Array.from({ length: 18 }, (_, i) => `app${String.fromCharCode(97 + i)}`);
+        for (const app of many) w.enter(app, "alice");
+        w.down.add("ex");
+        expect(await signOut(w, originOf("home"))).toBe(false);
+        expect(takeLeft()).toEqual(["ex"]);
     });
 });

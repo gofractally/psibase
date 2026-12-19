@@ -54,6 +54,12 @@ export const noteLeft = (app: string): void => {
     write(namesIn([...read().filter((each) => each !== app), app].join(".")));
 };
 
+/** For the frame under the dock's page: `app` was noted until its session was ended, and it was (host/sign-out.ts). */
+export const forgetLeft = (app: string): void => {
+    const apps = read();
+    if (apps.includes(app)) write(apps.filter((each) => each !== app));
+};
+
 /** For a sign-in page, as it starts: the apps that were noted, once. The cookie is removed. */
 export const takeLeft = (): string[] => {
     const apps = read();

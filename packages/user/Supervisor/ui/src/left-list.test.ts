@@ -2,7 +2,7 @@
 // sign-in pages where their records could not be written (left-list.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { endLeft, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+import { endLeft, forgetLeft, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
 
 describe("the note of apps that were left", () => {
     beforeEach(() => void takeLeft());
@@ -12,6 +12,17 @@ describe("the note of apps that were left", () => {
         noteLeft("btcwallet");
         noteLeft("tokens");
         expect(takeLeft()).toEqual(["btcwallet", "tokens"]);
+        expect(takeLeft()).toEqual([]);
+    });
+
+    it("an app noted until its session was ended is dropped from it once it was, and no other is", () => {
+        for (const app of ["chat", "files", "ex"]) noteLeft(app);
+        forgetLeft("files");
+        // (One that was never noted: nothing changes.)
+        forgetLeft("tokens");
+        expect(takeLeft()).toEqual(["chat", "ex"]);
+        noteLeft("chat");
+        forgetLeft("chat");
         expect(takeLeft()).toEqual([]);
     });
 

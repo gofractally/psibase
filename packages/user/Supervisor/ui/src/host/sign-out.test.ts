@@ -18,6 +18,7 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
                 await logout(origin);
             },
             end: async (app: string, account: string) => void done.ended.push(`${app}:${account}`),
+            settled: (app: string) => void done.ended.push(`settled ${app}`),
             left: async (app: string) => {
                 done.left.push(app);
                 done.order.push("left");
