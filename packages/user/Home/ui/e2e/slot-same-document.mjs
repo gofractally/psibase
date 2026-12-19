@@ -2,15 +2,17 @@
 // browser engine at a time, headless, one window size. What is held is WHAT A PERSON SEES in the app's place in
 // Home: the app's page, or the dock's cover with its words.
 //
-// THE FINDING. Home cannot read where a frame is; it counts the frame's `load`s (src/slot.ts), and a load it did
-// not start covers the slot ("<App>'s page left for another page. Reload <App>"). An engine gives the frame's owner
-// a `load` for some moves INSIDE one document as well, with no document asked for. Measured here, 2026-12-19, in
-// Playwright's builds (WebKit 27.2, Chromium 159):
+// THE FINDING. Home cannot read where a frame is; it counts the frame's `load`s (src/slot.ts). An engine gives the
+// frame's owner a `load` for some moves INSIDE one document as well, with no document asked for. Measured here,
+// 2026-12-19, in Playwright's builds (WebKit 27.2, Chromium 159):
 //   a fragment link, `location.hash`                         WebKit yes   Chromium no
 //   `pushState`, `replaceState` themselves                   no           no
 //   Back or Forward to a place the page made                 WebKit yes   Chromium no
 //   Back to the place the frame STARTED at                   WebKit yes   Chromium YES
-// So a page that only moved within itself was covered: in WebKit at any of them, in Chromium at Back to its start.
+// While every load the dock did not start covered the slot for good ("<App>'s page left for another page. Reload
+// <App>"), a page that only moved within itself was covered: in WebKit at any of them, in Chromium at Back to its
+// start. THE RULE NOW (src/slot.ts): at such a load the dock covers the page and asks it whether it is still there
+// (`still`); the page library answers, and the page is shown again.
 //
 // THE CASES, each on a dock loaded anew, each started by ONE PRESS on something the page shows:
 //   (a) the page's own link `<a href="#x">` is followed            the page stays
@@ -19,12 +21,27 @@
 //   (d) the page calls `history.replaceState`                       the page stays
 //   (t) the person types into a field that keeps its text in the    the page stays, and every key arrives in the
 //       fragment (`location.hash` at every key)                     field
-//   (h) the page pushes two places of ANOTHER PATH, then Back to    the page stays
-//       the first of them (a page that routes with `pushState`)
 //   (e) the page calls `location.reload()`                          covered, with the dock's words
 //   (f) the frame follows a link to another path of its own origin  covered, with the dock's words
 //   (g) the frame goes to another origin                            covered, with the dock's words; the cover's one
 //                                                                   press brings the app back
+//   (m) the page hands the word of its load to a page of ANOTHER    covered, with the dock's words; that page was
+//       ORIGIN and loads it in its frame; that page says it back    posted nothing by the dock
+// AND WHAT THE RULE DOES NOT DO, each said by name where it is walked:
+//   (h) KNOWN LIMIT: the page pushes two places of ANOTHER PATH,    covered where the engine reports that Back as a
+//       then Back to the first of them: its answer says a path      load (the page stays where it reports none)
+//       the dock did not start
+//   (k) KNOWN LIMIT: the page hands the word of its load to a       UNCOVERED: the answer proves the app's origin,
+//       SECOND DOCUMENT OF ITS OWN ORIGIN and loads it in its       not the document
+//       frame; that document answers the dock's question
+//   (o) a page built on the page library FROM BEFORE the question   covered where the engine reports the move as a
+//       follows its own link `<a href="#x">` (only with LIB_BEFORE) load, as it was before the rule
+//
+// THE COVER IS MEASURED. For every load inside a document the walk reads, on the dock's page, when the dock covered
+// the frame and when it uncovered it (by that page's own clock, which ticks in whole milliseconds in WebKit), and
+// whether a turn of `requestAnimationFrame` found the cover up. A HEADLESS BROWSER DRAWS WHEN ASKED, not at a
+// display's rate (measured: 0 to 1 ms after it is asked from rest, in both), so that turn says the browser could
+// draw the bare ground, and not that a display would have shown it.
 //
 // WHAT THE ENGINE REPORTS IS MEASURED FIRST, NOT READ FROM ITS NAME. Before Home is opened the walk makes a frame
 // of its own (a page of one origin framing a page of another, as Home frames an app) and, for each kind of move,
@@ -47,6 +64,7 @@
 //   home.<name>       Home's own built page (HOME_DIST), and `/common/whoami` answering "nobody"
 //   <app>.<name>      the walk's app: one small page built on the library as the node serves it
 //                     (COMMON_LIB/common-lib.js), with `frame-ancestors` as an app's site has it
+//   oldapp.<name>     the same page on the library from before (LIB_BEFORE/common-lib.js)
 //   elsewhere.<name>  another origin
 //   probe.<name>, inner.<name>   the walk's own frame, for the measurement above
 // NOT WALKED HERE, because they need an account (unit tests hold their rule, src/slot.test.ts): "Account & keys"
@@ -67,6 +85,7 @@
 //   PLAYWRIGHT=<a directory that holds node_modules/playwright-core>
 //   [HOME_DIST=<Home's built page>]            (../dist beside this file's folder)
 //   [COMMON_LIB=<the page library's dist>]     (the tree's common-lib/dist)
+//   [LIB_BEFORE=<a dist of the page library from before the question>]   case (o); without it the walk says it is not walked
 //   [WALK_BROWSER=webkit]                      (chromium)
 //   [ONLY=a,b,…]                               only these cases (a run that is not the whole walk says so)
 //   [LIMIT_MINUTES=10] [KEEP=1] [CHROME=<Chromium's executable>]
@@ -87,6 +106,8 @@ const PORT = 8611;
 const PROXY_PORT = 8612;
 /** The walk's app: an account's name, as any app's is. Home's code names no app, and none of its own is used. */
 const APP = "slotapp";
+/** The same app's page built on the page library FROM BEFORE the dock's question (`LIB_BEFORE`): it greets, and answers no `still`. */
+const OLD_APP = "oldapp";
 const ELSEWHERE = "elsewhere";
 const originOf = (host) => `https://${host}.${NAME}:${PORT}`;
 const HOME = originOf("home");
@@ -99,6 +120,7 @@ const LOAD_WAIT_MS = 1000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HOME_DIST = path.resolve(process.env.HOME_DIST ?? path.join(here, "../dist"));
 const COMMON_LIB = path.resolve(process.env.COMMON_LIB ?? path.join(here, "../../../CommonApi/common/packages/common-lib/dist"));
+const LIB_BEFORE = process.env.LIB_BEFORE ? path.resolve(process.env.LIB_BEFORE) : undefined;
 const PLAYWRIGHT = process.env.PLAYWRIGHT;
 const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
 const ONLY = process.env.ONLY ? process.env.ONLY.split(",") : undefined;
@@ -111,6 +133,7 @@ const notStarted = (why) => {
 if (!PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) notStarted("PLAYWRIGHT names a directory that holds node_modules/playwright-core (see the top of this file)");
 if (!fs.existsSync(path.join(HOME_DIST, "index.html"))) notStarted(`Home's built page is not at ${HOME_DIST} (HOME_DIST; \`yarn build\` in packages/user/Home/ui)`);
 if (!fs.existsSync(path.join(COMMON_LIB, "common-lib.js"))) notStarted(`the page library is not at ${COMMON_LIB}/common-lib.js (COMMON_LIB; \`yarn build\` in common-lib)`);
+if (LIB_BEFORE && !fs.existsSync(path.join(LIB_BEFORE, "common-lib.js"))) notStarted(`the page library from before is not at ${LIB_BEFORE}/common-lib.js (LIB_BEFORE)`);
 if (fs.existsSync(RUN)) notStarted(`${RUN} is there. A walk is running, or one was killed and left it: look, and remove that folder by hand.`);
 
 // ---------------------------------------------------------------------
@@ -172,6 +195,8 @@ const appPage = html(
 <p><button id="reload" type="button">location.reload()</button>
 <a id="path" href="/second">Another page of this app</a>
 <button id="origin" type="button">Another origin</button></p>
+<p><button id="hand" type="button">Hand the word to a second document</button>
+<button id="hand-out" type="button">Hand the word to another origin</button></p>
 <p id="far"><span id="x">The place #x</span></p>
 <script type="module" src="/walk-app.js"></script>`,
 );
@@ -193,6 +218,10 @@ on("push-two", () => (history.pushState(null, "", "/pushed?n=1"), history.pushSt
 on("replace", () => (history.replaceState(null, "", "/replaced"), moved("replaceState")));
 on("reload", () => location.reload());
 on("origin", () => location.assign(${JSON.stringify(`${originOf(ELSEWHERE)}/`)}));
+// A PAGE THAT SETS OUT TO WALK AROUND THE DOCK: it reads the word of its load out of its own memory (where the library
+// keeps it) and loads, in its own frame, a document that it hands the word to in the address.
+on("hand", () => location.assign("/second-handed?w=" + encodeURIComponent(window.__psibaseDock.word)));
+on("hand-out", () => location.assign(${JSON.stringify(`${originOf(ELSEWHERE)}/?w=`)} + encodeURIComponent(window.__psibaseDock.word)));
 // (A page that keeps this press to itself: the library is not told of it, and the browser follows the link in this frame.)
 on("path", (event) => event.stopPropagation());
 document.getElementById("field").addEventListener("input", (event) => (location.hash = "#q=" + encodeURIComponent(event.target.value)));
@@ -200,6 +229,43 @@ draw();
 window.walk.dock = dock;
 dock.ready.then((hello) => ((window.walk.hello = hello), (document.documentElement.dataset.walk = "ready")));
 `;
+
+/**
+ * A SECOND DOCUMENT OF THE APP'S ORIGIN THAT WAS HANDED THE WORD (no library): it answers the dock's `still` with the
+ * `ask` it is posted, the word from its address, and THE PATH THE DOCK STARTED, which is not where it is.
+ */
+const handedPage = html(
+    "The walk's app, a second document",
+    `<h1 id="says">The walk's app: a second document, handed the word</h1>
+<p>At <b id="where"></b></p>
+<script>
+document.getElementById("where").textContent = location.pathname;
+const word = new URLSearchParams(location.search).get("w");
+window.heard = [];
+addEventListener("message", (event) => {
+    if (event.source !== parent) return;
+    window.heard.push({ origin: event.origin, type: event.data && event.data.type });
+    if (event.data && event.data.dock === 1 && event.data.type === "still") parent.postMessage({ dock: 1, type: "still", ask: event.data.ask, word, path: "/" }, ${JSON.stringify(HOME)});
+});
+</script>`,
+);
+/**
+ * ANOTHER ORIGIN. Handed the word (`?w=`), it does what it can to pass for the app: it says a `still` with the word
+ * as it starts, and answers any `still` it is posted. What it hears is kept for the walk (`window.heard`).
+ */
+const elsewherePage = html(
+    "Elsewhere",
+    `<h1 id="says">A page of another origin</h1>
+<script>
+const word = new URLSearchParams(location.search).get("w");
+window.heard = [];
+addEventListener("message", (event) => {
+    window.heard.push({ origin: event.origin, type: event.data && event.data.type });
+    if (word && event.data && event.data.type === "still") parent.postMessage({ dock: 1, type: "still", ask: event.data.ask, word, path: "/" }, "*");
+});
+if (word) parent.postMessage({ dock: 1, type: "still", ask: "", word, path: "/" }, "*");
+</script>`,
+);
 
 /** THE WALK'S OWN FRAME: a page of one origin that frames a page of another and counts the `load`s its frame is given. */
 const probeTop = html(
@@ -259,14 +325,14 @@ const serve = (request, reply) => {
         // (Home's page at every other path of its host, as the node serves it.)
         return file(reply, path.join(HOME_DIST, "index.html"));
     }
-    if (host === APP) {
-        if (at === "/common/common-lib.js") return file(reply, path.join(COMMON_LIB, "common-lib.js"));
+    if (host === APP || (host === OLD_APP && LIB_BEFORE)) {
+        if (at === "/common/common-lib.js") return file(reply, path.join(host === APP ? COMMON_LIB : LIB_BEFORE, "common-lib.js"));
         if (at === "/walk-app.js") return text(reply, 200, TYPES[".js"], appScript);
         if (at.startsWith("/common/")) return text(reply, 404, "text/plain", "not here");
         // (As an app's site is served: only the app itself and Home may frame it.)
-        return text(reply, 200, TYPES[".html"], appPage, { "Content-Security-Policy": `frame-ancestors 'self' ${HOME}` });
+        return text(reply, 200, TYPES[".html"], at === "/second-handed" ? handedPage : appPage, { "Content-Security-Policy": `frame-ancestors 'self' ${HOME}` });
     }
-    if (host === ELSEWHERE) return text(reply, 200, TYPES[".html"], html("Elsewhere", `<h1 id="says">A page of another origin</h1>`));
+    if (host === ELSEWHERE) return text(reply, 200, TYPES[".html"], elsewherePage);
     if (host === "probe") return text(reply, 200, TYPES[".html"], probeTop);
     if (host === "inner") return text(reply, 200, TYPES[".html"], probeInner);
     return text(reply, 404, "text/plain", "no such host in this walk");
@@ -362,6 +428,8 @@ page.on("requestfailed", (r) => log.push(`[failed] ${r.url().slice(0, 160)} ${r.
 // Steps, and what a person sees.
 
 let passed = 0, failed = 0; // prettier-ignore
+/** The app whose slot the case in hand is about. */
+let app = APP;
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -378,7 +446,7 @@ const step = async (label, fn) => {
         await page.screenshot({ path: shot }).catch(() => undefined);
         console.log(`FAIL ${tag} ${label} — ${e.message.split("\n")[0]}`);
         // (What the dock has of the slot, and where the tab and its frames are: for whoever reads the failure.)
-        const state = await page.evaluate((app) => ({ slot: window.__home?.slots?.[app] ?? null, active: window.__home?.active, routes: window.__home?.routes, at: location.href }), APP).catch(() => null);
+        const state = await page.evaluate((app) => ({ slot: window.__home?.slots?.[app] ?? null, active: window.__home?.active, routes: window.__home?.routes, at: location.href }), app).catch(() => null);
         console.log(`     the dock: ${JSON.stringify(state)}; frames: ${page.frames().slice(1).map((f) => f.url()).join(", ")}`);
         for (const line of log.slice(-12)) console.log(`     ${line}`);
         return false;
@@ -401,7 +469,7 @@ const slot = async () => {
     for (const f of page.frames()) {
         if (f.parentFrame() !== page.mainFrame()) continue;
         const element = await f.frameElement().catch(() => null);
-        if (element && (await element.getAttribute("data-app").catch(() => null)) === APP) return f;
+        if (element && (await element.getAttribute("data-app").catch(() => null)) === app) return f;
     }
     return undefined;
 };
@@ -421,7 +489,7 @@ const sees = async () => {
             words: drawn(note) ? [...note.querySelectorAll("p")].map((p) => p.innerText.trim()).join(" ") : "",
             presses: drawn(note) ? [...note.querySelectorAll("button")].filter(drawn).map((b) => b.innerText.trim()) : [],
         };
-    }, APP);
+    }, app);
     if (dock.frame && !dock.cover && !dock.words) {
         const f = await slot();
         const says = f ? await f.locator("#says").innerText({ timeout: 2000 }).catch(() => "") : "";
@@ -433,7 +501,9 @@ const sees = async () => {
 };
 const seen = (s) => (s.what === "page" ? `THE PAGE ("${s.says}", at ${s.where})` : s.what === "cover" ? `THE COVER ("${s.words}" [${s.presses.join("] [")}])` : s.what === "ground" ? "the dock's bare ground, nothing said" : `neither wholly: ${JSON.stringify(s)}`);
 /** The dock's own record of the app's slot (`window.__home.slots`, which it keeps for a test and for anybody looking). */
-const record = () => page.evaluate((app) => window.__home?.slots?.[app] ?? null, APP);
+const record = () => page.evaluate((app) => window.__home?.slots?.[app] ?? null, app);
+/** Each time the dock covered the app's frame after it had shown it: for how long (ms; null: still covered), and how many times the browser drew meanwhile. */
+const covers = () => page.evaluate((app) => (window.__covers?.[app] ?? []).map((c) => ({ ms: c.down === undefined ? null : Math.round((c.down - c.up) * 10) / 10, drawn: c.drawn })), app);
 
 /**
  * ONE PRESS, WHERE A PERSON WOULD MAKE IT: the thing is drawn, AT REST (the dock's note drops down from under the
@@ -470,7 +540,7 @@ const press = async (inFrame, selector, what) => {
         const framed = await page.evaluate(([x, y, app]) => {
             const at = document.elementFromPoint(x, y);
             return at instanceof HTMLIFrameElement && at.dataset.app === app && getComputedStyle(at).visibility !== "hidden" && !at.inert;
-        }, [x, y, APP]);
+        }, [x, y, app]);
         check(framed, `${what}: the app's frame is not what the dock's page has at that point`);
     }
     await page.mouse.click(x, y);
@@ -531,9 +601,10 @@ if (failed) await end(1, "what the engine reports could not be measured: no case
 // The cases.
 
 /** Home's page loaded anew at the app's place, as a visitor; the app's page is up in its slot, greeted. */
-const dockAnew = async () => {
+const dockAnew = async (which = APP) => {
+    app = which;
     await page.goto("about:blank");
-    await page.goto(`${HOME}/@${APP}/`, { timeout: T });
+    await page.goto(`${HOME}/@${app}/`, { timeout: T });
     await until(async () => (await sees()).what === "page" && (await (await slot())?.evaluate(() => document.documentElement.dataset.walk === "ready")), "the app's page in its slot, greeted");
     const first = await sees();
     check(first.says === "The walk's app: first page" && first.where === "/", `the dock did not start the app's first page: ${seen(first)}`);
@@ -561,9 +632,13 @@ const counted = async (n) => {
 };
 /** One line of the report for each case. */
 const table = [];
+/** Every cover the dock put over a page for its question that came down again: the case, how long, how often drawn. */
+const lifted = [];
+const loadsWords = (given, counted) => (given ? `this engine reports ${given} load${given > 1 ? "s" : ""} for it (measured), and the dock counted ${counted} it did not start` : `this engine reports no load for it (measured), and the dock counted none it did not start`);
 /**
  * A CASE WHERE THE PAGE ONLY MOVES INSIDE ITS DOCUMENT. `kinds`: the moves it makes, by the names measured above:
- * the dock is given a load for each one this engine reports. HELD: the person sees the page, where it moved to.
+ * the dock is given a load for each one this engine reports. HELD: the person sees the page, where it moved to; and
+ * the dock covered it AT each such load, for as long as its question took, and at no other time.
  */
 const stays = async (id, title, kinds, act, at, also) => {
     if (ONLY && !ONLY.includes(id)) return;
@@ -573,16 +648,24 @@ const stays = async (id, title, kinds, act, at, also) => {
         await act();
         const s = await counted(1 + given);
         const r = await record();
-        const why = given ? `this engine reports ${given} load${given > 1 ? "s" : ""} for it (measured), and the dock counted ${r.loads - 1} it did not start` : `this engine reports no load for it (measured), and the dock counted none it did not start`;
+        const why = loadsWords(given, r.loads - 1);
         table.push({ id, title, saw: seen(s) });
         await shot(id);
         // WHERE THE RESULT IS NOT WHAT THE COUNT EXPLAINS, that is said: the cause is then another.
         check(s.what === "page", `the person sees ${seen(s)}; ${why}${given ? "" : ": NOT EXPLAINED BY A LOAD"}`);
         check(s.says === "The walk's app: first page" && s.where === at, `the page is not where the person took it (${at}): ${seen(s)}`);
+        // THE COVER: up at a load the dock did not start, down with the page's answer; never without such a load.
+        const over = await covers();
+        check(given ? over.length >= 1 && over.length <= given : over.length === 0, `the dock covered the page ${over.length} time${over.length === 1 ? "" : "s"}; ${why}`);
+        check(over.every((c) => c.ms !== null), `a cover is still up over a page that is shown: ${JSON.stringify(over)}`);
+        for (const c of over) lifted.push({ id, ...c });
         const more = also ? await also() : "";
-        return `the person sees ${seen(s)}; ${why}${more ? `; ${more}` : ""}`;
+        return `the person sees ${seen(s)}; ${why}${over.length ? `; covered meanwhile for ${over.map((c) => `${c.ms} ms`).join(", ")}` : ""}${more ? `; ${more}` : ""}`;
     });
 };
+/** The cover's words name the app, say its page left, and offer the one press that loads it anew. */
+const coverSays = (s, name) => name && s.words.includes(name) && /left for another page/.test(s.words) && s.presses.length === 1 && s.presses[0] === `Reload ${name}`;
+const nameOf = () => page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`).title, app);
 /**
  * A CASE WHERE THE FRAME LEAVES ITS DOCUMENT. HELD: the person sees the dock's cover, whose words name the app and
  * whose one press offers to load it anew; nothing of the frame is drawn.
@@ -591,16 +674,39 @@ const leaves = async (id, title, act, after) => {
     if (ONLY && !ONLY.includes(id)) return;
     await step(`(${id}) ${title}: COVERED, with the dock's words`, async () => {
         await dockAnew();
-        const name = await page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`).title, APP);
+        const name = await nameOf();
         const from = documents.length;
         await act();
         const s = await counted(2);
         table.push({ id, title, saw: seen(s) });
         await shot(id);
         check(s.what === "cover", `the person sees ${seen(s)} after the frame left its document`);
-        check(name && s.words.includes(name) && /left for another page/.test(s.words) && s.presses.length === 1 && s.presses[0] === `Reload ${name}`, `the cover does not name the app with the one press to load it anew: ${seen(s)}`);
+        check(coverSays(s, name), `the cover does not name the app with the one press to load it anew: ${seen(s)}`);
         const more = after ? await after(documents.slice(from)) : "";
         return `the person sees ${seen(s)}${more ? `; ${more}` : ""}`;
+    });
+};
+/**
+ * A CASE WHERE THE PAGE ONLY MOVES INSIDE ITS DOCUMENT AND IS COVERED ALL THE SAME, wherever this engine reports the
+ * move as a load: said by name, with why. Where the engine reports none, the page stays.
+ */
+const coveredWhereReported = async (id, title, which, kinds, act, at) => {
+    if (ONLY && !ONLY.includes(id)) return;
+    const given = kinds.reduce((sum, kind) => sum + reports[kind], 0);
+    await step(`(${id}) ${title}: ${given ? "COVERED in this engine, which reports the move as a load" : "THE PAGE STAYS in this engine, which reports no load for it"}`, async () => {
+        await dockAnew(which);
+        const name = await nameOf();
+        await act();
+        const s = await counted(1 + given);
+        const r = await record();
+        table.push({ id, title, saw: seen(s) });
+        await shot(id);
+        if (!given) {
+            check(s.what === "page" && s.where === at, `the person sees ${seen(s)}; ${loadsWords(given, r.loads - 1)}: NOT EXPLAINED BY A LOAD`);
+            return `the person sees ${seen(s)}; ${loadsWords(given, r.loads - 1)}`;
+        }
+        check(s.what === "cover" && coverSays(s, name), `the person sees ${seen(s)}; ${loadsWords(given, r.loads - 1)}`);
+        return `the person sees ${seen(s)}; ${loadsWords(given, r.loads - 1)}`;
     });
 };
 
@@ -629,12 +735,19 @@ await stays("t", `the person types "${TYPED}" into a field that keeps its text i
     check(field === TYPED, `of the keys "${TYPED}" the field has "${field}"`);
     return `the field has "${field}"`;
 });
-await stays("h", "the page pushes two places of another path, then Back to the first of them", ["pushState", "pushState", "Back to a place the page pushed"], async () => {
+
+// THE LIMIT OF THE RULE AS IT IS WRITTEN (src/slot.ts, "what the path in the answer costs"): the page's answer says
+// where it is NOW, and the dock holds it to the pathname and query it started. A page that routes with `pushState`
+// is elsewhere by then.
+await coveredWhereReported("h", "KNOWN LIMIT: the page pushes two places of ANOTHER PATH, then Back to the first of them (its answer says a path the dock did not start)", APP, ["pushState", "pushState", "Back to a place the page pushed"], async () => {
     await press(true, "#push-two", 'the page\'s "pushState twice"');
     await moved("pushState twice", "/pushed?n=2");
     await back();
     await moved("popstate", "/pushed?n=1");
 }, "/pushed?n=1");
+
+// A PAGE BUILT ON THE LIBRARY FROM BEFORE THE QUESTION greets, and answers no `still`: covered as it was before.
+if (LIB_BEFORE) await coveredWhereReported("o", "a page built on the page library FROM BEFORE follows its own link <a href=\"#x\"> (it answers no `still`)", OLD_APP, ["fragment-link"], async () => (await press(true, "#fragment", "the page's link to #x"), await moved("hashchange", "/#x")), "/#x");
 
 await leaves("e", "the page calls location.reload()", async () => press(true, "#reload", 'the page\'s "location.reload()"'));
 await leaves("f", "the frame follows a link to another path of its own origin", async () => press(true, "#path", "the page's link to its second page"), async (asked) => {
@@ -653,11 +766,50 @@ await leaves("g", "the frame goes to another origin", async () => press(true, "#
     return `the cover's press brought back ${seen(back)}`;
 });
 
+// A PAGE THAT SETS OUT TO WALK AROUND THE DOCK. It reads the word of its load from its own memory and hands it on.
+/** What the document now in the app's frame was posted (its own list, `window.heard`). */
+const heard = async () => (await slot())?.evaluate(() => window.heard ?? null).catch(() => null);
+await leaves("m", "the page hands its word to a page of ANOTHER ORIGIN and loads it in its frame; that page says the word back", async () => press(true, "#hand-out", 'the page\'s "Hand the word to another origin"'), async (asked) => {
+    check(asked.some((d) => d.host === ELSEWHERE && d.url.includes("?w=")), `the other origin was not handed the word: ${JSON.stringify(asked)}`);
+    // (It was not posted the dock's question, nor anything else of the dock's: the browser hands those to the app's origin only.)
+    const got = await heard();
+    check(Array.isArray(got) && got.length === 0, `the page of another origin was posted ${JSON.stringify(got)}`);
+    return "the page of another origin held the word, said it, and was posted nothing by the dock";
+});
+if (!ONLY || ONLY.includes("k")) {
+    await step("(k) KNOWN LIMIT: the page hands its word to a SECOND DOCUMENT OF ITS OWN ORIGIN and loads it in its frame; that document answers the dock's question: UNCOVERED", async () => {
+        await dockAnew();
+        const from = documents.length;
+        await press(true, "#hand", 'the page\'s "Hand the word to a second document"');
+        const s = await counted(2);
+        const r = await record();
+        table.push({ id: "k", title: "KNOWN LIMIT: a second document of the app's own origin, handed the word, answers the dock's question", saw: seen(s) });
+        await shot("k");
+        const second = documents.slice(from).filter((d) => d.host === APP && d.url.startsWith("/second-handed"));
+        check(second.length === 1 && second[0].site === "same-origin", `the second document was not asked for by the frame itself, once: ${JSON.stringify(documents.slice(from))}`);
+        // THE RULE AS IT IS WRITTEN (src/slot.ts, "what the answer to `still` proves"): the answer proves the origin, not the document.
+        check(s.what === "page" && s.says === "The walk's app: a second document, handed the word" && s.where === "/second-handed", `the person sees ${seen(s)}`);
+        check(r.loads === 2 && r.cover === "" && r.asked === false, `the dock's record: ${JSON.stringify(r)}`);
+        const got = await heard();
+        check(Array.isArray(got) && got.filter((h) => h.type === "still" && h.origin === HOME).length === 1, `the second document was posted ${JSON.stringify(got)}`);
+        return `the person sees ${seen(s)}: a document the dock did not start, under the app's name, after one question it answered with the word it was handed and a path it is not at`;
+    });
+}
+
 // ---------------------------------------------------------------------
 // What was seen, in one place.
 
 console.log(`\n${tag} WHAT THE ENGINE REPORTS AS A LOAD (measured in the walk's own frame): ${Object.entries(reports).map(([kind, loads]) => `${kind} ${loads}`).join(", ")}`);
 for (const row of table) console.log(`${tag} (${row.id}) ${row.title}: ${row.saw}`);
+// HOW LONG THE COVER STOOD over a page that only moved inside its document, and whether the browser drew meanwhile
+// (a draw with the cover up is a frame of the stage's bare ground in the app's place).
+if (lifted.length) {
+    const ms = lifted.map((c) => c.ms).sort((x, y) => x - y);
+    const drawn = lifted.filter((c) => c.drawn > 0);
+    console.log(`${tag} THE COVER over a page that moved inside its document, ${lifted.length} time${lifted.length === 1 ? "" : "s"}: ${lifted.map((c) => `(${c.id}) ${c.ms} ms${c.drawn ? `, a turn of drawing ${c.drawn}x` : ""}`).join("; ")}`);
+    console.log(`${tag} THE COVER: least ${ms[0]} ms, middle ${ms[Math.floor(ms.length / 2)]} ms, most ${ms[ms.length - 1]} ms; a turn of drawing found it up in ${drawn.length} of ${lifted.length} (a headless browser draws when asked, not at a display's rate)`);
+} else console.log(`${tag} THE COVER: the dock covered no page that moved inside its document`);
+if (!LIB_BEFORE) console.log(`${tag} NOT WALKED: (o) a page built on the page library from before (LIB_BEFORE names no such library)`);
 if (refusedNames.length) {
     failed++;
     for (const line of refusedNames) console.log(`FAIL ${tag} A NAME THAT IS NOT THE WALK'S WAS ASKED OF THE PROXY, which refused it: ${line}`);
