@@ -823,9 +823,9 @@ fn balances_deposit_through_the_wallet_and_withdraw() {
 
 #[test]
 fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
-    // The history, where the token service answers no read of one pair's transfers (today's).
+    // The history, where the node could not finish the read of the person's transfers (`MockTokens::ends`).
     let mut host = Host::with_market();
-    host.chain.tokens.counterparty_index.clear();
+    host.chain.tokens.ends = Some(ENDED.into());
     let mut open = Open::over(host, "alice");
     open.press("4");
     let last = |open: &Open| lines(&open.model).last().cloned().unwrap_or_default();
@@ -843,17 +843,17 @@ fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
     );
     assert!(
         !open.text().contains("refused")
-            && !open.text().contains("counterparty")
+            && !open.text().contains(ENDED)
             && !open.text().contains("500"),
         "{}",
         open.text()
     );
-    // ANY failure of that read, and not those words: the same mark where the token service fails it otherwise.
+    // ANY failure of that read, and not those words: the same mark whatever fails it.
     assert!(
         open.model
             .unread
             .iter()
-            .any(|(screen, why)| *screen == Screen::History && why.contains("counterparty")),
+            .any(|(screen, why)| *screen == Screen::History && why.contains(ENDED)),
         "the words are kept, and read by nothing: {:?}",
         open.model.unread
     );
@@ -871,11 +871,7 @@ fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
         "it is refused again: {}",
         open.text()
     );
-    open.host
-        .chain
-        .tokens
-        .counterparty_index
-        .insert("ex".into());
+    open.host.chain.tokens.ends = None;
     open.press("r");
     assert!(
         open.text().ends_with("  No history yet") && !open.text().contains("Not available"),
@@ -1501,4 +1497,32 @@ fn the_words_are_the_pages() {
         );
     }
     let _ = state::APPLIED;
+}
+
+/// AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a
+/// name the coding does not hold is hashed, and the text of its number
+/// (`#` and 13 characters) is another text of the same account. The view
+/// is told who is signed in as text and holds the NUMBER: the same person
+/// under the other text keeps what the view held of them; another account
+/// keeps nothing of the one before; nobody is nobody.
+#[test]
+fn the_same_account_under_the_other_text_of_its_number_is_the_same_person_to_the_view() {
+    let mut model = Model::default();
+    model.signed_in("tkbznonku");
+    model.message = "Placed".into();
+    model.history_known = true;
+    // The same number, as its text: nothing of the person's is dropped.
+    model.signed_in("#lahl5g6q6hxia");
+    assert_eq!(
+        (model.message.as_str(), model.history_known),
+        ("Placed", true),
+        "the same account"
+    );
+    // Another account: nothing of the one before stays.
+    model.signed_in("bob");
+    assert_eq!((model.message.as_str(), model.history_known), ("", false));
+    // Nobody: what was bob's is nobody's.
+    model.message = "Placed".into();
+    model.signed_in("");
+    assert_eq!((model.message.as_str(), model.user), ("", 0));
 }

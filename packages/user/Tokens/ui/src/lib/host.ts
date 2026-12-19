@@ -107,7 +107,7 @@ export const iconAddress = (icon: string, from: string = window.location.href) =
  * host (letters, digits, dots and hyphens, with an optional port).
  */
 const ELSEWHERE =
-    /^([a-z0-9][a-z0-9-]{0,17})@([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?)$/;
+    /^((?=.{1,24}@)[a-z0-9]+(?:-[a-z0-9]+)*)@([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?)$/;
 
 export type Elsewhere = { name: string; network: string };
 

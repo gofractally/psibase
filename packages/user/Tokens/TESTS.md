@@ -289,7 +289,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 
 - `programs/psinode/tests/test_tokens_live.py` (ctest `psinode_test_tokens_live`): one
   test on a real node, who is sent which event over WebSockets; writes the recording for
-  `replay.rs` to `TOKENS_RECORDING` (default `/tmp/tokens-recording.json`).
+  `replay.rs` to `TOKENS_RECORDING` when that names a path (no recording without it).
 - `rust/clpsi/tests/wallet_test.py`: the terminal client against a real node, phases M1
   to C9. `wallet_test.py [--keep] [--tcp]`; `CLPSI` and `CLPSI_NODE` must be given.
 - `packages/user/Tokens/ui/e2e/wallet.mjs`: the wallet in Chromium with virtual
@@ -310,8 +310,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   three groups (yours, held for you, held by you for others) and the addresses page
   leads to it, so the steps of `wallet.mjs`, `addresses.mjs`, `terms.mjs` and
   `welcome.mjs` that read what waits, what is held, fuel or the addresses page read
-  the groups now, through `ui/e2e/groups.mjs` (so does one step of
-  `Exchange/e2e/page.mjs`, and so do the balance steps of
+  the groups now, through `ui/e2e/groups.mjs` (so do the balance steps of
   `rust/clpsi/tests/wallet_test.py`; `Www/ui/e2e/home.mjs`, which had one such
   step and once the standing-permission steps s1 to s4, is removed, and those
   steps have no walk at present: a standing permission is covered by the native
@@ -504,6 +503,10 @@ cargo test -p tokens-client-plugin --target "$(rustc -vV | sed -n 's/host: //p')
 cargo test -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"
 # query service's unit tests: NOT verified from any file; by analogy, -p r-tokens.
 ```
+
+The client plugin's tests, its interface's and the terminal view's are the ctest entry
+`Tokens-client-tests` (`rust/CMakeLists.txt`, in the form of `Profiles-client-tests`; added on
+`claude/long-names-walk-fixes` and not run through ctest there: no full build).
 
 Chain tests through the tester. The test names and commands are verified from
 `packages/CMakeLists.txt` (`add_usr_cargo_psibase_test`, `add_sys_cargo_psibase_test`)

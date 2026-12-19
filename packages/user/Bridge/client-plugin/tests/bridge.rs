@@ -2668,6 +2668,18 @@ fn a_device_keeps_at_most_a_hundred_links() {
 // ---- receive ----
 
 #[test]
+fn the_bridge_recognizes_the_signed_in_users_hashed_receiver() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    assert!(account(name).is_hashed());
+    let mut host = Host::start_as(name);
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, name, "carol");
+    host.arriving(&there(), 4, &body);
+    let received = host.receive(&there(), 4, &text(&body)).unwrap();
+    assert_eq!(received.text, HELD_12);
+}
+
+#[test]
 fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and_take_brings_it_home(
 ) {
     let mut host = Host::start_as("bob");

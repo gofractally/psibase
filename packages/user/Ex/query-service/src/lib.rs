@@ -22,10 +22,11 @@
 //! before, limit)` of `tokens+1`, which answers a party's own services
 //! (`ex+1` is one of `ex`'s). Nothing is filtered or walked here: the
 //! pair's transfers are the token service's to find by its index, and what
-//! it says is passed on, also its refusal. TODAY IT REFUSES every read that
-//! names a counterparty ("ex has not turned on its counterparty index":
-//! its links per pair are not built), so on a chain `me.transfers` fails
-//! in those words; when it answers, this answers.
+//! it says is passed on. IT ANSWERS FROM THE PAIR'S CHAIN, which holds only
+//! the transfers of rows opened with `Terms::LINKS`; a pair with no chain
+//! is answered an empty page. `ex` opens its rows without the bit today,
+//! so on a chain `me.transfers` answers no row (`service/CONTRACT-NOTES.md`,
+//! LINKS: open).
 //!
 //! THE APP'S PAGES: a request that is no query is a file of the folder
 //! `site` of this app's files in Files (`ipfs`): the page, the client

@@ -164,18 +164,20 @@ the token service's words).
   switch, which is off. `enterInProportion` (rule 4c) is built without
   what stage 2 puts before its figure, the action's own clock step and
   its covers: today nothing runs between its start and the figure.
-- THE PERSON'S HISTORY ON A CHAIN FAILS TODAY, and not in this package:
-  `r-ex` asks the token service for the pair's transfers
-  (`transfersIn(ex, token?, the person, before, limit)`) and step 3's
-  token service refuses every read that names a counterparty ("ex has not
-  turned on its counterparty index"; nothing turns one on). The page and
-  the terminal view say "Not available" with Refresh for a list that
-  could not be read, whatever failed it, and "No history" only for one
-  that was read and is empty; the node's words are behind Details (H3,
-  2026-12-18). What `ex` owes when Tokens can link a pair:
+- THE PERSON'S HISTORY ON A CHAIN READS EMPTY TODAY (OPEN, with the owner;
+  2026-12-19): `r-ex` asks the token service for the pair's transfers
+  (`transfersIn(ex, token?, the person, before, limit)`), which it
+  answers from the pair's chain. Only the transfers of rows opened with
+  `Terms::LINKS` (bit 8) are on a chain; a pair with no chain reads empty
+  and nothing is refused. `ex` opens its rows without the bit, so the
+  page and the terminal view say "No history" to a person who has one.
+  (For a list that could NOT be read, whatever failed it, they say "Not
+  available" with Refresh; the node's words are behind Details: H3,
+  2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.
-- A COUNTERPARTY TERMS BIT on the rows `ex` opens: step 3 has none
+- THE COUNTERPARTY TERMS BIT on the rows `ex` opens: the token service has
+  it now (`Terms::LINKS`); `ex` does not set it
   (`service/CONTRACT-NOTES.md`).
 - THE C++ TWIN of the services.
 - A RUN IN clpsi, IN REAL SAFARI OR ON A PHONE. The page is walked on a

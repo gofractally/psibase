@@ -14,6 +14,9 @@
 //!   them over the chain and over the mock; the service's `quote` against
 //!   the plugin's own.
 //!
+//! - [`names`]: a person whose name is hashed (its number does not give
+//!   the spelling back) trades through the plugin over the chain.
+//!
 //! - [`package`]: the package as the tester installs it: the page, the
 //!   client plugin and the terminal view answered from Files by `ex+1`.
 //! - [`walk`]: a person trades on the chain through the terminal view,
@@ -27,6 +30,7 @@ pub mod played;
 pub mod rig;
 
 mod fold;
+mod names;
 mod package;
 mod walk;
 mod wire;

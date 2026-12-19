@@ -79,8 +79,9 @@ fn step(w: &str, t: &JTransfer) -> u8 {
 /// in its action, and THE TRADE IT IS A PART OF (`t` of its data: the
 /// `seq` of the action's `traded` event; actions.md list (17)(i)). A
 /// transfer that is no part of a trade carries none. `user`: the person;
-/// `ex`: the exchange's account. `is_final` is the reader's to say.
-pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Leg {
+/// `ex`: the exchange's account; both as NUMBERS, as the transfer's
+/// addresses hold their accounts. `is_final` is the reader's to say.
+pub fn decode(t: &JTransfer, user: u64, ex: u64) -> Leg {
     let (entry, w, trade) = decoded(t, user, ex);
     Leg {
         step: step(&w, t),
@@ -89,7 +90,7 @@ pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Leg {
     }
 }
 
-fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) {
+fn decoded(t: &JTransfer, user: u64, ex: u64) -> (Entry, String, Option<u64>) {
     let incoming = t.to.trustee == ex
         && t.to.beneficiary == user
         && t.to.kind == SPOT_KIND

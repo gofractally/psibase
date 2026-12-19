@@ -27,6 +27,7 @@ pub use ex_client_api as api;
 pub mod auto;
 pub mod history;
 pub mod memo;
+pub mod names;
 pub mod picture;
 pub mod preview;
 pub mod query;
@@ -361,22 +362,22 @@ async fn restore_now() -> Result<()> {
 /// permission is used, withdrawn or gone. Nothing here is a timer: it is
 /// called where a record is read, made, used or ended.
 fn keep_watch() {
-    let user = host::user();
+    let user = names::me();
     let w = world();
     let (orders, markets) = {
         let w = w.borrow();
-        let orders = !user.is_empty()
-            && (w.expiries.values().any(Expiry::permitted) || !w.unbound.is_empty());
+        let orders =
+            user != 0 && (w.expiries.values().any(Expiry::permitted) || !w.unbound.is_empty());
         let markets: BTreeSet<u32> = w
             .stops
             .iter()
-            .filter(|s| !user.is_empty() && s.state == auto::stop::ARMED && s.device == w.device)
+            .filter(|s| user != 0 && s.state == auto::stop::ARMED && s.device == w.device)
             .map(|s| s.market)
             .collect();
         (orders, markets)
     };
-    if orders && !SUBS.with(|s| s.borrow().parts.contains(&Part::Mine(user.clone()))) {
-        pcp::spawn(async move { hold(&Want::Mine, &user).await });
+    if orders && !SUBS.with(|s| s.borrow().parts.contains(&Part::Mine(user))) {
+        pcp::spawn(async move { hold(&Want::Mine, user).await });
     }
     let (new, over): (Vec<u32>, Vec<u32>) = WATCH.with(|held| {
         let mut held = held.borrow_mut();
@@ -422,7 +423,8 @@ fn keep_watch() {
 enum Part {
     Base,
     Open(u32),
-    Mine(String),
+    /// The person's part: the account's NUMBER.
+    Mine(u64),
 }
 
 impl Part {
@@ -459,7 +461,7 @@ impl Part {
             Part::Open(market) => {
                 wire::open_query(*market, picture::book_kept(w.picture.max_levels()))
             }
-            Part::Mine(user) => wire::mine_query(user),
+            Part::Mine(user) => wire::mine_query(*user),
         }
     }
 }
@@ -504,7 +506,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                 }
             },
             Part::Mine(user) => {
-                let (mine, more) = wire::mine(answer, update.block, user)?;
+                let (mine, more) = wire::mine(answer, update.block, *user)?;
                 w.picture.mine = Some(mine);
                 w.orders_after = more;
             }
@@ -732,7 +734,7 @@ async fn after(part: &Part) -> Result<()> {
                 let next = w.borrow_mut().orders_after.take();
                 let Some(after) = next else { break };
                 let block = w.borrow().picture.mine.as_ref().map_or(0, |m| m.block);
-                let (body, _) = read(wire::orders_query(user, &after), block).await?;
+                let (body, _) = read(wire::orders_query(*user, &after), block).await?;
                 let (rows, more) = wire::orders_page(&body).map_err(Error::new)?;
                 let mut w = w.borrow_mut();
                 if let Some(mine) = &mut w.picture.mine {
@@ -755,7 +757,7 @@ async fn after(part: &Part) -> Result<()> {
             // Newer history, if a view shows it; else when one next does. (On its own: the walk reads page
             // after page, and the one subscription's next events, of every part, are not kept waiting for it.)
             if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
-                walk_beside(user.clone());
+                walk_beside(*user);
             }
         }
     }
@@ -942,7 +944,7 @@ async fn subscribed(parts: &[Part]) -> Result<()> {
                         Part::Base => w.picture.base.is_some(),
                         Part::Open(market) => w.picture.open.contains_key(market),
                         Part::Mine(user) => {
-                            w.picture.mine.as_ref().is_some_and(|m| &m.user == user)
+                            w.picture.mine.as_ref().is_some_and(|m| m.user == *user)
                         }
                     }
             })
@@ -1004,7 +1006,7 @@ fn again() {
             p.mine
                 .as_ref()
                 .filter(|m| !m.followed)
-                .map(|m| Part::Mine(m.user.clone())),
+                .map(|m| Part::Mine(m.user)),
         );
         parts
     };
@@ -1051,7 +1053,7 @@ async fn read_again() -> Result<()> {
                 .mine
                 .as_ref()
                 .filter(|m| !m.followed)
-                .map(|m| m.user.clone()),
+                .map(|m| m.user),
         )
     };
     // (A part its new subscription answered meanwhile is followed: the read does not replace it.)
@@ -1086,8 +1088,8 @@ async fn read_again() -> Result<()> {
         }
     }
     if let Some(user) = mine {
-        let (body, block) = read(wire::mine_query(&user), 0).await?;
-        let (fresh, _) = wire::mine(&body, block, &user).map_err(Error::new)?;
+        let (body, block) = read(wire::mine_query(user), 0).await?;
+        let (fresh, _) = wire::mine(&body, block, user).map_err(Error::new)?;
         let mut w = w.borrow_mut();
         if w.picture
             .mine
@@ -1148,11 +1150,11 @@ fn held_tokens(w: &World) -> Vec<u32> {
 /// query newly opened is read by the wallet). Nothing here waits or asks
 /// on a clock: every answer is the wallet's own doing.
 fn held_watch(again: bool) {
-    let user = host::user();
+    let user = names::me();
     let w = world();
     let (tokens, request) = {
         let mut w = w.borrow_mut();
-        if !w.held.wanted || user.is_empty() {
+        if !w.held.wanted || user == 0 {
             return;
         }
         let tokens = held_tokens(&w);
@@ -1191,7 +1193,7 @@ fn held_watch(again: bool) {
         (tokens, request)
     };
     let watch = pcp::live::watch(api::WALLET, request, move |item| {
-        held_said(&tokens, &user, item)
+        held_said(&tokens, user, item)
     });
     HELD_WATCH.with(|h| *h.borrow_mut() = Some(watch));
 }
@@ -1199,7 +1201,7 @@ fn held_watch(again: bool) {
 /// What the wallet's query said: the rows of `asked` replace what was held
 /// of the person's exchange balances. A query that ended, or a field that
 /// failed, leaves what was held standing, not followed, and says why.
-fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
+fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
     let w = world();
     let moved = {
         let mut w = w.borrow_mut();
@@ -1242,7 +1244,7 @@ fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
         moved && w.history_ready
     };
     if moved && HISTORY_VIEWS.with(Cell::get) > 0 {
-        walk_beside(user.to_string());
+        walk_beside(user);
     }
     announce();
 }
@@ -1302,11 +1304,11 @@ async fn token_meta(token: u32) -> Result<TokenMeta> {
 /// the wallet is not followed and the person acted or pressed). Nothing
 /// here waits or asks on a clock.
 fn purse_watch(again: bool) {
-    let user = host::user();
+    let user = names::me();
     let w = world();
     let (tokens, request) = {
         let mut w = w.borrow_mut();
-        if user.is_empty() || w.purse.wanted.is_empty() {
+        if user == 0 || w.purse.wanted.is_empty() {
             return;
         }
         let tokens: Vec<u32> = w
@@ -1480,7 +1482,7 @@ impl Drop for PageOut {
     }
 }
 
-async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
+async fn history_page(user: u64, ask: history::Ask) -> Result<()> {
     let w = world();
     let mut out = PageOut(true);
     let answer = read(wire::transfers_query(user, ask.before()), 0).await;
@@ -1497,7 +1499,7 @@ async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
     let rows = page
         .rows
         .iter()
-        .map(|t| memo::decode(t, user, api::SERVICE))
+        .map(|t| memo::decode(t, user, names::ex()))
         .collect();
     let changed = w
         .borrow_mut()
@@ -1529,7 +1531,7 @@ async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
 /// The walk back from the newest record to what is held (and first, an
 /// interrupted walk's gap). Each page is asked for when the one before it
 /// came: nothing waits on a clock.
-async fn walk(user: &str) -> Result<()> {
+async fn walk(user: u64) -> Result<()> {
     loop {
         let ask = world().borrow_mut().history.next();
         let Some(ask) = ask else { return Ok(()) };
@@ -1543,9 +1545,9 @@ async fn walk(user: &str) -> Result<()> {
 /// as for a query that waited for the walk itself: a history that is shown
 /// does not go on saying what it held (nothing, on a new device) when the
 /// node could not be asked. A walk that came through leaves no failure.
-fn walk_beside(user: String) {
+fn walk_beside(user: u64) {
     pcp::spawn(async move {
-        let walked = walk(&user).await;
+        let walked = walk(user).await;
         {
             let w = world();
             let mut w = w.borrow_mut();
@@ -1590,17 +1592,17 @@ async fn closed_page(want: &Want, text: String) -> Result<Vec<u8>> {
 /// The parts of the subscription that hold what is wanted. (The person's
 /// part goes with the list: the tokens the wallet is asked about are the
 /// markets'.)
-fn parts_of(want: &Want, user: &str) -> Vec<Part> {
+fn parts_of(want: &Want, user: u64) -> Vec<Part> {
     match want {
         Want::Base | Want::Held(_) => vec![Part::Base],
         Want::Open(market) => vec![Part::Open(*market)],
-        Want::Mine => vec![Part::Base, Part::Mine(user.to_string())],
+        Want::Mine => vec![Part::Base, Part::Mine(user)],
         _ => Vec::new(),
     }
 }
 
 /// Has the plugin hold what a query selects (the navigation).
-async fn hold(want: &Want, user: &str) -> Result<()> {
+async fn hold(want: &Want, user: u64) -> Result<()> {
     let w = world();
     match want {
         Want::Base | Want::Open(_) | Want::Mine => subscribed(&parts_of(want, user)).await?,
@@ -1848,7 +1850,7 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
     // (In how many rounds of this answer each want was held, and held without a failure.)
     let mut held_in: BTreeMap<Want, u32> = BTreeMap::new();
     loop {
-        let user = host::user();
+        let user = names::me();
         let now = now_s();
         {
             // The turn of the day goes by the chain's time, as far as it was heard.
@@ -1858,7 +1860,7 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
                 w.picture.roll(chain);
             }
         }
-        let root = Root::new(user.clone(), now, w.clone());
+        let root = Root::new(user, now, w.clone());
         let answer =
             psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
         let touched = root.touched.take();
@@ -1935,7 +1937,7 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         }
         // And the parts the query wants come into use together: ONE opening of the subscription for all of them.
         let mut parts: Vec<Part> = Vec::new();
-        for part in wants.iter().flat_map(|want| parts_of(want, &user)) {
+        for part in wants.iter().flat_map(|want| parts_of(want, user)) {
             if !parts.contains(&part) {
                 parts.push(part);
             }
@@ -1957,7 +1959,7 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
                 changed.await;
             }
             let reading = Reading::of(&want);
-            let held = hold(&want, &user).await;
+            let held = hold(&want, user).await;
             drop(reading);
             match held {
                 Ok(()) => *held_in.entry(want).or_default() += 1,
@@ -2297,7 +2299,7 @@ async fn applied() {
         w.history_ready
     };
     if ready && HISTORY_VIEWS.with(Cell::get) > 0 {
-        let _ = walk(&host::user()).await;
+        let _ = walk(names::me()).await;
     }
     announce();
 }
@@ -2332,6 +2334,11 @@ fn side_of(side: &str) -> std::result::Result<u8, Receipt> {
     }
 }
 
+/// The person, AS THE HOST SIGNED THEM IN: their spelling. For the
+/// wallet's addresses and nothing else: the wallet's plugin takes the
+/// accounts of an address an app gives as spellings, and refuses the `#`
+/// text of a number ("Use the account's full name."). What this plugin
+/// holds and compares of the person is their number ([`names::me`]).
 fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
@@ -2461,6 +2468,8 @@ impl ApiHandler for Ex {
     async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
         // Another person's orders, balances and records are other rows:
         // nothing held of a person is the next one's.
+        // (The same person is the same NUMBER, under whatever text of it the host says them.)
+        let user = names::number(&user);
         let w = world();
         let other = w
             .borrow()
@@ -2593,7 +2602,7 @@ impl ApiHandler for Ex {
         if base != quote {
             for token in [base, quote] {
                 if !world().borrow().held.answered.contains(&token) {
-                    let _ = hold(&Want::Held(Some(token)), &user).await;
+                    let _ = hold(&Want::Held(Some(token)), names::me()).await;
                 }
             }
             let held = {
@@ -2659,7 +2668,7 @@ impl ApiHandler for Ex {
                 world().borrow_mut().unbound.push(record.clone());
                 unbound = Some(record.key);
                 // The record is bound by the order's own event: the person's orders are pictured before the order is sent.
-                hold(&Want::Mine, &host::user()).await?;
+                hold(&Want::Mine, names::me()).await?;
             }
         }
         let input = wire::OrderIn {

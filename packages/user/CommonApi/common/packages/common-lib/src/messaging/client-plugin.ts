@@ -26,7 +26,65 @@ export type ClientPluginErrorCode =
     /** `seal` / `unseal`: the account's vault is locked in this browser (nobody is asked anything): keep the device's copy and try later. */
     | "locked"
     /** `seal` / `unseal`: not done, and trying again will not help (not this app's, account's or name's data, changed data, too much of it). */
-    | "refused";
+    | "refused"
+    /** `signed`: the person has not given this app leave to read the log of what they sent (Home's settings give it). */
+    | "no-leave";
+
+/**
+ * ONE TRANSACTION THIS BROWSER SENT, as the supervisor's log holds it and hands it to an app the person gave leave
+ * (`signed`; Supervisor ui/src/host/signed-rows.ts). What was sent is read from the transaction's own bytes; `answer`
+ * is THE NODE'S WORD, not a proof, and `state` is what that word comes to.
+ */
+export type SignedLogRow = {
+    /** With `at`, what the row is known by. */
+    name: string;
+    /** When it was handed to be sent (ms). */
+    at: number;
+    /** Which of the supervisor's pushes it was: "plugin", "pre-approved", "prepared", "owner", "key-roots". */
+    path: string;
+    /** The app whose page it was sent for ("": not known). A page shown inside Home is its own app's, not Home's. */
+    app: string;
+    /** The page that showed that app, where it is another's: "home" (Home), or the network's terminal page. */
+    shell?: string;
+    /** The account it is filed under. */
+    account: string;
+    /** The account the page was told it acts as, in a role. */
+    as?: string;
+    /** The origin it was posted to. */
+    to: string;
+    /** The transaction's id: 64 hex digits, the SHA-256 of the packed transaction ("": the bytes could not be read, and `unread` says why). */
+    id: string;
+    actions: { sender: string; service: string; method: string; size: number }[];
+    actionCount: number;
+    /** What it was signed with: the reference block and the expiration (seconds; a sequenced one's sequence). */
+    tapos?: { expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
+    claims: number;
+    proofs: number;
+    /** The size of what was sent, in bytes. */
+    size: number;
+    /** What was sent, as hex: only on the one row asked for by `at` and `name`, where the log kept it. */
+    bytes?: string;
+    unread?: string;
+    background?: true;
+    words?: string;
+    answer?: {
+        at: number;
+        /** 0: the request failed and nothing was answered. */
+        status: number;
+        level?: string;
+        outcome?: string;
+        /** The id the node named. */
+        id?: string;
+        block?: { number: number; id: string };
+        error?: string;
+        cause?: string;
+        action?: { index?: number; service?: string; method?: string };
+    };
+    /** "sent" (no answer recorded), "unknown" (the node said it does not know), "accepted", "in-block", "final", "not-in". */
+    state: "sent" | "unknown" | "accepted" | "in-block" | "final" | "not-in";
+    /** The node named another transaction than the one that was sent. */
+    differs: boolean;
+};
 
 export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
 export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
@@ -47,7 +105,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 /**
@@ -233,6 +291,17 @@ export type ClientPluginRequest = {
      */
     | { action: "seal"; id: number; name: string; data: string; as: string }
     | { action: "unseal"; id: number; name: string; data: string; as: string }
+    /**
+     * THE PERSON'S LOG OF WHAT THIS BROWSER SENT TO BE PUT IN A BLOCK, for the account `as` (the frame reads it only
+     * if that is who its host runs as), and ONLY FOR AN APP THE PERSON GAVE LEAVE (the dock's settings; otherwise
+     * "no-leave"). WHICH APP is the supervisor's word, from the origin of the page that asked. Rows newest first:
+     * those sent before `before` (ms), at most `limit` (and 200). With `at` and `name`: that one row, with its bytes.
+     * `ask: true`: this request FOLLOWS THE PERSON'S PRESS (a button of the page that says so): where the person
+     * said no before, the dock may ask them again (the supervisor bounds how often). Without it an app is put to
+     * the person once, the first time a page of it in the dock asks, and never again of the supervisor's own accord.
+     * Sent only to a frame that said it answers `signed`.
+     */
+    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
     /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
     | { action: "user-preferences"; id: number }
     /**
@@ -317,6 +386,11 @@ export type ClientPluginPayload =
     /** The answer to `seal` and `unseal`: the bytes (hex), or why not (`ClientPluginErrorCode`: "locked", "another-account", "refused", "unavailable"). No key, ever. */
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** The answer to `signed`: the rows (`SignedLogRow`) and whether there are earlier ones, or why not ("another-account", "no-leave", "refused", "unavailable"). */
+    | { kind: "signed"; id: number; ok: true; rows: SignedLogRow[]; more: boolean }
+    | { kind: "signed"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** Not an answer yet: the request WAITS while the dock asks the person whether this app may read. The answer follows, however long the person takes. */
+    | { kind: "signed"; id: number; asking: true }
     /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
@@ -358,6 +432,14 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "sign-out") &&
             typeof data.id === "number") ||
         ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
+        (data.action === "signed" &&
+            typeof data.id === "number" &&
+            typeof data.as === "string" &&
+            (data.before === undefined || typeof data.before === "number") &&
+            (data.limit === undefined || typeof data.limit === "number") &&
+            (data.at === undefined || typeof data.at === "number") &&
+            (data.name === undefined || typeof data.name === "string") &&
+            (data.ask === undefined || data.ask === true)) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||

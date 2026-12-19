@@ -475,10 +475,31 @@ fn a_failed_transaction_charges_nothing(chain: Chain) -> Result<(), psibase::Err
     let told = run(&chain, vec![put(1, 20, 50_000)]);
     assert_eq!(told.billed.disk_added, 50_156);
 
-    // One she cannot pay for is refused at settlement, whole.
+    // One she cannot pay for is refused at settlement, whole. THE REFUSAL
+    // IS OF THE PRICE, NOT OF THE TIME: one row, whose bytes the service
+    // itself quotes at more than her fuel. (A transaction's time limit is
+    // the CPU the payer's fuel affords, at most a block's, on the clock.
+    // This was 30 rows of 8 MB, a hundred times what she cannot pay for:
+    // writing them took a quarter of the limit on a quiet machine and all
+    // of it on a busy one, and the node then said "transaction timed out"
+    // before the service could refuse.)
     let credit = credit_of(&chain, ALICE, None);
-    let big: Vec<Action> = (10u8..40).map(|id| put(id, 20, 8_000_000)).collect();
-    let refused = push(&chain, big);
+    const TOO_DEAR: u32 = 2_000_000;
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ diskCost(bytes: {}) }}", TOO_DEAR + 156),
+    )?;
+    let quoted: u64 = reply["data"]["diskCost"]
+        .as_str()
+        .unwrap()
+        .replace('.', "")
+        .parse()
+        .unwrap();
+    assert!(
+        quoted > credit && quoted < 2 * credit,
+        "the row is priced just past her fuel: quoted {quoted}, fuel {credit}"
+    );
+    let refused = push(&chain, vec![put(10, 20, TOO_DEAR)]);
     assert!(
         refused.error_text().unwrap().contains("insufficient"),
         "{:?}",

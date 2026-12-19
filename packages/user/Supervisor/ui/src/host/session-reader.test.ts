@@ -248,7 +248,7 @@ describe("the session reader fails closed", () => {
         await fails({ local: n.local, clientKey: KEY }, /entered as does not open/);
     });
     it("a user record that is not an account's name (never a partial answer: the list is not given either)", async () => {
-        for (const user of [new Uint8Array([0xff, 0xfe]), text.encode("Alice Smith"), new Uint8Array(0), text.encode("elevenchars"), text.encode("a--b")])
+        for (const user of [new Uint8Array([0xff, 0xfe]), text.encode("Alice Smith"), new Uint8Array(0), text.encode("a".repeat(25)), text.encode("a--b")])
             await fails({ local: (await made({ user })).local, clientKey: KEY }, /not an account's name/);
     });
     it("a list of another layout (never a partial list)", async () => {

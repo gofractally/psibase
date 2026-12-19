@@ -106,9 +106,27 @@ pub mod service {
     }
 
     #[action]
-    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+    fn isAuthSys(
+        sender: AccountNumber,
+        authorizers: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         let _entered = enter();
-        authorizers.contains(&checked_owner(sender))
+        let owner = checked_owner(sender);
+        if authorizers.contains(&owner) {
+            return true;
+        }
+        // The account itself stands behind the question (it accepted a
+        // staged transaction): whatever it sends is its owner's, so its
+        // acceptance is its owner's acceptance, and the owner's service
+        // says whether that is enough for this action
+        // (gofractally/psibase#2666).
+        if !authorizers.contains(&sender) {
+            return false;
+        }
+        unsafe { RUNNING = false }
+        let auth = accounts::Wrapper::call().getAuthOf(owner);
+        AuthWrapper::call_to(auth).isAuthSys(owner, vec![owner], method)
     }
 
     #[action]
@@ -121,10 +139,19 @@ pub mod service {
     fn setOwner(owner: AccountNumber) {
         let _entered = enter();
         let table = AuthDelegateTable::read_write();
-        let record = table.get_index_pk().get(&owner);
         let sender = get_sender();
-        if sender == owner || record.is_some_and(|record| record.owner == sender) {
-            abort_message("circular ownership");
+        // No ring of owners, of any length: follow the owners from
+        // `owner`; the sender must not be among them. (A chain here has
+        // no ring in it, since none is ever let in, so the walk ends.)
+        let mut next = Some(owner);
+        while let Some(account) = next {
+            if account == sender {
+                abort_message("circular ownership");
+            }
+            next = table
+                .get_index_pk()
+                .get(&account)
+                .map(|record| record.owner);
         }
         accounts::Wrapper::call().incAuthSeq(sender);
         table
@@ -144,6 +171,25 @@ pub mod service {
     #[action]
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
         let _entered = enter();
+        create_account(name, None, owner, mode)
+    }
+
+    #[action]
+    fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
+        let _entered = enter();
+        let id = AccountNumber::from_exact(&name).unwrap_or_default();
+        if !is_account_name(&name) || !id.is_hashed() {
+            abort_message("expected a hashed account name");
+        }
+        create_account(id, Some(name), owner, mode)
+    }
+
+    fn create_account(
+        name: AccountNumber,
+        spelling: Option<String>,
+        owner: AccountNumber,
+        mode: NewAccountMode,
+    ) -> bool {
         let table = AuthDelegateTable::read_write();
         if matches!(mode, NewAccountMode::MatchExisting) {
             if let Some(record) = table.get_index_pk().get(&name) {
@@ -155,8 +201,23 @@ pub mod service {
         if !accounts::Wrapper::call().exists(owner) {
             abort_message("owner account does not exist");
         }
-        let created = accounts::Wrapper::call().newAccount(name, get_service(), mode);
+        let created = match spelling {
+            Some(text) => accounts::Wrapper::call().newNamed(text, get_service(), mode),
+            None => accounts::Wrapper::call().newAccount(name, get_service(), mode),
+        };
         if created {
+            // No ring of owners (an account may have named `name` its
+            // owner before it existed).
+            let mut next = Some(owner);
+            while let Some(account) = next {
+                if account == name {
+                    abort_message("circular ownership");
+                }
+                next = table
+                    .get_index_pk()
+                    .get(&account)
+                    .map(|record| record.owner);
+            }
             table
                 .put(&AuthDelegateRecord {
                     account: name,

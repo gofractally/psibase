@@ -99,7 +99,7 @@ describe("where a featured app's link goes (`appInHome`)", () => {
     const at = { protocol: "https:", host: "www.psiber.net:8443" };
     it("the app's place in Home, on this page's own network: never the app's own address", () => {
         expect(appInHome(at, "tokens")).toBe("https://home.psiber.net:8443/@tokens/");
-        expect(appInHome({ protocol: "https:", host: "www.psiber.net" }, "exchange")).toBe("https://home.psiber.net/@exchange/");
+        expect(appInHome({ protocol: "https:", host: "www.psiber.net" }, "ethbridge")).toBe("https://home.psiber.net/@ethbridge/");
     });
     it("what is not an app's name makes no address", () => {
         for (const no of [undefined, "", "Tokens", "a/b", "tokens.evil.example", "tokens-", "../x", "a b"]) expect(appInHome(at, no), String(no)).toBeUndefined();

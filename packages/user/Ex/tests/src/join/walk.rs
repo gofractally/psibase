@@ -581,11 +581,13 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     );
     quiet(&mut open, "collecting, cancelling, the pool");
 
-    // ---- history: WHERE THIS CHAIN STOPS. The exchange's history is the token service's transfers of the pair
-    // (the person, the exchange), a read that today's token service answers for no party: `ex+1`'s call ends
-    // the request in the token service's words (the node's 500), the host fails the plugin's read with them,
-    // and the screen says the list is not available, with the key that asks again: never "none", and none of
-    // the node's words (the model keeps them). (The history's walk over pages is tested on the mock only:
+    // ---- history: OPEN (2026-12-19, with the owner). The exchange's history is the token service's transfers
+    // of the pair (the person, the exchange), read from the pair's chain, which holds only the transfers of
+    // rows opened with `Terms::LINKS`; a pair with no chain reads EMPTY and nothing is refused
+    // (Tokens/query-service, `transfersIn`). `ex` opens its rows without the bit (service/src/rules.rs,
+    // `TERMS_SPOT`): the read is answered, with no row, and the screen says alice has no history, who traded,
+    // collected and cancelled above. This holds what the chain answers until that is decided: red the day the
+    // rows are linked. (The history's lines and its walk over pages are tested on the mock only:
     // client-plugin/tests.)
     open.keys("Esc Esc 4");
     let reads = open.rig.reads_taken();
@@ -596,19 +598,29 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     let (status, body) = open.rig.asked(Some(ALICE), &reads[0]);
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        (status, answer["cause"].as_str(), answer["text"].as_str()),
-        (500, Some("service"), Some(super::wire::NO_PAIR_READ)),
+        (status, &answer["data"]["me"]["transfers"]),
+        (
+            200,
+            &serde_json::json!({ "rows": [], "upTo": 0, "more": false })
+        ),
         "{answer}"
     );
-    assert!(open.model.history.is_empty() && !open.model.history_known);
+    let hers = open
+        .rig
+        .mock
+        .tokens
+        .log
+        .iter()
+        .filter(|r| [&r.from, &r.to].contains(&&model::Address::spot(ALICE)))
+        .count();
+    assert!(
+        hers > 3,
+        "alice's exchange balance was moved by her deposits and nothing since: {hers}"
+    );
+    assert!(open.model.history.is_empty() && open.model.history_known);
     assert_eq!(
         lines(&open.model).last().map(String::as_str),
-        Some("  Not available   r   Refresh"),
-        "{}",
-        open.text()
-    );
-    assert!(
-        !open.text().contains(super::wire::NO_PAIR_READ) && !open.text().contains("No history"),
+        Some("  No history yet"),
         "{}",
         open.text()
     );
@@ -616,7 +628,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         open.model
             .unread
             .iter()
-            .any(|(_, words)| words.contains(super::wire::NO_PAIR_READ)),
+            .all(|(screen, _)| *screen != Screen::History),
         "{:?}",
         open.model.unread
     );

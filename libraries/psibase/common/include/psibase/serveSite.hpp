@@ -68,7 +68,7 @@ namespace psibase
          return std::nullopt;
       std::string_view name{request.host.data(), dot};
       AccountNumber    app{name};
-      if (app == AccountNumber{} || app.str() != name)
+      if (!isAccountName(name))
          return std::nullopt;
       return to<IpfsSiteInterface>(IpfsSiteInterface::service)
           .serveSite(app, std::string{folder}, request);

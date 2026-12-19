@@ -544,6 +544,10 @@ namespace psibase
       transactionTrace = TransactionTrace{};
       storageUsage     = {};
       callDepth        = 0;
+      // (the context is the service's for the block: each action, an index
+      // request or the call at the block's end, has its own share of
+      // sequence numbers)
+      sequenceTaken = 0;
       importedHandles.clear();
       exportedHandles.clear();
       fuel = gas;

@@ -1,6 +1,7 @@
 // The approval page's pure pieces (../approve.ts, ../../approve.html): what
 // its address names, what it says of a request, and the amount the person
 // gives. Nothing here touches the document or the plugin.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { type Unit, amountOf, quotaOf } from "./apps";
 import type { GrantRequest } from "./plugin";
 import { num, sizeOf } from "./words";
@@ -19,7 +20,7 @@ export const asked = (search: string): { id?: string; hinted?: string } => {
     const user = query.get("user") ?? "";
     return {
         id: /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined,
-        hinted: /^[a-z][a-z0-9-]{0,17}$/.test(user) ? user : undefined,
+        hinted: accountNamePattern.test(user) ? user : undefined,
     };
 };
 

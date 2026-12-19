@@ -32,7 +32,12 @@ fn pair(p: u8, account: AccountNumber) -> (Vec<u8>, Vec<u8>) {
     (root(KIND_ENC), root(KIND_SIG))
 }
 
-fn set(chain: &Chain, account: AccountNumber, expect: u32, p: u8) -> Result<(), anyhow::Error> {
+pub(crate) fn set(
+    chain: &Chain,
+    account: AccountNumber,
+    expect: u32,
+    p: u8,
+) -> Result<(), anyhow::Error> {
     let (enc, sig) = pair(p, account);
     Wrapper::push_from(chain, account)
         .set(expect, SUITE, enc, sig)
@@ -321,12 +326,16 @@ fn only_the_account_sets_its_roots(chain: psibase::Chain) -> Outcome {
         row(&chain, alice).map(|row| (row.version, row.enc_root, row.sig_root)),
         Some((1, enc, sig))
     );
+    // One row each, and no other. They are read in the order of the table's key, the ACCOUNT NUMBER, which
+    // is not the order of the alphabet: by the tree's Python coder (programs/psinode/tests/name.py; alice
+    // and bob are also in doc/consensus/vectors/account-names.json)
+    //   alice 0x09178f0000000000 < carol 0x4af8ec0000000000 < bob 0x5c5dc00000000000
     assert_eq!(
         all_rows(&chain)
             .iter()
             .map(|row| row.account)
             .collect::<Vec<_>>(),
-        vec![alice, bob, carol]
+        vec![alice, carol, bob]
     );
     // The service's own account, and the producer, are held to the same rule: their `set` is about themselves.
     Wrapper::push_from(&chain, KEY_ROOTS)

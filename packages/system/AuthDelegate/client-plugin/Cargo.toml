@@ -17,6 +17,8 @@ psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 auth-delg-client-api = { path = "api", version = "0.29.0" }
 # An account's number, as an action takes it (no chain crate in the module).
 psibase_names = { path = "../../../../rust/psibase_names" }
+# The node's answer to the one query the plugin reads (who owns an account).
+serde_json.workspace = true
 
 [dev-dependencies]
 # tests/new_account.rs: the packed arguments against the service's own.

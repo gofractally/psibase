@@ -141,10 +141,11 @@ verified against the C++ (the config corpus has an entry for each):
 Ported from `formatter_parser`. Every format's output was compared with the
 C++ node's (below). Details that are kept:
 
-* `{Indent:N:...}` puts a line break before its text whenever anything
-  precedes it in the record, even right after a line break: the C++
-  condition ends `&& !os.str().back() != '\n'`, which is always true
-  (`log.cpp:2653`).
+* `{Indent:N:...}` puts a line break before its text when something
+  precedes it in the record that does not end with a line break. (Until
+  gofractally/psibase#2651 both nodes wrote the break after a line break
+  too, an empty line: the C++ condition ended `&& !os.str().back() != '\n'`,
+  which is always true. Both were corrected together.)
 * `{Json}` (`log.cpp:194-331`): members in a fixed order; `Bytes` and `Time`
   of `Response` are followed by a line break (`std::endl`), inside the
   object; `PeerId` never appears (above); a record without a `Message`

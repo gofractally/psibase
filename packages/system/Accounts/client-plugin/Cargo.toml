@@ -18,3 +18,7 @@ psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 accounts-client-api = { path = "api", version = "0.29.0" }
 # The program is parsed on the device before anything is asked or sent.
 wasmparser = "0.215.0"
+
+[dev-dependencies]
+# tests/: an answer read as the GraphQL response it is.
+serde_json.workspace = true

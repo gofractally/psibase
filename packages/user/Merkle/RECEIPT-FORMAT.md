@@ -30,11 +30,11 @@ Worked example: emitter `tokens`, key the six bytes `proven`, value
 `01 02 03`.
 
 ```
-packed(Leaf) = 10000000 00342d8afa07a40d 10000000 16000000 70726f76656e 010203
+packed(Leaf) = 10000000 00000000f46aa61f 10000000 16000000 70726f76656e 010203
                (the fixed part's size, 16; the emitter, little-endian; where the
                 key starts and where the value starts, counted from the end of
                 the first word; the key; the value)
-leaf hash    = 85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd
+leaf hash    = dd3f9641a068e8cfbc78f253e6b8a8df4be33881701adc63a964885720144eb4
 ```
 
 (C++: `psibase::Merkle::hash_leaf` of a struct reflected as `emitter, key,

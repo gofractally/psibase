@@ -33,6 +33,6 @@ describe("what a terminal is handed of the account", () => {
     // against a running terminal, is walked on a chain: packages/user/KeyNotes/e2e.)
     it("makes, in the terminal's vault, the settings key this vault makes: K(K(P, 4, app), 6, app)", () => {
         const scope = { chainId: CHAIN, account: "alice" };
-        expect(bytesToHex(settingsKey(serviceSecret(P, scope, "home"), scope, "home"))).toBe("b40a4389ff80efe2b41d2f1be0e58f1f771e5d959df8507e9d8ff137fb46b119");
+        expect(bytesToHex(settingsKey(serviceSecret(P, scope, "home"), scope, "home"))).toBe("45087d8f29d4984ceb038ead172bd4fd119bef072e2e9fb897b440f82876b27b");
     });
 });

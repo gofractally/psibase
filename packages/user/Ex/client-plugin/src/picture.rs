@@ -67,7 +67,8 @@ pub enum Ev {
         seq: u64,
     },
     OrderChanged {
-        account: String,
+        /// The order's owner: the account's NUMBER, as the event has it.
+        account: u64,
         order: u64,
         market: u32,
         side: u8,
@@ -766,7 +767,8 @@ impl MyOrder {
 pub struct Mine {
     pub block: u32,
     pub followed: bool,
-    pub user: String,
+    /// Whose orders: the account's NUMBER.
+    pub user: u64,
     pub orders: BTreeMap<u64, MyOrder>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before

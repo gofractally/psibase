@@ -13,6 +13,7 @@ import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
+import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
 import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
@@ -31,6 +32,8 @@ export function App() {
     const markets = useLive("markets", () => hooks.markets(100, null));
     const stamp = useLive("stamp", () => hooks.stamp);
     const user = session?.user ?? null;
+    // (What is held open for the person is keyed by the account's number: lib/account.ts.)
+    const who = accountKey(user);
     const narrow = useNarrow();
 
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
@@ -53,17 +56,17 @@ export function App() {
     const id = market?.id ?? null;
     const stage2 = features.stage2;
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
-    const orders = useLive(`orders:${user}`, user ? () => hooks.orders(null) : null) ?? [];
-    const stops = useLive(`stops:${user}`, user ? () => hooks.stops(null) : null) ?? [];
-    const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
+    const orders = useLive(`orders:${who}`, user ? () => hooks.orders(null) : null) ?? [];
+    const stops = useLive(`stops:${who}`, user ? () => hooks.stops(null) : null) ?? [];
+    const balances = useLive(`balances:${who}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
     // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
-    const listed = useLive(`listed:${user}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
-    const extras = useLive(`extras:${user}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
-    const marginBalances = useLive(`mbal:${user}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
-    const positions = useLive(`pos:${user}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
+    const listed = useLive(`listed:${who}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
+    const extras = useLive(`extras:${who}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
+    const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
+    const positions = useLive(`pos:${who}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
-    const tail = useLive(`history:${user}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
+    const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
 
     // Dark, light or the device's: the person's setting.
