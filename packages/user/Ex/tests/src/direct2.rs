@@ -98,9 +98,35 @@ fn the_actions_c1_leaves_out_do_not_step_the_clock(chain: Chain) -> Result<(), E
     assert_eq!(b.clock(market), Some(clock), "an action C1 leaves out stepped the clock");
     let said: Vec<u8> = super::events::taken2(&b.chain).into_iter().map(|(_, index, _)| index).collect();
     assert!(said.contains(&crate::ui::ORDER_CHANGED) && !said.contains(&crate::ui::CLOCK_CHANGED), "the events of the actions C1 leaves out: {said:?}");
+    // Rule 22 opened the ONE row it named, and not the row of the pair's other token.
+    let at = crate::rules::margin_row(EX, bob, market);
+    assert!(b.escrow(base, at).exists, "openMargin(base) opened no row");
+    assert!(!b.escrow(quote, at).exists, "openMargin(base) opened the quote's margin row too");
     // The next action that names the market steps it.
     let now = b.now();
     assert_eq!(refusal(&w(alice).poke(market).trace), None);
     assert_eq!(b.clock(market).map(|c| c.time), Some(now));
+    Ok(())
+}
+
+/// 9m: a margin take is paid from the margin account ALONE. The sender's
+/// spot row of the token it pays holds nothing, and the take is made:
+/// nothing is asked of that row and nothing reaches a spot row. (The
+/// vectors' takers have funds in both, so a build that asked the spot row
+/// too would pass them.) The amounts are stage 1's pinned pool leg.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_margin_take_asks_nothing_of_the_spot_row(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    assert_eq!(set_open(&b, EX, part::MARGIN).0, None);
+    let w = |who: AccountNumber| crate::Wrapper::push_from(&b.chain, who);
+    // All bob has of the quote goes to his margin account of the market.
+    let (all, had_base) = (b.spot(bob, quote), b.spot(bob, base));
+    assert_eq!(refusal(&w(bob).toMargin(market, quote, all).trace), None);
+    assert_eq!(b.spot(bob, quote), 0);
+    let took = w(bob).take(market, 1, 0, 1_000_000, crate::Ratio { quote: 801, base: 8 }, 0);
+    assert_eq!(refusal(&took.trace), None, "a margin take by an account whose spot row of the token it pays is empty");
+    assert_eq!((b.spot(bob, quote), b.spot(bob, base)), (0, had_base), "a margin take reached a spot row");
+    assert_eq!(b.margin(bob, &b.market(market)), [624_414, all - 62_542_895], "what the take delivered and what it took, in the margin account");
     Ok(())
 }

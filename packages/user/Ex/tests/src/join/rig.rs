@@ -66,6 +66,8 @@ pub struct Rig {
     pub user: String,
     pub wallet: Wallet,
     subs: BTreeMap<u64, String>,
+    /// The number of every event a subscription was sent, in order.
+    pub heard: Vec<u8>,
     pub subscribed: Vec<String>,
     pub reads: Vec<String>,
     pub applied: Vec<Vec<Step>>,
@@ -172,6 +174,7 @@ impl Rig {
             user: String::new(),
             wallet: played::Wallet::shown(),
             subs: BTreeMap::new(),
+            heard: Vec::new(),
             subscribed: Vec::new(),
             reads: Vec::new(),
             applied: Vec::new(),
@@ -352,6 +355,9 @@ impl Rig {
                 audience.includes(reader).then(|| body.to_vec())
             })
             .collect();
+        if !self.subs.is_empty() {
+            self.heard.extend(bodies.iter().filter_map(|body| event_wire::unpack_body(body)).map(|(_, index, _)| index));
+        }
         for id in self.subs.keys() {
             broker::reply(plugin, *id, NEXT, psio::to_pssz(&Update { block, answer: None, events: bodies.clone() }));
         }
