@@ -27,10 +27,15 @@ the node answered with another id than the one that was sent.
 `host/signed-log.ts`. One call before the request and one with the answer:
 
 ```ts
-const sent = noteSending(bytes, { path, app?, person?, as?, background?, words? }, to);
+const sent = noteSending(bytes, { path, app?, shell?, person?, as?, background?, words? }, to);
 // ... the POST ...
 noteAnswered(sent, status, body);   // or noteResponse(sent, response)
 ```
+
+`app` is the app whose page the transaction is for. A page shown inside Home is its own
+app's: its row names that app, and `shell: "home"` says where it was shown (the terminal
+page: `"cli"`). The signer says which (`supervisor.ts` `sendingFor`, from the check it made
+for the transaction); a row never says Home for what the App Store's page sent.
 
 Neither throws and neither delays a push. `host/signed-sites.test.ts` holds the list of
 files that name `/push_transaction` and that each sender has its pair of calls: a new place
@@ -159,6 +164,15 @@ No page of an app and no plugin can reach that object.
 ## Not built
 
 - A proof. A row says only what the node answered.
+- THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
+  transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
+  one that makes the account, signed with the invite's key, and the account's first, which
+  takes the invite's gift and which the vault signed with the account's own key. Neither
+  passes this origin, so neither has a row. The second is the person's own and belongs in the
+  log; the walk says so on every run. (A way: the vault's window hands its bytes and the
+  node's answer on with the rest of what it carries to Home.)
+- Any other page that signs and sends by itself with the page library's `rpc.ts`
+  (`signAndPushTransactionToBlock`): it holds its own key and does not pass this origin.
 - Telling the person of a transaction applied as them that this device did not send, and one
   device telling the person's others what it sent ("no surprises", the owner, 2026-12-19).
 - A log in the command-line client.
@@ -174,3 +188,20 @@ actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
 `page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+
+ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
+(`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
+
+```
+PSIBASE_HOST=<host> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
+```
+
+A new account sends a transfer from the wallet's page; the row's id is the id the node
+answered and the SHA-256 the walk takes of the bytes as they left the browser; the row holds
+those bytes and the node's level, outcome and block. Then: every push the browser made has a
+row if a document of this origin sent it; a refused push is a row; the log outlives the tab;
+no app reads it without leave; with leave the page library's call gives the rows; a
+transaction from the App Store's page inside Home names the App Store, shown in Home; signed
+out, nothing is read and the rows are kept. The leave is written by the walk in this
+origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
+one that does not note the node's answer.
