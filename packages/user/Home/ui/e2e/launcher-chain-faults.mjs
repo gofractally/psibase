@@ -33,7 +33,10 @@ const MAIN = "src/main.ts", TSX = "src/launcher.tsx";
 /** `find` stands exactly once in `file`; `more`: further places of the same fault. `own`: see above. */
 const FAULTS = [
     // ---- what is shown: the account's apps as the store says them, now ----
-    { name: "the App Store's icon comes first", own: true, file: MAIN, find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),", put: "apps: [...(store && !inDock(STORE_APP) ? [store] : []), ...apps].map(pictured)," },
+    // (NOT AMONG THESE: where the App Store's icon stands when the store does not name it among the account's apps.
+    // On a chain the store adds itself for every new account and its icon has no "Remove": no walk comes there, and
+    // a fault planted in that branch, the icon put first, left the walk green.)
+    { name: "the icons stand in another order than the store says", own: true, file: MAIN, find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),", put: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured).reverse()," },
     {
         name: "the home screen shows the apps the store first said, whatever it says later",
         own: true,
@@ -43,7 +46,10 @@ const FAULTS = [
     },
     { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
     { name: `"Remove" takes the icon away and the store is not asked`, file: MAIN, find: "            const removed = await hooks.removeApp(app);", put: '            const removed: Awaited<ReturnType<typeof hooks.removeApp>> = app ? { state: "applied" } : await hooks.removeApp(app);' },
-    { name: `"Remove" is offered with no network`, file: MAIN, find: "        offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),", put: "        offer: !!carry && dockRead && dockCant === undefined," },
+    // (TWO THINGS say "Remove" cannot be asked for: the network is gone (`link.dark`), and the store did not answer
+    // (`dockCant`). With every connection cut both are so, and either alone keeps the badges away: the fault takes
+    // both. The store unreachable WITH a network, the account's apps known, is a state no walk here makes.)
+    { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "        offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),", put: "        offer: !!carry && dockRead," },
     { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP)\n              ? []", put: "              link.dark(STORE_APP) && mine\n              ? []" },
     // ---- what is kept, and when ----
     { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings({ launcher: layout });", put: '            console.warn("home: not kept", layout.pages.length);' },
@@ -101,6 +107,13 @@ const FAULTS = [
     { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "        storeUp = false;\n        return launcher.clear();", put: "        storeUp = false;\n        return;" },
     { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            localStorage.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
     { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const key = settingsStoreFor(who, rolePath);", put: '    const key = settingsStoreFor("everybody", rolePath);' },
+    {
+        name: "an account with no copy on this device starts from a copy another account left here",
+        own: true,
+        file: MAIN,
+        find: "            read: () => localStorage.getItem(key),",
+        put: '            read: () => localStorage.getItem(key) ?? localStorage.getItem(Object.keys(localStorage).find((name) => name.startsWith("home.settings.")) ?? key),',
+    },
 ];
 
 // (Several parts of names: "a|b".)

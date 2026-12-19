@@ -250,7 +250,7 @@ const emptySpace = (page) =>
         const hit = document.elementFromPoint(x, y);
         return { x, y, empty: Boolean(hit) && !hit.closest(".slot") && Boolean(hit.closest("#pager")) };
     });
-const badgesShown = (page) => page.evaluate(() => [...document.querySelectorAll("#track .slot")].filter((slot) => getComputedStyle(slot.querySelector(".badge")).display !== "none").map((slot) => slot.dataset.key));
+export const badgesShown = (page) => page.evaluate(() => [...document.querySelectorAll("#track .slot")].filter((slot) => getComputedStyle(slot.querySelector(".badge")).display !== "none").map((slot) => slot.dataset.key));
 const focused = (page) => page.evaluate(() => document.activeElement?.closest(".slot")?.dataset.key ?? document.activeElement?.id ?? null);
 /** Held at the pager's right edge with the button down, until the next screen is in front; then the pointer is taken to the screen's middle. */
 const toNextScreen = async (t, to, key) => {

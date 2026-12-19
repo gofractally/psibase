@@ -37,7 +37,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
-import { calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, toScreenOf, until as untilIn, wide } from "./launcher-steps.mjs";
+import { badgesShown, calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, toScreenOf, until as untilIn, wide } from "./launcher-steps.mjs";
 
 const port = process.argv[2];
 const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "WALK_BLOCK"].filter((name) => !process.env[name]);
@@ -540,6 +540,8 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     const asked = soft.asked.length;
     const [two, one] = await swapFirstTwo();
     const dropped = await homeState();
+    // (In edit mode, with the network: each of the account's apps has its badge. With none, below, no icon has.)
+    need((await badgesShown(page)).length > 0, "with the network no icon has a badge in edit mode: there is nothing to see go when the network does");
     need(same(dropped.settings.values.launcher, before.settings.values.launcher) && dropped.settings.unwritten === false && dropped.kept === before.kept, `after the drop the settings are ${JSON.stringify(dropped.settings.values.launcher)} (unwritten ${dropped.settings.unwritten}, handed ${dropped.kept - before.kept}): they changed before the person was done`);
     need(writes(page, from).length === 0, `a write of the settings file was asked for while the icon was moved: ${said(writes(page, from))}`);
     await pressOn(t, "#done", `"Done"`);
@@ -563,6 +565,7 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     await t.offline(true);
     const fromOff = heard.length;
     const offOrder = await swapFirstTwo();
+    need(same(await badgesShown(page), []), `with no network ${(await badgesShown(page)).length} icon(s) have a badge in edit mode: "Remove" is offered`);
     await pressOn(t, "#done", `"Done"`);
     const off = await homeState();
     const copy = await page.evaluate((who) => Object.entries(localStorage).filter(([key]) => key.startsWith("home.settings.") && key.endsWith(`.${who}`)).map(([, text]) => JSON.parse(text).values?.launcher?.pages?.[0] ?? [])[0] ?? [], A);
@@ -579,8 +582,9 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     const offered = await page.evaluate(() => ({ rows: document.querySelectorAll("#store-screen .store-row").length, cant: document.querySelectorAll("#store-screen .item.cant").length, add: [...document.querySelectorAll("#store-screen [data-add]")].filter((button) => button.getClientRects().length).length }));
     need(offered.add === 0 && offered.rows + offered.cant > 0, `with no network the store's list offers "Add" ${offered.add} time(s) (${offered.rows} rows, ${offered.cant} reason)`);
     need(await t.storeBack(), `the way back ("Home") from the store's list did not bring the home screen`);
-    await t.offline(false);
+    // (Counted from BEFORE the network is back: a write made the moment it is back is one nobody's end of edit mode asked for.)
     const fromOn = heard.length;
+    await t.offline(false);
     const onOrder = await swapFirstTwo();
     need(writes(page, fromOn).length === 0, `with the network back and nothing ended, a write was asked for: ${said(writes(page, fromOn))}`);
     await pressOn(t, "#done", `"Done"`);
@@ -663,6 +667,14 @@ await step("5. after a reload the layout is as it was left: the pages, the folde
 
 // ------------------------------------------------------------------ 6: signed out, and in again
 await step(`6. ${A} signs out and in again: the layout is as it was left`, async () => {
+    // (A SECOND TAB stays open over the sign-out: its page is not loaded again, and the icons go from it by themselves.
+    // The first tab's page IS loaded again on the way, and a new page has drawn nothing yet.)
+    const other = await context.newPage();
+    await other.goto(`${HOME}/`);
+    await other.waitForFunction((who) => window.__home?.account === who, A, { timeout: T });
+    await toFront(other);
+    await other.locator("#track .slot .launch").first().waitFor({ state: "visible", timeout: T });
+    const otherDoc = (await homeState(other)).doc;
     await openMe();
     await press(page, page.locator('#panel-me.open [data-do="sign-out"]:visible').first(), "the account's menu: Sign out");
     let leave = 0;
@@ -673,6 +685,11 @@ await step(`6. ${A} signs out and in again: the layout is as it was left`, async
         return false;
     });
     need((await page.locator("#track .slot").count()) === 0, "icons of the account that signed out are still in the page");
+    await until("the second tab as nobody, by itself", async () => (await homeState(other)).account === null);
+    const otherNow = { doc: (await homeState(other)).doc, icons: await other.locator("#track .slot").count() };
+    need(otherNow.doc === otherDoc, "the second tab was loaded again when the account signed out in the first: the walk cannot say what a page that stays does");
+    need(otherNow.icons === 0, `${otherNow.icons} icon(s) of the account that signed out are still in the second tab's page, which was not loaded again`);
+    await other.close();
     // (SIGN-OUT REMOVES KEYS, NOT DATA: the device's copy of the settings is still here, and nobody is shown it.)
     const copy = await page.evaluate(() => Object.entries(localStorage).filter(([key, text]) => key.startsWith("home.settings.") && Array.isArray(JSON.parse(text).values?.launcher?.pages)).map(([key]) => key));
     need(copy.length === 1, `signed out, the device's copies of settings that hold a layout: ${copy.join(", ") || "none"} (sign-out removes keys, not data)`);
