@@ -373,7 +373,9 @@ impl Api for AuthMulti {
 
     fn pay_and_send(id: u64) -> Result<(), Error> {
         own_page_only("pay-and-send")?;
-        // The current user's own transaction: signed and paid for like any other of theirs.
+        // The current user's own transaction: signed and paid for like any other of theirs. THIS ONE
+        // ACTION AND NOTHING WITH IT: the service refuses a member's send that is not the only
+        // action of its transaction.
         let (method, data) = send_of(id);
         Transact::add_action_to_transaction(method, &data)
     }

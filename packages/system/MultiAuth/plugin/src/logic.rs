@@ -35,7 +35,8 @@ pub struct NewMember {
 pub const SERVICE_NAME: &str = "auth-multi";
 
 /// The send of proposal `id`, with its packed arguments: the one action of the account's own unsigned
-/// transaction, and the action a member sends as themselves where the account cannot pay.
+/// transaction, and the one action of the transaction a member sends as themselves where the account
+/// cannot pay (the service takes a member's send only alone).
 pub fn send_of(id: u64) -> (&'static str, Vec<u8>) {
     ("sendPreApproved", psio::to_pssz(&(id,)))
 }

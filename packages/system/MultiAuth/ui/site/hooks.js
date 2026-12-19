@@ -11,7 +11,8 @@
 //             person's own transactions. THE SEND OF AN APPROVED PROPOSAL IS THE ACCOUNT'S OWN, AND THE ACCOUNT
 //             PAYS: send-pre-approved, with no key, which the host pushes (supervisor:roles/host
 //             push-pre-approved). Only where the account cannot pay, and the person then says so on the page,
-//             is it the person's own transaction instead, which the person pays for: pay-and-send.
+//             is it the person's own transaction instead, which the person pays for: pay-and-send. (That
+//             transaction is the one action and nothing else: the service takes a member's send only alone.)
 //
 // A page never packs or reads bytes: packed arguments travel as the plugin gave them (hex text from the client
 // plugin), and what they say is the plugin's to work out (`describe`).

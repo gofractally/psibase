@@ -1,6 +1,6 @@
 [package]
 name = "auth-multi-pkg"
-description = "The basic auth service of a shared account: members with levels, approvals needed, its own proposals, sent by the account itself or, where it cannot pay, by a member who does (gofractally/psibase#2536, #2711)"
+description = "The basic auth service of a shared account: members with levels, approvals needed, its own proposals, sent by the account itself or, where it cannot pay, by a member who does, in a transaction that is that one action (gofractally/psibase#2536, #2711)"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

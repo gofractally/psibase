@@ -127,5 +127,10 @@ interface api {
     /// the proposal's account; the sender brings no authority (the approvals are the authority).
     /// The service takes it from a member of that account who may propose or approve, whether or
     /// not they approved it, and from nobody else.
+    /// THAT ONE ACTION IS THE WHOLE TRANSACTION, and has to be: the service refuses a member's send
+    /// that has any other action with it ("a member's send must be the only action of its
+    /// transaction"), so that nobody puts actions of their own around what the account does. This
+    /// adds the one action and nothing else; a caller makes no other call that adds an action
+    /// beside it.
     pay-and-send: func(id: u64) -> result<_, error>;
 }
