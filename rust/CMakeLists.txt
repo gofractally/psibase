@@ -1114,7 +1114,7 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 )
 
 # The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
-# wallet_test.py, pty_test.py, exchange_test.py, landing_many_apps.py), each on
+# wallet_test.py, pty_test.py, landing_many_apps.py), each on
 # a chain it boots from this build with psinode-rs, over https and a unix
 # socket, with homes of its own under a new directory the script makes in
 # TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:

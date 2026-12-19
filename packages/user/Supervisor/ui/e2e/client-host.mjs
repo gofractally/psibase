@@ -570,7 +570,7 @@ await step("that first transaction, and only it, loaded the legacy path into the
 await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in (the host waits for the node's head to reach the first's block: not refused, not re-sent)", async () => {
     // A receipt names the block its transaction is IN while that block is still being produced, and the
     // node tries the next transaction against its last head: sent at once, the withdrawal would be tried
-    // on a state that has no such sub-account. (The Exchange page's "limit order, then cancel" is this.)
+    // on a state that has no such sub-account.
     const name = `e2e${Date.now() % 100000}`;
     const from = pushes.length;
     const result = await page.evaluate(async (name) => {
