@@ -406,7 +406,9 @@ export interface ClientPlugin<
      * PERSON GAVE LEAVE: any other rejects with code "no-leave" (Home's settings give the leave; an app cannot ask
      * the supervisor for it). WHICH APP is the supervisor's word, from this page's origin.
      * Rows come newest first, at most `limit` (and 200), those sent before `before` (ms); `more` says there are
-     * earlier ones. `{ at, name }`: that one row with its bytes (hex), or no row. Rejects "another-account" (this
+     * rows after the last one. TO READ ON, ask from the last row's `at` + 1 and leave out the rows you have (a row
+     * is itself by `at` and `name`): two rows can be of one millisecond, and `before` bounds the time, not the row.
+     * `{ at, name }`: that one row with its bytes (hex), or no row. Rejects "another-account" (this
      * page's host does not run as `account`), "refused", "unavailable" (a supervisor that has no such call).
      */
     signedLog(account: string, query?: { before?: number; limit?: number } | { at: number; name: string }): Promise<{ rows: SignedLogRow[]; more: boolean }>;

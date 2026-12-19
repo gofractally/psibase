@@ -104,6 +104,20 @@ describe("reading", () => {
         const next = await read({ limit: 2, before: 20 });
         expect(next.ok && [next.rows.map((r) => r.at), next.more]).toEqual([[10], false]);
     });
+    it("two rows of one millisecond, a reading that ends between them: there is more, and reading on from that time brings the other", async () => {
+        const { store, read } = await made();
+        await store.setReader(CHAIN, "alice", "activity", true);
+        // The OLDEST two rows are twins (at 10): nothing is earlier than their time, and still one is not handed over.
+        await store.put(CHAIN, row(10, "alice", { name: "bb00000010" }));
+        const first = await read({ limit: 3 });
+        expect(first.ok && [first.rows.map((r) => [r.at, r.name]), first.more]).toEqual([[[30, "aa00000030"], [20, "aa00000020"], [10, "bb00000010"]], true]);
+        // From the last row's time + 1: the twin comes, with the row the page already has.
+        const next = await read({ limit: 3, before: 11 });
+        expect(next.ok && [next.rows.map((r) => r.name), next.more]).toEqual([["bb00000010", "aa00000010"], false]);
+        // (Bounded by the time alone the twin would be passed over.)
+        const passed = await read({ limit: 3, before: 10 });
+        expect(passed.ok && passed.rows).toEqual([]);
+    });
     it("one row by its time and name comes with its bytes; one that is not there is no row", async () => {
         const { store, read } = await made();
         await store.setReader(CHAIN, "alice", "activity", true);

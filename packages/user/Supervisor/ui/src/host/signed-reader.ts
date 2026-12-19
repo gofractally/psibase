@@ -85,6 +85,19 @@ export type ReadDeps = {
 /** What the app is not told apart from: it has no leave. One sentence, for the app to show. */
 export const NO_LEAVE = "This app has not been given leave to read the log of what you sent. Home's settings give it.";
 
+/**
+ * Whether the account has rows after the last one handed over. Two rows can be of the same millisecond, and a
+ * reading can end between them: so what is counted is the rows AT the last one's time and before it, against how
+ * many of that time were handed over. (A page that reads on asks from the last row's time + 1 and leaves out
+ * what it has: `before` bounds the time, not the row.)
+ */
+const earlierThan = async (store: SignedStore, chain: string, account: string, handed: SignedRow[]): Promise<boolean> => {
+    if (!handed.length) return false;
+    const last = handed[handed.length - 1].at;
+    const ofThatTime = handed.filter((row) => row.at === last).length;
+    return (await store.list(chain, account, { before: last + 1, limit: ofThatTime + 1 })).length > ofThatTime;
+};
+
 /** Reads for a request `signedWhose` passed: the leave first, then the rows. Never rejects. */
 export const readSigned = async (whose: Extract<SignedWhose, { ok: true }>, deps: ReadDeps): Promise<SignedAnswer> => {
     try {
@@ -96,9 +109,7 @@ export const readSigned = async (whose: Extract<SignedWhose, { ok: true }>, deps
             return { ok: true, rows: row ? [wireOf(row, true)] : [], more: false };
         }
         const rows = await store.list(chain, whose.account, { before: whose.query.before, limit: whose.query.limit });
-        // (Whether there are earlier rows than the last one handed over.)
-        const more = rows.length > 0 && (await store.list(chain, whose.account, { before: rows[rows.length - 1].at, limit: 1 })).length > 0;
-        return { ok: true, rows: rows.map((row) => wireOf(row, false)), more };
+        return { ok: true, rows: rows.map((row) => wireOf(row, false)), more: await earlierThan(store, chain, whose.account, rows) };
     } catch (e) {
         return { ok: false, code: "unavailable", message: `the log could not be read: ${String((e as Error)?.message ?? e).slice(0, 160)}` };
     }
