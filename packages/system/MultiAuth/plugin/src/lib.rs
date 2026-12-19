@@ -17,7 +17,9 @@ mod bindings;
 mod errors;
 mod logic;
 
-use bindings::exports::auth_multi::plugin::api::{Guest as Api, Invite, Member, Rule};
+use bindings::exports::auth_multi::plugin::api::{
+    Described, Guest as Api, Invite, Line, Member, Rule, Section,
+};
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
 use bindings::host::client::api as Client;
 use bindings::host::http::api as Server;
@@ -269,14 +271,55 @@ impl Api for AuthMulti {
         logic::pack_said(&reason, lifetime).map_err(|text| ErrorType::Refused(text).into())
     }
 
-    fn describe(action: Action) -> Result<Rendered, Error> {
+    fn describe(action: Action) -> Result<Described, Error> {
         own_page_only("describe")?;
-        RolesHost::render_action(&action)
-    }
-
-    fn cautions(action: Action) -> Result<Vec<String>, Error> {
-        own_page_only("cautions")?;
-        Ok(logic::cautions(&act(&action)))
+        let act = act(&action);
+        // THE RECORD AS IT IS NOW, of the account whose record the action changes, as the service answers
+        // whoever is signed in. Where it is not answered, the action is described and nothing is compared.
+        let now = compared_account(&act).and_then(|account| {
+            let data = ask(format!(
+                "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
+            ))
+            .ok()?;
+            record_now(&account, &data["record"])
+        });
+        let said = logic::describe(&act, now.as_ref());
+        // ANOTHER SERVICE'S ACTION: what its own plugin says of it (the host's `render-action`) is passed on
+        // as that service's line. This plugin says nothing of it.
+        let says = if action.service == SERVICE {
+            None
+        } else {
+            RolesHost::render_action(&action)
+                .ok()
+                .and_then(|rendered| own_line(&act, &rendered.headline))
+        };
+        Ok(Described {
+            known: said.known,
+            title: said.title,
+            sections: said
+                .sections
+                .into_iter()
+                .map(|section| Section {
+                    title: section.title,
+                    lines: section
+                        .lines
+                        .into_iter()
+                        .map(|line| Line {
+                            name: line.name,
+                            value: line.value,
+                            now: line.now,
+                            change: line.change.word().to_string(),
+                            label: line.label,
+                            label_now: line.label_now,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            cautions: said.cautions,
+            quoted: said.quoted,
+            says,
+            compared: said.compared,
+        })
     }
 
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
