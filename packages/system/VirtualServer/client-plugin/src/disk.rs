@@ -230,7 +230,16 @@ fn present<'a>(data: &'a Value, field: &str) -> Result<&'a Value> {
 /// What every account sees: the price now of CPU time, network use and
 /// disk, and what the network's disk is allocated to. Nobody's own.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Overview {
     /// Whether the network bills. Where it does not, the rest is empty:
@@ -493,7 +502,16 @@ pub fn summary(data: &[u8]) -> Option<Figures> {
 /// its highest and lowest, and the disk's allocation at its end. Prices
 /// are decimals of the billing token: disk per MB, CPU per ms, network per kB.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Bar {
     /// The second the bar starts at, since 1970.
@@ -607,7 +625,16 @@ pub fn bars_of(data: &Value) -> Result<Vec<Bar>> {
 
 /// The signed-in account's disk.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Holding {
     pub account: String,
@@ -723,7 +750,16 @@ pub fn holding_of(account: &str, data: &Value) -> Result<Holding> {
 /// curve's when the transaction is applied, and every reservation and
 /// give-back before it moves the curve.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Quote {
     pub bytes: u64,
@@ -867,7 +903,16 @@ impl Record {
 
 /// One transaction's effect on the account's disk, as a view lists it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Move {
     pub block: u32,
@@ -900,7 +945,16 @@ pub struct Move {
 
 /// A page of the history, newest first.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct History {
     pub rows: Vec<Move>,
@@ -1149,7 +1203,16 @@ pub fn history_of(data: &Value) -> Result<History> {
 
 /// The account's disk at the end of one bar, in bytes.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct OwnBar {
     pub time: u32,
@@ -1244,7 +1307,16 @@ pub fn live_of(r: &Record, fuel: u64, fee_ppm: u64, token: &Token) -> AfterBille
 
 /// A setting of the network, as a view lists it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Param {
     pub name: String,
