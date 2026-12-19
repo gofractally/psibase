@@ -29,7 +29,16 @@
 // THROWS OR REJECTS: a log that cannot be written is said to the console and
 // the push goes on. What is noted holds no key and no token: the bytes are
 // what is sent to the node in the clear.
-import { HOST_SIGNED_PENDING_PREFIX } from "./storage-keys";
+//
+// WHAT IS BEING SENT IS ALSO SAID TO THIS ORIGIN'S OTHER CONTEXTS (`say`,
+// the BroadcastChannel `HOST_SIGNED_SENDING`), as the note is written: a host
+// (it may run in a worker, which has no localStorage) is told by the chain
+// which transactions were applied as the account, and must know which of
+// them this browser sent BEFORE the page that sent one can answer anything
+// (it waits in its synchronous push): ./signed-applied.ts. A host that finds
+// one it was not told of asks the pages to move their notes to the rows
+// (`{ fold }`), and a page that did says so (`{ folded }`): `answerFolds`.
+import { HOST_SIGNED_PENDING_PREFIX, HOST_SIGNED_SENDING } from "./storage-keys";
 
 /** Which of this origin's pushes it was. */
 export type SignedPath =
@@ -96,8 +105,15 @@ export type SignedState =
     /** The node says it is in no block: refused, failed or expired. */
     | "not-in";
 
-export const stateOf = (row: { answer?: NotedAnswer }): SignedState => {
-    const a = row.answer;
+/**
+ * THE CHAIN'S EVENT NAMED THE TRANSACTION (`transact::applied`, ./signed-applied.ts): it was applied in `block`,
+ * heard by this browser at `at` (ms). THE NODE'S WORD as an answer is, by another road (its event socket, not its
+ * answer to the push): not a proof, and the block is not said to be irreversible.
+ */
+export type SeenApplied = { block: number; at: number };
+
+/** What the answer alone says. */
+const answered = (a: NotedAnswer | undefined): SignedState => {
     if (!a || a.status === 0) return "sent";
     // (packages/system/Transact/PUSH-LEVELS.md: a 503 with one of these two outcomes confirms nothing either way.)
     if (a.outcome === "lost" || a.outcome === "wait_ended") return "unknown";
@@ -105,6 +121,16 @@ export const stateOf = (row: { answer?: NotedAnswer }): SignedState => {
     if (a.level === "final") return a.block ? "final" : "accepted";
     if (a.level === "block") return a.block ? "in-block" : "accepted";
     return "accepted";
+};
+
+/**
+ * The answer's word, and the event's where it says more: A TRANSACTION THE CHAIN'S EVENT NAMED IS IN A BLOCK whatever
+ * the answer to its push was (none, "not known", or a refusal: the same bytes can be applied on a later try, and only
+ * an applied transaction is announced). Only the answer says "final".
+ */
+export const stateOf = (row: { answer?: NotedAnswer; applied?: SeenApplied }): SignedState => {
+    const state = answered(row.answer);
+    return row.applied && state !== "final" ? "in-block" : state;
 };
 
 /** Whether the node named another transaction than the one that was sent: its id is not the id of the bytes. */
@@ -120,6 +146,13 @@ export type Sent = { name: string; note: Note; bytes: Uint8Array };
 export const NOTED_BYTES = 16 * 1024;
 /** The most of an answer's words that is kept. */
 export const ANSWER_WORDS = 300;
+/**
+ * The most bytes of a transaction that are said to this origin's other contexts when the note cannot hold them: the
+ * node's own bound on a request (psinode-http `max_request_size`, 20 MiB as it ships), so that whatever a node takes
+ * is said with its bytes (a service's code set from a page is megabytes). One a node with a larger bound took would be
+ * said by its note alone, and a host could not tell it from a transaction this browser did not send.
+ */
+export const SAID_BYTES = 20 * 1024 * 1024;
 /** The most notes waiting at once; the oldest goes first. (A page folds after every answer: more means the rows' database cannot be written.) */
 export const MOST_NOTES = 64;
 
@@ -244,10 +277,70 @@ export const noteSending = (body: unknown, who: Who, to?: string, now: number = 
         // (A page that cannot fold does not grow without bound.)
         if (mine.size > MOST_NOTES) mine.delete(mine.keys().next().value as string);
         write(sent.name, note);
+        // (A transaction too large for the note is said with its bytes, up to `SAID_BYTES`: a host reads its id from them.)
+        say(note.bytes === undefined && bytes.length <= SAID_BYTES ? { sending: sent.name, note, bytes: sent.bytes } : { sending: sent.name, note });
         return sent;
     } catch (e) {
         complain("a push could not be noted", e);
         return undefined;
+    }
+};
+
+/** What is said on the channel `HOST_SIGNED_SENDING`: a page's "this is being sent" (the note as it was written), a host's "move your notes to the rows", a page's "done". */
+export type SignedSaid = { sending: string; note: Note; bytes?: Uint8Array } | { fold: number } | { folded: number };
+
+/** This context's end of that channel, made when first used; none where there is no BroadcastChannel (or it failed: said once). */
+let channel: BroadcastChannel | undefined;
+let channelTried = false;
+const others = (): BroadcastChannel | undefined => {
+    if (channelTried) return channel;
+    channelTried = true;
+    try {
+        if (typeof BroadcastChannel !== "undefined") channel = new BroadcastChannel(HOST_SIGNED_SENDING);
+    } catch (e) {
+        complain("the other contexts of this origin cannot be told what is sent", e);
+    }
+    return channel;
+};
+/** Says `what` to this origin's other contexts. NEVER THROWS. */
+const say = (what: SignedSaid): void => {
+    try {
+        others()?.postMessage(what);
+    } catch (e) {
+        complain("the other contexts of this origin could not be told what is sent", e);
+    }
+};
+
+/**
+ * A PAGE ANSWERS A HOST'S ASKING (`{ fold }`): its notes, and those in the store of whatever page, are moved to the
+ * rows, and it says `{ folded }` when they are. Called once by a context that can fold (it has localStorage): the
+ * `/host.html` frame. A fold that failed is not said to be done. Returns how to stop. NEVER THROWS.
+ */
+export const answerFolds = (): (() => void) => {
+    try {
+        if (typeof BroadcastChannel === "undefined") return () => undefined;
+        // (Its own end: a channel does not hear what was posted on itself, and this page's hosts must hear `folded`.)
+        const asked = new BroadcastChannel(HOST_SIGNED_SENDING);
+        asked.addEventListener("message", (event: MessageEvent) => {
+            const which = (event.data as { fold?: unknown } | null)?.fold;
+            if (typeof which !== "number") return;
+            const run = fold;
+            if (!run) return;
+            folding = folding.then(run, run).then(
+                () => {
+                    try {
+                        asked.postMessage({ folded: which } satisfies SignedSaid);
+                    } catch {
+                        /* the page is ending */
+                    }
+                },
+                (e) => complain("the notes could not be moved to the rows", e),
+            );
+        });
+        return () => asked.close();
+    } catch (e) {
+        complain("a host's asking cannot be heard", e);
+        return () => undefined;
     }
 };
 

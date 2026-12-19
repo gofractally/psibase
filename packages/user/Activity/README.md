@@ -24,6 +24,11 @@ supervisor hands it only to an app the person gave leave
   installed by name.
 - The rows are of **this browser only**. Another browser or a phone keeps
   its own, and the command-line client keeps none.
+- A transaction applied as you that this browser **did not send** is a
+  row too ("Applied as you", marked "Not from here"), counted above the
+  list and not in the four figures. Only its id and block are known. It
+  is there for what was applied while a page of the network was open
+  (`packages/user/Supervisor/SIGNED-LOG.md`, "No surprises").
 - The four figures count **the rows that are loaded** (50 at a time), not
   the whole log.
 - Not run on a chain yet. What was run is below.

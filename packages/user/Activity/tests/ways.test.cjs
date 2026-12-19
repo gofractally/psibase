@@ -79,7 +79,7 @@ test("another id than the one sent is said before anything else, whatever the st
         assert.deepEqual([said.key, said.label, said.mark], ["differs", "Another id", "alert"], state);
     }
     // And it is not counted as in a block.
-    assert.deepEqual(ways.tally([row({ state: "in-block", differs: true })], NOW), { sent: 1, in: 0, notIn: 0, open: 1 });
+    assert.deepEqual(ways.tally([row({ state: "in-block", differs: true })], NOW), { sent: 1, in: 0, notIn: 0, open: 1, elsewhere: 0 });
 });
 
 test("what a row is of: its first action, how many more, the block and the page that sent it", () => {
@@ -106,9 +106,34 @@ test("whose page sent it: the app, and where it was shown when that was not its 
 test("the four figures count the rows that are loaded, each once", () => {
     const rows = [row({ state: "final" }), row({ state: "in-block" }), row({ state: "not-in" }), row({ state: "accepted" }), row({ state: "unknown" }), row({ state: "sent" })];
     const t = ways.tally(rows, NOW);
-    assert.deepEqual(t, { sent: 6, in: 2, notIn: 1, open: 3 });
+    assert.deepEqual(t, { sent: 6, in: 2, notIn: 1, open: 3, elsewhere: 0 });
     assert.equal(t.in + t.notIn + t.open, t.sent);
-    assert.deepEqual(ways.tally([], NOW), { sent: 0, in: 0, notIn: 0, open: 0 });
+    assert.deepEqual(ways.tally([], NOW), { sent: 0, in: 0, notIn: 0, open: 0, elsewhere: 0 });
+});
+
+test("NOT SENT FROM THIS DEVICE is said before anything else, names no action, and is counted apart from what was sent", () => {
+    const id = "5e".repeat(32);
+    const other = { name: id.slice(0, 24), at: NOW - 3000, path: "elsewhere", app: "", account: "alice", to: "", id, actions: [], actionCount: 0, claims: 0, proofs: 0, size: 0, applied: { block: 4812345, at: NOW - 3000 }, state: "in-block", differs: false };
+    assert.deepEqual(ways.stateOf(other, NOW), { key: "elsewhere", label: "Not from here", note: "applied as you", mark: "alert" });
+    assert.deepEqual(ways.titleOf(other), { title: "Applied as you", more: "" });
+    assert.equal(ways.underOf(other), "block 4,812,345 · id 5e5e5e5e…");
+    assert.equal(ways.pageOf(other), "not this device");
+    assert.equal(ways.blockOf(other), 4812345);
+    // In none of the four figures: it was not sent from here, whatever became of it.
+    assert.deepEqual(ways.tally([other, row({ state: "in-block" }), other], NOW), { sent: 1, in: 1, notIn: 0, open: 0, elsewhere: 2 });
+    // The page's own words for it say what it is and what is not known; nothing in them says who sent it.
+    assert.ok(ways.ELSEWHERE.sentence.endsWith(".") && ways.ELSEWHERE.more.endsWith(".") && ways.ELSEWHERE.known.endsWith("."));
+    assert.ok(!/hack|stolen|attack/i.test(JSON.stringify(ways.ELSEWHERE)));
+});
+
+test("a transaction this device sent, that the network's event named: its block is the event's where the answer named none", () => {
+    const heard = row({ state: "in-block", answer: undefined, applied: { block: 77, at: NOW } });
+    assert.equal(ways.blockOf(heard), 77);
+    assert.match(ways.underOf(heard), /^block 77/);
+    assert.equal(ways.stateOf(heard, NOW).key, "in-block");
+    // The answer's block is said where there is one (they are the same block, or the answer is the later word).
+    assert.equal(ways.blockOf(row({ state: "in-block", answer: { status: 200, outcome: "ok", level: "block", block: { number: 78, id: "ab" } }, applied: { block: 77, at: NOW } })), 78);
+    assert.equal(ways.blockOf(row({ state: "sent", answer: undefined })), null);
 });
 
 test("an earlier reading is added without repeating a row, and without losing one of the same millisecond", () => {

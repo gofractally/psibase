@@ -15,6 +15,8 @@ import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
 import { idbBackground, memoryBackground } from "./background-store";
+import { saidChannel } from "./signed-applied";
+import { browserSigned } from "./signed-rows";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
@@ -206,6 +208,9 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
         // (No IndexedDB: no switch is on in this context, and nothing is sent in the background.)
         backgroundStore: typeof indexedDB !== "undefined" ? idbBackground(indexedDB) : memoryBackground(),
+        // (No IndexedDB: nothing of what was sent is kept in this context, and nothing is held against it.)
+        signedStore: typeof indexedDB !== "undefined" ? browserSigned() : undefined,
+        signedSaid: saidChannel,
         outside: env.outside,
         appKeys: env.appKeys,
         now: () => Date.now(),

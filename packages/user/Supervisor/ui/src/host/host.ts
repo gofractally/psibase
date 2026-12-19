@@ -60,6 +60,8 @@ import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAs
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
+import { type Elsewhere, type SaidChannel, appliedReader } from "./signed-applied";
+import type { SignedStore } from "./signed-rows";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -146,6 +148,16 @@ export type Payload =
      * broker's stamp. The frame posts it to the dock's top page and to no other window (background-dock.ts `hearsActed`).
      */
     | { kind: "dock-background-acted"; session: number; app: string; at: number; fuel: string; applied: boolean; words: string }
+    /**
+     * TO THE DOCK ONLY (./signed-applied.ts): A TRANSACTION WAS APPLIED AS `account` THAT THIS BROWSER DID NOT SEND. The
+     * chain's event named `id` (64 hex digits) in `block` (the node's word; not said to be irreversible), heard at
+     * `at` (ms since 1970, this host's clock), and the log of what this browser sent has no such transaction. NOTHING
+     * ELSE IS KNOWN OF IT: not the app, not the action. It is said of every transaction sent as the account from
+     * another browser, device or the command line. Said once for an id in this browser (the frame posts an id to a
+     * top page once), on a channel the dock's top page has to this host; the frame posts it to the dock's top page
+     * and to no other window (background-dock.ts `hearsActed`).
+     */
+    | { kind: "dock-signed-elsewhere"; session: number; account: string; id: string; block: number; at: number }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }
@@ -377,6 +389,13 @@ export type HostDeps = {
      * setting: nothing is sent in the background, and a plugin that asks is answered "no such method".
      */
     backgroundStore?: BackgroundStore;
+    /**
+     * The log of what this browser sent (./signed-rows.ts), which what the chain says was applied as the user is
+     * held against (./signed-applied.ts). Absent: that is not listened for, and no connection is opened for it.
+     */
+    signedStore?: SignedStore;
+    /** This context's end of the channel on which this origin's pages say what they send (./signed-applied.ts `saidChannel`). */
+    signedSaid?(): SaidChannel | undefined;
     /**
      * Has a request to a host outside the network made (outside.ts), through
      * the `/host.html` frame of `channel`: the page that asked. `via`: the
@@ -651,6 +670,9 @@ export class ClientHost {
         this.channels.add(channel);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
+        // WHAT THE CHAIN SAYS WAS APPLIED AS THE USER is listened for as long as a page of theirs is here, whether or
+        // not a plugin subscribes to anything (./signed-applied.ts): the connection is opened for it.
+        if (this.deps.user && this.deps.signedStore && !this.ended) this.events().start();
         this.fresh(channel);
         this.serve(channel);
     }
@@ -944,6 +966,7 @@ export class ClientHost {
     end() {
         this.ended = true;
         this.socket?.stop();
+        this.applied?.end();
         this.deps.clearTimeout(this.timer);
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
@@ -2590,7 +2613,35 @@ export class ClientHost {
         if (this.deps.user)
             for (const filter of SITE_FILTERS)
                 socket.register({ ...filter, event: (block, body) => this.siteChanged(block, body), heard: (block) => this.heard(filter.service, block) });
+        // And of each transaction applied as the user, to hold it against what this browser sent (./signed-applied.ts).
+        const { user, chain, signedStore } = this.deps;
+        if (user && signedStore) {
+            this.applied = appliedReader({
+                chain,
+                account: user,
+                number: this.deps.socket.accountNumber(user),
+                store: signedStore,
+                now: this.deps.now,
+                setTimeout: this.deps.setTimeout,
+                channel: this.deps.signedSaid?.(),
+                elsewhere: (found) => this.elsewhere(found),
+                log: this.deps.log,
+            });
+            socket.register(this.applied.listener);
+        }
         return socket;
+    }
+    private applied: ReturnType<typeof appliedReader> | undefined;
+
+    /**
+     * THE DOCK IS TOLD that a transaction was applied as the user that this browser did not send
+     * (`dock-signed-elsewhere`): on a channel the dock's top page has to this host. None: the dock is not open, and
+     * nobody is here to be told (said in the log); the row in the log says it all the same.
+     */
+    private elsewhere(found: Elsewhere) {
+        const to = this.docks("");
+        if (!to) return this.deps.log(`transaction ${found.id} was applied as ${found.account} in block ${found.block} and was not sent from this browser; the dock is not open to be told`);
+        to.send({ kind: "dock-signed-elsewhere", session: this.deps.session, ...found });
     }
 
     /**
