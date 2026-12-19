@@ -537,6 +537,18 @@ add_client_plugin_tests(UnionVote union-vote-client-plugin)
 if(RUST_HOST_TRIPLE)
     add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
     add_own_workspace_client_plugin_tests(EthBridge deprecated/EthBridge/client-plugin)
+    # Two more crates that are their own workspace: VirtualServer's terminal view (in its client plugin's
+    # folder, one at a time there) and the x-admin page's wasm crate.
+    add_test(
+        NAME VirtualServer-cli-view-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-VirtualServer --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(VirtualServer-client-tests VirtualServer-cli-view-tests PROPERTIES RESOURCE_LOCK client-plugin-tests-VirtualServer-target)
+    add_test(
+        NAME XAdmin-wasm-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/local/XAdmin/ui/wasm/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/xadmin-wasm-tests --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
 # NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
 # mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
