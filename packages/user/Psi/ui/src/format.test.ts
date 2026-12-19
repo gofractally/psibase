@@ -1,7 +1,7 @@
 // How figures and times are said, and what is taken as an amount.
 import { describe, expect, it } from "vitest";
 
-import { amount, dayIn, dayOf, left, lengthOf, moons, percent, share, short, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickOf, typedAmount, u64, when } from "./format";
 
 describe("figures", () => {
     // THE FAULT THIS CATCHES: an amount written short of its places, or grouped from the wrong end.
@@ -66,6 +66,16 @@ describe("figures", () => {
         expect(lengthOf(86400)).toBe("24 hours");
         expect(lengthOf(2551443)).toBe("29.53 days");
         expect([moons(1), moons(12)]).toEqual(["1 moon", "12 moons"]);
+    });
+
+    // THE FAULT THIS CATCHES: an axis of closings a moon apart marked with the time of day (every mark the
+    // same), or one of closings minutes apart marked with the day.
+    it("marks an axis with the day where its places are days apart, else with the time of day", () => {
+        const at = Date.UTC(2026, 11, 24, 1, 28) / 1000;
+        expect(tickOf(at, 2551443)).toBe("12-24");
+        expect(tickOf(at, 86400)).toBe("12-24");
+        expect(tickOf(at, 86399)).toBe("01:28");
+        expect(tickOf(BigInt(at), 600)).toBe("01:28");
     });
 
     it("hands a call a 64-bit amount as a number where one holds it", () => {

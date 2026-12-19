@@ -563,6 +563,72 @@ summary:focus-visible {
     border-top-color: var(--series-1);
 }
 
+/* ---- one line among others like it: the line the chart is about in the
+   first hue, with a point at each value; the ones it is seen against thin
+   and gray. Which line is which is said beside the chart, in words. */
+.line {
+    fill: none;
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+.line.main {
+    stroke: var(--series-1);
+}
+.line.context {
+    stroke: var(--gone);
+    stroke-width: 1.5;
+}
+.dot.main {
+    fill: var(--series-1);
+    stroke: var(--surface);
+    stroke-width: 2;
+}
+.dot.context {
+    fill: var(--gone);
+}
+.cross {
+    stroke: var(--axis);
+    stroke-width: 1;
+}
+.key.line-key {
+    border-top-color: var(--series-1);
+}
+.key.context-key {
+    border-top-color: var(--gone);
+}
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0 8px 8px 64px;
+    color: var(--ink-2);
+    font-size: 13px;
+}
+.legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+/* ---- which of a few is shown: one of them is pressed */
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0;
+}
+button.chip {
+    border-radius: 999px;
+    padding: 3px 12px;
+    font-size: 13px;
+}
+button.chip.on {
+    border-color: var(--series-1);
+    box-shadow: inset 0 0 0 1px var(--series-1);
+    font-weight: 600;
+}
+
 /* ---- where every psi is: a ring of three parts, and the same three as a
    table. Liquid and bonds are the first two hues of the chart palette, in
    that order; retired is a gray, because it is gone. Each part is named beside

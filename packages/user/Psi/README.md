@@ -150,8 +150,12 @@ at its own address it hands the tab to Home). Five sections and a write-up:
   "Pay in"; today's btc pool; the btc taken in on each of the last 30 days.
 - **Yours.** Bond tokens, payments not yet taken and what is held at psi,
   each with the press the clock allows.
-- **History.** Bond prices and yields at the last 12 closings; the btc pool
-  day by day.
+- **History.** What a bond of one term cost at each of the last 12
+  closings, as a line (the term is picked by a press; the other terms are
+  thin and gray behind it; a line is broken at a closing where its pool
+  took no payment), and every term's price and yield as a table; the btc
+  pool day by day. A pick draws the chart again in its box and nothing
+  else.
 - **Supply.** Where every psi is: a ring of three parts (liquid, in bonds,
   retired) with the same three as a table, as the plugin's `supply` says
   them, asked only while the section is shown. Then the reserves, what is
@@ -200,9 +204,13 @@ Appearance set to Dark and back to Light. Chromium by default;
 
 ## Not here yet
 
-- On the page, of the mock's design: the yield by term as a chart (each
-  pool's yield a year is said as a figure), the bonds maturing at each
-  coming closing, accepting psi with its terms. A part of a holding
+- On the page, of the mock's design: the yield by term as a curve (each
+  pool's yield a year is said as a figure; History's chart is of prices,
+  which mean something on a network of any calendar), the bonds maturing
+  at each coming closing. Accepting psi is not a part of the app's own
+  page: it is done at the foot of psi's terms page (`/token/psi/terms`,
+  the Tokens package's page with psi's text, which the page links to
+  where a payment is made and from the write-up). A part of a holding
   cannot be taken out on the page (the whole of it is; the terminal view
   takes an amount).
 - Of the supply's ring: psi locked in fuel as a part of its own (no public

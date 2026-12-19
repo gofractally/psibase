@@ -13,6 +13,7 @@
 //   5. EVERY SECTION is opened: it draws figures, nothing is wider than the window, no error is said; the reserves on
 //      the page are the reserves the terminal view shows; Supply's ring is drawn of three parts that make its whole,
 //      and the terminal view says the same three figures (how much psi there is is the Wallet's plugin's to say);
+//      History's chart has a point for each closing at which its term sold, and says the table's newest figure;
 //   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
 //      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
 //      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured;
@@ -223,6 +224,25 @@ const sections = async (label) => {
 };
 const first = await sections("");
 await uncovered("after every section was opened");
+await go("history");
+// (What a bond of the term picked cost, closing by closing: a point for each closing of the table at which that term
+// sold; and the newest place along the line says what the table's newest row says of that term.)
+const priced = await view.evaluate(() => {
+    const chart = document.querySelector("#prices .chart");
+    if (!chart) return { none: document.querySelector("#view .empty")?.textContent.trim() ?? "no chart" };
+    const term = document.querySelector(".chips button[aria-pressed=true]")?.textContent.trim() ?? "";
+    const table = document.querySelector("#view table.rtable");
+    const column = [...table.querySelectorAll("thead th")].findIndex((th) => th.textContent.trim() === term);
+    const cells = [...table.querySelectorAll("tbody tr")].map((row) => row.children[column]?.firstChild?.textContent.trim() ?? "?");
+    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
+});
+if (!priced.none) {
+    await view.locator("#prices .chart").focus();
+    priced.says = words(await view.locator("#prices .tip .tip-row").first().innerText().catch(() => ""));
+    priced.at = words(await view.locator("#prices .tip .tip-head").innerText().catch(() => ""));
+    await shot("history-chart");
+    await view.locator("#prices .chart").blur();
+}
 await go("supply");
 const reservesPage = words(await view.locator(".tile").filter({ hasText: "Reserves" }).first().locator(".tile-value").innerText());
 // (Where every psi is: the ring's slices, and its table, a row a part and the last the whole.)
@@ -236,6 +256,7 @@ const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]
 const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
 say(`5. sections: ${first.map((s) => `${s.id} "${s.head}" (${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px${s.notice ? `; says: ${s.notice}` : ""})`).join("; ")}`);
 say(`   reserves: the page "${reservesPage}", the terminal view "${reservesTerm}"`);
+say(`   history: ${priced.none ? `no chart ("${priced.none}")` : `the chart is about ${priced.term}: ${priced.points} points, the table has that term sold at ${priced.sold} of ${priced.closings} closings; its newest place (${priced.at}) says "${priced.says}", the table's newest row "${priced.newest}"`}`);
 say(`   supply: the page's ring ${ring.slices.join(", ") || `none ("${ring.said}")`}; ${ring.rows.map((r) => r.join(" ")).join("; ")}; ${ring.issued}; the terminal view ${supplyTerm.join(" / ") || "says none"}`);
 
 // (A closing that is about to pass would move the pools under the walk: wait for the next one.)
@@ -367,6 +388,7 @@ const checks = [
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
     ["5 nothing is wider than the window", first.every((s) => s.over <= 0)],
     [`5 the page's reserves are the terminal view's (${reservesPage} / ${reservesTerm})`, reservesPage.startsWith(`${reservesTerm} `)],
+    [`5 History's chart has a point for each closing at which its term sold, and its newest place says the table's figure (${priced.none ? `none: ${priced.none}` : `${priced.term}: ${priced.points} / ${priced.sold}; "${priced.says}" / "${priced.newest}"`})`, priced.none ? /^(Nobody paid|No closing)/.test(priced.none) : priced.points > 0 && priced.points === priced.sold && (priced.newest === "–" ? priced.says.startsWith("–") : priced.says === `${priced.newest} psi a bond of ${priced.term}`)],
     [`5 Supply's ring is drawn, a slice for each part that is something, and the parts make the whole (${ringParts.join(" + ")} = ${ringWhole})`, ring.rows.length === 4 && ring.slices.length > 0 && ring.slices.length === ringParts.filter((p) => units(p) > 0n).length && ringParts.reduce((sum, p) => sum + units(p), 0n) === units(ringWhole)],
     [`5 the terminal view says the same three parts (${supplyTerm.join(" / ")})`, supplyTerm.length === 3 && supplyTerm.every((figure, i) => figure === ringParts[i])],
     [`6 what the page said ${PAGE_PAYS} psi would buy is what the pool showed once it was paid (${quotedC[2]} psi a bond, ${quotedC[1]} bonds / ${thenC.price}, ${thenC.bonds})`, !!quotedC[1] && quotedC[2] === thenC.price && quotedC[1] === thenC.bonds],

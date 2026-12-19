@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PublicData } from "./generated/public.pql";
 import { WAITING } from "./live";
-import { DUE_EVERY, type Model, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, start } from "./model";
+import { DUE_EVERY, type Model, type PastPool, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, priceLine, start, termShown } from "./model";
 
 const pub = (lines = 1): PublicData =>
     ({
@@ -74,5 +74,30 @@ describe("what the clock allows", () => {
         expect(phase(pub().open!, config, 12000)).toBe(0);
         expect(phase(pub().open!, config, 12500)).toBe(0.5);
         expect(phase(pub().open!, config, 13500)).toBe(1);
+    });
+});
+
+describe("History's chart", () => {
+    const pool = (closing: number, term: number, price: bigint) => ({ closing, term, price }) as unknown as PastPool;
+    const pools = [pool(4, 3, 2500n), pool(5, 3, 10000n), pool(5, 12, 9990n), pool(7, 3, 1n)];
+
+    // THE FAULTS THIS CATCHES: a term's price put at another closing's place, or another term's; a closing
+    // where the term sold nothing given a price (nought among them); a place too many or too few.
+    it("has a term's price at each closing shown, and none where its pool took no payment", () => {
+        expect(priceLine(pools, 3, { from: 3, to: 7 }, 10000)).toEqual([null, 0.25, 1, null, 0.0001]);
+        expect(priceLine(pools, 12, { from: 3, to: 7 }, 10000)).toEqual([null, null, 0.999, null, null]);
+        expect(priceLine(pools, 1, { from: 3, to: 7 }, 10000)).toEqual([null, null, null, null, null]);
+        expect(priceLine(pools, 3, { from: 5, to: 5 }, 10000)).toEqual([1]);
+    });
+
+    // THE FAULTS THIS CATCHES: a chart about a term that sold nothing while another did; the person's pick
+    // dropped; a pick of a term psi does not sell kept.
+    it("is about the term picked, and until one is, the shortest that sold", () => {
+        const terms = [1, 3, 6, 12];
+        expect(termShown(pools, terms, null)).toBe(3);
+        expect(termShown(pools, terms, 12)).toBe(12);
+        expect(termShown(pools, terms, 1)).toBe(1);
+        expect(termShown(pools, terms, 24)).toBe(3);
+        expect(termShown([], terms, null)).toBe(1);
     });
 });

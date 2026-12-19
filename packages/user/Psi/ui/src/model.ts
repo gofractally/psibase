@@ -108,6 +108,23 @@ export const daysShown = (open: Open): { from: number; to: number } => ({ from: 
 /** The closings History shows: the 12 before the one that is open; undefined: there was none yet. */
 export const closingsShown = (open: Open): { from: number; to: number } | undefined => (open.closing > 0 ? { from: Math.max(0, open.closing - 12), to: open.closing - 1 } : undefined);
 
+/**
+ * One term's price at each of the closings `from` to `to`, in psi (`one` of
+ * the smallest unit is a psi): null where its pool took no payment. A line of
+ * History's chart, as the plugin's prices stand.
+ */
+export const priceLine = (pools: PastPool[], term: number, range: { from: number; to: number }, one: number): (number | null)[] => {
+    const out: (number | null)[] = [];
+    for (let closing = range.from; closing <= range.to; closing++) {
+        const pool = pools.find((p) => p.closing === closing && p.term === term);
+        out.push(pool ? Number(pool.price) / one : null);
+    }
+    return out;
+};
+
+/** The term History's chart is about: the one picked, and until one is, the shortest that sold at one of these closings. */
+export const termShown = (pools: PastPool[], terms: number[], picked: number | null): number => (picked !== null && terms.includes(picked) ? picked : (terms.find((t) => pools.some((p) => p.term === t)) ?? terms[0]));
+
 /** What a payment into a pool can be taken as, by the clock: nothing yet, its bonds, or psi. */
 export type BidState = "open" | "closed" | "matured";
 export const bidState = (bid: Pick<Bid, "closesAt" | "maturesAt">, now: number): BidState => (now <= Number(bid.closesAt) ? "open" : now >= Number(bid.maturesAt) ? "matured" : "closed");

@@ -416,6 +416,90 @@ describe("History, Supply, Budget and the write-up", () => {
         ]);
     });
 
+    // THE FAULTS THIS CATCHES: the chart about another term than the one said; a point where the term sold
+    // nothing; a figure in the tooltip that is not the table's; a pick that draws the whole page again (the
+    // press would lose the keyboard), or that is forgotten when the plugin answers again.
+    it("draws what a bond of one term cost closing by closing, and another term's when it is picked", async () => {
+        page = await open("#history");
+        page.answered();
+        const chart = () => document.querySelector("#prices .chart") as HTMLElement;
+        const pressed = () => text(".chips button[aria-pressed=true]");
+        const tip = () => [...document.querySelectorAll("#prices .tip > *")].map((row) => tidy([...row.children].map((part) => part.textContent).join(" ") || row.textContent));
+        const drawn = () => ({ points: chart().querySelectorAll("circle.dot.main").length, lines: chart().querySelectorAll("path.line.main").length, behind: chart().querySelectorAll(".context").length });
+        // Seven terms to pick from; the chart is about the shortest that sold: 1 moon, at both closings.
+        expect(text(".chips button")).toEqual(["1 moon", "3 moons", "6 moons", "12 moons", "24 moons", "60 moons", "120 moons"]);
+        expect(pressed()).toEqual(["1 moon"]);
+        expect(text(".legend > span")).toEqual(["1 moon", "the other terms"]);
+        expect(chart().querySelector("svg")!.getAttribute("aria-label")).toBe("What a bond of 1 moon cost at each of the last 3 closings, in psi; the other terms in gray");
+        // Two points joined; behind them the three other pools that took a payment, each alone at its closing.
+        expect(drawn()).toEqual({ points: 2, lines: 1, behind: 3 });
+        // The closing nobody paid into has no mark on the axis; the other two have their time.
+        expect(text("#prices text.tick").filter((tick) => tick.includes(":"))).toEqual(["03:03", "03:20"]);
+        // What a place says is the table's row of that closing, for that term.
+        chart().dispatchEvent(new FocusEvent("focus"));
+        // (Its own term first; then the other terms that sold at that closing, as the gray lines stand there.)
+        expect(tip()).toEqual(["1970-01-01 03:20 UTC", "0.5000 psi a bond of 1 moon", "1,000,000.00% a year", "500.0000 psi paid in", "0.9990 60 moons", "1.0000 120 moons"]);
+        chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.2000 psi a bond of 1 moon", "1,000,000.00% a year", "200.0000 psi paid in", "0.3000 12 moons"]);
+        chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+        expect(tip()[0]).toBe("1970-01-01 03:03 UTC");
+
+        // Another term picked: the chart is drawn again in its box, and nothing else of the page is.
+        const table = document.querySelector("table.rtable");
+        const chip = button("12 moons");
+        chip.click();
+        expect(pressed()).toEqual(["12 moons"]);
+        expect(text(".legend > span")).toEqual(["12 moons", "the other terms"]);
+        // One point (it sold at one closing); behind it the 1 moon line and the two other pools alone.
+        expect(drawn()).toEqual({ points: 1, lines: 0, behind: 3 });
+        expect(document.querySelector("table.rtable")).toBe(table);
+        expect(button("12 moons")).toBe(chip);
+        chart().dispatchEvent(new FocusEvent("focus"));
+        expect(tip()).toEqual(["1970-01-01 03:20 UTC", "– nobody paid into the 12 moons pool", "0.5000 1 moon", "0.9990 60 moons", "1.0000 120 moons"]);
+        chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.3000 psi a bond of 12 moons", "1,000,000.00% a year", "300.0000 psi paid in", "0.2000 1 moon"]);
+
+        // The plugin answers again (the page is drawn anew): the chart is still about the term picked.
+        page.say("pools");
+        expect(pressed()).toEqual(["12 moons"]);
+        expect(drawn()).toEqual({ points: 1, lines: 0, behind: 3 });
+    });
+
+    // THE FAULT THIS CATCHES: a chart that was drawn over, or left for another section, still watching its box
+    // (one more for every pick and every answer, for as long as the page is open).
+    it("takes a chart down when it is drawn again and when its section is left", async () => {
+        const was = globalThis.ResizeObserver;
+        let watching = 0;
+        globalThis.ResizeObserver = class {
+            observe() {
+                watching += 1;
+            }
+            unobserve() {}
+            disconnect() {
+                watching -= 1;
+            }
+        } as unknown as typeof ResizeObserver;
+        try {
+            page = await open("#history");
+            page.answered();
+            expect(watching).toBe(1);
+            button("60 moons").click();
+            expect(watching).toBe(1);
+            page.say("pools");
+            expect(watching).toBe(1);
+            await page.go("#budget");
+            expect(watching).toBe(0);
+            await page.go("#supply");
+            page.say("supply");
+            expect(watching).toBe(1);
+            page.unmount();
+            page = undefined;
+            expect(watching).toBe(0);
+        } finally {
+            globalThis.ResizeObserver = was;
+        }
+    });
+
     // THE FAULTS THIS CATCHES: a part shown under another's name or colour, or left out; a share said of
     // another whole than the plugin's; the reserves drawn as a part; a figure the page worked out itself; the
     // ring kept as it was when the plugin answers again.

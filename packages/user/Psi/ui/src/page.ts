@@ -18,9 +18,9 @@
 // A screen shows figures and little else. What a figure means is one step
 // away: an "i" beside a heading says it in a sentence or two, and links to
 // the part of the write-up (guide.ts, the place #how) that says the rest.
-import { type Column, columnChart, ringChart } from "./chart";
+import { type Column, type Position, columnChart, lineChart, ringChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, dayIn, dayOf, left, moons, percent, share, short, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, moons, percent, share, short, tickOf, typedAmount, u64, when } from "./format";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
@@ -31,7 +31,7 @@ import { quoteQuery } from "./generated/quote.pql";
 import { supplyQuery } from "./generated/supply.pql";
 import { type Block, TERMS, guide } from "./guide";
 import { WAITING, watch } from "./live";
-import { type Ask, type Asked, DONE, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, quoteOf, sameAsked, samePayment, start, supplyParts } from "./model";
+import { type Ask, type Asked, type Config, type PastPool, DONE, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -111,8 +111,8 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const said = $("said");
 
     const m = start(hooks.now());
-    /** `paying`: a term's number, or "btc" for today's btc pool, or null. `busy`: something the person asked is on its way. */
-    const ui = { paying: null as number | "btc" | null, typed: "", busy: false };
+    /** `paying`: a term's number, or "btc" for today's btc pool, or null. `busy`: something the person asked is on its way. `term`: the term History's chart was last asked to be about, or null. */
+    const ui = { paying: null as number | "btc" | null, typed: "", busy: false, term: null as number | null };
     /** What to take down before the view is drawn again (a chart's observer). */
     let undo: (() => void)[] = [];
     const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void; supply?: () => void } = {};
@@ -504,6 +504,65 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     };
 
     // ------------------------------------------------------------------ History
+    /**
+     * WHAT A BOND OF ONE TERM COST, CLOSING BY CLOSING: a line, with the other
+     * terms thin and gray behind it. Which term is the person's to pick; a
+     * pick draws the chart again in its box and nothing else of the page.
+     * Every figure is one of the table's under it.
+     */
+    const priceChart = (past: PastPool[], range: { from: number; to: number }, cfg: Config): Child[] => {
+        const terms: number[] = Array.from(cfg.terms);
+        const one = 10 ** cfg.precision;
+        const box = h("div", {});
+        let stop = () => undefined as void;
+        undo.push(() => stop());
+        const chips = terms.map((term) =>
+            h(
+                "button",
+                {
+                    type: "button",
+                    class: "chip",
+                    onclick: () => {
+                        ui.term = term;
+                        show(term);
+                    },
+                },
+                moons(term),
+            ),
+        );
+        const show = (term: number) => {
+            chips.forEach((chip, k) => {
+                chip.className = terms[k] === term ? "chip on" : "chip";
+                chip.setAttribute("aria-pressed", String(terms[k] === term));
+            });
+            const positions: Position[] = [];
+            for (let closing = range.from; closing <= range.to; closing++) {
+                const of = past.filter((p) => p.closing === closing);
+                const pool = of.find((p) => p.term === term);
+                positions.push({
+                    tick: of.length ? tickOf(of[0].closesAt, cfg.period) : "",
+                    heading: of.length ? `${when(of[0].closesAt)} UTC` : "",
+                    rows: pool
+                        ? [{ name: `psi a bond of ${moons(term)}`, value: psi(pool.price) }, ...(pool.yearly !== null ? [{ name: "a year", value: percent(pool.yearly) }] : []), { name: "psi paid in", value: psi(pool.paid) }]
+                        : [{ name: `nobody paid into the ${moons(term)} pool`, value: "–" }],
+                    // (The other terms that sold at this closing, shortest first: what the gray lines are there.)
+                    others: of.filter((p) => p.term !== term).map((p) => ({ name: moons(p.term), value: psi(p.price) })),
+                });
+            }
+            stop();
+            stop = lineChart(box, {
+                label: `What a bond of ${moons(term)} cost at each of the last ${positions.length} closings, in psi; the other terms in gray`,
+                names: { main: moons(term), context: "the other terms" },
+                positions,
+                main: { values: priceLine(past, term, range, one) },
+                context: terms.filter((t) => t !== term).map((t) => ({ values: priceLine(past, t, range, one) })),
+                yFormat: (v) => String(Number(v.toPrecision(3))),
+            });
+        };
+        show(termShown(past, terms, ui.term));
+        return [h("div", { class: "chips", role: "group", "aria-label": "The term the chart is about" }, chips), h("div", { class: "card", id: "prices" }, box)];
+    };
+
     const pastSection = (): Child[] => {
         const pub = m.pub.data!;
         const open = pub.open!;
@@ -518,6 +577,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         else if (!past) out.push(h("p", { class: "empty" }, m.pools.error ?? "…"));
         else if (!past.length) out.push(h("p", { class: "empty" }, "Nobody paid into a pool at the last 12 closings."));
         else {
+            out.push(priceChart(past, range, cfg));
             const closings = [...new Set(past.map((p) => p.closing))].sort((a, b) => b - a);
             out.push(
                 h(

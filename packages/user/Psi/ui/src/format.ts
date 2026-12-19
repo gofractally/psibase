@@ -58,6 +58,9 @@ export const when = (seconds: number | bigint): string => {
     return `${at.getUTCFullYear()}-${two(at.getUTCMonth() + 1)}-${two(at.getUTCDate())} ${two(at.getUTCHours())}:${two(at.getUTCMinutes())}`;
 };
 
+/** A time as an axis says it: the day (`12-24`) where what it marks is a day or more apart, else the time of day (`01:28`). */
+export const tickOf = (seconds: number | bigint, apart: number): string => (apart >= 86400 ? when(seconds).slice(5, 10) : when(seconds).slice(11));
+
 /** The same, the day alone: `2026-12-24`. */
 export const dayOf = (seconds: number | bigint): string => when(seconds).slice(0, 10);
 /** The day of a time; on a network whose period is shorter than a day, its minute. */

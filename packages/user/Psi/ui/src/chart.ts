@@ -1,6 +1,7 @@
-// Two small charts drawn as SVG, with nothing loaded from elsewhere: columns
-// of one series from a zero baseline, and a ring of a few parts of a whole.
-// Each column and each part is its own hover and keyboard target.
+// Three small charts drawn as SVG, with nothing loaded from elsewhere: columns
+// of one series from a zero baseline, one line among others like it, and a
+// ring of a few parts of a whole. Each column, each place along a line and
+// each part is its own hover and keyboard target.
 //
 // Colours and strokes are in psi.css (classes), so light and dark are chosen
 // there. Text is set as text only. Every value a tooltip shows is also in a
@@ -141,6 +142,160 @@ export const columnChart = (container: HTMLElement, opts: { label: string; colum
             e.preventDefault();
         };
         container.onfocus = () => show(at < 0 ? 0 : at);
+        container.onblur = hide;
+    });
+
+export type Line = {
+    /** Its value at each position, in the unit the axis is said in; null: there is none there. */
+    values: (number | null)[];
+};
+
+export type Position = {
+    /** The text under it on the axis; "": none. */
+    tick: string;
+    /** The tooltip's heading. "": there is nothing to say there, and the pointer and the keys pass it by. */
+    heading: string;
+    /** The tooltip's lines: the first is the main line's own figure. */
+    rows: { name: string; value: string }[];
+    /** After those, a line for each of the lines behind that has a value there: its figure and its name. */
+    others?: { name: string; value: string }[];
+};
+
+/** The stretches of a line: the positions next to each other that have a value. A stretch of one is a point by itself. */
+export const runs = (values: (number | null)[]): number[][] => {
+    const out: number[][] = [];
+    values.forEach((v, i) => {
+        if (v === null) return;
+        const last = out[out.length - 1];
+        if (last && last[last.length - 1] === i - 1) last.push(i);
+        else out.push([i]);
+    });
+    return out;
+};
+
+/**
+ * lineChart(container, { label, names, positions, main, context, yFormat,
+ * height }): `main` is the line the chart is about, with a point at each
+ * value; `context` are the lines it is seen against, thin and gray. All
+ * from a zero baseline, on one axis. What is said at a place names every
+ * line that has a value there, the main one first. A line is broken where
+ * it has no value. Under the plot, in words, which line is which (`names`):
+ * the lines behind are named only where one of them has a value. Returns
+ * what takes the chart down.
+ */
+export const lineChart = (
+    container: HTMLElement,
+    opts: { label: string; names: { main: string; context: string }; positions: Position[]; main: Line; context: Line[]; yFormat: (v: number) => string; height?: number },
+): (() => void) =>
+    responsive(container, (width) => {
+        const height = opts.height ?? 220;
+        const n = opts.positions.length;
+        const top = Math.max(0, ...[opts.main, ...opts.context].flatMap((line) => line.values).filter((v): v is number => v !== null));
+        const ticks = niceTicks(0, top > 0 ? top : 1, 4);
+        const margin = { left: 64, right: 16, top: 12, bottom: 30 };
+        container.replaceChildren();
+        container.classList.add("chart");
+        const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": opts.label });
+        const plot = { left: margin.left, right: width - margin.right, top: margin.top, bottom: height - margin.bottom };
+        const y = (v: number) => plot.bottom - ((v - ticks[0]) / (ticks[ticks.length - 1] - ticks[0])) * (plot.bottom - plot.top);
+        for (const t of ticks) {
+            root.append(svg("line", { class: t === ticks[0] ? "axis" : "grid", x1: plot.left, x2: plot.right, y1: y(t), y2: y(t) }));
+            root.append(svg("text", { class: "tick", x: plot.left - 8, y: y(t) + 4, "text-anchor": "end" }, opts.yFormat(t)));
+        }
+        const tip = h("div", { class: "tip", hidden: true });
+        const named = (cls: string, name: string) => h("span", {}, h("span", { class: `key ${cls}` }), name);
+        const behind = opts.context.some((line) => line.values.some((v) => v !== null));
+        container.append(root, h("p", { class: "legend" }, named("line-key", opts.names.main), behind && named("context-key", opts.names.context)), tip);
+
+        const band = (plot.right - plot.left) / Math.max(1, n);
+        const cx = (i: number) => plot.left + band * (i + 0.5);
+
+        let lastEnd = -Infinity;
+        opts.positions.forEach((p, i) => {
+            if (!p.tick) return;
+            const w = p.tick.length * 6.2;
+            const mid = Math.min(Math.max(cx(i), plot.left + w / 2), plot.right - w / 2);
+            if (mid - w / 2 < lastEnd + 8) return;
+            lastEnd = mid + w / 2;
+            root.append(svg("text", { class: "tick", x: mid, y: plot.bottom + 18, "text-anchor": "middle" }, p.tick));
+        });
+
+        const cross = svg("line", { class: "cross", x1: 0, x2: 0, y1: plot.top, y2: plot.bottom, visibility: "hidden" });
+        root.append(cross);
+        const stroke = (line: Line, cls: string) => {
+            for (const run of runs(line.values)) {
+                if (run.length > 1) root.append(svg("path", { class: `line ${cls}`, d: run.map((i, k) => `${k ? "L" : "M"}${cx(i).toFixed(2)},${y(line.values[i]!).toFixed(2)}`).join("") }));
+                // (A point with nothing either side of it is still said.)
+                else if (cls === "context") root.append(svg("circle", { class: "dot context", cx: cx(run[0]), cy: y(line.values[run[0]]!), r: 2.5 }));
+            }
+        };
+        opts.context.forEach((line) => stroke(line, "context"));
+        stroke(opts.main, "main");
+        const dots = opts.main.values.map((v, i) => {
+            if (v === null) return undefined;
+            const dot = svg("circle", { class: "dot main", cx: cx(i), cy: y(v), r: 4 });
+            root.append(dot);
+            return dot;
+        });
+
+        const stops = opts.positions.map((p, i) => (p.heading ? i : -1)).filter((i) => i >= 0);
+        let at = -1;
+        const unlight = () => {
+            if (at >= 0) dots[at]?.setAttribute("r", "4");
+        };
+        const hide = () => {
+            unlight();
+            at = -1;
+            cross.setAttribute("visibility", "hidden");
+            tip.hidden = true;
+        };
+        const show = (i: number) => {
+            const p = opts.positions[i];
+            if (!p?.heading) return hide();
+            unlight();
+            at = i;
+            dots[at]?.setAttribute("r", "5.5");
+            const x = cx(at);
+            cross.setAttribute("x1", x.toFixed(2));
+            cross.setAttribute("x2", x.toFixed(2));
+            cross.setAttribute("visibility", "visible");
+            tip.replaceChildren(
+                h("div", { class: "tip-head" }, p.heading),
+                ...p.rows.map((row, k) => h("div", { class: `tip-row${k === 0 ? " main" : ""}` }, h("span", { class: `key ${k === 0 && dots[at] ? "line-key" : "none"}` }), h("strong", {}, row.value), h("span", { class: "tip-name" }, row.name))),
+                ...(p.others ?? []).map((row) => h("div", { class: "tip-row" }, h("span", { class: "key context-key" }), h("strong", {}, row.value), h("span", { class: "tip-name" }, row.name))),
+            );
+            tip.hidden = false;
+            const w = tip.offsetWidth;
+            tip.style.left = `${Math.max(0, x + 12 + w > width ? x - 12 - w : x + 12)}px`;
+            // What is said stands clear of the point it is said of: at the foot of the plot where the point is in its upper half.
+            const v = opts.main.values[at];
+            const high = v !== null && y(v) < (plot.top + plot.bottom) / 2;
+            tip.style.top = `${high ? Math.max(plot.top, plot.bottom - tip.offsetHeight) : plot.top}px`;
+        };
+        /** To the place before or after that has something to say; from nowhere, to the first or the last. */
+        const step = (by: number) => {
+            if (!stops.length) return;
+            const k = stops.indexOf(at);
+            show(stops[k < 0 ? (by > 0 ? 0 : stops.length - 1) : Math.max(0, Math.min(stops.length - 1, k + by))]);
+        };
+        // The whole band is a place's target, not only its point.
+        root.addEventListener("pointermove", (e) => {
+            const box = root.getBoundingClientRect();
+            const i = Math.floor(((e as PointerEvent).clientX - box.left - plot.left) / band);
+            if (i < 0 || i >= n) hide();
+            else show(i);
+        });
+        root.addEventListener("pointerleave", hide);
+        container.tabIndex = 0;
+        container.onkeydown = (e) => {
+            if (e.key === "ArrowLeft") step(-1);
+            else if (e.key === "ArrowRight") step(1);
+            else if (e.key === "Escape") hide();
+            else return;
+            e.preventDefault();
+        };
+        // (The newest is said first: it is the last along the line.)
+        container.onfocus = () => (at < 0 ? step(-1) : show(at));
         container.onblur = hide;
     });
 
