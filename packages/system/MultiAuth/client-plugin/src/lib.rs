@@ -16,7 +16,9 @@
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
 //! | `ready_of` `ready_count` `send_outcome`                  |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
-//! | `pending_wrap` `answer_wrap` `shared`                    | the app's own view  |
+//! | `propose_invite_members`                                 | the app's own view  |
+//! | `create` `accept_invite` `decline_invite`                | the app's own view  |
+//! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
 //!
 //! The app's own view: the chain of requests started in this app
@@ -25,18 +27,27 @@
 //! answers each query only to the person it is about or to a member of
 //! the account, and the plugin answers the same people's own page.
 //!
-//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING is the block below
-//! (`*_FIELDS`, `read_*`). The text is GraphQL; the service answers pql,
-//! and the plugin's host compiles the text (no compiler is linked here).
+//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING of the calls is the
+//! block below (`*_FIELDS`, `read_*`). The text is GraphQL; the service
+//! answers pql, and the plugin's host compiles the text (no compiler is
+//! linked here).
+//!
+//! WHAT A PAGE WATCHES (`live`) is answered from the plugin's picture
+//! (`picture`): the person's shared accounts and their open proposals,
+//! read once and then kept by the service's events. The calls above it
+//! each ask the node once, as before.
 
 pub use auth_multi_client_api as api;
 
+pub mod picture;
+pub mod query;
+
 use api::{
-    Act, ApiHandler, Approval, Closed, Member, Method, Outcome, Proposal, Record, Rejection,
-    Rendered, Shared, Step, Working, WrapAsk, Wrapped,
+    Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record,
+    Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
-use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -45,9 +56,20 @@ struct AuthMulti;
 
 // ------------------------------------------------- query text and parsing
 
-pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
+pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden invited { person level by } definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
 pub const PROPOSAL_FIELDS: &str = "id account onBehalfOf pointsAt proposer reason proposed expires expired control approved { member when } rejected { member when reason } canStillApprove approvalsNeeded approvals complete steps { account have needed proposal } sentAs actions { sender service method rawData }";
 pub const CLOSED_FIELDS: &str = "id account outcome by when proposer reason closeReason proposed control approved { member when } rejected { member when reason } methods { service method }";
+
+/// The word of a level the service gives as a number.
+fn auth_multi_level_word(level: u64) -> String {
+    match level {
+        1 => "view",
+        2 => "propose",
+        3 => "approve",
+        _ => "none",
+    }
+    .to_string()
+}
 
 /// An account name, checked before it is put into a query or an action.
 pub fn account(name: &str) -> Result<AccountNumber> {
@@ -138,6 +160,13 @@ pub fn read_record(value: &Value) -> Result<Record> {
         status: text(value, "status"),
         members,
         members_hidden: flag(value, "membersHidden"),
+        invited: list(value, "invited")
+            .map(|invite| api::InvitedPerson {
+                account: text(invite, "person"),
+                level: auth_multi_level_word(number(invite, "level")),
+                by: text(invite, "by"),
+            })
+            .collect(),
         defined_by: text(value, "definedBy"),
         approvals_needed: number(value, "approvalsNeeded") as u32,
         approvers: number(value, "approvers") as u32,
@@ -299,6 +328,109 @@ pub fn packed_member(member: &Member) -> Result<PackedMember> {
     })
 }
 
+/// THE RULE OF A NEW SHARED ACCOUNT'S NAME, as the services enforce it on
+/// `auth-multi::newAccount` -> `accounts::newAccount` (the sender there is
+/// a service, and the name is not preapproved): what auth-delg's plugin
+/// says of `auth-delg::newAccount`, for the same reasons
+/// (packages/system/AuthDelegate/client-plugin, `name_rule`).
+pub fn name_rule() -> NameRule {
+    NameRule {
+        min: 8,
+        max: 10,
+        allowed: "abcdefghijklmnopqrstuvwxyz0123456789-".to_string(),
+        firstLetter: false,
+        lastHyphen: false,
+        digit: false,
+        reserved: vec!["x-".to_string(), "-".to_string()],
+        doubleHyphen: false,
+    }
+}
+
+/// Whether `name` can be a new account's name by the facts of `rule`.
+pub fn name_fits(rule: &NameRule, name: &str) -> bool {
+    let length = name.chars().count();
+    name.chars().all(|c| rule.allowed.contains(c))
+        && length >= rule.min as usize
+        && length <= rule.max as usize
+        && !rule.reserved.iter().any(|p| name.starts_with(p.as_str()))
+        && (!rule.firstLetter || name.starts_with(|c: char| c.is_ascii_lowercase()))
+        && (rule.lastHyphen || !name.ends_with('-'))
+        && (rule.doubleHyphen || !name.contains("--"))
+        && (!rule.digit || name.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// One person a new account invites, as `newAccount` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedInvited {
+    pub person: AccountNumber,
+    pub level: u8,
+}
+
+/// The arguments of `newAccount(name, needed, control, invited)`. Checked
+/// here as the service checks them, so that what cannot pass is not sent:
+/// nobody twice, not the maker, and numbers from 1 to the maker plus the
+/// invited who may approve.
+pub fn new_account_args(
+    maker: &str,
+    name: &str,
+    needed: u8,
+    control: u8,
+    invited: &[Invite],
+) -> Result<Vec<u8>> {
+    if !name_fits(&name_rule(), name) {
+        return Err(Error::new(format!(
+            "{name:?} cannot be a new account's name"
+        )));
+    }
+    let mut packed: Vec<PackedInvited> = Vec::new();
+    for one in invited {
+        let person = account(&one.person)?;
+        if one.person == maker || one.person == name || packed.iter().any(|p| p.person == person) {
+            return Err(Error::new(format!("{} is named twice", one.person)));
+        }
+        packed.push(PackedInvited {
+            person,
+            level: level_number(&one.level)?,
+        });
+    }
+    let approvers = packed.iter().filter(|p| p.level == 3).count();
+    if !auth_multi_core::may_be_wanted(needed, control, approvers) {
+        return Err(Error::new(
+            "the approvals needed are from 1 to the number who may approve",
+        ));
+    }
+    Ok(psio::to_pssz(&(account(name)?, needed, control, packed)))
+}
+
+/// One person an account invites, as `inviteMembers` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedInvite {
+    pub person: AccountNumber,
+    pub level: u8,
+    pub label: String,
+}
+
+/// The arguments of `inviteMembers(account, invites)`. Checked here as
+/// the service checks them: somebody, nobody twice, not the account.
+pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec<u8>> {
+    if invites.is_empty() {
+        return Err(Error::new("nobody is invited"));
+    }
+    let mut packed: Vec<PackedInvite> = Vec::new();
+    for one in invites {
+        let person = account(&one.person)?;
+        if one.person == account_name || packed.iter().any(|p| p.person == person) {
+            return Err(Error::new(format!("{} is named twice", one.person)));
+        }
+        packed.push(PackedInvite {
+            person,
+            level: level_number(&one.level)?,
+            label: String::new(),
+        });
+    }
+    Ok(psio::to_pssz(&(account(account_name)?, packed)))
+}
+
 /// An action as the chain keeps one.
 pub fn chain_action(act: &Act) -> Result<Action> {
     Ok(Action {
@@ -367,7 +499,12 @@ pub fn action_hash(act: &Act) -> Result<String> {
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 15] = [
+        "newAccount",
+        "inviteMembers",
+        "acceptInvite",
+        "declineInvite",
+        "withdrawInvite",
         "propose",
         "approve",
         "reject",
@@ -443,6 +580,34 @@ pub fn headline(act: &Act) -> String {
             }
         }
         "setDefiner" => "Change which service names the members".to_string(),
+        "newAccount" => {
+            match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
+                Ok((name, needed, _, invited)) => format!(
+                    "Make the shared account {name}: {needed} to approve, {} invited",
+                    invited.len()
+                ),
+                Err(_) => "Make a shared account".to_string(),
+            }
+        }
+        "inviteMembers" => match psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data) {
+            Ok((role, invites)) => match &invites[..] {
+                [one] => format!("Invite {} to {role}", one.person),
+                many => format!("Invite {} people to {role}", many.len()),
+            },
+            Err(_) => "Invite somebody to a shared account".to_string(),
+        },
+        "acceptInvite" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+            Ok((role,)) => format!("Join {role}"),
+            Err(_) => "Join a shared account".to_string(),
+        },
+        "declineInvite" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+            Ok((role,)) => format!("Decline to join {role}"),
+            Err(_) => "Decline to join a shared account".to_string(),
+        },
+        "withdrawInvite" => match psio::from_pssz::<(AccountNumber, AccountNumber)>(&act.data) {
+            Ok((role, person)) => format!("Take back the invitation of {person} to {role}"),
+            Err(_) => "Take back an invitation".to_string(),
+        },
         "refresh" => "Tell the registry who the members are".to_string(),
         other => format!("auth-multi · {other}"),
     })
@@ -592,6 +757,36 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
     transaction.submit().await
 }
 
+/// The person's answer to the invite of `account`: one action, theirs.
+async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
+    let user = signed_in()?;
+    let data = psio::to_pssz(&(account(account_name)?,));
+    let change = picture::begin_answer(account_name, accepted);
+    match one(
+        if accepted {
+            "acceptInvite"
+        } else {
+            "declineInvite"
+        },
+        data,
+    )
+    .await
+    {
+        Ok(applied) => picture::confirm_answer(
+            change,
+            account_name,
+            accepted,
+            &user,
+            applied.block.map(|block| block.number),
+        ),
+        Err(e) => {
+            picture::drop_pending(change);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- events
 
 /// Which of the service's events says that an account's members changed
@@ -626,53 +821,6 @@ fn tell(event: api::events::MembersChanged) {
         .roles_members_changed(event.account);
 }
 
-thread_local! {
-    /// The subscription to the service's events was started.
-    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Follows the service's events for as long as the instance lives: the node
-/// sends a subscriber the events the signed-in account may read. The
-/// subscription's query asks for nothing that is kept.
-async fn follow() -> Result<()> {
-    let service = AccountNumber::from_exact(api::SERVICE)
-        .map_err(|_| Error::new("the service's own name"))?
-        .value;
-    loop {
-        let user = host::user();
-        if user.is_empty() {
-            let _ = host::sleep(2_000).await;
-            continue;
-        }
-        let mut heard = false;
-        let mut updates = host::subscribe(format!(
-            "query {{ mayAct(role: \"{user}\", person: \"{user}\") }}"
-        ));
-        while let Some(update) = updates.next().await {
-            let update = match update {
-                Ok(update) => update,
-                Err(e) => {
-                    psibase_client_plugin::log(&format!(
-                        "the service's events are not followed now: {}",
-                        e.message()
-                    ));
-                    break;
-                }
-            };
-            heard = true;
-            for event in to_tell(&update.events, service) {
-                tell(event);
-            }
-        }
-        // Subscribed again at once: the host holds the next subscription
-        // until the node can be asked. One that ended before it said
-        // anything is not asked for in a loop.
-        if !heard {
-            let _ = host::sleep(2_000).await;
-        }
-    }
-}
-
 impl ApiHandler for AuthMulti {
     /// The broker signs the plugin in when a view of the app is opened
     /// (a page, the terminal, or the dock with nothing asked): the
@@ -680,9 +828,7 @@ impl ApiHandler for AuthMulti {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         host_only()?;
         WAITING.with(|w| w.borrow_mut().clear());
-        if !FOLLOWING.with(|f| f.replace(true)) {
-            psibase_client_plugin::spawn(follow());
-        }
+        picture::start();
         Ok(())
     }
 
@@ -799,12 +945,33 @@ impl ApiHandler for AuthMulti {
         })
     }
 
+    // ---- what is read live ----
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        own_view_only()?;
+        // (Not followed any more: asked for again, and its answer is the read.)
+        picture::start();
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query)).await
+    }
+
     // ---- commands ----
 
     async fn approve(&self, id: u64) -> Result<bool> {
         own_view_only()?;
-        signed_in()?;
-        one("approve", psio::to_pssz(&(id,))).await?;
+        let user = signed_in()?;
+        // It shows at once, as not yet confirmed; the chain's word (the
+        // service's event, the transaction's outcome) replaces that.
+        let change = picture::begin_approve(id);
+        match one("approve", psio::to_pssz(&(id,))).await {
+            Ok(applied) => {
+                picture::confirm(change, id, &user, applied.block.map(|block| block.number))
+            }
+            Err(e) => {
+                picture::drop_pending(change);
+                return Err(e);
+            }
+        }
         // Whether it is complete now is the chain's to say, after the fact.
         Ok(match self.proposal(id).await? {
             Some(proposal) => proposal.complete,
@@ -858,6 +1025,82 @@ impl ApiHandler for AuthMulti {
             .map(|p| p.id)
             .max()
             .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
+    }
+
+    async fn propose_invite_members(
+        &self,
+        account: String,
+        invites: Vec<Invite>,
+        reason: String,
+    ) -> Result<u64> {
+        own_view_only()?;
+        let person = signed_in()?;
+        let change = Act {
+            sender: account.clone(),
+            service: api::SERVICE.to_string(),
+            method: "inviteMembers".to_string(),
+            data: invite_members_args(&account, &invites)?,
+        };
+        one(
+            "propose",
+            propose_args(&account, std::slice::from_ref(&change), &reason, None)?,
+        )
+        .await?;
+        // The proposal's number: the newest of this person's that holds exactly this change.
+        let mine = self.proposed_by(person).await?;
+        mine.iter()
+            .filter(|p| {
+                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+            })
+            .map(|p| p.id)
+            .max()
+            .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
+    }
+
+    async fn name_rule(&self) -> Result<NameRule> {
+        own_view_only()?;
+        Ok(name_rule())
+    }
+
+    async fn create(
+        &self,
+        name: String,
+        needed: u8,
+        control: u8,
+        invited: Vec<Invite>,
+    ) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let data = new_account_args(&user, &name, needed, control, &invited)?;
+        // It shows at once, as being made; the chain's word replaces that.
+        let change = picture::begin_making(&name);
+        match one("newAccount", data).await {
+            Ok(applied) => {
+                picture::confirm_making(change, &user);
+                Ok(applied.id)
+            }
+            Err(e) => {
+                picture::drop_pending(change);
+                // The chain's own refusal of a name that exists, said to a person.
+                if e.text().contains("account already exists") {
+                    return Err(Error::of(
+                        e.kind(),
+                        format!("The name {name} is already taken. Choose another."),
+                    ));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn accept_invite(&self, account: String) -> Result<()> {
+        own_view_only()?;
+        answer_invite(&account, true).await
+    }
+
+    async fn decline_invite(&self, account: String) -> Result<()> {
+        own_view_only()?;
+        answer_invite(&account, false).await
     }
 
     // ---- the auth plugin contract ----
@@ -1059,7 +1302,27 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
         .collect()
 }
 
+/// One answer of a live query: the query run over what is held, after
+/// what is held was read if it was not.
+async fn evaluate(query: &[u8]) -> Result<Live> {
+    let user = host::user();
+    if !user.is_empty() {
+        picture::ensure().await?;
+    }
+    let root = query::Root::new(user);
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        block: picture::as_of(),
+        pending: root.pending.get(),
+        // (False: the answer is as of when it was read, and is read again
+        // only when a query is opened.)
+        followed: picture::followed(),
+        answer,
+    })
+}
+
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },

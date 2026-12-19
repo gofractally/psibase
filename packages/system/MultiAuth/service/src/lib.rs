@@ -57,6 +57,25 @@
 //! questions for one top-level check. None of it rests on the chain's
 //! limit of nested calls.
 //!
+//! MEMBERS ARE INVITED AND ACCEPT. NO ACCOUNT BECOMES A MEMBER WITHOUT
+//! ACCEPTING. An account made here (`newAccount`) has its maker as its
+//! only member; everybody else it names is INVITED (`Invitation`) and is
+//! no member until it accepts (`acceptInvite`): it counts toward nothing,
+//! the registry is not told of it, and the account is not among its
+//! accounts. The same for the members an account adds later
+//! (`inviteMembers`, a change of control). The approvals the account was
+//! ASKED to need hold only as far as accepted approvers allow
+//! (`auth_multi_core::numbers_in_force`): the record's numbers are always
+//! the ones in force, and are raised toward what was asked each time
+//! somebody accepts.
+//!
+//! `setRecord` adds no account: every account its new list names must be
+//! a member of the stored record already (it may leave members out,
+//! change their levels, and add or remove keys), or it aborts with
+//! "<name> is not a member: invite them". The one way an account is a
+//! member without having accepted here is a DEFINER, whose answer is
+//! taken as it is.
+//!
 //! Every change of who may act as an account is told to `roles`, the
 //! registry, and emitted as an event to those it concerns.
 #![allow(non_snake_case)]
@@ -97,6 +116,12 @@ pub const MAX_QUESTIONS: u32 = 64;
 /// The most claims of a transaction the direct path looks at, and the
 /// most an approval remembers.
 pub const MAX_CLAIMS: usize = 8;
+
+/// The most invites one account may have open; members and
+/// open invites together are at most `MAX_MEMBERS`.
+pub const MAX_INVITES: usize = MAX_MEMBERS - 1;
+/// The most invites one answer about a person lists.
+pub const MAX_INVITES_TO: usize = 64;
 
 /// The levels. `NONE` is the answer for somebody who is not a member.
 pub const NONE: u8 = 0;
@@ -184,7 +209,7 @@ pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool 
         return true;
     }
     let is = |name: &str| method.value == 0 || method == MethodNumber::from(name);
-    (service == SERVICE && (is("setRecord") || is("setDefiner")))
+    (service == SERVICE && (is("setRecord") || is("setDefiner") || is("inviteMembers")))
         || (service == accounts::SERVICE && is("setAuthServ"))
         || (service == transact::SERVICE && is("runAs"))
         // (Who owns an account under auth-delg: sent as an account this
@@ -203,6 +228,45 @@ pub fn claim_number(claim: &Claim) -> u64 {
 }
 
 pub use roles::RoleInfo;
+
+/// One person a new account invites.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Invited {
+    pub person: AccountNumber,
+    /// 1 view, 2 propose, 3 approve.
+    pub level: u8,
+}
+
+/// One person an account invites (`inviteMembers`).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Invite {
+    pub person: AccountNumber,
+    /// 1 view, 2 propose, 3 approve.
+    pub level: u8,
+    pub label: String,
+}
 
 /// The members of an account, however they are kept, and what it takes.
 #[derive(
@@ -671,6 +735,72 @@ pub mod tables {
         }
     }
 
+    /// AN INVITE NOT YET ACCEPTED: `person` may become a
+    /// member of `account` at `level` by accepting. Until then it is no
+    /// member. Erased when accepted, declined or withdrawn.
+    #[table(name = "InviteTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Invitation {
+        pub account: AccountNumber,
+        pub person: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        pub level: u8,
+        /// Who invited: the maker of the account, the proposer of the
+        /// proposal that invited, or the account itself.
+        pub by: AccountNumber,
+        /// Block time, seconds.
+        pub when: u32,
+        pub label: String,
+    }
+    impl Invitation {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.person)
+        }
+        #[secondary_key(1)]
+        fn by_person(&self) -> (AccountNumber, AccountNumber) {
+            (self.person, self.account)
+        }
+    }
+
+    /// The approvals `account` was ASKED to need when it was made, which
+    /// its record's numbers are raised toward as people accept
+    /// (`auth_multi_core::numbers_in_force`). It holds for the record as
+    /// it was when this was last written (`changes`): once the record is
+    /// set another way, this says nothing any more.
+    #[table(name = "WantedTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Wanted {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub needed: u8,
+        pub control: u8,
+        /// The record's `changes` this holds for.
+        pub changes: u32,
+    }
+
     #[table(name = "NextIdTable", index = 3)]
     #[derive(
         Debug,
@@ -738,6 +868,49 @@ pub mod read {
 
     pub fn proposal(id: u64) -> Option<Proposal> {
         ProposalTable::with_service(SERVICE).get_index_pk().get(&id)
+    }
+
+    pub fn invite(account: AccountNumber, person: AccountNumber) -> Option<Invitation> {
+        InviteTable::with_service(SERVICE)
+            .get_index_pk()
+            .get(&(account, person))
+    }
+
+    /// The open invites of `account` (at most `MAX_INVITES` exist).
+    pub fn invites_of(account: AccountNumber) -> Vec<Invitation> {
+        InviteTable::with_service(SERVICE)
+            .get_index_pk()
+            .range((account, AccountNumber::MIN)..=(account, AccountNumber::MAX))
+            .take(MAX_INVITES)
+            .collect()
+    }
+
+    /// The open invites made to `person`, of accounts this service still
+    /// controls: the first `MAX_INVITES_TO`.
+    pub fn invites_to(person: AccountNumber) -> Vec<Invitation> {
+        InviteTable::with_service(SERVICE)
+            .get_index_by_person()
+            .range((person, AccountNumber::MIN)..=(person, AccountNumber::MAX))
+            .take(MAX_INVITES_TO)
+            .filter(|invite| in_force(invite.account))
+            .collect()
+    }
+
+    /// The approvals a send of `record`'s account was asked to need once
+    /// enough have accepted, and a change of control: what the record
+    /// says where nothing more was asked, or what was asked no longer
+    /// holds.
+    pub fn wanted(record: &Record) -> (u8, u8) {
+        WantedTable::with_service(SERVICE)
+            .get_index_pk()
+            .get(&record.account)
+            .filter(|wanted| wanted.changes == record.changes && record.definer.is_none())
+            .map_or((record.needed, record.control), |wanted| {
+                (
+                    wanted.needed.max(record.needed),
+                    wanted.control.max(record.control),
+                )
+            })
     }
 
     /// The open proposals of `account` (at most `MAX_OPEN` exist),
@@ -824,7 +997,12 @@ pub mod read {
 // checkAuthSys is entered while it runs; and a sent action may be one of
 // this service's own, sent by the account. No action keeps a row in memory
 // across a call it makes: a proposal is erased before its actions run.)
-#[psibase::service(name = "auth-multi", recursive = true, tables = "tables")]
+#[psibase::service(
+    name = "auth-multi",
+    recursive = true,
+    tables = "tables",
+    ui_events = "auth_multi_core::ui::AuthMultiUi"
+)]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::events::{self, Event};
@@ -854,6 +1032,8 @@ pub mod service {
     // The account whose control proposal is being sent, while its actions
     // run (0: none).
     static mut CONTROL_PASS: u64 = 0;
+    // Who proposed it (0: none): who an invite made by it is by.
+    static mut CONTROL_BY: u64 = 0;
 
     #[allow(static_mut_refs)]
     fn asking() -> &'static mut Vec<u64> {
@@ -1126,6 +1306,49 @@ pub mod service {
             .filter(|(a, level)| level_in(&old, *a).is_some_and(|was| was != *level))
             .map(|(a, _)| a.value)
             .collect();
+        // WHO MAY ACT AS THE ACCOUNT NOW, WHOLE (`auth_multi_core`), to the
+        // members as they are now and to the account; a member that was
+        // removed is told that, and not the record. Said every time
+        // the members are told, whether or not anything differs (the
+        // approvals needed may have changed alone). A reader replaces
+        // what it holds with it and asks nothing.
+        {
+            use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
+            use psibase::UiEvents;
+            let before: Vec<AccountNumber> = old.iter().map(|(a, _)| *a).collect();
+            let after: Vec<AccountNumber> = new.iter().map(|(a, _)| *a).collect();
+            let (readers, gone) =
+                auth_multi_core::told_of_a_record_change(account, &before, &after);
+            if !gone.is_empty() {
+                AuthMultiUi::Removed { account }.emit(&gone);
+            }
+            let mut listed = set.accounts();
+            listed.truncate(auth_multi_core::MAX_MEMBERS);
+            AuthMultiUi::RecordChanged {
+                account,
+                members: psio::pssz::BoundedList(
+                    listed
+                        .into_iter()
+                        .map(|(account, level)| MemberLevel { account, level })
+                        .collect(),
+                ),
+                keys: set
+                    .members
+                    .iter()
+                    .filter(|m| m.key.is_some())
+                    .count()
+                    .min(255) as u8,
+                needed: set.needed,
+                control: set.control,
+                public: read::record(account).is_some_and(|record| record.public),
+            }
+            .emit(&readers);
+        }
+        // Whoever is invited is told the members again: what
+        // they would join is as it is now. Each alone.
+        for invite in read::invites_of(account) {
+            invited_event(&invite, set).emit(&[invite.person]);
+        }
         let members = MemberOfTable::read_write();
         for member in &removed {
             members.erase(&(AccountNumber::new(*member), account));
@@ -1153,6 +1376,290 @@ pub mod service {
             },
             &readers,
         );
+    }
+
+    /// An invite as its event says it, with the members as they are.
+    fn invited_event(invite: &Invitation, set: &MemberSet) -> auth_multi_core::ui::AuthMultiUi {
+        use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
+        let mut listed = set.accounts();
+        listed.truncate(auth_multi_core::MAX_INVITE_MEMBERS);
+        let wanted =
+            read::record(invite.account).map_or(set.needed, |record| read::wanted(&record).0);
+        AuthMultiUi::Invited {
+            account: invite.account,
+            person: invite.person,
+            by: invite.by,
+            level: invite.level,
+            needed: set.needed,
+            wanted,
+            members: psio::pssz::BoundedList(
+                listed
+                    .into_iter()
+                    .map(|(account, level)| MemberLevel { account, level })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Who is told of an invite of `account` to `person`, and of its end.
+    fn invite_readers(
+        account: AccountNumber,
+        person: AccountNumber,
+        set: &MemberSet,
+    ) -> Vec<AccountNumber> {
+        let members: Vec<AccountNumber> = set.accounts().iter().map(|(a, _)| *a).collect();
+        auth_multi_core::told_of_an_invite(account, person, &members)
+    }
+
+    /// Stores the invite (replacing one to the same person) and says it.
+    /// The checks every invite passes, however it is made.
+    fn make_invite(
+        record: &Record,
+        set: &MemberSet,
+        person: AccountNumber,
+        level: u8,
+        label: String,
+        by: AccountNumber,
+    ) {
+        use psibase::UiEvents;
+        let account = record.account;
+        check(
+            (VIEW..=APPROVE).contains(&level),
+            "a level is 1 (view), 2 (propose) or 3 (approve)",
+        );
+        check(label.len() <= MAX_LABEL_BYTES, "a label is too long");
+        check(
+            person != account,
+            "an account is not a member of its own record",
+        );
+        if !accounts::Wrapper::call().exists(person) {
+            abort_message(&format!("member {} does not exist", person));
+        }
+        check(set.level_of(person) == NONE, "already a member");
+        let open = read::invites_of(account);
+        let again = open.iter().any(|invite| invite.person == person);
+        check(
+            again || record.members.len() + open.len() < MAX_MEMBERS,
+            "too many members and invites",
+        );
+        let invite = Invitation {
+            account,
+            person,
+            level,
+            by,
+            when: now(),
+            label,
+        };
+        InviteTable::read_write().put(&invite).unwrap();
+        invited_event(&invite, set).emit(&invite_readers(account, person, set));
+    }
+
+    /// Erases the invite and says how it ended.
+    fn close_invite(invite: &Invitation, set: &MemberSet, how: u8) {
+        use psibase::UiEvents;
+        InviteTable::read_write().erase(&(invite.account, invite.person));
+        auth_multi_core::ui::AuthMultiUi::InviteClosed {
+            account: invite.account,
+            person: invite.person,
+            how,
+        }
+        .emit(&invite_readers(invite.account, invite.person, set));
+    }
+
+    /// MAKES A SHARED ACCOUNT. Creates the account `name` with this
+    /// service as its auth service, writes its record with THE SENDER AS
+    /// ITS ONLY MEMBER (an approver), and invites each of
+    /// `invited`, who are no members until they accept (`acceptInvite`).
+    ///
+    /// `needed` and `control` are the approvals the account is asked to
+    /// need for a send and for a change of control once enough have
+    /// accepted: from 1 to the sender plus the invited approvers. What it
+    /// needs from now is never more than the approvers that have accepted
+    /// (`auth_multi_core::numbers_in_force`): 1 while the sender is
+    /// alone, raised each time somebody accepts.
+    ///
+    /// Sent by anybody, as itself. Aborts if the name is taken or is not
+    /// one the sender may make.
+    #[action]
+    fn newAccount(name: AccountNumber, needed: u8, control: u8, invited: Vec<Invited>) {
+        let sender = get_sender();
+        check(invited.len() <= MAX_INVITES, "too many people");
+        let approvers = invited.iter().filter(|i| i.level == APPROVE).count();
+        check(
+            auth_multi_core::may_be_wanted(needed, control, approvers),
+            "the approvals needed are from 1 to the number who may approve, and no more for a send than for a change of control",
+        );
+        check(
+            name != sender,
+            "an account is not a member of its own record",
+        );
+        for (i, one) in invited.iter().enumerate() {
+            check(one.person != sender, "you are a member already");
+            check(
+                !invited[..i].iter().any(|other| other.person == one.person),
+                "a member is named twice",
+            );
+        }
+        accounts::Wrapper::call().newAccount(name, SERVICE, accounts::NewAccountMode::RequireNew);
+        let (in_force, in_force_control) = auth_multi_core::numbers_in_force(needed, control, 1);
+        let record = Record {
+            account: name,
+            members: vec![Member {
+                account: Some(sender),
+                key: None,
+                level: APPROVE,
+                label: String::new(),
+            }],
+            needed: in_force,
+            control: in_force_control,
+            public: false,
+            lifetime: DEFAULT_LIFETIME,
+            definer: None,
+            changes: 1,
+            changed: now(),
+        };
+        RecordTable::read_write().put(&record).unwrap();
+        WantedTable::read_write()
+            .put(&Wanted {
+                account: name,
+                needed,
+                control,
+                changes: record.changes,
+            })
+            .unwrap();
+        let set = read::set_of(&record);
+        publish(name, &set);
+        for one in invited {
+            make_invite(&record, &set, one.person, one.level, String::new(), sender);
+        }
+    }
+
+    /// The account invites each of `invites` (a person, a level, a label)
+    /// to be a member: none of them is a member until it accepts
+    /// (`acceptInvite`). Sent by the account, as a change of control (by a
+    /// proposal that met the control rule, or with claims that meet it).
+    /// An invite to the same person that is open is replaced. All of them
+    /// or none: one that cannot be made aborts the action. Refused while
+    /// the account names a definer.
+    #[action]
+    fn inviteMembers(account: AccountNumber, invites: Vec<Invite>) {
+        check(
+            get_sender() == account,
+            "an account's record is changed by the account itself",
+        );
+        let record = controlling(account);
+        check(record.definer.is_none(), DEFINED);
+        check(has_control(&record, "inviteMembers"), NEEDS_CONTROL);
+        check(!invites.is_empty(), "nobody is invited");
+        check(invites.len() <= MAX_INVITES, "too many people");
+        let by = match unsafe { (CONTROL_PASS, CONTROL_BY) } {
+            (pass, by) if pass == account.value && by != 0 => AccountNumber::new(by),
+            _ => account,
+        };
+        let set = read::set_of(&record);
+        for (i, one) in invites.iter().enumerate() {
+            check(
+                !invites[..i].iter().any(|other| other.person == one.person),
+                "a member is named twice",
+            );
+            make_invite(&record, &set, one.person, one.level, one.label.clone(), by);
+        }
+    }
+
+    /// The sender accepts the invite of `account`: from now it is a member
+    /// at the level it was invited at, the registry is told, and the
+    /// approvals the account needs are raised toward what it was asked to
+    /// need, as far as the approvers that have accepted allow.
+    #[action]
+    fn acceptInvite(account: AccountNumber) {
+        let sender = get_sender();
+        let Some(invite) = read::invite(account, sender) else {
+            abort_message("no such invite")
+        };
+        let mut record = controlling(account);
+        check(record.definer.is_none(), DEFINED);
+        let before = read::set_of(&record);
+        check(before.level_of(sender) == NONE, "already a member");
+        check(record.members.len() < MAX_MEMBERS, "too many members");
+        let (wanted_needed, wanted_control) = read::wanted(&record);
+        close_invite(&invite, &before, auth_multi_core::INVITE_ACCEPTED);
+        record.members.push(Member {
+            account: Some(sender),
+            key: None,
+            level: invite.level,
+            label: invite.label.clone(),
+        });
+        let approvers = record.members.iter().filter(|m| m.level == APPROVE).count();
+        let (needed, control) =
+            auth_multi_core::numbers_in_force(wanted_needed, wanted_control, approvers);
+        record.needed = needed;
+        record.control = control;
+        record.changes += 1;
+        record.changed = now();
+        RecordTable::read_write().put(&record).unwrap();
+        let wanted = WantedTable::read_write();
+        if (needed, control) == (wanted_needed, wanted_control) {
+            wanted.erase(&account);
+        } else {
+            wanted
+                .put(&Wanted {
+                    account,
+                    needed: wanted_needed,
+                    control: wanted_control,
+                    changes: record.changes,
+                })
+                .unwrap();
+        }
+        let set = read::set_of(&record);
+        publish(account, &set);
+        accounts::Wrapper::call().incAuthSeq(account);
+    }
+
+    /// The sender declines the invite of `account`.
+    #[action]
+    fn declineInvite(account: AccountNumber) {
+        let Some(invite) = read::invite(account, get_sender()) else {
+            abort_message("no such invite")
+        };
+        close_invite(
+            &invite,
+            &invite_set(account),
+            auth_multi_core::INVITE_DECLINED,
+        );
+    }
+
+    /// The invite of `account` to `person` is taken back: by whoever made
+    /// it, or by the account.
+    #[action]
+    fn withdrawInvite(account: AccountNumber, person: AccountNumber) {
+        let sender = get_sender();
+        let Some(invite) = read::invite(account, person) else {
+            abort_message("no such invite")
+        };
+        check(
+            sender == invite.by || sender == account,
+            "not authorized: only who made the invite, or the account",
+        );
+        close_invite(
+            &invite,
+            &invite_set(account),
+            auth_multi_core::INVITE_WITHDRAWN,
+        );
+    }
+
+    /// The members an invite's end is told to: none if the account is no
+    /// longer under this service.
+    fn invite_set(account: AccountNumber) -> MemberSet {
+        read::controlling(account)
+            .filter(|record| record.definer.is_none())
+            .map_or(
+                MemberSet {
+                    members: Vec::new(),
+                    needed: 1,
+                    control: 1,
+                },
+                |record| read::set_of(&record),
+            )
     }
 
     /// Takes out of the account's open proposals the approvals and
@@ -1184,6 +1691,14 @@ pub mod service {
     /// record first and then selects the service
     /// (`accounts::setAuthServ`), then `refresh`.
     ///
+    /// IT ADDS NO ACCOUNT. Every account `members` names must be a member
+    /// of the stored record already: it may leave members out, change
+    /// their levels and labels, and add or remove keys. One that is no
+    /// member aborts the action with "<name> is not a member: invite
+    /// them" (`inviteMembers`; it is a member once it accepts). So the
+    /// approvals it sets are never more than the approvers that are
+    /// members can give (`validate`).
+    ///
     /// Refused while the account names a definer.
     #[action]
     fn setRecord(
@@ -1206,6 +1721,16 @@ pub mod service {
             }
         }
         validate(account, &members, needed, control);
+        let accounts_of =
+            |members: &[Member]| members.iter().filter_map(|m| m.account).collect::<Vec<_>>();
+        let members_now = existing
+            .as_ref()
+            .map_or(Vec::new(), |record| accounts_of(&record.members));
+        if let Some(name) =
+            auth_multi_core::named_but_no_member(&members_now, &accounts_of(&members))
+        {
+            abort_message(&auth_multi_core::not_a_member_text(name));
+        }
         check(
             (MIN_LIFETIME..=MAX_LIFETIME).contains(&lifetime),
             "the lifetime is out of bounds",
@@ -1529,6 +2054,39 @@ pub mod service {
             &set,
             &proposal,
         );
+        // THE PROPOSAL, WHOLE as its members are shown it
+        // (`auth_multi_core`), to the same readers: a reader holds it
+        // from this and asks nothing.
+        {
+            use auth_multi_core::ui::{AuthMultiUi, Method};
+            use psibase::UiEvents;
+            let mut readers: Vec<AccountNumber> = set.accounts().iter().map(|(a, _)| *a).collect();
+            for other in [proposal.proposer, proposal.account] {
+                if !readers.contains(&other) {
+                    readers.push(other);
+                }
+            }
+            AuthMultiUi::ProposalMade {
+                id,
+                account,
+                proposer: sender,
+                reason: psio::pssz::BoundedString(proposal.reason.clone()),
+                expires: proposal.expires,
+                control: proposal.control,
+                approved: !proposal.approvals.is_empty(),
+                methods: psio::pssz::BoundedList(
+                    proposal
+                        .actions
+                        .iter()
+                        .map(|action| Method {
+                            service: action.service,
+                            method: action.method,
+                        })
+                        .collect(),
+                ),
+            }
+            .emit(&readers);
+        }
         id
     }
 
@@ -1602,14 +2160,20 @@ pub mod service {
         );
         // This service is the account's auth service: transact asks
         // nothing more for an action the account sends.
-        let pass = unsafe { CONTROL_PASS };
+        let (pass, by) = unsafe { (CONTROL_PASS, CONTROL_BY) };
         if proposal.control {
-            unsafe { CONTROL_PASS = proposal.account.value }
+            unsafe {
+                CONTROL_PASS = proposal.account.value;
+                CONTROL_BY = proposal.proposer.value;
+            }
         }
         for action in proposal.actions {
             transact::Wrapper::call().runAs(action, Vec::new());
         }
-        unsafe { CONTROL_PASS = pass }
+        unsafe {
+            CONTROL_PASS = pass;
+            CONTROL_BY = by;
+        }
     }
 
     /// The sender, an Approve member, rejects the proposal with a reason

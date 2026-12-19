@@ -5,6 +5,7 @@
 
 mod billing;
 mod demo;
+mod invites;
 mod queries;
 mod story;
 
@@ -12,6 +13,7 @@ use crate::events::Event;
 use crate::tables::{Closed, ClosedTable, Member, Proposal, ProposalTable, Record, RecordTable};
 use crate::{Wrapper, APPROVE, DEFAULT_LIFETIME, PROPOSE, VIEW};
 use crate::{EXECUTED, EXPIRED, MAX_CLOSED, MAX_OPEN, MIN_LIFETIME, REJECTED, WITHDRAWN};
+use auth_multi_core::ui::{AuthMultiUi, MemberLevel, Method};
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
 use psibase::services::{accounts, auth_delegate, auth_sig, nft, transact};
@@ -191,8 +193,92 @@ pub fn set_record(
     )
 }
 
-/// Puts a new account under auth-multi: its record first, then the
-/// service, then its members into the registry of roles.
+/// The key an account is put under this service with, before anybody
+/// has accepted (`role_over`). No member of anything once that is done.
+pub fn first_key() -> SigningKey {
+    key(200)
+}
+
+/// `person` accepts the invite of `account`: unsigned where its auth
+/// service takes that (auth-any), otherwise signed with every key the
+/// tests give an account, and the first key (a person that is itself an
+/// account under this service, or owned by one, answers to those). At
+/// most `MAX_CLAIMS` of them.
+pub fn accept_invite(chain: &Chain, person: AccountNumber, account: AccountNumber) {
+    let accept = || vec![Wrapper::pack_from(person).acceptInvite(account)];
+    if push(chain, accept(), &[]).error.is_none() {
+        return;
+    }
+    let keys = [
+        first_key(),
+        key(1),
+        key(2),
+        key(3),
+        key(4),
+        key(5),
+        key(6),
+        key(9),
+    ];
+    ok(push(chain, accept(), &keys.iter().collect::<Vec<_>>()));
+}
+
+pub fn invites_of(members: &[Member]) -> Vec<crate::Invite> {
+    members
+        .iter()
+        .filter_map(|member| {
+            member.account.map(|person| crate::Invite {
+                person,
+                level: member.level,
+                label: member.label.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Puts an account that exists (on auth-any) under auth-multi with these
+/// members, THE WAY A PERSON BECOMES A MEMBER: its record with one key
+/// (`first_key`) and the service; the account invites every member that
+/// is an account; each accepts; then the record is set to `members` as
+/// they are given (the key leaves, the keys named come in), with the
+/// numbers asked.
+///
+/// The record was then set `2 + (the members that are accounts)` times.
+pub fn role_over(
+    chain: &Chain,
+    name: AccountNumber,
+    members: Vec<Member>,
+    needed: u8,
+    control: u8,
+    public: bool,
+) {
+    let first = first_key();
+    ok(push(
+        chain,
+        vec![
+            set_record(name, vec![key_member(&first, "")], 1, 1, false),
+            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
+        ],
+        &[],
+    ));
+    let invites = invites_of(&members);
+    if !invites.is_empty() {
+        ok(push(
+            chain,
+            vec![Wrapper::pack_from(name).inviteMembers(name, invites.clone())],
+            &[&first],
+        ));
+        for invite in &invites {
+            accept_invite(chain, invite.person, name);
+        }
+    }
+    ok(push(
+        chain,
+        vec![set_record(name, members, needed, control, public)],
+        &[&first],
+    ));
+}
+
+/// The same for a new account.
 pub fn role_with(
     chain: &Chain,
     name: AccountNumber,
@@ -202,16 +288,33 @@ pub fn role_with(
     public: bool,
 ) {
     chain.new_account(name).unwrap();
+    role_over(chain, name, members, needed, control, public);
+}
+
+/// The account invites `people` by a proposal of `proposer` that
+/// `approver` approves, and each of them accepts.
+pub fn invite_by_proposal(
+    chain: &Chain,
+    account: AccountNumber,
+    proposer: AccountNumber,
+    approver: AccountNumber,
+    people: Vec<Member>,
+) {
+    let id = propose(
+        chain,
+        proposer,
+        account,
+        vec![Wrapper::pack_from(account).inviteMembers(account, invites_of(&people))],
+    );
     ok(push(
         chain,
-        vec![
-            set_record(name, members, needed, control, public),
-            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
-            // (anybody may: the asker, which is on auth-any)
-            Wrapper::pack_from(ASKER).refresh(name),
-        ],
+        vec![Wrapper::pack_from(approver).approve(id)],
         &[],
     ));
+    ok(send(chain, account, id));
+    for member in &people {
+        accept_invite(chain, member.account.unwrap(), account);
+    }
 }
 
 /// `needed` of `members`, all approvers; a change of control needs the
@@ -893,10 +996,21 @@ fn reject_withdraw_and_expiry_end_a_proposal_and_say_how(
 
 // ---- members change -------------------------------------------------------------
 
-/// The events of auth-multi since the last call, with their readers.
-pub fn told(chain: &Chain) -> Vec<(Event, Vec<u64>)> {
+/// The events of one family since the last call, each with who it was
+/// sent to (sorted).
+pub type ToldOf<E> = Vec<(E, Vec<u64>)>;
+
+/// EVERY EVENT OF AUTH-MULTI SINCE THE LAST CALL, each with who it was
+/// sent to (sorted), in the order it was emitted within its family. The
+/// service emits two families: the proposals' and the members' steps
+/// (`events::Event`, indices 0 to 6) and what a page holds, whole
+/// (`auth_multi_core::ui::AuthMultiUi`, indices 7 and up). This is the
+/// one place the tests read them: an event of the service that neither
+/// family decodes fails here, and none is left out.
+pub fn told_both(chain: &Chain) -> (ToldOf<Event>, ToldOf<AuthMultiUi>) {
+    use psibase::UiEvents;
     chain.finish_block();
-    let mut list = Vec::new();
+    let (mut steps, mut whole) = (Vec::new(), Vec::new());
     for e in chain.take_events() {
         if e.service != Wrapper::SERVICE {
             continue;
@@ -908,18 +1022,78 @@ pub fn told(chain: &Chain) -> Vec<(Event, Vec<u64>)> {
             event_wire::Audience::Public => panic!("a public event"),
         };
         readers.sort();
-        list.push((
-            Event::from_data(index, data).expect("one of its events"),
-            readers,
-        ));
+        let ui = 1u64
+            .checked_shl(index.into())
+            .and_then(|bit| AuthMultiUi::decode(bit, data));
+        match (Event::from_data(index, data), ui) {
+            (Some(event), None) => steps.push((event, readers)),
+            (None, Some(event)) => whole.push((event, readers)),
+            (None, None) => panic!(
+                "an event of auth-multi that is of neither of its families: index {index}, sent to {readers:?}"
+            ),
+            (Some(step), Some(ui)) => {
+                panic!("index {index} is read by both families: {step:?} and {ui:?}")
+            }
+        }
     }
-    list
+    (steps, whole)
+}
+
+/// The proposals' and the members' steps since the last call
+/// (`events::Event`), with their readers. What the pages were told whole
+/// in the same steps is read with them (`told_both`) and not returned.
+pub fn told(chain: &Chain) -> ToldOf<Event> {
+    told_both(chain).0
 }
 
 fn sorted(accounts: &[AccountNumber]) -> Vec<u64> {
     let mut list: Vec<u64> = accounts.iter().map(|a| a.value).collect();
     list.sort();
     list
+}
+
+/// A record as the pages are told it whole: its members that are
+/// accounts in the record's order, no keys, not public.
+fn record_changed(
+    account: AccountNumber,
+    members: &[(AccountNumber, u8)],
+    needed: u8,
+    control: u8,
+) -> AuthMultiUi {
+    AuthMultiUi::RecordChanged {
+        account,
+        members: psio::pssz::BoundedList(
+            members
+                .iter()
+                .map(|(account, level)| MemberLevel {
+                    account: *account,
+                    level: *level,
+                })
+                .collect(),
+        ),
+        keys: 0,
+        needed,
+        control,
+        public: false,
+    }
+}
+
+/// Of what the pages were told: the records, and who was told they are
+/// out.
+fn of_the_record(whole: &ToldOf<AuthMultiUi>) -> ToldOf<AuthMultiUi> {
+    whole
+        .iter()
+        .filter(|(event, _)| matches!(event, AuthMultiUi::RecordChanged { .. }))
+        .cloned()
+        .collect()
+}
+
+fn of_the_removed(whole: &ToldOf<AuthMultiUi>) -> ToldOf<AuthMultiUi> {
+    whole
+        .iter()
+        .filter(|(event, _)| matches!(event, AuthMultiUi::Removed { .. }))
+        .cloned()
+        .collect()
 }
 
 // FAULT: the approval of somebody who was removed still counts (now, or
@@ -939,8 +1113,38 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
     let payment = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 761)]);
     told(&chain);
 
-    // The board (carol proposes, bob approves) replaces alice by dave,
-    // and makes carol a viewer.
+    // The board invites dave (carol proposes, bob approves), who accepts:
+    // the record adds nobody who has not.
+    invite_by_proposal(&chain, BOARD, CAROL, BOB, vec![member(DAVE, APPROVE)]);
+    let (steps, whole) = told_both(&chain);
+    assert!(steps.iter().any(|(event, readers)| {
+        matches!(event, Event::MembersChanged { added, removed, changed, .. }
+            if added == &vec![DAVE.value] && removed.is_empty() && changed.is_empty())
+            && readers == &sorted(&[ALICE, BOB, CAROL, DAVE, BOARD])
+    }));
+    // The pages' family, of the same step: the record with dave in it,
+    // to the four who are in it and the account; nobody is told they are
+    // out.
+    assert_eq!(
+        of_the_record(&whole),
+        vec![(
+            record_changed(
+                BOARD,
+                &[
+                    (ALICE, APPROVE),
+                    (BOB, APPROVE),
+                    (CAROL, APPROVE),
+                    (DAVE, APPROVE)
+                ],
+                2,
+                2
+            ),
+            sorted(&[ALICE, BOB, CAROL, DAVE, BOARD])
+        )]
+    );
+    assert_eq!(of_the_removed(&whole), vec![]);
+    // Then (carol proposes, bob approves) it takes alice out and makes
+    // carol a viewer.
     let change = propose(
         &chain,
         CAROL,
@@ -974,7 +1178,7 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
         vec![("board".to_string(), "view".to_string())]
     );
     // The event: to everybody who was or is a member, and the account.
-    let events = told(&chain);
+    let (events, whole) = told_both(&chain);
     let change_event = events
         .iter()
         .find(|(event, _)| matches!(event, Event::MembersChanged { .. }))
@@ -983,28 +1187,36 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
         change_event.0,
         Event::MembersChanged {
             account: BOARD.value,
-            added: vec![DAVE.value],
+            added: vec![],
             removed: vec![ALICE.value],
             changed: vec![CAROL.value],
         }
     );
     assert_eq!(change_event.1, sorted(&[ALICE, BOB, CAROL, DAVE, BOARD]));
-
-    // Alice is put back: her old approval does not come back with her.
-    let back = propose(
-        &chain,
-        BOB,
-        BOARD,
-        vec![set_record(
-            BOARD,
-            approvers(&[ALICE, BOB, DAVE]),
-            2,
-            2,
-            false,
-        )],
+    // The pages' family, of the same change. Alice, who is out, is told
+    // that, she alone, and is not told the record; the record as it is
+    // now goes to who is in it now and to the account, and to nobody
+    // else.
+    assert_eq!(
+        of_the_removed(&whole),
+        vec![(AuthMultiUi::Removed { account: BOARD }, sorted(&[ALICE]))]
     );
-    assert!(Wrapper::push_from(&chain, DAVE).approve(back).get()?);
-    ok(send(&chain, BOARD, back));
+    assert_eq!(
+        of_the_record(&whole),
+        vec![(
+            record_changed(
+                BOARD,
+                &[(BOB, APPROVE), (DAVE, APPROVE), (CAROL, VIEW)],
+                2,
+                2
+            ),
+            sorted(&[BOB, CAROL, DAVE, BOARD])
+        )]
+    );
+
+    // Alice is back (invited again, and accepts): her old approval does
+    // not come back with her.
+    invite_by_proposal(&chain, BOARD, BOB, DAVE, vec![member(ALICE, APPROVE)]);
     assert!(stored(&chain, payment).unwrap().approvals.is_empty());
     assert!(!Wrapper::push_from(&chain, BOB).approve(payment).get()?);
     refused(send(&chain, BOARD, payment), &no_authority(BOARD));
@@ -1110,7 +1322,10 @@ fn a_change_of_control_needs_the_control_rule(chain: psibase::Chain) -> Result<(
     ok(send(&chain, BOARD, change));
     let after = record_of(&chain, BOARD).unwrap();
     assert_eq!(after.members, approvers(&[ALICE]));
-    assert_eq!((after.needed, after.control, after.changes), (1, 1, 2));
+    assert_eq!(
+        (after.needed, after.control, after.changes),
+        (1, 1, before.changes + 1)
+    );
 
     // And signed directly by enough keys it passes too.
     role_with(
@@ -1202,13 +1417,20 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
         ),
         "setRecord first",
     );
-    // A key member acts on the direct path.
+    // An account is no member by being named: with a key that could act,
+    // too, and whatever the level.
     let k = key(9);
-    ok(set(
-        vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
-        1,
-        1,
-    ));
+    refused(
+        set(
+            vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
+            1,
+            1,
+        ),
+        "alice is not a member: invite them",
+    );
+    assert!(record_of(&chain, fresh).is_none());
+    // A key member acts on the direct path.
+    ok(set(vec![key_member(&k, "hardware key")], 1, 1));
     ok(push(
         &chain,
         vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
@@ -1578,14 +1800,8 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
     let (x, y) = (account!("x"), account!("y"));
     open_account(&chain, y);
     role(&chain, x, &[y], 1);
-    ok(push(
-        &chain,
-        vec![
-            set_record(y, approvers(&[x]), 1, 1, false),
-            accounts::Wrapper::pack_from(y).setAuthServ(Wrapper::SERVICE),
-        ],
-        &[],
-    ));
+    // (x accepts while y still answers to its first key.)
+    role_over(&chain, y, approvers(&[x]), 1, 1, false);
     for keys in [vec![], vec![&a], vec![&a, &stranger]] {
         let trace = push(&chain, vec![mint(x, 607)], &keys);
         // (with no claim there is nothing to ask a member about)
@@ -1602,14 +1818,7 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
     let (w, z) = (account!("w"), account!("z"));
     open_account(&chain, w);
     owned_account(&chain, z, w);
-    ok(push(
-        &chain,
-        vec![
-            set_record(w, approvers(&[z]), 1, 1, false),
-            accounts::Wrapper::pack_from(w).setAuthServ(Wrapper::SERVICE),
-        ],
-        &[],
-    ));
+    role_over(&chain, w, approvers(&[z]), 1, 1, false);
     let trace = push(&chain, vec![mint(w, 608)], &[&a]);
     // transact asks w; w asks auth-delg about z; auth-delg asks w: no.
     assert_eq!(asked(&trace), 3);
@@ -1828,15 +2037,44 @@ fn a_proposals_events_go_to_the_members_and_nobody_else(
     board_of_three(&chain);
     told(&chain);
     let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 641)]);
+    let expires = stored(&chain, id).unwrap().expires;
     Wrapper::push_from(&chain, BOB).approve(id).get()?;
     ok(send(&chain, BOARD, id));
     let second = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 642)]);
+    let second_expires = stored(&chain, second).unwrap().expires;
     Wrapper::push_from(&chain, ALICE).withdraw(second).get()?;
-    let events = told(&chain);
+    let (events, whole) = told_both(&chain);
     let readers = sorted(&[ALICE, BOB, CAROL, BOARD]);
     for (_, to) in &events {
         assert_eq!(to, &readers);
     }
+    // The pages' family, of the same steps: each proposal whole as it
+    // was made (alice may approve: it carries her approval), to the
+    // members and the account and nobody else; and nothing more, since
+    // no record changed.
+    let made = |id: u64, expires: u32| {
+        let what = mint(BOARD, 0);
+        AuthMultiUi::ProposalMade {
+            id,
+            account: BOARD,
+            proposer: ALICE,
+            reason: psio::pssz::BoundedString("because".to_string()),
+            expires,
+            control: false,
+            approved: true,
+            methods: psio::pssz::BoundedList(vec![Method {
+                service: what.service,
+                method: what.method,
+            }]),
+        }
+    };
+    assert_eq!(
+        whole,
+        vec![
+            (made(id, expires), readers.clone()),
+            (made(second, second_expires), readers.clone()),
+        ]
+    );
     let (account, alice, bob) = (BOARD.value, ALICE.value, BOB.value);
     assert_eq!(
         events.into_iter().map(|(e, _)| e).collect::<Vec<_>>(),

@@ -13,6 +13,13 @@ doctest = false
 
 [dependencies]
 psio.workspace = true
+# `pql_query!`: the view's queries are prepared when it is built, against
+# the schema the plugin publishes (../client-plugin/api/schema.bin).
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
 accounts-client-api = { path = "../client-plugin/api", version = "0.29.0" }
 ratatui = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+# The tests answer the view's prepared queries with the plugin's own schema.
+accounts-client-plugin = { path = "../client-plugin", version = "0.29.0" }
