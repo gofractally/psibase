@@ -1,0 +1,508 @@
+// Walks Home's QUESTION WHEN AN APP ASKS TO ACT IN THE BACKGROUND, and ITS SWITCHES IN SETTINGS, on the dummy hooks
+// (mock-dist/index.html, built by `yarn mock`), headless, as a person would.
+//
+//   node e2e/background-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
+//
+// ONE ENGINE A RUN. The page is loaded from file:// (no server, no port); anything else it asks for, of anywhere, is a
+// fault. What is expected of the sample (the apps' names, their reasons, who asked before) is written HERE, not read
+// from the page. The states are the page's own addresses (src/launcher-mock.tsx): #ask, #ask-two, #ask-long,
+// #ask-markup, #settings/apps, #settings/apps/none; an app's page that asks later, or gives up, is the strip's "Ask"
+// and "Ends" at the foot of the page.
+//
+// A check that fails is counted and the walk GOES ON ("== part n" is said where a part begins: the planted-fault
+// runs, background-faults.mjs, read every red). WALK_STOP=1: each part ends at its first check that fails instead.
+// PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
+//
+// WHAT THIS CANNOT SHOW: the supervisor (the dummy answers in its place: nothing here is asked of it); a question
+// that comes from a real app's page; a real finger; real Safari (Playwright's WebKit is not Safari).
+import { existsSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
+if (engine !== "chromium" && engine !== "webkit") {
+    console.error("usage: node e2e/background-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]");
+    process.exit(2);
+}
+if (!existsSync(file)) {
+    console.error(`no ${file}: run  yarn mock  first`);
+    process.exit(2);
+}
+const shots = shotsArg === "none" ? null : path.resolve(shotsArg);
+if (shots) mkdirSync(shots, { recursive: true });
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const address = pathToFileURL(path.resolve(file)).href;
+const STOP = process.env.WALK_STOP === "1";
+
+/** The sample as the walk expects it, written here on its own (src/launcher-mock.tsx). */
+const NAME = "Background activity";
+const HOLD_MS = 1200;
+const REASONS = {
+    Exchange: "Place the orders you set, when their price comes",
+    Chat: "Deliver the messages you wrote while you were offline",
+    Forum: "Post the replies you saved for later",
+};
+const ASKED = [
+    ["Mail", true, "Fetch new mail while you are away"],
+    ["PsiTube", false, "Finish uploading your videos after you leave the page"],
+    ["Wallet", true, "Send the payments you scheduled"],
+];
+const LONG_NAME = "Neighbourhood Tool Library and Community Workshop Booking Co-operative";
+const LONG_REASON = "Renew the tools you have on loan on the evening before they are due, and book the workshop bench again every Saturday morning, for as long as you stay a member.";
+const MARKUP = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
+const TITLE = "Home (mock)";
+/** Home's palette (dock.css): the sheet's ground and the accent, in each scheme. */
+const LOOK = { light: { ground: "rgb(255, 255, 255)", accent: "rgb(58, 75, 209)" }, dark: { ground: "rgb(21, 25, 35)", accent: "rgb(124, 140, 255)" } };
+const CLEAR = "rgba(0, 0, 0, 0)";
+
+let bad = 0;
+let where = "";
+class Stopped extends Error {}
+const check = (ok, what) => {
+    if (!ok) bad++;
+    console.log(`${ok ? "ok  " : "FAIL"} ${where}: ${what}`);
+    if (!ok && STOP) throw new Stopped();
+    return ok;
+};
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// ---- what the page shows, read as a person reads it ----
+/** The sheet that is up (null: none): who it says asks, what it says is asked, its reason, and what its body holds. */
+const sheetNow = (page) =>
+    page.evaluate(() => {
+        const all = document.querySelectorAll("#bg-ask");
+        const sheet = all[0];
+        if (!sheet) return null;
+        const body = sheet.querySelector("#bg-ask-body");
+        const text = (selector) => sheet.querySelector(selector)?.textContent ?? null;
+        return {
+            sheets: all.length,
+            app: text("#bg-ask-app"),
+            what: text("#bg-ask-what"),
+            mark: text("header .mark"),
+            reason: text("#bg-ask-reason"),
+            reasonParts: sheet.querySelector("#bg-ask-reason")?.children.length ?? -1,
+            // (Every word of the body, in its order: the leaves' and what stands between them.)
+            leaves: [...body.querySelectorAll("*")].filter((node) => !node.children.length).map((node) => node.textContent.trim()),
+            all: body.textContent.replace(/\s+/g, " ").trim(),
+            presses: [...sheet.querySelectorAll("button")].map((press) => ({ id: press.id, says: press.textContent.trim(), ground: getComputedStyle(press).backgroundColor, tall: press.getBoundingClientRect().height, top: Math.round(press.getBoundingClientRect().top) })),
+        };
+    });
+const up = async (page) => (await sheetNow(page))?.app ?? null;
+/** The question of the app Home calls `name` is up, alone, and its sheet has come down (it is no longer sliding). */
+const upIs = (page, name) => until(page, (name) => document.querySelectorAll("#bg-ask").length === 1 && document.getElementById("bg-ask-app")?.textContent === name && ["#bg-ask > header", "#bg-ask-body"].every((part) => document.querySelector(part).getAnimations().length === 0), name);
+const gone = (page) => until(page, () => !document.getElementById("bg-ask"));
+/** The two answers are drawn dim (true), whole (false). */
+const dim = (page) => page.evaluate(() => ["bg-ask-allow", "bg-ask-not-now"].every((id) => Number(getComputedStyle(document.getElementById(id)).opacity) < 0.9));
+const whole = (page) => until(page, () => ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"));
+/** What the supervisor was told, in order (the page notes it: `data-sent`). */
+const sent = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.sent ?? "[]"));
+const focusId = (page) => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName.toLowerCase() || null);
+/** Where the keyboard is: in the sheet, under it (inside the stage, not in the sheet), or outside the stage. */
+const focusWhere = (page) =>
+    page.evaluate(() => {
+        const at = document.activeElement;
+        if (!at || at === document.body) return "nowhere";
+        if (at.closest("#bg-ask")) return `sheet ${at.id || at.tagName.toLowerCase()}`;
+        return at.closest("#stage") ? `under ${at.id || at.tagName.toLowerCase()}` : "outside";
+    });
+/** The switches of Settings, section Apps: each row as it reads and as it is drawn. */
+const rowsNow = (page) =>
+    page.evaluate(() =>
+        [...document.querySelectorAll('#settings .st-pane[data-section="apps"] .st-card > *')].map((row) => {
+            const words = row.querySelector(":scope > div");
+            return {
+                name: words?.firstChild?.textContent ?? null,
+                on: row.getAttribute("aria-checked") === "true",
+                reason: words?.querySelector("small")?.textContent ?? null,
+                role: `${row.tagName.toLowerCase()} ${row.getAttribute("role")}`,
+                mark: row.querySelector(".mark")?.textContent ?? null,
+                track: getComputedStyle(row.querySelector(".switch") ?? row).backgroundColor,
+            };
+        }),
+    );
+const told = (rows) => rows.map((row) => [row.name, row.on, row.reason]);
+const rowOf = (app) => `#settings .switch-row[data-app="${app}"]`;
+/** The switch of `app` says `on`, and is drawn so (its track has come to its colour). */
+const rowIs = (page, app, on, accent) =>
+    until(
+        page,
+        ([selector, on, accent]) => {
+            const row = document.querySelector(selector);
+            return Boolean(row) && row.getAttribute("aria-checked") === String(on) && (getComputedStyle(row.querySelector(".switch")).backgroundColor === accent) === on;
+        },
+        [rowOf(app), on, accent],
+    );
+const lightOf = (colour) => {
+    const [r, g, b] = (colour.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+};
+
+const ready = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === "1", null, { timeout: 5000 });
+/** A person's browser at the page, at one of its addresses. */
+const open = async (browser, { width, height, scheme = "light", touch = false, reduced = false, fragment = "", tag }) => {
+    const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false, reducedMotion: reduced ? "reduce" : "no-preference" });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    // (The page is one file: anything else asked for, of anywhere, is a fault.)
+    page.on("request", (request) => {
+        if (request.url().split("#")[0] !== address && !request.url().startsWith("data:")) errors.push(`a request went out: ${request.url()}`);
+    });
+    await page.goto(`${address}${fragment}`);
+    await ready(page);
+    const t = {
+        page,
+        engine,
+        check,
+        errors,
+        scheme,
+        picture: async (name) => {
+            if (shots) await page.screenshot({ path: path.join(shots, `background-${tag}-${name}.png`) });
+        },
+        /** Another of the page's addresses, typed into the same tab. */
+        address: (to) => page.goto(`${address}${to}`),
+        tab: engine === "webkit" ? "Alt+Tab" : "Tab",
+    };
+    return { context, page, t };
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// THE LOOK of the sheet in the scheme the device is set to.
+// ---------------------------------------------------------------------------------------------------------
+async function sheetLook(t) {
+    const { page, check, scheme } = t;
+    const as = await page.evaluate(() => {
+        const of = (selector) => getComputedStyle(document.querySelector(selector));
+        return { ground: of("#bg-ask-body").backgroundColor, head: of("#bg-ask > header").backgroundColor, reason: of("#bg-ask-reason").color, name: of("#bg-ask-app").color };
+    });
+    check(as.ground === LOOK[scheme].ground && as.head === LOOK[scheme].ground, `the sheet is in the device's scheme, ${scheme} (${as.ground})`);
+    check(Math.abs(lightOf(as.ground) - lightOf(as.reason)) > 0.5 && Math.abs(lightOf(as.head) - lightOf(as.name)) > 0.5, `the reason and the app's name stand out from it (${lightOf(as.ground).toFixed(2)} against ${lightOf(as.reason).toFixed(2)} and ${lightOf(as.name).toFixed(2)})`);
+    await t.picture(`sheet-${scheme}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// ONE APP ASKS (1280, a mouse and a keyboard): what the sheet is, what its presses do, what is kept.
+// ---------------------------------------------------------------------------------------------------------
+async function oneAsks(t) {
+    const { page, check } = t;
+    // (The keyboard is somewhere of the person's own before anything asks: the search field.)
+    await pressOn(t, "#find", "the search field");
+    await t.address("#ask");
+    await upIs(page, "Exchange");
+    const head = await seen(t, "#bg-ask > header", "the question's title bar");
+    const place = await page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        return { bar: box("#top").bottom, stage: box("#stage").top, head: box("#bg-ask > header").top, inBar: Boolean(document.querySelector("#top #bg-ask")) };
+    });
+    check(Boolean(head) && !place.inBar && Math.abs(place.head - place.stage) < 1 && place.head >= place.bar - 1, `the question is a sheet over the stage: its title bar hangs from the bar's lower edge, and nothing of it is in the bar (${Math.round(place.head)} under ${Math.round(place.bar)})`);
+    let now = await sheetNow(page);
+    check(now.app === "Exchange" && now.mark === "E" && Boolean(await seen(t, "#bg-ask header .mark", "the app's mark", false)), `the title bar says who asks: the app's mark and its name as Home names the app (${now.app})`);
+    check(now.what === NAME, `and under the name, Home's name for what is asked (${now.what})`);
+    check(now.reason === REASONS.Exchange && same(now.leaves, [REASONS.Exchange, "Allow", "Not now"]) && now.all === `${REASONS.Exchange}AllowNot now`.replace(/\s+/g, " "), `the body is the app's reason, word for word, and the two presses: nothing else (${JSON.stringify(now.leaves)})`);
+    const filled = now.presses.filter((press) => press.ground !== CLEAR).map((press) => press.says);
+    check(same(now.presses.map((press) => press.says), ["×", "Allow", "Not now"]) && same(filled, ["Allow"]), `two answers, "Allow" and "Not now", and one primary press: "Allow" alone is filled (${JSON.stringify(filled)})`);
+    await sheetLook(t);
+
+    // ---- the keyboard: on the title bar; Tab stays out of what is under the sheet ----
+    check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar, not on an answer (${await focusWhere(page)})`);
+    const stops = [];
+    for (let n = 0; n < 5; n++) {
+        await page.keyboard.press(t.tab);
+        stops.push(await focusWhere(page));
+    }
+    check(same(stops.slice(0, 3), ["sheet bg-ask-x", "sheet bg-ask-allow", "sheet bg-ask-not-now"]) && !stops.some((stop) => stop.startsWith("under")), `Tab goes over the sheet's own presses and never to what is under the sheet (${stops.join(", ")})`);
+
+    // ---- a press on the dimmed ground, over an icon of the launcher: nothing ----
+    const under = await page.evaluate((selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    }, icon("contacts"));
+    await page.mouse.click(under.x, under.y);
+    check((await up(page)) === "Exchange" && (await sent(page)).length === 0 && (await page.evaluate(() => document.getElementById("mock-app").hidden)), "a press on the dimmed ground beside the sheet does nothing: the sheet stays, the icon under it is not opened, nothing is answered");
+
+    // ---- the ×: nothing decided, nothing kept ----
+    await pressOn(t, "#bg-ask-x", "the ×");
+    let said = await sent(page);
+    check((await gone(page)) && said.length === 1 && said[0].answer === "undecided", `the × closes the sheet, and the supervisor is told nothing was decided (${JSON.stringify(said)})`);
+    check((await focusId(page)) === "find", `the sheet gone, the keyboard is back where it was (${await focusId(page)})`);
+
+    // ---- asked again; an answer pressed too soon is not taken; "Allow" ----
+    await pressOn(t, "#mock-ask", `the mock's "Ask"`);
+    check(await upIs(page, "Exchange"), `closed with nothing decided, nothing was kept: the app's page asks again, and the person is asked again (${await up(page)})`);
+    check(await dim(page), "for a moment after a question comes up its two answers are drawn dim");
+    await pressOn(t, "#bg-ask-allow", `"Allow", still dim`);
+    check((await up(page)) === "Exchange" && (await sent(page)).length === 1, `pressed in that moment, "Allow" is not taken: the sheet stays and nothing is answered`);
+    const drawnWhole = await whole(page);
+    await pressOn(t, "#bg-ask-allow", `"Allow"`);
+    const went = await gone(page);
+    said = await sent(page);
+    const last = said[said.length - 1];
+    check(drawnWhole && went && said.length === 2 && last.answer === "allow" && last.shown_ms >= HOLD_MS, `pressed once it is drawn whole, "Allow" is taken: the sheet goes, and the supervisor is told "allow" and how long the question was up (${JSON.stringify(last)})`);
+
+    // ---- what was kept, in Settings ----
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("exchange"));
+    const rows = told(await rowsNow(page));
+    check(same(rows, [["Exchange", true, REASONS.Exchange], ...ASKED]), `in Settings the app is among the switches, on, with the reason it gave (${JSON.stringify(rows[0])})`);
+    await t.picture("settings-after-allow");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// SEVERAL APPS ASK (1280): one sheet at a time, a question that ends before it is answered, "Not now", Escape; then
+// the switches: by a press, by the keyboard, and an app that is allowed while Settings is in front.
+// ---------------------------------------------------------------------------------------------------------
+async function severalAsk(t) {
+    const { page, check, scheme } = t;
+    await upIs(page, "Exchange");
+    let now = await sheetNow(page);
+    check(now?.sheets === 1 && now.app === "Exchange" && now.reason === REASONS.Exchange, `two apps asked: one sheet, the first app's (${now?.app})`);
+    await sheetLook(t);
+
+    // ---- the page whose question is up gives up (once that question's own moment is over: the next one's is seen to start anew) ----
+    await whole(page);
+    await pressOn(t, "#mock-over", `the mock's "Ends"`);
+    const next = await upIs(page, "Chat");
+    now = await sheetNow(page);
+    check(next && now.sheets === 1 && now.reason === REASONS.Chat && (await sent(page)).length === 0, `the page whose question was up gave up: its question goes, nothing is answered for it, and the app that waited is asked about (${now?.app})`);
+    check(await dim(page), "the answers of the question that came up are dim anew: its moment is its own");
+    await pressOn(t, "#bg-ask-not-now", `"Not now", still dim`);
+    check((await up(page)) === "Chat" && (await sent(page)).length === 0, `pressed in that moment, "Not now" is not taken either`);
+    await whole(page);
+    await pressOn(t, "#bg-ask-not-now", `"Not now"`);
+    let said = await sent(page);
+    check((await gone(page)) && said.length === 1 && said[0].answer === "not-now" && said[0].shown_ms >= HOLD_MS, `"Not now", once it is drawn whole: the sheet goes and the supervisor is told "not-now" (${JSON.stringify(said)})`);
+
+    // ---- an app asks while another's question is up: it waits ----
+    await pressOn(t, "#mock-ask", `the mock's "Ask"`);
+    await upIs(page, "Exchange");
+    await pressOn(t, "#mock-ask", `the mock's "Ask", again`);
+    now = await sheetNow(page);
+    check(now?.sheets === 1 && now.app === "Exchange", `another app asks while a question is up: the sheet stays the first app's (${now?.app})`);
+    await whole(page);
+    await pressOn(t, "#bg-ask-allow", `"Allow"`);
+    check(await upIs(page, "Forum"), `answered, the app that waited is asked about (${await up(page)})`);
+    await page.keyboard.press("Escape");
+    said = await sent(page);
+    check((await gone(page)) && said.length === 3 && said[1].answer === "allow" && said[2].answer === "undecided" && said[2].ask !== said[1].ask, `Escape closes the sheet: the supervisor is told nothing was decided for that question (${JSON.stringify(said.slice(1))})`);
+
+    // ---- the switches ----
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("chat"));
+    let rows = told(await rowsNow(page));
+    check(same(rows, [["Chat", false, REASONS.Chat], ["Exchange", true, REASONS.Exchange], ...ASKED]), `in Settings: the app answered "Not now" is off, the one allowed is on, and the two whose questions ended or were closed are not listed (${JSON.stringify(rows.map((row) => row.slice(0, 2)))})`);
+    const accent = LOOK[scheme].accent;
+    await pressOn(t, rowOf("psitube"), "PsiTube's switch");
+    said = await sent(page);
+    check((await rowIs(page, "psitube", true, accent)) && same(said[said.length - 1], { app: "psitube", on: true }), `a press on a switch that is off: the supervisor is asked to turn it on, and the switch shows it, on (${JSON.stringify(said[said.length - 1])})`);
+    await pressOn(t, rowOf("psitube"), "PsiTube's switch, again");
+    said = await sent(page);
+    check((await rowIs(page, "psitube", false, accent)) && same(said[said.length - 1], { app: "psitube", on: false }), `pressed again, it is off again (${JSON.stringify(said[said.length - 1])})`);
+    // (By the keyboard: from the section's title, Tab is on the first switch; Space turns it; the keyboard stays on it.)
+    await pressOn(t, "#st-title", "the section's title");
+    await page.keyboard.press(t.tab);
+    await page.keyboard.press("Space");
+    const turned = await rowIs(page, "chat", true, accent);
+    said = await sent(page);
+    const keys = await page.evaluate(() => document.activeElement?.dataset?.app ?? null);
+    check(turned && same(said[said.length - 1], { app: "chat", on: true }) && keys === "chat", `by the keyboard: Tab from the section's title is on the first switch, Space turns it, and the keyboard stays on it (${keys}, ${JSON.stringify(said[said.length - 1])})`);
+
+    // ---- an app is allowed while Settings is in front ----
+    await pressOn(t, "#mock-ask", `the mock's "Ask"`);
+    await upIs(page, "Forum");
+    await whole(page);
+    await pressOn(t, "#bg-ask-allow", `"Allow"`);
+    await gone(page);
+    const there = await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("forum"));
+    rows = told(await rowsNow(page));
+    check(there && same(rows.map((row) => row.slice(0, 2)), [["Chat", true], ["Exchange", true], ["Forum", true], ["Mail", true], ["PsiTube", false], ["Wallet", true]]), `allowed while Settings is in front: the app is among the switches at once, in its place (${JSON.stringify(rows.map((row) => row[0]))})`);
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A LONG NAME AND THE LONGEST REASON, AT 390: the sheet, and then their row in Settings.
+// ---------------------------------------------------------------------------------------------------------
+async function longAt390(t) {
+    const { page, check } = t;
+    await upIs(page, LONG_NAME);
+    const head = await seen(t, "#bg-ask > header", "the question's title bar");
+    const fits = await page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const cut = (selector) => {
+            const node = document.querySelector(selector);
+            return node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1;
+        };
+        const body = document.getElementById("bg-ask-body");
+        return {
+            left: box("#bg-ask > header").left,
+            right: box("#bg-ask > header").right,
+            wide: innerWidth,
+            nameCut: cut("#bg-ask-app"),
+            nameLines: Math.round(box("#bg-ask-app").height / parseFloat(getComputedStyle(document.getElementById("bg-ask-app")).lineHeight)),
+            reasonCut: cut("#bg-ask-reason") || body.scrollHeight > body.clientHeight + 1,
+            sideways: document.documentElement.scrollWidth > innerWidth || body.scrollWidth > body.clientWidth + 1,
+        };
+    });
+    check(Boolean(head) && fits.left < 0.5 && fits.right > fits.wide - 0.5, `at 390 the sheet is as wide as the screen (${Math.round(fits.left)}..${Math.round(fits.right)} of ${fits.wide})`);
+    let now = await sheetNow(page);
+    check(now.app === LONG_NAME && !fits.nameCut && fits.nameLines > 1 && Boolean(await seen(t, "#bg-ask-app", "the app's name", false)), `a long name is whole in the title bar: it goes on to the next line, and nothing of it is cut (${fits.nameLines} lines)`);
+    check(now.reason === LONG_REASON && now.reason.length === 160 && !fits.reasonCut && !fits.sideways && Boolean(await seen(t, "#bg-ask-reason", "the reason", false)), "the longest reason an app can give is whole in sight, word for word, and nothing runs past the screen's edge");
+    const x = await seen(t, "#bg-ask-x", "the ×");
+    const allow = await seen(t, "#bg-ask-allow", `"Allow"`);
+    const not = await seen(t, "#bg-ask-not-now", `"Not now"`);
+    const tall = now.presses.map((press) => Math.round(press.tall));
+    check(Boolean(x && allow && not) && tall.every((height) => height >= 44) && now.presses[1].top === now.presses[2].top, `the ×, "Allow" and "Not now" are whole in sight, the two answers side by side, each at least 44 points tall (${tall.join(", ")})`);
+    await sheetLook(t);
+
+    await whole(page);
+    await pressOn(t, "#bg-ask-allow", `"Allow"`);
+    await gone(page);
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    const row = rowOf("tool-library1");
+    await until(page, (selector) => Boolean(document.querySelector(selector)), row);
+    const rows = await rowsNow(page);
+    const mine = rows[rows.length - 1];
+    const sideways = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.getElementById("stage").scrollWidth > document.getElementById("stage").clientWidth + 1);
+    // (Cut: the words are wider than the place they have in the row, whatever hides the rest.)
+    const cut = await page.evaluate((selector) => {
+        const words = document.querySelector(`${selector} > div`);
+        return words.scrollWidth > words.clientWidth + 1;
+    }, row);
+    const knob = await seen(t, `${row} .switch`, "the switch of the app with the long name", false);
+    const words = await seen(t, `${row} small`, "its reason", false);
+    check(mine?.name === LONG_NAME && mine.reason === LONG_REASON && mine.on && Boolean(knob && words) && !sideways && !cut, "in Settings at 390 the long name and the longest reason are whole in their row, and the switch beside them is whole in sight");
+    await t.picture("settings-long");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A REASON WRITTEN AS MARKUP; and the one question there is ends before it is answered.
+// ---------------------------------------------------------------------------------------------------------
+async function markup(t) {
+    const { page, check } = t;
+    await upIs(page, "Exchange");
+    const now = await sheetNow(page);
+    const made = await page.evaluate(() => ({ planted: Boolean(document.getElementById("planted")), pictures: document.querySelectorAll("#bg-ask img").length, title: document.title }));
+    check(now.reason === MARKUP && now.reasonParts === 0 && !made.planted && made.pictures === 0 && made.title === TITLE, `a reason written as markup is shown as its characters: none of it became an element, a picture or a script (${JSON.stringify(made)})`);
+
+    // ---- the only question there is ends before it is answered: the sheet goes, and what was under it is the person's again ----
+    await pressOn(t, "#mock-over", `the mock's "Ends"`);
+    const went = await gone(page);
+    const said = await sent(page);
+    check(went && said.length === 0, `the page that asked gave up before anything was pressed: the sheet goes, and nothing is answered (${JSON.stringify(said)})`);
+    await pressOn(t, icon("contacts"), "an icon that was under the sheet");
+    const opened = await until(page, () => !document.getElementById("mock-app").hidden);
+    check(opened, "the sheet gone, what was under it takes a press again: an icon opens its app");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// THE SHEET OVER A PAGE THAT IS SCROLLED: Settings in a window too short for it (a phone held sideways).
+// ---------------------------------------------------------------------------------------------------------
+async function overScrolled(t) {
+    const { page, check } = t;
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("mail"));
+    await page.mouse.move(300, 200);
+    await page.mouse.wheel(0, 400);
+    const scrolled = await until(page, () => document.getElementById("stage").scrollTop > 40);
+    await pressOn(t, "#mock-ask", `the mock's "Ask"`);
+    await upIs(page, "Exchange");
+    const head = await seen(t, "#bg-ask > header", "the question's title bar");
+    const allow = await seen(t, "#bg-ask-allow", `"Allow"`);
+    const place = await page.evaluate(() => ({ stage: document.getElementById("stage").getBoundingClientRect(), head: document.querySelector("#bg-ask > header").getBoundingClientRect(), ground: document.getElementById("bg-ask").getBoundingClientRect(), at: document.getElementById("stage").scrollTop }));
+    check(scrolled && Boolean(head && allow) && Math.abs(place.head.top - place.stage.top) < 1 && Math.abs(place.ground.bottom - place.stage.bottom) < 1, `with what is under it scrolled down (Settings in a short window, by ${Math.round(place.at)}), the sheet still hangs from the bar, whole in sight, and its dimmed ground covers the stage to its foot`);
+    await t.picture("over-scrolled");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// SETTINGS, AS THE ADDRESS OPENS IT: three apps that asked; and nobody.
+// ---------------------------------------------------------------------------------------------------------
+async function settings(t) {
+    const { page, check, scheme } = t;
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("mail"));
+    const pane = await page.evaluate(() => {
+        const pane = document.querySelector('#settings .st-pane[data-section="apps"]');
+        return { groups: [...pane.querySelectorAll(".st-group")].map((group) => group.textContent), order: [...pane.children].map((kid) => kid.className), cards: pane.querySelectorAll(".st-card").length };
+    });
+    check(same(pane.groups, [NAME]) && same(pane.order, ["st-group", "st-card"]) && Boolean(await seen(t, "#settings .st-group", "the group's name", false)), `the switches are in Settings, section Apps, in one card under their group's name (${JSON.stringify(pane.groups)})`);
+    const rows = await rowsNow(page);
+    check(same(told(rows), ASKED) && rows.every((row) => row.role === "button switch") && same(rows.map((row) => row.mark), ["M", "P", "W"]), `the three apps that asked and no other app, by name, each a switch with the app's mark, its name as Home names it and the reason it gave: on, off, on (${JSON.stringify(told(rows).map((row) => row.slice(0, 2)))})`);
+    const accent = LOOK[scheme].accent;
+    check(same(rows.map((row) => row.track === accent), [true, false, true]), `a switch that is on is drawn on (its track is the accent's colour), and one that is off is not (${rows.map((row) => row.track).join(" | ")})`);
+    for (const app of ["mail", "psitube", "tokens"]) await seen(t, rowOf(app), `the switch of ${app}`);
+    await t.picture(`settings-${scheme}`);
+
+    await t.address("#settings/apps/none");
+    const empty = await until(page, () => document.querySelector('#settings .st-pane[data-section="apps"]')?.children.length === 0);
+    const left = await page.evaluate(() => ({ rows: document.querySelectorAll("#settings .switch-row").length, groups: document.querySelectorAll("#settings .st-group").length }));
+    check(empty && left.rows === 0 && left.groups === 0, `nobody asked: nothing is listed, not even the group's name (${JSON.stringify(left)})`);
+    await t.picture("settings-none");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+/** The parts of the walk: each a person's browser of its own. */
+const part = (name, size, does) => async (browser) => {
+    where = `${engine} ${name}`;
+    const { context, t } = await open(browser, size);
+    try {
+        await does(t);
+    } finally {
+        await context.close();
+    }
+};
+const parts = [
+    part("1280", { width: 1280, height: 900, tag: "1280" }, oneAsks),
+    part("1280 dark, several ask", { width: 1280, height: 900, scheme: "dark", fragment: "#ask-two", tag: "1280-two" }, severalAsk),
+    part("390 dark, long", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#ask-long", tag: "390-long" }, longAt390),
+    part("390", { width: 390, height: 844, touch: true, fragment: "#ask", tag: "390" }, async (t) => {
+        await upIs(t.page, "Exchange");
+        await seen(t, "#bg-ask > header", "the question's title bar");
+        await sheetLook(t);
+        check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+    }),
+    part("1280, markup", { width: 1280, height: 900, fragment: "#ask-markup", tag: "1280-markup" }, markup),
+    part("700 by 380, a scrolled page", { width: 700, height: 380, touch: true, fragment: "#settings/apps", tag: "short" }, overScrolled),
+    part("1280, settings", { width: 1280, height: 900, fragment: "#settings/apps", tag: "1280-settings" }, settings),
+    part("390 dark, settings", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#settings/apps", tag: "390-settings" }, settings),
+    part("1280, motion reduced", { width: 1280, height: 900, reduced: true, fragment: "#ask", tag: "calm" }, async (t) => {
+        await upIs(t.page, "Exchange");
+        const slides = await t.page.evaluate(() => ["#bg-ask > header", "#bg-ask-body"].map((selector) => getComputedStyle(document.querySelector(selector)).animationName));
+        check(same(slides, ["none", "none"]), `on a device set to reduce motion the sheet does not slide down (${slides.join(", ")})`);
+        check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+    }),
+];
+
+let browser;
+const tooLong = setTimeout(async () => {
+    console.log("\nFAIL the walk took more than five minutes: stopped");
+    await browser?.close().catch(() => {});
+    process.exit(1);
+}, 300_000);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
+
+const from = Date.now();
+try {
+    browser = await pw[engine].launch();
+    console.log(`== ${engine} ${browser.version()}  ${address}`);
+    for (const [n, walked] of parts.entries()) {
+        console.log(`== part ${n + 1}`);
+        try {
+            await walked(browser);
+        } catch (error) {
+            if (error instanceof Stopped) continue;
+            check(false, `the walk could not go on: ${String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")}`);
+        }
+    }
+} finally {
+    clearTimeout(tooLong);
+    await browser?.close().catch(() => {});
+}
+console.log(`\n${bad ? `${bad} FAILED` : "all ok"} (${((Date.now() - from) / 1000).toFixed(1)} s)`);
+process.exit(bad ? 1 : 0);
