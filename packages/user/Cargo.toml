@@ -78,6 +78,7 @@ members = [
     "Psi/query-service",
     "Psi/client-plugin",
     "Psi/client-plugin/api",
+    "Psi/cli-view",
     "Profiles",
     "Profiles/core",
     "Profiles/service",

@@ -128,6 +128,8 @@ fn a_line_read_from_the_node_is_held_whole_and_follows_its_event() {
 }
 
 const OPEN: &str = "query($now: UInt64!) { open(at: $now) { closing closesAt pools { closing term paid bonds closesAt maturesAt } day today { day btc psi endsAt } } }";
+const PRICES: &str =
+    "query($now: UInt64!) { open(at: $now) { pools { term price } today { price } } }";
 
 /// The seven pools of `closing`, with what was paid into the terms named.
 fn seven(closing: u32, paid: &[(u8, u64)]) -> serde_json::Value {
@@ -223,6 +225,26 @@ fn what_is_open_is_of_the_time_the_asker_says_and_time_passing_reads_nothing() {
     );
     assert!(host.items(page).is_empty());
     assert_eq!(host.reads.len(), reads + 2);
+}
+
+#[test]
+fn a_pool_and_a_day_say_their_price_as_they_stand() {
+    let mut host = two_pools();
+    // 50 psi for 1,000 bonds: a twentieth of a psi a bond. 0.07 btc (8 places) for 700 psi: 10,000 of
+    // btc's smallest unit a psi.
+    host.node.days.insert(105, (7_000_000, BTC_RATE));
+    let query = Prepared::new(PRICES);
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    let open = query.data(&host.shown(page))["open"].clone();
+    assert_eq!(
+        (&open["pools"][0], &open["pools"][1], &open["today"]),
+        (
+            &json!({ "term": 1, "price": UNIT / 20 }),
+            // Nothing paid in: no price yet.
+            &json!({ "term": 3, "price": 0 }),
+            &json!({ "price": 10_000 })
+        )
+    );
 }
 
 #[test]

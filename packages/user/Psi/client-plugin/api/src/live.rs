@@ -111,6 +111,10 @@ pub struct Pool {
     pub paid: u64,
     /// The bonds the pool sells.
     pub bonds: u64,
+    /// What one bond costs as the pool stands, in the smallest unit of
+    /// psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
+    /// in. Everyone in the pool pays it. Derived.
+    pub price: u64,
     /// When the pool closes, in seconds since 1970. Derived.
     pub closes_at: u64,
     /// When its bonds mature. Derived.
@@ -128,6 +132,10 @@ pub struct Day {
     pub btc: u64,
     /// The psi the day sells.
     pub psi: u64,
+    /// What one psi costs as the day stands, in the smallest unit of
+    /// btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
+    /// Derived.
+    pub price: u64,
     /// When the day is over, in seconds since 1970. Derived.
     pub ends_at: u64,
 }

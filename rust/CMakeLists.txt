@@ -436,11 +436,12 @@ set_tests_properties(AppStore-client-tests Contacts-client-tests PROPERTIES
 # UI events say to an open query, what is read and what is not, who may open one), its intents (the payment
 # asked of the wallet's plugin and psi's action in one transaction, the pending state), and the schema files it
 # publishes. With them the declarations the service shares with it (packages/user/Psi/core): the calendar, the
-# shares, a bond's name. In the cargo target directory of the other client plugins of the user workspace: one
-# at a time.
+# shares, a bond's name; and psi's terminal view (packages/user/Psi/cli-view) as text, its prepared queries
+# answered by the plugin itself behind the same played host. In the cargo target directory of the other client
+# plugins of the user workspace: one at a time.
 add_test(
     NAME Psi-client-tests
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p psi-core -p psi-client-plugin -p psi-client-api
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p psi-core -p psi-client-plugin -p psi-client-api -p psi-cli-view
 )
 set_tests_properties(Psi-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)

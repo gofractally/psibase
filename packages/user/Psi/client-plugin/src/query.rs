@@ -129,6 +129,7 @@ fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64)
         term,
         paid,
         bonds,
+        price: share(paid, bonds, one(config.precision)),
         closes_at: calendar.time_of(closing),
         matures_at: calendar.time_of(closing + u32::from(term)),
     }
@@ -139,8 +140,14 @@ fn day_pool(config: &picture::Config, day: u32, btc: u64, psi: u64) -> Day {
         day,
         btc,
         psi,
+        price: share(btc, psi, one(config.precision)),
         ends_at: (u64::from(day) + 1) * u64::from(config.day),
     }
+}
+
+/// One whole psi (or one whole bond) in its smallest units.
+fn one(precision: u8) -> u64 {
+    10u64.saturating_pow(u32::from(precision))
 }
 
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's

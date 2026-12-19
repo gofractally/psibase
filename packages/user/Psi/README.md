@@ -4,9 +4,10 @@ The network's token as its issuer runs it: bond pools at each full moon, a
 daily pool for btc, and a budget. Everything psi pays comes out of its
 reserves first and is newly issued after.
 
-A first build of the service, its query service and its client plugin. The
-page is still the mock (`mock/`, sample figures, and it says so on its
-face): no view reads the plugin yet.
+A first build of the service, its query service, its client plugin and
+its terminal view. The page is still the mock (`mock/`, sample figures,
+and it says so on its face): the terminal view is the one view of the
+plugin so far.
 
 | Part | Crate | Where it runs |
 |---|---|---|
@@ -14,13 +15,14 @@ face): no view reads the plugin yet.
 | `query-service/` | `r-psi` | account `psi+1`; also serves the terms pages of psi's tokens and the app's site |
 | `core/` | `psi-core` | the calendar, the shares and the UI events, shared by the three |
 | `client-plugin/` | `psi-client-plugin`, interface `client-plugin/api` | `psi`'s `/client/client-plugin.wasm` |
-| `mock/` | the page: A MOCK on sample data | `psi`'s site, until a view of the plugin replaces it |
+| `cli-view/` | `psi-cli-view` | `psi`'s `/cli/cli.wasm`: the terminal view (`clpsi open psi`) |
+| `mock/` | the page: A MOCK on sample data | `psi`'s site, until a page on the plugin replaces it |
 | `listing/` | `profile.json` and `appstore/` | `psi`'s site: what the store shows |
 | `terms/` | `psi.txt`, `bond.txt` | the issuer's own text on the terms page of psi and of each bond (`/token/<name>/terms`), given by the query service |
 
 The package carries its site (kept in Files, served by the query service):
-the page, the built plugin from `client-plugin/dist`, and the listing. It
-lists itself in the store when it is installed.
+the page, the built plugin and terminal view from `client-plugin/dist`,
+and the listing. It lists itself in the store when it is installed.
 
 ## What the service does
 
@@ -80,9 +82,31 @@ into what they hold at psi, asked of the wallet, then the service's action),
 
 Every method is for psi's own view.
 
+A pool and a day say their price as they stand (`Pool.price`, psi a bond;
+`Day.price`, btc a psi), so no view divides.
+
+## The terminal view
+
+`clpsi open psi`: one screen. The bond pools of the closing that is open
+and the day's btc pool, each with what was paid in, its price and the
+person's own part; what is the person's own (psi and btc held at psi, bond
+tokens, payments not yet taken); the budget's lines with what each is due;
+psi's totals. Keys act on the line pointed at: an amount typed and Enter
+pays into a pool (said back first: it is not taken back), `c` takes bonds
+or a day's psi, `r` redeems, `t` takes out to the person's own balance, `p`
+pays a budget line.
+
+It opens two prepared queries on the plugin (`cli-view/src/queries.rs`) and
+keeps no figure of its own. It has the clock: it counts down to the times
+the plugin told it, and asks `open(at)` again when one has passed. What the
+lines are due is asked about again every 15 seconds, and only while the
+plugin is sent the chain's events (asking then reads nothing of the node).
+Where the wallet has to ask the person first, the wallet's own view comes
+to the front, and the payment is sent when it is approved.
+
 ## Not here yet
 
-- A page and a terminal view on the plugin's live queries.
+- A page on the plugin's live queries (the page is the mock).
 - The day's btc going into a psi/btc market on Ex with matching psi (waits
   for Ex's `inProportion`).
 - The miners' contracts (`minebtc`, `minewasm`) and the producers' own.
@@ -121,22 +145,25 @@ cargo psibase test --manifest-path packages/user/Psi/service/Cargo.toml
 # The plugin's tests with a played host. From the TOP of the tree: under
 # packages/ cargo builds for wasm.
 cargo test -r --manifest-path packages/user/Cargo.toml \
-    -p psi-client-plugin -p psi-client-api -p psi-core
+    -p psi-client-plugin -p psi-client-api -p psi-core -p psi-cli-view
 # (PSIO_WRITE_FIXTURES=1 with `--test schema` writes api/schema.bin and schema.graphql again.)
 
 # The package: the two services and the site (page, plugin, listing),
 # installed in place. The cmake build does both steps (`ninja Psi`); by
-# hand, the plugin is built first and put where the package takes it from:
+# hand, the plugin and the terminal view are built first and put where the
+# package takes them from:
 (cd packages/user && cargo build -r --target wasm32-wasip1 -p psi-client-plugin)
-mkdir -p packages/user/Psi/client-plugin/dist/client
+(cd packages/user && cargo build -r --target wasm32-unknown-unknown -p psi-cli-view)
+mkdir -p packages/user/Psi/client-plugin/dist/client packages/user/Psi/client-plugin/dist/cli
 cp <target>/wasm32-wasip1/release/psi_client_plugin.wasm packages/user/Psi/client-plugin/dist/client/client-plugin.wasm
+cp <target>/wasm32-unknown-unknown/release/psi_cli_view.wasm packages/user/Psi/client-plugin/dist/cli/cli.wasm
 cargo psibase package --manifest-path packages/user/Psi/Cargo.toml
 psibase install --reinstall <target>/wasm32-wasip1/release/packages/Psi.psi
 ```
 
 The chain tests pack the package too, so they need
 `client-plugin/dist` as well. In the cmake build they are `rs-test-Psi`,
-and the plugin's are `Psi-client-tests`.
+and the plugin's and the terminal view's are `Psi-client-tests`.
 
 Once installed, psi itself starts it (`start`, then `setBtc`); nothing runs
 before. Where the token's whole supply is issued already (Genesis does so

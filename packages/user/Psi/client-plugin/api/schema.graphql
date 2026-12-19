@@ -121,6 +121,12 @@ type Pool {
   paid: UInt64!
   "The bonds the pool sells."
   bonds: UInt64!
+  """
+  What one bond costs as the pool stands, in the smallest unit of
+  psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
+  in. Everyone in the pool pays it. Derived.
+  """
+  price: UInt64!
   "When the pool closes, in seconds since 1970. Derived."
   closesAt: UInt64!
   "When its bonds mature. Derived."
@@ -137,6 +143,12 @@ type Day {
   btc: UInt64!
   "The psi the day sells."
   psi: UInt64!
+  """
+  What one psi costs as the day stands, in the smallest unit of
+  btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
+  Derived.
+  """
+  price: UInt64!
   "When the day is over, in seconds since 1970. Derived."
   endsAt: UInt64!
 }
