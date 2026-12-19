@@ -6,8 +6,9 @@ that a deployed WASM module implements those models. No percentage probability
 of financial correctness is assigned.
 
 The native service reviewed here (the Exchange prototype, `packages/user/Exchange`)
-has since left the tree. The links to its files below are kept as the record of
-what was reviewed; they no longer resolve.
+and its demo's recorded runs (`packages/deprecated/ExchangeDemo`) have since left
+the tree. The links to their files below are kept as the record of what was
+reviewed; they no longer resolve.
 
 ## Chosen implementation contract
 
