@@ -1150,22 +1150,24 @@ test("the hello's path is the path the document loaded with: an address the page
 
 // STILL THERE (src/dock.ts; gofractally/psibase#2723). A browser may report a move inside the page's own document as
 // a load of its frame. The dock then covers the page and asks `still`; the document that greeted answers with the
-// word of its load, which it has in memory only, and the path it is at now.
+// word of its load, which it has in memory only, and the path it LOADED with, as in its hello.
 
-test("the document that greeted answers the dock's `still` with the ask as it came, the word of its load and the path it is at NOW", async () => {
+test("the document that greeted answers the dock's `still` with the ask as it came, the word of its load and the path it LOADED with, wherever it has moved itself since", async () => {
     const p = await docked({ hello: null });
     fromDock(p, { type: "word", word: "w-1" });
     // (The page followed its own fragment link.)
     Object.assign(p.win.location, { hash: "#further" });
     fromDock(p, { type: "still", ask: "a-1" });
     // FAULT: the library does not answer (a page that follows its own fragment link in WebKit is covered for good).
-    // FAULT: the answer says the path the document loaded with (the dock is not told where the page is).
-    assert.deepEqual(said(p, "still"), [[{ dock: 1, type: "still", ask: "a-1", word: "w-1", path: "/issuer?a=1#further" }, DOCK]]);
-    // (Every question is answered, each with its own ask and the path at that moment.)
+    assert.deepEqual(said(p, "still"), [[{ dock: 1, type: "still", ask: "a-1", word: "w-1", path: HERE }, DOCK]]);
+    // (The page routes within itself: `pushState` to another path, then Back to a place it pushed; or it tidied
+    // its query with `replaceState`. No browser tells the dock of those; the dock holds the answer to what it started.)
     Object.assign(p.win.location, { pathname: "/moved", search: "?b=2", hash: "" });
     fromDock(p, { type: "still", ask: "a-2" });
+    // FAULT: the answer says where the document is NOW (a page that routes with pushState, or tidied its query, is
+    // covered with "left for another page" at its next move that the browser reports as a load).
     // FAULT: one answer for the document, as there is one hello (the second move inside the page is covered).
-    assert.deepEqual(said(p, "still").map(([m]) => [m.ask, m.word, m.path]), [["a-1", "w-1", "/issuer?a=1#further"], ["a-2", "w-1", "/moved?b=2"]]);
+    assert.deepEqual(said(p, "still").map(([m]) => [m.ask, m.word, m.path]), [["a-1", "w-1", HERE], ["a-2", "w-1", HERE]]);
     assert.equal(said(p, "hello").length, 1, "and no second hello");
 });
 

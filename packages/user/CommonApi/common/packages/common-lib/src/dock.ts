@@ -73,8 +73,11 @@
 // that from the frame having left. So at any later load it covers the page
 // at once and asks `{ dock: 1, type: "still", ask }`. THE DOCUMENT THAT
 // GREETED answers `{ dock: 1, type: "still", ask, word, path }`: the `ask` as
-// it came, the word of its load, and the path it is at NOW (the dock holds
-// the pathname and query to what it loaded; the fragment is the page's own).
+// it came, the word of its load, and THE PATH IT LOADED WITH, as in its hello:
+// which load it is of, not where it is now. (A page that has moved its own
+// address since, with `history.pushState` or `replaceState`, is still the
+// page the dock loaded; no browser tells the dock of such a move, and the
+// dock holds the answer to the pathname and query it started.)
 // The dock uncovers the page for that answer and for nothing else. THE WORD
 // IS KEPT IN THIS DOCUMENT'S MEMORY AND NOWHERE ELSE: never in storage, never
 // in the address, never said to anybody but the dock; so no later document
@@ -745,11 +748,12 @@ const start = (): Promise<DockHello | null> => {
             }
             if (said.type === "still") {
                 // THE DOCK ASKS WHETHER THE PAGE IT GREETED IS STILL THERE (its frame loaded again): answered by the
-                // document that greeted, with the word of its load, which it holds in memory, and the path it is at
-                // now. A document that has not greeted has no word, and says nothing.
+                // document that greeted, with the word of its load, which it holds in memory, and the path it
+                // LOADED with, as in its hello (wherever the page has moved itself since). A document that has
+                // not greeted has no word, and says nothing.
                 const ask = (said as { ask?: unknown }).ask;
                 if (state.word === undefined || typeof ask !== "string" || !ask || ask.length > MAX_WORD) return;
-                post({ type: "still", ask, word: state.word, path: here() });
+                post({ type: "still", ask, word: state.word, path: state.loadedAt ?? here() });
                 return;
             }
             // The dock did not load what this page asked it to.

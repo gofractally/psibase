@@ -275,12 +275,11 @@ as a new load of the frame (WebKit: a link to `#place`, `location.hash`, Back
 or Forward between places the page made; Chromium as well: Back to the place
 the frame started at). The dock cannot tell that from the
 frame having left, so it covers the page and asks; the library answers with
-the word of its load and where the page is now, and the page is shown again.
-Nothing for you to do. Two things follow. A page that loads another address
-in its own frame is covered, as before: the new document has no word. And the
-dock holds the answer to the pathname and query it loaded: a page that moved
-those itself (`history.pushState`, `replaceState`) and is then given such a
-load (a `#place` link there, Back to a place it pushed) is covered too.
+the word of its load and the path the document loaded with, and the page is
+shown again. Nothing for you to do. A page that routes within itself
+(`history.pushState`, `replaceState`) is shown again wherever it is. A page
+that loads another address in its own frame is covered, as before: the new
+document has no word.
 
 ## 9. A welcome page (an app with a question for a new account) — there
 
