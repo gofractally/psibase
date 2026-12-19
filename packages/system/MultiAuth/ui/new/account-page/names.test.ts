@@ -2,52 +2,46 @@
 // gofractally/psibase#2608, #2718 item 8). The service's plugin says an account of an action's packed arguments
 // (`describe`) as the text of its number, which is no name where the name does not fit the number: `#` and 13
 // characters. The module asks the client plugin for names (`names`: one call, each account answered by its name, and
-// by the same name whichever of its texts it came as), and:
-//   - what an action would do is shown with names: its title, its lines, its cautions; never in what somebody wrote;
-//   - whether two texts are one account is decided by their answers, never by their letters.
+// by the same name whichever of its texts it came as), and what an action would do is shown with names: its title,
+// its lines, its cautions; never in what somebody wrote.
 // (What the READS answer names accounts already, in the browser: the host writes an account of a compiled answer by
-// its name, packages/user/Supervisor/ui/src/host/pql.ts. ./names-page.test.ts draws the page over this module so.)
+// its name, packages/user/Supervisor/ui/src/host/pql.ts. So the action a page hands `describe` says its sender by
+// name, and what a read answers is held against what the page holds as it stands: ./names-page.test.ts draws the
+// page over this module so.)
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
 
 const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
 
 /** The accounts the host can name, by the text of their numbers. */
-const NAMES: Record<string, string> = { "#nocuqinptieqa": "tkpklnzl", "#kqeh35ftkuwaa": "our-team-of-2026-treasur", "#lahl5g6q6hxia": "tkbznonku", "#mmmmmmmmmmmma": "late-team-2026", "#sssssssssssaa": "roles-by-vote1" };
-const [PERSON, TEAM, OTHER, RULES] = ["#nocuqinptieqa", "#kqeh35ftkuwaa", "#lahl5g6q6hxia", "#sssssssssssaa"];
+const NAMES: Record<string, string> = { "#nocuqinptieqa": "tkpklnzl", "#kqeh35ftkuwaa": "our-team-of-2026-treasur", "#lahl5g6q6hxia": "tkbznonku", "#mmmmmmmmmmmma": "late-team-2026" };
+const [PERSON, TEAM, OTHER] = ["#nocuqinptieqa", "#kqeh35ftkuwaa", "#lahl5g6q6hxia"];
 /** An account that is no row of the Accounts service: the host has no name for it. */
 const NAMELESS = "#zzzzzzzzzzzza";
 
 /** Every `names` the module asked: the accounts of each call. */
 let asked: string[][] = [];
-/** Every other read it made: the methods, in order. */
-let read: string[] = [];
-let calls: any[] = [];
-/** The client plugin: `names` as that plugin answers it, and `others` for the rest. */
-const plugin = (others: (method: string, args: any) => any = () => undefined, names: (accounts: string[]) => any = (accounts) => accounts.map((account) => NAMES[account] ?? account)) => {
+/** The client plugin's `names`, as that plugin answers it. */
+const plugin = (names: (accounts: string[]) => any = (accounts) => accounts.map((account) => NAMES[account] ?? account)) => {
     world.read = async (method, args) => {
-        if (method === "names") {
-            asked.push([...(args.accounts as string[])]);
-            return names(args.accounts as string[]);
-        }
-        read.push(method);
-        return others(method, args);
+        if (method !== "names") return undefined;
+        asked.push([...(args.accounts as string[])]);
+        return names(args.accounts as string[]);
     };
 };
 const sorted = (texts: string[]) => [...texts].sort();
 
 beforeEach(() => {
     asked = [];
-    read = [];
-    calls = [];
     world.preLoadPlugins = async () => {};
     plugin();
 });
 
 const line = (name: string, value: string, over: Record<string, unknown> = {}) => ({ name, value, now: undefined, change: "", label: "", labelNow: undefined, ...over });
-const ACTION = { sender: TEAM, service: "auth-multi", method: "setRecord", rawData: new Uint8Array([1, 2, 3]) };
+/** An action of the team's, as a page has it of a read: its sender by name. */
+const ACTION = { sender: "our-team-of-2026-treasur", service: "auth-multi", method: "setRecord", rawData: new Uint8Array([1, 2, 3]) };
 /** What the plugin's `describe` answers of a change of the team's people: every account as the text of its number. */
 const DESCRIBED = {
     known: true,
@@ -73,10 +67,7 @@ const DESCRIBED = {
     compared: true,
 };
 const describing = (answer: any = DESCRIBED) => {
-    world.functionCall = async (call) => {
-        calls.push(call);
-        return structuredClone(answer);
-    };
+    world.functionCall = async () => structuredClone(answer);
 };
 
 describe("what an action would do says accounts by name", () => {
@@ -114,7 +105,7 @@ describe("what an action would do says accounts by name", () => {
 
     it("shows what the service says as it came where the plugin gives no names at all: the action is described all the same", async () => {
         describing();
-        plugin(undefined, () => {
+        plugin(() => {
             throw new Error("this host names no account");
         });
         const told = await hooks.describe(ACTION);
@@ -122,164 +113,14 @@ describe("what an action would do says accounts by name", () => {
         expect(told.sections[0].lines.map((l: any) => l.name)).toEqual(DESCRIBED.sections[0].lines.map((l) => l.name));
     });
 
-    it("and `nameOf` then gives the page the names that description learned: the account's own too", async () => {
+    it("and `nameOf` then gives the page the names that description learned", async () => {
         const late = "#mmmmmmmmmmmma";
-        // (An action of another service: nothing that is said of it names an account. Its sender is the account.)
-        describing({ known: false, title: "tokens: credit", sections: [], cautions: [], quoted: undefined, says: undefined, compared: true });
+        describing({ ...structuredClone(DESCRIBED), title: `Invite people to ${late}`, sections: [], cautions: [] });
         expect(hooks.nameOf(late)).toBe(late);
-        await hooks.describe({ ...ACTION, sender: late, service: "tokens", method: "credit" });
+        await hooks.describe({ ...ACTION, sender: "late-team-2026" });
         expect(asked).toEqual([[late]]);
         expect(hooks.nameOf(late)).toBe("late-team-2026");
         // (A name is its own.)
         expect(hooks.nameOf("alice")).toBe("alice");
-    });
-});
-
-describe("whose approval, and whose proposal, is found by the account and not by its letters", () => {
-    /** The person signed in, as the host names them; the service says them as PERSON. */
-    const ME = "tkpklnzl";
-    /** A proposal as the client plugin gives one to a page. */
-    const held = (over: Record<string, unknown> = {}) => ({
-        id: "7",
-        account: TEAM,
-        on_behalf_of: [],
-        points_at: "0",
-        proposer: "alice",
-        reason: "",
-        proposed: "2026-12-14T02:15:00",
-        expires: "2026-12-21T02:15:00",
-        expired: false,
-        control: false,
-        approved: [{ member: "alice", when: "2026-12-14T02:15:00" }],
-        rejected: [],
-        can_still_approve: [PERSON],
-        approvals_needed: "2",
-        approvals: "1",
-        complete: false,
-        steps: [],
-        sent_as: TEAM,
-        actions: [],
-        ...over,
-    });
-    /** What the service has: the one proposal (`proposal`), and the person's own (`proposed_by`). */
-    let now: Record<string, unknown> | null = held();
-    let mine: Record<string, unknown>[] = [];
-    const serving = async (names?: (accounts: string[]) => any, as = ME) => {
-        plugin((method) => (method === "proposal" ? now : method === "proposed_by" ? mine : []), names);
-        world.functionCall = async (call) => void calls.push(call);
-        // (Who the page asked about: the person signed in.)
-        await hooks.awaiting(as);
-        read = [];
-    };
-    /** Lets every wait of the module run out, then answers what `doing` came to. */
-    const settled = async (doing: Promise<any>) => {
-        const came = doing.then(
-            (value) => ({ value }),
-            (error: Error) => ({ error: error.message }),
-        );
-        await vi.runAllTimersAsync();
-        return came;
-    };
-    const times = (method: string) => read.filter((m) => m === method).length;
-
-    beforeEach(() => {
-        vi.useFakeTimers();
-        now = held();
-        mine = [];
-    });
-    afterEach(() => void vi.useRealTimers());
-
-    it("the person's approval is seen at the first reading, though the service says them as the text of a number", async () => {
-        await serving();
-        now = held({ approved: [...(held().approved as any[]), { member: PERSON, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "2", complete: true });
-        expect(await settled(hooks.approve(7))).toEqual({ value: true });
-        expect(times("proposal")).toBe(1);
-    });
-
-    it("another member's approval is not the person's: the wait goes on to its end", async () => {
-        await serving();
-        now = held({ approved: [...(held().approved as any[]), { member: OTHER, when: "2026-12-14T04:15:00" }] });
-        expect(await settled(hooks.approve(7))).toEqual({ value: false });
-        expect(times("proposal")).toBe(24);
-    });
-
-    it("the person's rejection is seen at the first reading the same way", async () => {
-        await serving();
-        now = held({ rejected: [{ member: PERSON, when: "2026-12-14T04:15:00", reason: "no" }] });
-        expect(await settled(hooks.reject(7, "no"))).toEqual({ value: undefined });
-        expect(times("proposal")).toBe(1);
-    });
-
-    it("a change proposed to an account is found again by the account, whichever text names it, and no other account's is taken for it", async () => {
-        await serving();
-        world.functionCall = async (call) => {
-            calls.push(call);
-            // (The newer one is another account's.)
-            mine = [held({ id: "57", account: "larimer1" }), held({ id: "41", account: TEAM })];
-        };
-        expect(await settled(hooks.proposeSetRecord("our-team-of-2026-treasur", { members: [], needed: 2, control: 2, public: false, lifetime: 604800 }, "why"))).toEqual({ value: 41 });
-        // (Read before the change was sent, and once after.)
-        expect(times("proposed_by")).toBe(2);
-    });
-
-    it("a proposal of the account that was there before is not the new one: the wait goes on until the new one is listed", async () => {
-        await serving();
-        const old = held({ id: "30", account: TEAM });
-        mine = [old];
-        let sent = 0;
-        world.functionCall = async (call) => {
-            calls.push(call);
-            // (Listed at the second reading after it was sent, not at the first.)
-            sent = times("proposed_by");
-        };
-        plugin((method) => (method !== "proposed_by" ? [] : sent && times("proposed_by") > sent + 1 ? [old, held({ id: "41", account: TEAM })] : [old]));
-        expect(await settled(hooks.proposeSetRecord("our-team-of-2026-treasur", { members: [], needed: 2, control: 2, public: false, lifetime: 604800 }, "why"))).toEqual({ value: 41 });
-        expect(times("proposed_by")).toBe(3);
-    });
-
-    it("an invitation proposed to an account is found again the same way", async () => {
-        await serving();
-        world.functionCall = async (call) => {
-            calls.push(call);
-            mine = [held({ id: "58", account: "larimer1" }), held({ id: "43", account: TEAM })];
-        };
-        expect(await settled(hooks.proposeInviteMembers("our-team-of-2026-treasur", [{ account: "erin", level: "view" }], "why"))).toEqual({ value: 43 });
-        expect(times("proposed_by")).toBe(2);
-    });
-
-    it("and all of it the same where the page holds the person, or the account, as the text of a number", async () => {
-        await serving(undefined, PERSON);
-        now = held({ approved: [...(held().approved as any[]), { member: PERSON, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "2", complete: true });
-        expect(await settled(hooks.approve(7))).toEqual({ value: true });
-        now = held({ rejected: [{ member: PERSON, when: "2026-12-14T04:15:00", reason: "no" }] });
-        expect(await settled(hooks.reject(7, "no"))).toEqual({ value: undefined });
-        expect(times("proposal")).toBe(2);
-        world.functionCall = async (call) => {
-            calls.push(call);
-            mine = [held({ id: "57", account: "larimer1" }), held({ id: "41", account: TEAM })];
-        };
-        expect(await settled(hooks.proposeSetRecord(TEAM, { members: [], needed: 2, control: 2, public: false, lifetime: 604800 }, "why"))).toEqual({ value: 41 });
-        mine = [];
-        world.functionCall = async (call) => {
-            calls.push(call);
-            mine = [held({ id: "58", account: "larimer1" }), held({ id: "43", account: TEAM })];
-        };
-        expect(await settled(hooks.proposeInviteMembers(TEAM, [{ account: "erin", level: "view" }], "why"))).toEqual({ value: 43 });
-        expect(times("proposed_by")).toBe(4);
-    });
-
-    it("where the plugin gives no names, or not one for each account, the texts are held against one another as they came", async () => {
-        for (const names of [
-            () => {
-                throw new Error("this host names no account");
-            },
-            () => [],
-        ]) {
-            await serving(names);
-            // (The service says the person by the same text the host does.)
-            now = held({ approved: [{ member: ME, when: "2026-12-14T04:15:00" }], complete: true });
-            expect(await settled(hooks.approve(7))).toEqual({ value: true });
-            expect(times("proposal")).toBe(1);
-        }
     });
 });

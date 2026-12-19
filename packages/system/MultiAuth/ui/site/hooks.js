@@ -90,12 +90,12 @@ const closed = (c) => ({
 //   - WHAT THE READS ABOVE ANSWER SAYS ACCOUNTS BY NAME ALREADY. The host writes every account of a compiled answer
 //     by its name before the client plugin has it (packages/user/Supervisor/ui/src/host/pql.ts, `compiled`: the
 //     names are asked of Accounts first, and the answer is given after), and the plugin hands the texts on as they
-//     are. Nothing here names them again.
+//     are. So what a read answers is held against what the page holds (who is signed in, the account of its
+//     address) as it stands, and nothing here names it again.
 //   - `describe` works an action's packed arguments out itself (the service's plugin, a component with no call that
 //     names an account) and says an account as the text of its number: it is shown with names (`named`), which the
 //     client plugin gives (`names`: each account's name; one the host cannot name, as the text of its number).
 //     What somebody wrote is left as they wrote it.
-//   - whether two texts are one account is decided by their answers (`which`), never by their letters.
 // (One-shot, as every read of this file is: it goes with them when this page reads live, #2712.)
 const NUMBERED = /#[a-z2-7]{13}(?![a-z0-9])/g;
 /** The names the page was given so far, by the text of the account's number: what `nameOf` answers from. */
@@ -112,20 +112,14 @@ const names = async (texts) => {
     said.forEach((name, i) => name !== texts[i] && !name.startsWith("#") && known.set(texts[i], name));
     return said;
 };
-/** Which of `texts` are the account `account`: one asking, and nothing asked where there is nothing to tell apart. */
-const which = async (account, texts) => {
-    if (!texts.length) return [];
-    const [one, ...others] = await names([account, ...texts]);
-    return others.map((other) => other === one);
-};
 /**
  * What the plugin said an action would do (`told`), with every account it says by a number said by its name: in
- * the title, the lines and the cautions, and `sender` (the account the action is of) learned with them, in one
- * asking for all. A label and a reason are their writer's words: not touched.
+ * the title, the lines and the cautions, in one asking for all. A label and a reason are their writer's words:
+ * not touched.
  */
-const named = async (told, sender) => {
+const named = async (told) => {
     const said = [told.title, ...told.cautions, ...told.sections.flatMap((s) => s.lines.flatMap((l) => [l.name, l.value, l.now]))];
-    const numbered = [...new Set([sender, ...said].flatMap((text) => String(text ?? "").match(NUMBERED) ?? []))];
+    const numbered = [...new Set(said.flatMap((text) => String(text ?? "").match(NUMBERED) ?? []))];
     if (!numbered.length) return told;
     const answers = await names(numbered);
     const name = new Map(numbered.map((text, i) => [text, answers[i]]));
@@ -139,20 +133,12 @@ const until = async (get, seen) => {
     let last;
     for (let i = 0; i < 24; i++) {
         last = await get();
-        if (await seen(last)) return last;
+        if (seen(last)) return last;
         await pause(500);
     }
     return last;
 };
 let person = null; // who the page last asked about: the person signed in
-/** Whether one of `answers` (approvals, rejections) is the person's own. */
-const own = async (answers) => (await which(person, answers.map((a) => a.member))).some(Boolean);
-/** The proposals of `list` that were not there `before` and are of the account `account`: their ids. */
-const newOf = async (list, before, account) => {
-    const fresh = list.filter((p) => !before.has(p.id));
-    const same = await which(account, fresh.map((p) => p.account));
-    return fresh.filter((_, i) => same[i]).map((p) => p.id);
-};
 
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
@@ -184,22 +170,22 @@ export const hooks = {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
         const members = next.members.map((m) => ({ account: m.account, keyService: m.key?.service, "key-service": m.key?.service, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
-        let made = [];
-        await until(() => hooks.proposedBy(person), async (list) => (made = await newOf(list, before, account)).length > 0);
+        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
+        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
         return Math.max(...made);
     },
     proposeInviteMembers: async (account, invites, reason) => {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
         await command("api", "proposeInviteMembers", [account, invites.map((i) => ({ account: i.account, level: i.level })), reason]);
-        let made = [];
-        await until(() => hooks.proposedBy(person), async (list) => (made = await newOf(list, before, account)).length > 0);
+        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
+        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
         return Math.max(...made);
     },
     approve: async (id) => {
         await command("api", "approve", [BigInt(id)]);
-        const p = await until(() => hooks.proposal(id), async (p) => !p || (await own(p.approved)));
+        const p = await until(() => hooks.proposal(id), (p) => !p || p.approved.some((a) => a.member === person));
         return Boolean(p?.complete);
     },
     sendPreApproved: async (id) => {
@@ -210,7 +196,7 @@ export const hooks = {
     },
     reject: async (id, reason) => {
         await command("api", "reject", [BigInt(id), reason]);
-        await until(() => hooks.proposal(id), async (p) => !p || (await own(p.rejected)));
+        await until(() => hooks.proposal(id), (p) => !p || p.rejected.some((a) => a.member === person));
     },
     withdraw: async (id) => {
         await command("api", "withdraw", [BigInt(id)]);
@@ -240,13 +226,13 @@ export const hooks = {
                 compared: d.compared,
             };
             // (The plugin says an account as the text of its number: the page shows its name.)
-            return await named(told, action.sender);
+            return await named(told);
         } catch {
             // (A method is a number, and the text of one whose name does not fit the number is `#` and the digits
             // of a hash: no name. The plain line then says the service alone, as the plugin's own does.)
             return { title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
-    // An account's name where a description asked for it (`named`); else the text the page has of it.
+    // An account's name where a description learned it (`named`); else the text the page has of it.
     nameOf: (account) => known.get(account) ?? account,
 };
