@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, Watch } from "./hooks";
 import { type FuelAnswer, type MoneyAnswer, OF_ANOTHER, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
@@ -33,6 +33,12 @@ const door = () => {
         sent: [] as object[],
         says: { ok: true } as BackgroundSaid,
         lists: [] as { onSaid: Parameters<Door["backgroundList"]>[0]; stopped: boolean }[],
+    };
+    const signed = {
+        hearers: [] as Parameters<Door["signedHeard"]>[0][],
+        sent: [] as object[],
+        says: { ok: true } as SignedSaid,
+        lists: [] as { onSaid: Parameters<Door["signedList"]>[0]; stopped: boolean }[],
     };
     const way: Door = {
         ask: (app, method, args) => {
@@ -65,6 +71,24 @@ const door = () => {
             background.lists.push(one);
             return () => void (one.stopped = true);
         },
+        // THE RECORD OF WHAT THIS BROWSER SENT, as the supervisor's frame is asked and heard of who may read it: the same.
+        signedHeard: (onEvent) => {
+            signed.hearers.push(onEvent);
+            return () => void signed.hearers.splice(signed.hearers.indexOf(onEvent), 1);
+        },
+        signedAnswer: (of, answer, shown_ms) => {
+            signed.sent.push({ did: "answer", of, answer, shown_ms });
+            return Promise.resolve(signed.says);
+        },
+        signedSet: (app, allowed, shown_ms) => {
+            signed.sent.push({ did: "set", app, allowed, shown_ms });
+            return Promise.resolve(signed.says);
+        },
+        signedList: (onSaid) => {
+            const one = { onSaid, stopped: false };
+            signed.lists.push(one);
+            return () => void (one.stopped = true);
+        },
     };
     return {
         way,
@@ -73,6 +97,7 @@ const door = () => {
         lives,
         heard,
         background,
+        signed,
         answers: (with_: typeof answer) => void (answer = with_),
         tells: (app: string, event: string, block?: number) => (heard.get(`${app} ${event}`) ?? []).forEach((handler) => handler(block, undefined)),
     };
@@ -1009,5 +1034,149 @@ describe("background transactions: the supervisor's own record, asked and heard 
         const timers = vi.getTimerCount();
         vi.advanceTimersByTime(10 * 60_000);
         expect([timers, background.lists.length]).toEqual([0, 1]);
+    });
+});
+
+describe("the record of what this browser sent: who may read it is the supervisor's own record, asked and heard through the dock's one frame of it", () => {
+    const ASKED: SignedAsked = { kind: "dock-signed-ask", session: 1_800_000_000_000, ask: 1, app: "activity" };
+    const OVER: SignedOver = { kind: "dock-signed-over", session: 1_800_000_000_000, ask: 1 };
+    const SEEN: SignedElsewhere = { kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: "ab".repeat(32), block: 379, at: 1_800_000_000_500 };
+    const LINES: SignedLine[] = [{ app: "activity", allowed: true, at: 9 }];
+    /** The live list as a watch of it sees it: each thing handed, as its marks, its lines and the reason it failed with. */
+    const listed = (hooks: HomeHooks) => {
+        const items: Live<SignedLine[]>[] = [];
+        const stop = hooks.signedList((now) => void items.push(now));
+        return { items, stop, said: () => items.map((item) => [item.followed, item.data, item.error?.reason]) };
+    };
+
+    it("the question and its end are told to whoever hears the questions, a transaction this browser did not send to whoever hears those, and neither to the other; whoever stopped hearing is told nothing", () => {
+        const { hooks, signed, background } = made();
+        const asks: unknown[] = [];
+        const seen: unknown[] = [];
+        const others: unknown[] = [];
+        const stopAsks = hooks.signedAsks((event) => void asks.push(event));
+        const stopSeen = hooks.signedElsewhere((event) => void seen.push(event));
+        hooks.backgroundAsks((event) => void others.push(event));
+        hooks.backgroundActs((event) => void others.push(event));
+        for (const event of [ASKED, SEEN, OVER]) signed.hearers[0](event);
+        expect([asks, seen, others, background.hearers.length]).toEqual([[ASKED, OVER], [SEEN], [], 1]);
+        stopAsks();
+        stopSeen();
+        for (const event of [ASKED, SEEN, OVER]) signed.hearers[0](event);
+        expect([asks.length, seen.length]).toEqual([2, 1]);
+    });
+    it("the person's answer and a switch go to the frame as they were given, and its word comes back as it said it", async () => {
+        const { hooks, signed } = made();
+        const words = [await hooks.signedAnswer({ session: 4, ask: 1 }, "allow", 1500), await hooks.signedAnswer({ session: 4, ask: 2 }, "deny", 300)];
+        signed.says = { ok: false, why: "not-asked" };
+        words.push(await hooks.signedSet("activity", true, 2100), await hooks.signedSet("activity", false, 0));
+        expect(words).toEqual([{ ok: true }, { ok: true }, { ok: false, why: "not-asked" }, { ok: false, why: "not-asked" }]);
+        expect(signed.sent).toEqual([
+            { did: "answer", of: { session: 4, ask: 1 }, answer: "allow", shown_ms: 1500 },
+            { did: "answer", of: { session: 4, ask: 2 }, answer: "deny", shown_ms: 300 },
+            { did: "set", app: "activity", allowed: true, shown_ms: 2100 },
+            { did: "set", app: "activity", allowed: false, shown_ms: 0 },
+        ]);
+    });
+    it("before the dock has its supervisor: an answer and a switch are `no-answer`, and the list is a failure that says so; given one, the list that is watched is opened there", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        hooks.began("alice1");
+        expect(await hooks.signedAnswer({ session: 4, ask: 1 }, "allow", 1500)).toEqual({ ok: false, why: "no-answer" });
+        expect(await hooks.signedSet("activity", true, 1500)).toEqual({ ok: false, why: "no-answer" });
+        const list = listed(hooks);
+        expect(list.said()).toEqual([[false, undefined, "no-answer"]]);
+        const plugins = door();
+        hooks.connect(plugins.way);
+        expect(plugins.signed.lists).toHaveLength(1);
+        plugins.signed.lists[0].onSaid({ ok: true, apps: LINES });
+        expect(list.said().slice(1)).toEqual([[true, LINES, undefined]]);
+    });
+    it("ONE LIST, however many watch it (Settings and the notice): the first watch opens the frame's; a later one is handed what it last said, and the frame is not asked again; each later list is handed to all of them", () => {
+        const { hooks, signed, background } = made();
+        const first = listed(hooks);
+        // (It is its own list: the list of the background switches is not opened for it.)
+        expect([signed.lists.length, first.items, background.lists]).toEqual([1, [], []]);
+        signed.lists[0].onSaid({ ok: true, apps: [] });
+        const second = listed(hooks);
+        expect(signed.lists).toHaveLength(1);
+        expect(second.said()).toEqual([[true, [], undefined]]);
+        signed.lists[0].onSaid({ ok: true, apps: LINES });
+        expect([first.said(), second.said()]).toEqual([
+            [
+                [true, [], undefined],
+                [true, LINES, undefined],
+            ],
+            [
+                [true, [], undefined],
+                [true, LINES, undefined],
+            ],
+        ]);
+    });
+    it("let go of when the LAST watch of it stops, and not before; a watch that stopped is handed nothing more", () => {
+        const { hooks, signed } = made();
+        const first = listed(hooks);
+        const second = listed(hooks);
+        signed.lists[0].onSaid({ ok: true, apps: LINES });
+        first.stop();
+        expect(signed.lists[0].stopped).toBe(false);
+        signed.lists[0].onSaid({ ok: true, apps: [] });
+        expect([first.items.length, second.items.length]).toEqual([1, 2]);
+        second.stop();
+        expect(signed.lists[0].stopped).toBe(true);
+    });
+    it("watched again after it was let go of: the frame's list is opened once more, and nobody is handed what the list before said", () => {
+        const { hooks, signed } = made();
+        const first = listed(hooks);
+        signed.lists[0].onSaid({ ok: true, apps: LINES });
+        first.stop();
+        const third = listed(hooks);
+        const fourth = listed(hooks);
+        expect([signed.lists.length, third.items, fourth.items]).toEqual([2, [], []]);
+    });
+    it.each(["not-the-dock", "not-signed-in", "unavailable", "no-answer"] as const)("the list is refused (%s): a failure whose reason is that word, never an empty list; `retry` lets go of that one and opens it again", (why) => {
+        const { hooks, signed } = made();
+        const list = listed(hooks);
+        signed.lists[0].onSaid({ ok: false, why });
+        expect(list.said()).toEqual([[false, undefined, why]]);
+        list.items[0].error!.retry!();
+        expect([signed.lists.length, signed.lists[0].stopped, signed.lists[1].stopped]).toEqual([2, true, false]);
+    });
+    it("ANOTHER ACCOUNT: the watch is told at once that the list it was handed holds no longer, the list of the account before is let go of, and one is opened for the account now signed in; for nobody none is opened", () => {
+        const { hooks, signed } = made();
+        const list = listed(hooks);
+        signed.lists[0].onSaid({ ok: true, apps: LINES });
+        hooks.began("bob22");
+        expect(list.items.slice(1)).toEqual([{ pending: false, followed: false }]);
+        expect([signed.lists.length, signed.lists[0].stopped, signed.lists[1].stopped]).toEqual([2, true, false]);
+        hooks.began(null);
+        expect([signed.lists.length, signed.lists[1].stopped, list.items.length]).toEqual([2, true, 3]);
+    });
+    it("nobody watches the list: another account opens none", () => {
+        const { hooks, signed } = made();
+        listed(hooks).stop();
+        hooks.began("carol3");
+        expect(signed.lists).toHaveLength(1);
+    });
+    it("ANOTHER SUPERVISOR: heard from the one there is now and no longer from the one before, and a list that is watched is let go of there and opened here; the same one given again changes nothing", () => {
+        const { hooks, way, signed } = made();
+        const asks: unknown[] = [];
+        hooks.signedAsks((event) => void asks.push(event));
+        const list = listed(hooks);
+        hooks.connect(way);
+        expect([signed.hearers.length, signed.lists.length]).toEqual([1, 1]);
+        const other = door();
+        hooks.connect(other.way);
+        expect([signed.hearers, signed.lists[0].stopped, other.signed.hearers.length, other.signed.lists.length]).toEqual([[], true, 1, 1]);
+        other.signed.hearers[0](ASKED);
+        other.signed.lists[0].onSaid({ ok: true, apps: LINES });
+        expect([asks, list.said()]).toEqual([[ASKED], [[true, LINES, undefined]]]);
+    });
+    it("NOTHING HERE RUNS ON A CLOCK: watching the list sets no timer, and it is asked for once", () => {
+        vi.useFakeTimers();
+        const { hooks, signed } = made();
+        listed(hooks);
+        const timers = vi.getTimerCount();
+        vi.advanceTimersByTime(10 * 60_000);
+        expect([timers, signed.lists.length]).toEqual([0, 1]);
     });
 });

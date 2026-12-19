@@ -105,10 +105,64 @@ export interface BackgroundHooks {
     backgroundActs(onEvent: (event: BackgroundActed) => void): () => void;
 }
 
-/** The dock's way to the apps' plugins (carry.ts): a question, an event, a channel kept open for events, a live query. And its way to the supervisor's own record of background transactions. */
-export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet">;
+// ---- the record of what this browser sent: which apps may read it, the supervisor's own record (Supervisor SIGNED-LOG.md, "For Home") ----
+/**
+ * A page of an app that Home carries read the record, and the app has no line yet (`dock-signed-ask`): the number of
+ * the supervisor's frame, its number for the question, and the app. NO TEXT OF THE APP'S COMES WITH IT: the question is
+ * Home's own, whole.
+ */
+export type SignedAsked = { kind: "dock-signed-ask"; session: number; ask: number; app: string };
+/** That question is over (`dock-signed-over`: its line was written, by whoever; or nobody answered it in time): it is taken down. */
+export type SignedOver = { kind: "dock-signed-over"; session: number; ask: number };
+/** What the person did with a question: `allow` (`signed-allow`), or `deny` (`signed-deny`: "Not now", and closed with nothing pressed). */
+export type SignedAnswer = "allow" | "deny";
+/** An app that asked: whether it may read the record, and when its line was written (ms). An app that never asked has no line. */
+export type SignedLine = { app: string; allowed: boolean; at: number };
+/**
+ * Why nothing changed. The supervisor's own words, and three of Home's: `not-a-page` (the question is up no longer:
+ * over, or the page it came on is gone), `no-answer` (no word came in time, or what came was none) and `refused`
+ * (refused in a word Home does not know). NONE OF THEM IS SHOWN: Home says each in its own plain words
+ * (signed-core.ts `SIGNED_WORDS.why`).
+ */
+export type SignedWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not-a-line" | "too-soon" | "not-asked" | "unavailable" | "not-a-page" | "no-answer" | "refused";
+/** The supervisor's word on an answer or on a switch that was turned. Refused: nothing changed. */
+export type SignedSaid = { ok: true } | { ok: false; why: SignedWhy };
+/**
+ * A transaction was applied as `account` that this browser did not send (`dock-signed-elsewhere`): the number of the
+ * host that found it, the account, the transaction's id (64 hex digits, in small letters), the block the node named,
+ * and when this browser heard of it (ms). One transaction a notice.
+ */
+export type SignedElsewhere = { kind: "dock-signed-elsewhere"; session: number; account: string; id: string; block: number; at: number };
 
-export interface HomeHooks extends BackgroundHooks {
+/**
+ * WHAT HOME'S QUESTION, HOME'S SWITCHES AND HOME'S NOTICE ASK OF THE SUPERVISOR ABOUT THE RECORD OF WHAT THIS BROWSER
+ * SENT, each member one message of its contract. Both sets of hooks answer them: the live ones through the frame of the
+ * supervisor's host that Home holds (carry.ts), the dummy from its sample.
+ */
+export interface SignedHooks {
+    /** Each question that comes and each that is over, as the supervisor says them. The function returned stops it. */
+    signedAsks(onEvent: (event: SignedAsked | SignedOver) => void): () => void;
+    /** `signed-allow` or `signed-deny`, on the channel the question came on: what the person did, and how long the question had been in view (ms). */
+    signedAnswer(of: Pick<SignedAsked, "session" | "ask">, answer: SignedAnswer, shown_ms: number): Promise<SignedSaid>;
+    /**
+     * `signed-list`, live: the apps that have a line, of who is signed in, in the supervisor's order; again after every
+     * change (stopped: `signed-unwatch`). Refused: a failure whose `reason` is the `SignedWhy`.
+     */
+    signedList: Watch<SignedLine[]>;
+    /** The switch of an app that has a line: `signed-allow` (on; `shown_ms`: how long its row had been in view) or `signed-deny` (off). */
+    signedSet(app: string, allowed: boolean, shown_ms: number): Promise<SignedSaid>;
+    /** Each transaction applied as who is signed in that this browser did not send, as the supervisor finds it; the function returned stops it. */
+    signedElsewhere(onEvent: (event: SignedElsewhere) => void): () => void;
+}
+
+/**
+ * The dock's way to the apps' plugins (carry.ts): a question, an event, a channel kept open for events, a live query.
+ * And its way to the supervisor's own records: of background transactions, and of which apps may read what this
+ * browser sent.
+ */
+export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet">;
+
+export interface HomeHooks extends BackgroundHooks, SignedHooks {
     /** The dock has its one supervisor: the way to the plugins from here on. (The dummy asks nothing of it.) */
     connect(door: Door): void;
     /**

@@ -16,10 +16,15 @@
 // and its frame is asked and heard through the same door (carry.ts `backgroundHeard`, `backgroundAnswer`,
 // `backgroundList`, `backgroundSet`; Supervisor BACKGROUND-SEND.md, "For Home"). The list is the frame's live one:
 // it is opened when the first watch of it is, and let go of when the last one stops. Nothing here asks for it twice.
+//
+// THE RECORD OF WHAT THIS BROWSER SENT (hooks.ts `SignedHooks`) is the supervisor's own as well: which apps may read it
+// is asked and heard through the same door (carry.ts `signedHeard`, `signedAnswer`, `signedList`, `signedSet`;
+// Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
+// live list however many watch it.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -326,34 +331,59 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     /** The way to stop hearing the door in use. */
     let unheard: (() => void) | undefined;
     /**
-     * THE ONE LIVE LIST (the frame keeps one at a time): whoever watches it, what it last said, and the way to let go
-     * of it. Refused, or no supervisor: a failure whose reason is the `BackgroundWhy`, and whose `retry` opens it again.
+     * A LIVE LIST OF THE SUPERVISOR'S OWN, ONE HOWEVER MANY WATCH IT (the frame keeps one of a kind at a time): whoever
+     * watches it, what it last said, and the way to let go of it. `ask` opens the frame's list through the door in
+     * use and returns its stop. Refused, or no supervisor: a failure whose reason is the supervisor's word (or
+     * `no-answer`), and whose `retry` opens it again.
      */
-    const listWatchers = new Set<(now: Live<BackgroundRow[]>) => void>();
-    let listSaid: Live<BackgroundRow[]> | undefined;
-    let listStop: (() => void) | undefined;
-    const listHand = (now: Live<BackgroundRow[]>) => {
-        listSaid = now;
-        for (const hand of [...listWatchers]) hand(now);
+    const oneList = <Row>(ask: (way: Door, onSaid: (said: { ok: true; apps: Row[] } | { ok: false; why: string }) => void) => () => void) => {
+        const watchers = new Set<(now: Live<Row[]>) => void>();
+        let last: Live<Row[]> | undefined;
+        let stop: (() => void) | undefined;
+        const hand = (now: Live<Row[]>) => {
+            last = now;
+            for (const one of [...watchers]) one(now);
+        };
+        /** The list is let go of, and what it said is forgotten: whoever watches next is handed only what the next one says. */
+        const close = () => {
+            stop?.();
+            stop = undefined;
+            last = undefined;
+        };
+        const open = (): void => {
+            close();
+            if (!watchers.size) return;
+            if (!door) return hand({ pending: false, followed: false, error: { reason: "no-answer", retry: open } });
+            stop = ask(door, (said) => hand(said.ok ? { pending: false, followed: true, data: said.apps } : { pending: false, followed: false, error: { reason: said.why, retry: open } }));
+        };
+        // (Another account: the list handed was the one before's, and holds no longer; opened again where somebody is signed in.)
+        opened.add(() => {
+            close();
+            hand({ pending: false, followed: false });
+            if (account !== null) open();
+        });
+        const watch: Watch<Row[]> = (onItem) => {
+            watchers.add(onItem);
+            // (The first watch opens the frame's list; a later one is handed what it last said.)
+            if (watchers.size === 1) open();
+            else if (last) onItem(last);
+            return () => {
+                watchers.delete(onItem);
+                if (!watchers.size) close();
+            };
+        };
+        return { watch, open };
     };
-    /** The list is let go of, and what it said is forgotten: whoever watches next is handed only what the next one says. */
-    const listClose = () => {
-        listStop?.();
-        listStop = undefined;
-        listSaid = undefined;
-    };
-    const listOpen = (): void => {
-        listClose();
-        if (!listWatchers.size) return;
-        if (!door) return listHand({ pending: false, followed: false, error: { reason: "no-answer", retry: listOpen } });
-        listStop = door.backgroundList((said) => listHand(said.ok ? { pending: false, followed: true, data: said.apps } : { pending: false, followed: false, error: { reason: said.why, retry: listOpen } }));
-    };
-    // (Another account: the list handed was the one before's, and holds no longer; opened again where somebody is signed in.)
-    opened.add(() => {
-        listClose();
-        listHand({ pending: false, followed: false });
-        if (account !== null) listOpen();
-    });
+    /** The apps that asked to submit transactions in the background, each with its switch (`background-list`). */
+    const backgroundRows = oneList<BackgroundRow>((way, onSaid) => way.backgroundList(onSaid));
+
+    // ---- THE RECORD OF WHAT THIS BROWSER SENT: who may read it, the supervisor's own record too ----
+    /** Whoever hears the questions, and whoever hears of a transaction this browser did not send: each told what the door in use says. */
+    const signedAskHearers = new Set<(event: SignedAsked | SignedOver) => void>();
+    const elsewhereHearers = new Set<(event: SignedElsewhere) => void>();
+    let signedUnheard: (() => void) | undefined;
+    /** The apps that have a line, each with whether it may read the record (`signed-list`). */
+    const signedLines = oneList<SignedLine>((way, onSaid) => way.signedList(onSaid));
 
     return {
         connect(now) {
@@ -366,8 +396,14 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 if (event.kind === "dock-background-acted") for (const hear of [...actHearers]) hear(event);
                 else for (const hear of [...askHearers]) hear(event);
             });
+            signedUnheard?.();
+            signedUnheard = now.signedHeard((event) => {
+                if (event.kind === "dock-signed-elsewhere") for (const hear of [...elsewhereHearers]) hear(event);
+                else for (const hear of [...signedAskHearers]) hear(event);
+            });
             // (A list that is watched is this door's from here on.)
-            listOpen();
+            backgroundRows.open();
+            signedLines.open();
         },
         began(now) {
             account = now;
@@ -384,16 +420,19 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         },
         backgroundAnswer: (of, answer, shown_ms) => (door ? door.backgroundAnswer(of, answer, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
         backgroundSet: (app, on) => (door ? door.backgroundSet(app, on) : Promise.resolve({ ok: false, why: "no-answer" })),
-        backgroundList: (onItem) => {
-            listWatchers.add(onItem);
-            // (The first watch opens the frame's list; a later one is handed what it last said.)
-            if (listWatchers.size === 1) listOpen();
-            else if (listSaid) onItem(listSaid);
-            return () => {
-                listWatchers.delete(onItem);
-                if (!listWatchers.size) listClose();
-            };
+        backgroundList: backgroundRows.watch,
+
+        signedAsks: (onEvent) => {
+            signedAskHearers.add(onEvent);
+            return () => void signedAskHearers.delete(onEvent);
         },
+        signedElsewhere: (onEvent) => {
+            elsewhereHearers.add(onEvent);
+            return () => void elsewhereHearers.delete(onEvent);
+        },
+        signedAnswer: (of, answer, shown_ms) => (door ? door.signedAnswer(of, answer, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
+        signedSet: (app, allowed, shown_ms) => (door ? door.signedSet(app, allowed, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
+        signedList: signedLines.watch,
 
         // LIVE, AND IT IS: vserver's own view, `fuel` (queries/vserver/fuel.graphql). The plugin answers again when
         // the account pays for a transaction, is refilled, or its top-up level is set on this device.

@@ -34,6 +34,14 @@
 // channels, that an app submitted one (`dock-background-acted`). None of these is told to a page. The dock answers
 // the question on that page's channel (`background-answer`), and reads and turns the person's switches on its own
 // channel (`background-list`, `background-unwatch`, `background-set`).
+// AND OF THE RECORD OF WHAT THIS BROWSER SENT (Supervisor SIGNED-LOG.md, "For Home"; `Carrier.signedHeard`). A page's
+// reading of it (`signed`) is carried as a call is, and its answer back; who may read is the supervisor's to say. On
+// the channel of an app's page the frame tells the dock that the person is to be asked whether that app may read it
+// (`dock-signed-ask`) and that the question is over (`dock-signed-over`); on whichever of the dock's channels, that a
+// transaction was applied as the account which this browser did not send (`dock-signed-elsewhere`). None of these is
+// told to a page. The dock answers the question by writing the app's line on that page's channel (`signed-allow`,
+// `signed-deny`), and lists the lines and turns their switches on its own channel (`signed-list`, `signed-unwatch`,
+// `signed-allow`, `signed-deny`).
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -90,8 +98,9 @@
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
-import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
+import { elsewhereOf, linesOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -100,8 +109,8 @@ export const PROTOCOL = 1;
 /** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
 export const HOST_FRAME_ID = "iframe-client-host";
 
-const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal", "live", "live-stop"]);
-const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal", "live-end"]);
+const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal", "live", "live-stop", "signed"]);
+const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal", "live-end", "signed"]);
 /**
  * A PAGE'S LIVE QUERY (common-lib client-plugin.ts `live`) is carried as a call is: on the page's own channel, to the
  * app the dock made its frame for. The query and every answer are BYTES (`Uint8Array`) and go on as they came: the
@@ -139,9 +148,15 @@ const isBeside = (value: unknown): value is Beside => {
 const buffersOf = (beside: Beside): Transferable[] => [...new Set(beside.bytes.map((bytes) => bytes.buffer as ArrayBuffer))];
 /**
  * What the dock does for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`): `seal`
- * (carried to the supervisor's frame) and `peer` (the introducer, which the dock itself is the router of: peer.ts).
+ * (carried to the supervisor's frame), `peer` (the introducer, which the dock itself is the router of: peer.ts), `live`
+ * (a page's live query) and `signed` (a page's reading of the record of what this browser sent: Supervisor
+ * SIGNED-LOG.md. Until the dock says so, a page in it is told the supervisor has no such call).
  */
-export const CARRIES: readonly string[] = ["seal", "peer", "live"];
+export const CARRIES: readonly string[] = ["seal", "peer", "live", "signed"];
+/** A frame of the supervisor's host says in its hello which questions of its own it answers (common-lib messaging `CLIENT_HOST_ANSWERS`): this is the one that reads the record. */
+const SIGNED = "signed";
+/** What a page is told of its reading of the record under a supervisor that has no such call (the page library's own words for it). */
+export const NO_SIGNED_CALL = "this supervisor has no call that reads the log of what was sent";
 /** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
 const SEAL_HEX = 2 * (2 * 262_144 + 256);
 /** Not done by the vault: `code` is the supervisor's word for why ("locked", "another-account", "refused", "unavailable"). */
@@ -281,6 +296,48 @@ export interface Carrier {
     backgroundList(onSaid: (said: { ok: true; apps: BackgroundRow[] } | { ok: false; why: BackgroundWhy }) => void): () => void;
     /** `background-set`, on the dock's own channel: the switch of an app that asked. Never rejects; no word in time: `no-answer`. */
     backgroundSet(app: string, on: boolean): Promise<BackgroundSaid>;
+    /**
+     * THE RECORD OF WHAT THIS BROWSER SENT: WHAT THE SUPERVISOR'S FRAME TELLS THE DOCK OF IT BY ITSELF (Supervisor
+     * SIGNED-LOG.md, "For Home"; what each message is held to: signed-wire.ts). `onEvent` is handed each; the function
+     * returned stops it.
+     *   THE QUESTION (`dock-signed-ask`: may this app read the record?) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT
+     *   SAME APP THAT THE DOCK CARRIES. The app is the dock's own word for the frame it made that channel for: a
+     *   question that names another app, or comes on the terminal page's channel or on a channel that is no page's,
+     *   is dropped and said in the log (`dropped`).
+     *   IT IS OVER (`dock-signed-over`) at the frame's word on that same channel; and, said here in the frame's place,
+     *   when that channel is closed (the page is gone): the frame says nothing of a question then. (Not when the
+     *   channel's host becomes another: the question is the frame's, and its number is the frame's own.)
+     *   A TRANSACTION APPLIED AS THE ACCOUNT THAT THIS BROWSER DID NOT SEND (`dock-signed-elsewhere`) IS TAKEN ON
+     *   WHICHEVER CHANNEL IT COMES, and only where the account it names is who the dock is signed in as: any other is
+     *   dropped and said in the log.
+     */
+    signedHeard(onEvent: (event: SignedAsked | SignedOver | SignedElsewhere) => void): () => void;
+    /**
+     * THE PERSON'S ANSWER TO THE QUESTION `of`, written as the app's line on the channel that question came on:
+     * `signed-allow` (with how long the question had been in view) or `signed-deny`. Never rejects. A question that
+     * is not up here (over, or its page gone) is answered `not-a-page` and nothing is sent; no word in time:
+     * `no-answer`.
+     */
+    signedAnswer(of: Pick<SignedAsked, "session" | "ask">, answer: SignedAnswer, shown_ms: number): Promise<SignedSaid>;
+    /**
+     * `signed-list`, LIVE, on the dock's own channel: `onSaid` is handed the frame's list now and again after every
+     * change of it, or the frame's refusal. ONE AT A TIME, as the frame keeps one: another one opened ends this one,
+     * which is handed nothing more. Returns the stop (`signed-unwatch`). NOTHING HERE RUNS ON A CLOCK: the list is
+     * never asked for a second time, and no time is set for its answer (a supervisor that has no such list says
+     * nothing, and nothing is handed on).
+     */
+    signedList(onSaid: (said: { ok: true; apps: SignedLine[] } | { ok: false; why: SignedWhy }) => void): () => void;
+    /**
+     * THE SWITCH OF AN APP THAT HAS A LINE, on the dock's own channel: `signed-allow` (`shown_ms`: how long its row
+     * had been in view) or `signed-deny`. Never rejects; no word in time: `no-answer`.
+     */
+    signedSet(app: string, allowed: boolean, shown_ms: number): Promise<SignedSaid>;
+    /**
+     * THE SUPERVISOR'S FRAME CAME UP, and said which questions of its own it answers (its hello's `answers`). A page's
+     * request for one it did not name (`signed`, under a supervisor that has no such call yet) is answered here, at
+     * once, that there is none: it is not sent, and the page does not wait for an answer nobody gives.
+     */
+    frameUp(answers: unknown): void;
 }
 
 /**
@@ -401,6 +458,8 @@ export const carrier = (deps: {
                   ? { kind: "seal", id, ok: false, code: "unavailable", message }
                   : m.action === "live"
                     ? { kind: "live-end", id, message }
+                  : m.action === SIGNED
+                    ? { kind: "signed", id, ok: false, code: "unavailable", message }
                   : m.action === "network-name"
                     ? { kind: "network-name", id, ok: false, message }
                     : m.action === "session"
@@ -418,6 +477,7 @@ export const carrier = (deps: {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
                 backgroundOver(channel);
+                signedOver(channel);
             }
     };
     /** The dock's own channel to the supervisor (no app's): for the one thing the dock asks for itself. */
@@ -497,6 +557,75 @@ export const carrier = (deps: {
         if (backgroundUp.has(upKey(asked))) return;
         backgroundUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask });
         tellBackground(asked);
+    };
+    // ---- THE RECORD OF WHAT THIS BROWSER SENT (`Carrier.signedHeard` says the rule) ----
+    type SignedEvent = SignedAsked | SignedOver | SignedElsewhere;
+    const signedTold = new Set<(event: SignedEvent) => void>();
+    const tellSigned = (event: SignedEvent) => {
+        for (const hear of [...signedTold]) hear(event);
+    };
+    /** What the frame said it answers when it came up (`frameUp`); undefined: it has not come up yet. */
+    let frameAnswers: readonly string[] | undefined;
+    /** The questions that are up, by the frame's number and their own: the page's channel each came on, and the app it is about (the dock's own word for that channel). */
+    const signedUp = new Map<string, { channel: string; session: number; ask: number; app: string }>();
+    /** The questions that came on `channel` are over, and whoever hears is told. */
+    const signedOver = (channel: string) => {
+        for (const [key, up] of [...signedUp]) {
+            if (up.channel !== channel) continue;
+            signedUp.delete(key);
+            tellSigned({ kind: "dock-signed-over", session: up.session, ask: up.ask });
+        }
+    };
+    /** What the dock sent the frame of a line and waits to hear of, by id; and the one live list. */
+    const signedWaits = new Map<number, { channel: string; took?: string; resolve(said: SignedSaid): void; timer: ReturnType<typeof setTimeout> }>();
+    let signedListing: { id: number; onSaid(said: { ok: true; apps: SignedLine[] } | { ok: false; why: SignedWhy }): void } | undefined;
+    /** The frame's word with the id `id` on `channel`, if the dock waits for one there. False: it is not the dock's. */
+    const signedWord = (channel: string, id: number, payload: unknown): boolean => {
+        if (channel === OWN && signedListing?.id === id) {
+            const said = payload as { ok?: unknown; apps?: unknown; why?: unknown };
+            const apps = said.ok === true ? linesOf(said.apps) : undefined;
+            signedListing.onSaid(apps ? { ok: true, apps } : { ok: false, why: said.ok === false ? signedWhyOf(said.why) : "no-answer" });
+            return true;
+        }
+        const waits = signedWaits.get(id);
+        if (!waits || waits.channel !== channel) return false;
+        signedWaits.delete(id);
+        clearTimeout(waits.timer);
+        const said = signedSaidOf(payload);
+        // (A line the frame wrote: that question is answered, and is up no longer.)
+        if (said.ok && waits.took !== undefined) signedUp.delete(waits.took);
+        waits.resolve(said);
+        return true;
+    };
+    /** Sends the frame a line of the dock's that it answers `{ id, ok }`, and waits for that word (not for ever). */
+    const signedSend = (channel: string, id: number, app: string, allowed: boolean, shown_ms: number, took?: string): Promise<SignedSaid> =>
+        new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                signedWaits.delete(id);
+                resolve({ ok: false, why: "no-answer" });
+            }, ASK_WAIT_MS);
+            signedWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }) });
+            // (Leave is given with the question the person answered: the same app, and how long it was in view. Taken back, it needs none.)
+            deps.post(allowed ? { type: REQUEST, channel, id, action: "signed-allow", app, asked: { app, shown_ms } } : { type: REQUEST, channel, id, action: "signed-deny", app });
+        });
+    /** The question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
+    const signedQuestion = (name: string, payload: unknown) => {
+        const channel = channels.get(name);
+        if ((payload as { kind?: unknown }).kind === "dock-signed-over") {
+            const over = signedOverOf(payload);
+            // (Only the channel a question came on says that it is over.)
+            if (!over || signedUp.get(upKey(over))?.channel !== name) return;
+            signedUp.delete(upKey(over));
+            return tellSigned(over);
+        }
+        const asked = signedAskedOf(payload);
+        if (!asked) return deps.dropped?.("a question about reading the record of what was sent that is not in its shape was dropped");
+        if (!channel || channel.terminal) return deps.dropped?.(`a question about reading the record of what was sent, for ${asked.app}, came on a channel that is no page's of an app, and was dropped`);
+        if (asked.app !== channel.app) return deps.dropped?.(`a question about reading the record of what was sent, for ${asked.app}, came on a page of ${channel.app}, and was dropped`);
+        // (Said a second time: the question that is up.)
+        if (signedUp.has(upKey(asked))) return;
+        signedUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask, app: channel.app });
+        tellSigned(asked);
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     type Own = {
@@ -641,6 +770,43 @@ export const carrier = (deps: {
             own();
             return backgroundSend(OWN, ++askId, { action: "background-set", app, on });
         },
+        signedHeard(onEvent) {
+            signedTold.add(onEvent);
+            return () => void signedTold.delete(onEvent);
+        },
+        signedAnswer(of, answer, shown_ms) {
+            const up = signedUp.get(upKey(of));
+            // (Never asked, over, or its page is gone (a question goes with its channel): there is no channel to answer on.)
+            if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });
+            // (The line's app is the dock's own word for the channel the question came on. An id under zero: no id of the page's own library is there.)
+            return signedSend(up.channel, --answerId, up.app, answer === "allow", shown_ms, upKey(up));
+        },
+        signedList(onSaid) {
+            // (Nobody signed in on this device as the dock's account: the frame's list would be nobody's, or another's. Said once this call has returned.)
+            if (!deps.who() || deps.parted()) {
+                let stopped = false;
+                void Promise.resolve().then(() => void (stopped || onSaid({ ok: false, why: "not-signed-in" })));
+                return () => void (stopped = true);
+            }
+            own();
+            const id = ++askId;
+            signedListing = { id, onSaid };
+            deps.post({ type: REQUEST, channel: OWN, action: "signed-list", id, live: true });
+            return () => {
+                // (Ended already by another list: the frame let go of this one then.)
+                if (signedListing?.id !== id) return;
+                signedListing = undefined;
+                deps.post({ type: REQUEST, channel: OWN, action: "signed-unwatch", id });
+            };
+        },
+        signedSet(app, allowed, shown_ms) {
+            if (!deps.who() || deps.parted()) return Promise.resolve({ ok: false, why: "not-signed-in" });
+            own();
+            return signedSend(OWN, ++askId, app, allowed, shown_ms);
+        },
+        frameUp(answers) {
+            frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : [];
+        },
         outside(app, action, line) {
             return new Promise((resolve) => {
                 if (!APP.test(app) || !deps.who()) return resolve({ ok: false, why: "not-signed-in" });
@@ -783,6 +949,18 @@ export const carrier = (deps: {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "live-stop", id: m.id });
             } else if (m.action === "network-name") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "network-name", id: m.id });
+            } else if (m.action === SIGNED) {
+                // A PAGE READS THE RECORD OF WHAT THIS BROWSER SENT: carried with what the page library sends of it
+                // (which account; from where, how many; one row; whether the person pressed to be asked) and nothing
+                // else. WHOSE record, and whether this app may read it, is the supervisor's to say: nothing here names
+                // an app. What is not such a request is not carried (the frame would not take it either).
+                const r = data as { before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
+                const number = (value: unknown) => value === undefined || typeof value === "number";
+                if (typeof m.id !== "number" || typeof m.as !== "string" || !number(r.before) || !number(r.limit) || !number(r.at) || (r.name !== undefined && typeof r.name !== "string") || (r.ask !== undefined && r.ask !== true)) return true;
+                // (THE SUPERVISOR HERE HAS NO SUCH CALL, by its own hello: the page is told so at once, as it is at its own address.)
+                if (frameAnswers && !frameAnswers.includes(SIGNED)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "signed", id: m.id, ok: false, code: "unavailable", message: NO_SIGNED_CALL } }), true;
+                const given = Object.fromEntries((["before", "limit", "at", "name", "ask"] as const).flatMap((key) => (r[key] === undefined ? [] : [[key, r[key]]])));
+                deps.post({ type: REQUEST, channel, action: SIGNED, id: m.id, as: m.as, ...given });
             } else if (m.action === "seal" || m.action === "unseal") {
                 // (Not the terminal page's: no app's data is sealed or opened for it. The supervisor refuses it too.)
                 const s = data as { name?: unknown; data?: unknown };
@@ -792,6 +970,7 @@ export const carrier = (deps: {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
                 backgroundOver(channel);
+                signedOver(channel);
             }
             return true;
         },
@@ -806,10 +985,21 @@ export const carrier = (deps: {
                 return acted ? tellBackground(acted) : deps.dropped?.("a notice of a background transaction that is not in its shape was dropped");
             }
             if (m.payload.kind === "dock-background-ask" || m.payload.kind === "dock-background-over") return backgroundQuestion(m.channel, m.payload);
+            // THE RECORD OF WHAT THIS BROWSER SENT, for the dock alone as well. A transaction applied as the account
+            // that this browser did not send: taken on whichever channel it came, and only for who the dock is signed
+            // in as. The question whether an app may read the record, or its end: only on the channel of a page of
+            // that same app (`signedQuestion`).
+            if (m.payload.kind === "dock-signed-elsewhere") {
+                const seen = elsewhereOf(m.payload);
+                if (!seen) return deps.dropped?.("a notice of a transaction that this browser did not send, which is not in its shape, was dropped");
+                if (seen.account !== deps.who()) return deps.dropped?.(`a notice of a transaction applied as ${seen.account}, who is not who Home is signed in as, was dropped`);
+                return tellSigned(seen);
+            }
+            if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
-                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`.)
+                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`. Or on the list of who may read the record, or on a line of it: `signedWord`.)
                 const word = m.payload as { kind?: unknown; id?: unknown };
-                if (word.kind === "reply" && typeof word.id === "number") return void backgroundWord(OWN, word.id, m.payload);
+                if (word.kind === "reply" && typeof word.id === "number") return void (backgroundWord(OWN, word.id, m.payload) || signedWord(OWN, word.id, m.payload));
                 const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
                 if (said.kind === "network-name") {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
@@ -958,7 +1148,7 @@ export const carrier = (deps: {
             if (typeof hostNow === "number") backgroundOver(m.channel, hostNow);
             // (The frame's word on the dock's own answer to a question that came on this channel: not the page's.)
             const wordId = kind === "reply" ? (m.payload as { id?: unknown }).id : undefined;
-            if (typeof wordId === "number" && backgroundWord(m.channel, wordId, m.payload)) return;
+            if (typeof wordId === "number" && (backgroundWord(m.channel, wordId, m.payload) || signedWord(m.channel, wordId, m.payload))) return;
             // THE SUPERVISOR'S HOST RUNS AS SOMEBODY ELSE THAN THE DOCK SHOWS, OR AS NOBODY (the account was switched
             // or signed out in another tab and the supervisor's frame followed at once; or this device's supervisor
             // never held the account the node's session names: see the top of this file). The page is NOT told: it
@@ -1058,6 +1248,8 @@ export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrie
             // (For the page library on this page: the frame is up, and which of its own questions it answers.)
             element.dataset.answers = JSON.stringify(Array.isArray((data as { answers?: unknown }).answers) ? (data as { answers: unknown[] }).answers : []);
             element.dataset.ready = "1";
+            // (And for the pages the dock carries: a request for a call this frame did not name is not sent to it.)
+            carry.frameUp((data as { answers?: unknown }).answers);
             for (const message of waiting.splice(0)) element.contentWindow?.postMessage(message, origin);
             return;
         }

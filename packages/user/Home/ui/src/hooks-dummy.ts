@@ -8,18 +8,24 @@
 // ACTING IN THE BACKGROUND (hooks.ts `BackgroundHooks`) is answered as the supervisor answers Home: its record of the
 // apps that asked, its question when an app asks (`backgroundAsk`, here the test's or the mock's hand), and its own
 // refusals. (The live hooks ask the supervisor's frame itself: hooks-live.ts.)
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
+//
+// THE RECORD OF WHAT THIS BROWSER SENT (hooks.ts `SignedHooks`) is answered the same way: the supervisor's lines of
+// which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
+// hand), its refusals, and its notice of a transaction this browser did not send (`signedSeen`).
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList";
+export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet";
-/** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`). */
-export type Turned = "backgroundAnswer" | "backgroundSet";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet";
+/** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`). */
+export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet";
+/** The supervisor's own word for a refusal of each. */
+type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" ? SignedWhy : BackgroundWhy;
 /**
  * THE STATE A VALUE IS SHOWN IN. "answered": its answer, followed. "pending": its answer, with something the network
  * has not confirmed yet. "not-followed": its answer, as of when it was read. "waiting": nothing has come yet.
@@ -67,11 +73,15 @@ const sample = () => ({
     invite: 7,
     /** The apps that asked to act in the background, each with its switch: the supervisor's record for the account. Nobody has asked. */
     background: [] as BackgroundRow[],
+    /** The apps that have a line on who may read the record of what this browser sent: the supervisor's record for the account. Nobody has asked. */
+    signed: [] as SignedLine[],
 });
 /** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
 const SHOWN_AT_LEAST_MS = 1200;
 const ANSWERS: readonly unknown[] = ["allow", "not-now", "undecided"];
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+/** The supervisor's own: after a line that says no, how long before an app's page that says the person pressed has them asked again. */
+const ASK_AGAIN_MS = 60_000;
 export type Sample = ReturnType<typeof sample>;
 
 export const hooksDummy = () => {
@@ -88,16 +98,32 @@ export const hooksDummy = () => {
     let lastAsk = 0;
     const SESSION = 1;
     const heard = new Set<(event: BackgroundAsked | BackgroundOver) => void>();
-    const refusals = new Map<Turned, BackgroundWhy>();
+    const refusals = new Map<Turned, BackgroundWhy | SignedWhy>();
     const tell = (event: BackgroundAsked | BackgroundOver) => {
         for (const hear of [...heard]) hear({ ...event });
+    };
+    /** The questions "may this app read the record?" that are up at the supervisor (one for an app), and whoever listens for them and for its notices. */
+    let signedAsks: SignedAsked[] = [];
+    let lastSignedAsk = 0;
+    const signedHeard = new Set<(event: SignedAsked | SignedOver) => void>();
+    const elsewhere = new Set<(event: SignedElsewhere) => void>();
+    const tellSigned = (event: SignedAsked | SignedOver) => {
+        for (const hear of [...signedHeard]) hear({ ...event });
+    };
+    /** The app's line is written, as the supervisor writes it: whoever watches the list is handed it, and a question that was up for that app is over. */
+    const writeLine = (app: string, allowed: boolean) => {
+        data.signed = [...data.signed.filter((line) => line.app !== app), { app, allowed, at: Date.now() }];
+        said("signedList");
+        const up = signedAsks.filter((one) => one.app === app);
+        signedAsks = signedAsks.filter((one) => one.app !== app);
+        for (const one of up) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
     };
     /** Whoever is told of each transaction an app submits in the background. */
     const acts = new Set<(event: BackgroundActed) => void>();
     /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
-    const turned = (what: Turned, args: unknown, turn: () => BackgroundWhy | undefined): Promise<BackgroundSaid> => {
+    const turned = <What extends Turned>(what: What, args: unknown, turn: () => WhyOf<What> | undefined): Promise<{ ok: true } | { ok: false; why: WhyOf<What> }> => {
         done.push({ did: what, with: args });
-        const why = refusals.get(what) ?? turn();
+        const why = (refusals.get(what) as WhyOf<What> | undefined) ?? turn();
         return Promise.resolve(why ? { ok: false, why } : { ok: true });
     };
 
@@ -223,6 +249,38 @@ export const hooksDummy = () => {
                 said("backgroundList");
                 return undefined;
             }),
+
+        // ---- the record of what this browser sent, as the supervisor keeps who may read it (Supervisor SIGNED-LOG.md, "For Home") ----
+        signedAsks: (onEvent) => {
+            signedHeard.add(onEvent);
+            return () => void signedHeard.delete(onEvent);
+        },
+        signedElsewhere: (onEvent) => {
+            elsewhere.add(onEvent);
+            return () => void elsewhere.delete(onEvent);
+        },
+        signedAnswer: (of, answer, shown_ms) =>
+            turned("signedAnswer", { session: of.session, ask: of.ask, answer, shown_ms }, () => {
+                // (A question that is not up, over or never asked, has no page's channel to be answered on.)
+                const up = signedAsks.find((one) => one.session === of.session && one.ask === of.ask);
+                if (!up) return "not-a-page";
+                if ((answer !== "allow" && answer !== "deny") || typeof shown_ms !== "number" || Number.isNaN(shown_ms)) return "not-a-line";
+                if (answer === "allow" && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";
+                // ("Allow" is a line that gives leave; "Not now", and closed with nothing pressed, one that does not. The question is over with its line.)
+                writeLine(up.app, answer === "allow");
+                return undefined;
+            }),
+        // (The apps that have a line, by name.)
+        signedList: watch("signedList", () => data.signed.map((line) => ({ ...line })).sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0))),
+        signedSet: (app, allowed, shown_ms) =>
+            turned("signedSet", { app, allowed, shown_ms }, () => {
+                if (typeof app !== "string" || !APP_NAME.test(app) || typeof allowed !== "boolean" || typeof shown_ms !== "number" || Number.isNaN(shown_ms)) return "not-a-line";
+                // (The switch of an app that asked, and of no other.)
+                if (!data.signed.some((line) => line.app === app)) return "not-asked";
+                if (allowed && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";
+                writeLine(app, allowed);
+                return undefined;
+            }),
     };
 
     return {
@@ -280,8 +338,45 @@ export const hooksDummy = () => {
         get backgroundAsking() {
             return asks.map((one) => ({ ...one }));
         },
+        /**
+         * A PAGE OF AN APP THAT HOME CARRIES READS THE RECORD of what this browser sent (the page library's
+         * `signedLog`). An app that has leave is answered, with no question: undefined. An app whose line says no is
+         * asked about again only where the page says the person pressed (`pressed`), and no sooner than a minute after
+         * that line was written: else undefined. An app whose question is up has that question: its number. Else the
+         * question is put to whoever listens, and its number said.
+         */
+        signedAsk(app: string, pressed = false): number | undefined {
+            const line = data.signed.find((one) => one.app === app);
+            if (line && (line.allowed || !pressed || Date.now() - line.at < ASK_AGAIN_MS)) return undefined;
+            const up = signedAsks.find((one) => one.app === app);
+            if (up) return up.ask;
+            const asked: SignedAsked = { kind: "dock-signed-ask", session: SESSION, ask: ++lastSignedAsk, app };
+            signedAsks = [...signedAsks, asked];
+            tellSigned(asked);
+            return asked.ask;
+        },
+        /** Nobody answered that question in the supervisor's time for one: it is over, and no line is written. */
+        signedOver(ask: number) {
+            const up = signedAsks.find((one) => one.ask === ask);
+            if (!up) return;
+            signedAsks = signedAsks.filter((one) => one !== up);
+            tellSigned({ kind: "dock-signed-over", session: up.session, ask });
+        },
+        /** The questions "may this app read the record?" that are up, in the order they were put. */
+        get signedAsking() {
+            return signedAsks.map((one) => ({ ...one }));
+        },
+        /**
+         * THE SUPERVISOR SAYS THAT A TRANSACTION WAS APPLIED AS AN ACCOUNT WHICH THIS BROWSER DID NOT SEND: whoever
+         * listens is told, as it was said (the account is the sample's own unless another is named; an id said twice
+         * is told twice: what is made of that is Home's).
+         */
+        signedSeen(id: string, how: { account?: string; block?: number; at?: number } = {}) {
+            const event: SignedElsewhere = { kind: "dock-signed-elsewhere", session: SESSION, account: how.account ?? data.account, id, block: how.block ?? 1, at: how.at ?? Date.now() };
+            for (const hear of [...elsewhere]) hear({ ...event });
+        },
         /** What the supervisor refuses from here on, whatever is asked: nothing changes. No `why`: it refuses that no longer. */
-        refuse(what: Turned, why?: BackgroundWhy) {
+        refuse<What extends Turned>(what: What, why?: WhyOf<What>) {
             if (why === undefined) refusals.delete(what);
             else refusals.set(what, why);
         },
@@ -300,6 +395,9 @@ export const hooksDummy = () => {
             const were = asks;
             asks = [];
             for (const one of were) tell({ kind: "dock-background-over", session: one.session, ask: one.ask });
+            const wereSigned = signedAsks;
+            signedAsks = [];
+            for (const one of wereSigned) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
             for (const value of [...open.keys()]) said(value);
         },
     };

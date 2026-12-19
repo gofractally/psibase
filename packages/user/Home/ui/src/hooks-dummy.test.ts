@@ -1,8 +1,8 @@
 // THE DUMMY HOOKS (hooks-dummy.ts): every value has an answer, each can be put in each state a view must draw, and
 // what the person does changes what is watched.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedHooks, SignedOver, Watch } from "./hooks";
 import { type ReadOnce, type Shown, type Watched, hooksDummy } from "./hooks-dummy";
 
 const watching = <T>(watch: Watch<T>) => {
@@ -23,6 +23,7 @@ const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>]
     ["isContact", (h) => h.isContact("bob22")],
     ["provider", (h) => h.provider("dave4")],
     ["backgroundList", (h) => h.backgroundList],
+    ["signedList", (h) => h.signedList],
 ];
 const ONCE: [ReadOnce, (hooks: HomeHooks) => Promise<unknown>][] = [
     ["categories", (h) => h.categories()],
@@ -391,5 +392,252 @@ describe("acting in the background: what an app submitted, as the dummy tells it
         dummy.backgroundAct("mail", "two");
         expect(events.length).toBe(1);
         expect(other.map((event) => event.words)).toEqual(["one", "two"]);
+    });
+});
+
+// THE RECORD OF WHAT THIS BROWSER SENT, as the supervisor answers Home (Supervisor SIGNED-LOG.md, "For Home"): the
+// question it puts when an app's page reads with no line, the line each answer writes, the list of the apps that have
+// one, its own refusals, and its notice of a transaction this browser did not send.
+describe("the record of what this browser sent: the supervisor's side, as the dummy answers it", () => {
+    afterEach(() => void vi.useRealTimers());
+    const listening = (hooks: SignedHooks) => {
+        const events: (SignedAsked | SignedOver)[] = [];
+        return { events, stop: hooks.signedAsks((event) => void events.push(event)) };
+    };
+    const lines = (hooks: SignedHooks) => (watching(hooks.signedList).items[0].data ?? []).map((line) => [line.app, line.allowed]);
+
+    it("nobody has asked: the list is there and has no app in it", () => {
+        const { hooks } = hooksDummy();
+        expect(watching(hooks.signedList).items).toEqual([{ pending: false, followed: true, data: [] }]);
+    });
+    it("an app's page reads with no line: the question is put to whoever listens, with its own number and the app, and no text of the app's; one question for an app", () => {
+        const dummy = hooksDummy();
+        const heard = listening(dummy.hooks);
+        const first = dummy.signedAsk("chat");
+        const second = dummy.signedAsk("forum");
+        expect(heard.events).toEqual([
+            { kind: "dock-signed-ask", session: 1, ask: first, app: "chat" },
+            { kind: "dock-signed-ask", session: 1, ask: second, app: "forum" },
+        ]);
+        expect(first).not.toBe(second);
+        expect(dummy.signedAsking.map((one) => one.app)).toEqual(["chat", "forum"]);
+        // (Read again while its question is up: that question, and nobody is asked twice.)
+        expect([dummy.signedAsk("chat"), heard.events.length]).toEqual([first, 2]);
+        // (Who no longer listens is told nothing.)
+        heard.stop();
+        dummy.signedAsk("tokens");
+        expect(heard.events.length).toBe(2);
+    });
+    it("it is not the question about background transactions: whoever listens for those is told nothing, and their list is as it was", async () => {
+        const dummy = hooksDummy();
+        const others: unknown[] = [];
+        dummy.hooks.backgroundAsks((event) => void others.push(event));
+        const background = watching(dummy.hooks.backgroundList);
+        const ask = dummy.signedAsk("chat")!;
+        await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", 1200);
+        expect([others, background.items.length, dummy.backgroundAsking]).toEqual([[], 1, []]);
+    });
+    it('"allow" writes a line that gives leave and "deny" one that does not; the question is over with its line, and whoever watches the list is handed it, by name', async () => {
+        const dummy = hooksDummy();
+        const list = watching(dummy.hooks.signedList);
+        const heard = listening(dummy.hooks);
+        const forum = dummy.signedAsk("forum")!;
+        const chat = dummy.signedAsk("chat")!;
+        expect(await dummy.hooks.signedAnswer({ session: 1, ask: forum }, "deny", 0)).toEqual({ ok: true });
+        expect(await dummy.hooks.signedAnswer({ session: 1, ask: chat }, "allow", 1200)).toEqual({ ok: true });
+        expect(list.items.map((item) => item.data?.map((line) => [line.app, line.allowed]))).toEqual([
+            [],
+            [["forum", false]],
+            [
+                ["chat", true],
+                ["forum", false],
+            ],
+        ]);
+        expect(list.items[2].data?.every((line) => Number.isFinite(line.at) && line.at > 0)).toBe(true);
+        expect(heard.events.slice(2)).toEqual([
+            { kind: "dock-signed-over", session: 1, ask: forum },
+            { kind: "dock-signed-over", session: 1, ask: chat },
+        ]);
+        expect(dummy.signedAsking).toEqual([]);
+        expect(dummy.done).toEqual([
+            { did: "signedAnswer", with: { session: 1, ask: forum, answer: "deny", shown_ms: 0 } },
+            { did: "signedAnswer", with: { session: 1, ask: chat, answer: "allow", shown_ms: 1200 } },
+        ]);
+    });
+    it('"allow" pressed on a question that was in view for less than 1200 ms is refused as too soon, and the question stays; "deny" is not', async () => {
+        const dummy = hooksDummy();
+        const ask = dummy.signedAsk("chat")!;
+        expect(await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", 1199)).toEqual({ ok: false, why: "too-soon" });
+        expect([lines(dummy.hooks), dummy.signedAsking.length]).toEqual([[], 1]);
+        expect(await dummy.hooks.signedAnswer({ session: 1, ask }, "deny", 1199)).toEqual({ ok: true });
+        expect(lines(dummy.hooks)).toEqual([["chat", false]]);
+    });
+    it("an answer to a question that is not up (over, never asked, another frame's) has no page to be answered on; what is no answer writes no line", async () => {
+        const dummy = hooksDummy();
+        const ask = dummy.signedAsk("chat")!;
+        const [noPage, noLine] = [{ ok: false, why: "not-a-page" }, { ok: false, why: "not-a-line" }];
+        expect([await dummy.hooks.signedAnswer({ session: 2, ask }, "allow", 5000), await dummy.hooks.signedAnswer({ session: 1, ask: ask + 7 }, "allow", 5000)]).toEqual([noPage, noPage]);
+        expect([await dummy.hooks.signedAnswer({ session: 1, ask }, "yes" as "allow", 5000), await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", Number.NaN), lines(dummy.hooks), dummy.signedAsking.length]).toEqual([noLine, noLine, [], 1]);
+        dummy.signedOver(ask);
+        expect([await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", 5000), lines(dummy.hooks)]).toEqual([noPage, []]);
+    });
+    it("nobody answered in the supervisor's time: whoever listens is told it is over, once, and no line is written", () => {
+        const dummy = hooksDummy();
+        const heard = listening(dummy.hooks);
+        const chat = dummy.signedAsk("chat")!;
+        const forum = dummy.signedAsk("forum")!;
+        dummy.signedOver(forum);
+        dummy.signedOver(forum);
+        expect([heard.events.slice(2), dummy.signedAsking.map((one) => one.ask), lines(dummy.hooks)]).toEqual([[{ kind: "dock-signed-over", session: 1, ask: forum }], [chat], []]);
+    });
+    it("an app that has leave is answered with no question; one whose line says no is asked about again only where the person pressed, and no sooner than a minute after that line", () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_800_000_000_000);
+        const dummy = hooksDummy();
+        dummy.data.signed = [
+            { app: "chat", allowed: true, at: Date.now() - 600_000 },
+            { app: "forum", allowed: false, at: Date.now() },
+        ];
+        const heard = listening(dummy.hooks);
+        expect([dummy.signedAsk("chat"), dummy.signedAsk("chat", true), dummy.signedAsk("forum"), dummy.signedAsk("forum", true)]).toEqual([undefined, undefined, undefined, undefined]);
+        vi.setSystemTime(1_800_000_000_000 + 59_999);
+        expect(dummy.signedAsk("forum", true)).toBeUndefined();
+        vi.setSystemTime(1_800_000_000_000 + 60_000);
+        // (The page read by itself: nobody is asked. The person pressed: they are.)
+        expect(dummy.signedAsk("forum")).toBeUndefined();
+        const again = dummy.signedAsk("forum", true);
+        expect(heard.events).toEqual([{ kind: "dock-signed-ask", session: 1, ask: again, app: "forum" }]);
+    });
+    it("a switch: the line of an app that has one is written again, and whoever watches is handed the list; refused for an app with no line, for what is no line, and for leave given too soon", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [
+            { app: "tokens", allowed: true, at: 3 },
+            { app: "chat", allowed: true, at: 1 },
+        ];
+        const list = watching(dummy.hooks.signedList);
+        expect(list.items[0].data?.map((line) => line.app)).toEqual(["chat", "tokens"]);
+        expect(await dummy.hooks.signedSet("chat", false, 0)).toEqual({ ok: true });
+        expect(list.items[1].data?.map((line) => [line.app, line.allowed])).toEqual([
+            ["chat", false],
+            ["tokens", true],
+        ]);
+        expect([await dummy.hooks.signedSet("chat", true, 1199), list.items.length]).toEqual([{ ok: false, why: "too-soon" }, 2]);
+        expect([await dummy.hooks.signedSet("chat", true, 1200), list.items[2]?.data?.map((line) => [line.app, line.allowed])]).toEqual([
+            { ok: true },
+            [
+                ["chat", true],
+                ["tokens", true],
+            ],
+        ]);
+        expect(list.items[2].data?.[0].at).toBeGreaterThan(3);
+        expect([await dummy.hooks.signedSet("forum", true, 5000), await dummy.hooks.signedSet("Not An App", true, 5000), await dummy.hooks.signedSet("chat", "yes" as unknown as boolean, 5000), list.items.length, lines(dummy.hooks)]).toEqual([
+            { ok: false, why: "not-asked" },
+            { ok: false, why: "not-a-line" },
+            { ok: false, why: "not-a-line" },
+            3,
+            [
+                ["chat", true],
+                ["tokens", true],
+            ],
+        ]);
+        expect(dummy.done.map((one) => one.with)).toEqual([
+            { app: "chat", allowed: false, shown_ms: 0 },
+            { app: "chat", allowed: true, shown_ms: 1199 },
+            { app: "chat", allowed: true, shown_ms: 1200 },
+            { app: "forum", allowed: true, shown_ms: 5000 },
+            { app: "Not An App", allowed: true, shown_ms: 5000 },
+            { app: "chat", allowed: "yes", shown_ms: 5000 },
+        ]);
+    });
+    it("a switch turned while that app's question is up: the question is over with the line", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [{ app: "forum", allowed: false, at: 1 }];
+        const heard = listening(dummy.hooks);
+        const ask = dummy.signedAsk("forum", true)!;
+        await dummy.hooks.signedSet("forum", true, 5000);
+        expect([heard.events.slice(1), dummy.signedAsking]).toEqual([[{ kind: "dock-signed-over", session: 1, ask }], []]);
+    });
+    it("what the supervisor is put to refuse is refused in its word and changes nothing; from the start again nothing is refused and the questions that were up are over", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [{ app: "chat", allowed: true, at: 1 }];
+        const list = watching(dummy.hooks.signedList);
+        const heard = listening(dummy.hooks);
+        const ask = dummy.signedAsk("forum")!;
+        dummy.refuse("signedAnswer", "not-this-app");
+        dummy.refuse("signedSet", "unavailable");
+        expect([await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", 5000), await dummy.hooks.signedSet("chat", false, 0)]).toEqual([
+            { ok: false, why: "not-this-app" },
+            { ok: false, why: "unavailable" },
+        ]);
+        expect([list.items.length, lines(dummy.hooks), dummy.signedAsking.length]).toEqual([1, [["chat", true]], 1]);
+        dummy.reset();
+        expect(heard.events.slice(1)).toEqual([{ kind: "dock-signed-over", session: 1, ask }]);
+        expect([dummy.signedAsking, list.items[list.items.length - 1].data]).toEqual([[], []]);
+        const next = dummy.signedAsk("forum")!;
+        expect([await dummy.hooks.signedAnswer({ session: 1, ask: next }, "allow", 5000), await dummy.hooks.signedSet("forum", false, 0)]).toEqual([{ ok: true }, { ok: true }]);
+    });
+    it("put to refuse one of them no longer (no word given): that one is done again as asked, and the other is refused still", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [{ app: "chat", allowed: true, at: 1 }];
+        const ask = dummy.signedAsk("forum")!;
+        dummy.refuse("signedAnswer", "not-this-app");
+        dummy.refuse("signedSet", "unavailable");
+        dummy.refuse("signedSet");
+        expect([await dummy.hooks.signedSet("chat", false, 0), await dummy.hooks.signedAnswer({ session: 1, ask }, "allow", 5000)]).toEqual([{ ok: true }, { ok: false, why: "not-this-app" }]);
+    });
+    it("a refusal set for the background switch is not this switch's, nor this one's that one's", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [{ app: "chat", allowed: true, at: 1 }];
+        dummy.data.background = [{ app: "mail", on: true, reason: "Fetch new mail", at: 1 }];
+        dummy.refuse("backgroundSet", "unavailable");
+        expect(await dummy.hooks.signedSet("chat", false, 0)).toEqual({ ok: true });
+        dummy.refuse("backgroundSet");
+        dummy.refuse("signedSet", "not-signed-in");
+        expect(await dummy.hooks.backgroundSet("mail", false)).toEqual({ ok: true });
+    });
+});
+
+describe("a transaction applied as the account that this browser did not send, as the dummy tells it", () => {
+    const ID = "ab".repeat(32);
+    const heard = () => {
+        const dummy = hooksDummy();
+        const events: SignedElsewhere[] = [];
+        const stop = dummy.hooks.signedElsewhere((event) => void events.push(event));
+        return { dummy, events, stop };
+    };
+    it("whoever listens is told the account, the transaction's id, the block and when, as said", () => {
+        const { dummy, events } = heard();
+        dummy.signedSeen(ID, { block: 379, at: 1234 });
+        expect(events).toEqual([{ kind: "dock-signed-elsewhere", session: 1, account: "alice1", id: ID, block: 379, at: 1234 }]);
+    });
+    it("said with nothing more: the sample's own account, now", () => {
+        const { dummy, events } = heard();
+        const before = Date.now();
+        dummy.hooks.began("carol3");
+        dummy.signedSeen(ID);
+        expect([events[0].account, events[0].block]).toEqual(["carol3", 1]);
+        expect(events[0].at).toBeGreaterThanOrEqual(before);
+    });
+    it("one that names another account is told as it was said, and an id said twice is told twice: what is made of either is Home's", () => {
+        const { dummy, events } = heard();
+        dummy.signedSeen(ID, { account: "bob22" });
+        dummy.signedSeen(ID);
+        dummy.signedSeen(ID);
+        expect(events.map((event) => [event.account, event.id])).toEqual([
+            ["bob22", ID],
+            ["alice1", ID],
+            ["alice1", ID],
+        ]);
+    });
+    it("whoever stopped listening is not told, and each listener has its own copy", () => {
+        const { dummy, events, stop } = heard();
+        const other: SignedElsewhere[] = [];
+        dummy.hooks.signedElsewhere((event) => void other.push(event));
+        dummy.signedSeen(ID, { block: 1 });
+        events[0].block = 99;
+        stop();
+        dummy.signedSeen(ID, { block: 2 });
+        expect(events.length).toBe(1);
+        expect(other.map((event) => event.block)).toEqual([1, 2]);
     });
 });
