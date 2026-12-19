@@ -73,7 +73,8 @@ def suite(only, nice):
         os.killpg(run.pid, signal.SIGTERM)
         run.wait()
         raise
-    log = open(LOG, errors='replace').read()
+    # (Without the colours a compiler's lines come with.)
+    log = re.sub(r'\x1b\[[0-9;]*m', '', open(LOG, errors='replace').read())
     secs = round(time.time() - t)
     if 'running ' not in log:
         errors = ' '.join(e[:200] for e in re.findall(r'^error[^\n]*', log, re.M)[:2])
