@@ -20,11 +20,15 @@
 //!   whose approval completes a proposal sends `approve` and it together).
 //!   It aborts unless that proposal has the approvals it needs, otherwise
 //!   erases it and runs its actions as the account. THE AUTHORITY IS THE
-//!   APPROVALS: the sender brings none and gets none, so anybody may send
-//!   what is approved, and the account needs no fuel of its own for it. A
-//!   send that aborts leaves the proposal and its approvals as they were
-//!   (and nothing else of its transaction is applied); they expire with
-//!   the proposal.
+//!   APPROVALS: the sender brings none and gets none, and the account
+//!   needs no fuel of its own for it. WHO MAY SEND IS WHO MAY PROPOSE: a
+//!   Propose or Approve member of the account, whether or not it approved
+//!   (a member that is itself an account sends by a proposal of its own).
+//!   Nobody else picks the moment an account acts, or puts actions of
+//!   their own around the account's in one transaction. A send that
+//!   aborts leaves the proposal and its approvals as they were (and
+//!   nothing else of its transaction is applied); they expire with the
+//!   proposal.
 //! - directly: a transaction sent as the account, carrying claims (keys)
 //!   that satisfy enough Approve members. A key member is satisfied by
 //!   its own claim. An account member is satisfied by one claim its own
@@ -983,9 +987,9 @@ pub mod read {
     }
 
     /// The proposals of `account` that have the approvals they need and
-    /// only wait to be sent, as a member of any level is told them
-    /// (anybody may send one, and pays for it; who is no member is told
-    /// nothing).
+    /// only wait to be sent, as a member of any level is told them (a
+    /// Propose or Approve member may send one, and pays for it; who is no
+    /// member is told nothing).
     pub fn ready(person: AccountNumber, account: AccountNumber, now: u32) -> Vec<Proposal> {
         let Some(record) = controlling(account) else {
             return Vec::new();
@@ -1026,6 +1030,7 @@ pub mod service {
 
     const NOT_APPROVER: &str = "not authorized: only a member who may approve";
     const NOT_PROPOSER: &str = "not authorized: only a member who may propose";
+    const NOT_SENDER: &str = "not authorized: only a member who may propose or approve may send";
     const ONLY_VIEW: &str = "you can view this account but not act for it";
     const NO_PROPOSAL: &str = "no such proposal";
     const EXPIRED_TEXT: &str = "proposal expired";
@@ -2066,7 +2071,7 @@ pub mod service {
     /// The sender, an Approve member of the proposal's account, approves
     /// it, as itself. Returns whether the approvals it needs are now
     /// there: then it can be sent, `sendPreApproved` (by this sender in
-    /// the same transaction, or by anybody later).
+    /// the same transaction, or later by a member who may send).
     #[action]
     fn approve(id: u64) -> bool {
         let sender = get_sender();
@@ -2100,10 +2105,19 @@ pub mod service {
     /// The send of an approved proposal, BY WHOEVER PAYS FOR IT: an
     /// action of the sender's own transaction, which the sender signs and
     /// is billed for like any other. The sender brings no authority and
-    /// gets none: THE AUTHORITY IS THE PROPOSAL'S APPROVALS, so anybody
-    /// may send what is approved (the member whose approval completes it,
-    /// in the same transaction; any member later; an account that is a
-    /// member; somebody who is none), and the account needs no fuel.
+    /// gets none: THE AUTHORITY IS THE PROPOSAL'S APPROVALS, and the
+    /// account needs no fuel.
+    ///
+    /// WHO MAY SEND IS WHO MAY PROPOSE, the same test of the sender in the
+    /// members of the proposal's account as they are now: a Propose or
+    /// Approve member, whether or not it approved (the member whose
+    /// approval completes it, in the same transaction; another later; an
+    /// account that is a member, by a proposal of its own). A View member
+    /// and somebody who is no member are refused, before anything is said
+    /// of the proposal but that it exists: they do not pick the moment
+    /// the account acts, and nothing of theirs runs in one transaction
+    /// with what it does. (The account is no member of itself.)
+    ///
     /// Aborts unless the proposal has the approvals it needs now;
     /// otherwise erases it and runs its actions as the account, in
     /// order. If one of them aborts, so does this (and the transaction it
@@ -2112,8 +2126,11 @@ pub mod service {
     fn sendPreApproved(id: u64) {
         let sender = get_sender();
         let proposal = proposal(id);
-        check(now() < proposal.expires, EXPIRED_TEXT);
         let set = read::set_of(&controlling(proposal.account));
+        let level = set.level_of(sender);
+        check(level != VIEW, ONLY_VIEW);
+        check(level >= PROPOSE, NOT_SENDER);
+        check(now() < proposal.expires, EXPIRED_TEXT);
         let (have, needed) = (set.approvals_of(&proposal), set.needed_for(&proposal));
         if have < needed {
             abort_message(&format!(

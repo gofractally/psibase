@@ -225,14 +225,20 @@ fn the_member_whose_transaction_carries_the_send_pays_and_the_account_needs_no_f
     only_paid(&chain, before, CAROL);
     assert_eq!(issuer_of(&chain, 942), Some(BOARD));
 
-    // Somebody who is no member may send what is approved, and is the
-    // one who pays for it.
+    // Somebody who is no member sends nothing, whatever they would pay:
+    // refused, and neither the account nor a member paid for the try.
     let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 943)]);
     assert!(Wrapper::push_from(&chain, BOB).approve(id).get()?);
     let before = fuels(&chain);
-    ok(send(&chain, ASKER, id));
-    only_paid(&chain, before, ASKER);
-    assert_eq!(issuer_of(&chain, 943), Some(BOARD));
+    refused(send(&chain, ASKER, id), NOT_SENDER);
+    let after = fuels(&chain);
+    // (alice, bob, carol, the board, all-three: not the asker, whose own
+    // refused transaction is its own affair)
+    for i in [0, 1, 2, 4, 5] {
+        assert_eq!(after[i], before[i]);
+    }
+    assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
+    assert_eq!(issuer_of(&chain, 943), None);
     assert_eq!(fuel_of(&chain, BOARD), 0);
     Ok(())
 }

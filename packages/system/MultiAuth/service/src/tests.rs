@@ -363,7 +363,7 @@ pub fn propose(
 /// transaction of its own (with no key: the tests' people are on
 /// auth-any unless a test gives them keys, and then it signs its own
 /// `push`). Whoever sends pays; the authority is the proposal's
-/// approvals.
+/// approvals; who may send is who may propose.
 pub fn send(chain: &Chain, by: AccountNumber, id: u64) -> TransactionTrace {
     push(chain, vec![Wrapper::pack_from(by).sendPreApproved(id)], &[])
 }
@@ -381,6 +381,12 @@ pub fn approve_and_send(by: AccountNumber, id: u64) -> Vec<Action> {
 pub fn not_approved(have: usize, needed: usize) -> String {
     format!("proposal is not approved: {have} of {needed} approvals")
 }
+
+/// What a send is refused with to somebody who is no member of the
+/// proposal's account (and to the account itself), whatever the proposal
+/// is; and to a member who may only view.
+pub const NOT_SENDER: &str = "only a member who may propose or approve may send";
+pub const ONLY_VIEW: &str = "you can view this account but not act for it";
 
 /// What a transaction of an account under this service is refused with
 /// when its claims do not satisfy enough members: with no claim, always.
@@ -497,7 +503,8 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
         &[&shared],
     ));
     assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
-    // Whoever sends it: bob with that key, somebody with none.
+    // Whichever member sends it: bob with that key, carol with her own
+    // (her sending it is no approval).
     refused(
         push(
             &chain,
@@ -506,7 +513,14 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
         ),
         &not_approved(1, 2),
     );
-    refused(send(&chain, ASKER, id), &not_approved(1, 2));
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(CAROL).sendPreApproved(id)],
+            &[&other],
+        ),
+        &not_approved(1, 2),
+    );
     assert_eq!(issuer_of(&chain, 505), None);
     // Carol's own key is a second one: her approval and the send, in her
     // one transaction.
@@ -634,7 +648,7 @@ fn a_proposal_is_sent_once_as_the_account_by_a_transaction_of_whoever_sends_it(
     );
     assert!(!waiting.control);
     assert_eq!(issuer_of(&chain, 701), None);
-    // One of two: the send is refused, whoever sends it.
+    // One of two: a member's send is refused for what it lacks.
     refused(send(&chain, ALICE, id), &not_approved(1, 2));
 
     // Bob's approval completes it, and still nothing has run.
@@ -676,29 +690,37 @@ fn a_proposal_is_sent_once_as_the_account_by_a_transaction_of_whoever_sends_it(
 
     // One approval needed: the proposal still waits for its send.
     let solo = account!("solo");
-    role(&chain, solo, &[ALICE], 1);
+    role_with(
+        &chain,
+        solo,
+        vec![member(ALICE, APPROVE), member(BOB, PROPOSE)],
+        1,
+        1,
+        false,
+    );
     let id = propose(&chain, ALICE, solo, vec![mint(solo, 703)]);
     assert_eq!(issuer_of(&chain, 703), None);
-    // Somebody who is no member of it sends it (and pays): it runs as
-    // the account all the same.
-    let trace = send(&chain, ASKER, id);
+    // A member who approves nothing there sends it (and pays): it runs
+    // as the account all the same.
+    let trace = send(&chain, BOB, id);
     assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![solo]);
     ok(trace);
     assert_eq!(issuer_of(&chain, 703), Some(solo));
-    assert_eq!(closed(&chain, solo, id).unwrap().by, ASKER);
+    assert_eq!(closed(&chain, solo, id).unwrap().by, BOB);
     Ok(())
 }
 
 // FAULT: sendPreApproved runs a proposal that is not approved, is not
-// there, or has expired, for one of those who may send it: a member who
-// approved, one who has not, somebody who is no member (with a key, with
-// none), the account itself with the keys of enough members; or what
-// somebody sends for another account runs as the sender.
+// there, or has expired, for a member who approved it or one who has
+// not; or it tells those who may not send (somebody who is no member,
+// with a key and with none; the account itself with the keys of enough
+// members) how the proposal stands; or what a member that is itself an
+// account sends for another account runs as the sender.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn the_send_is_refused_for_what_is_not_approved_known_or_in_time(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let [a, b, _c, d] = four_keyed(&chain);
+    let [a, b, c, d] = four_keyed(&chain);
     role(&chain, BOARD, &[ALICE, BOB, CAROL], 2);
     let sent_by = |who: AccountNumber, keys: &[&SigningKey], id: u64| {
         push(
@@ -707,9 +729,15 @@ fn the_send_is_refused_for_what_is_not_approved_known_or_in_time(
             keys,
         )
     };
-    let refused_to_all = |id: u64, text: &str| {
+    // Those who may send: alice, who approved it (her proposal); bob and
+    // carol, who have not (bob approves it further down).
+    let refused_to_members = |id: u64, text: &str| {
         refused(sent_by(ALICE, &[&a], id), text);
         refused(sent_by(BOB, &[&b], id), text);
+        refused(sent_by(CAROL, &[&c], id), text);
+    };
+    // Those who may not.
+    let refused_to_others = |id: u64, text: &str| {
         refused(sent_by(DAVE, &[&d], id), text);
         refused(sent_by(ASKER, &[], id), text);
         refused(sent_by(BOARD, &[&a, &b], id), text);
@@ -727,10 +755,13 @@ fn the_send_is_refused_for_what_is_not_approved_known_or_in_time(
     let id = 1;
     assert_eq!(stored(&chain, id).unwrap().account, BOARD);
 
-    // Not approved.
-    refused_to_all(id, &not_approved(1, 2));
-    // Unknown.
-    refused_to_all(99, "no such proposal");
+    // Not approved: the members are told so; the others, that it is not
+    // theirs to send.
+    refused_to_members(id, &not_approved(1, 2));
+    refused_to_others(id, NOT_SENDER);
+    // Unknown, to everybody.
+    refused_to_members(99, "no such proposal");
+    refused_to_others(99, "no such proposal");
     assert_eq!(issuer_of(&chain, 711), None);
 
     // Approved, then expired before it is sent.
@@ -742,15 +773,23 @@ fn the_send_is_refused_for_what_is_not_approved_known_or_in_time(
     chain.start_block_after(MicroSeconds::from_ticks(
         (MIN_LIFETIME as i64 + 5) * 1_000_000,
     ));
-    refused_to_all(id, "proposal expired");
+    refused_to_members(id, "proposal expired");
+    refused_to_others(id, NOT_SENDER);
     assert_eq!(issuer_of(&chain, 711), None);
     assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
 
-    // Another account's approved proposal, sent by the board (signed by
-    // two of its members: the board pays): it runs as the account it is
-    // of, never as the sender.
+    // Another account's approved proposal, sent by the board, which may
+    // propose there (signed by two of the board's members: the board
+    // pays): it runs as the account it is of, never as the sender.
     let other = account!("other");
-    role(&chain, other, &[ALICE], 1);
+    role_with(
+        &chain,
+        other,
+        vec![member(ALICE, APPROVE), member(BOARD, PROPOSE)],
+        1,
+        1,
+        false,
+    );
     ok(push(
         &chain,
         vec![Wrapper::pack_from(ALICE).propose(other, vec![mint(other, 712)], "x".into(), None)],
@@ -763,6 +802,152 @@ fn the_send_is_refused_for_what_is_not_approved_known_or_in_time(
     ok(trace);
     assert_eq!(issuer_of(&chain, 712), Some(other));
     assert_eq!(closed(&chain, other, theirs).unwrap().by, BOARD);
+    Ok(())
+}
+
+// FAULT: anybody may send what is approved (somebody who is no member
+// picks the moment the account acts, and puts actions of their own around
+// the account's in one transaction); or a member who may only view may;
+// or the account itself may; or the send is kept to those who approved
+// it, or to those who may approve (a member who may propose, or an
+// approver who has not approved, cannot send what the others approved);
+// or who may send is not read from the account's people as they are now
+// (the proposer of a proposal keeps its send after being made a viewer);
+// or those who may not send are told how the proposal stands.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn who_may_propose_may_send_whoever_approved_and_nobody_else_may(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, c, d] = four_keyed(&chain);
+    let e = key(7);
+    keyed_account(&chain, ERIN, &e);
+    // One approval sends. Alice and bob approve, carol proposes, dave
+    // views; erin (with a key) and the asker (with none) are no members.
+    let people = |carol: u8, dave: u8| {
+        vec![
+            member(ALICE, APPROVE),
+            member(BOB, APPROVE),
+            member(CAROL, carol),
+            member(DAVE, dave),
+        ]
+    };
+    role_with(&chain, BOARD, people(PROPOSE, VIEW), 1, 1, false);
+    let sent_by = |who: AccountNumber, keys: &[&SigningKey], id: u64| {
+        push(
+            &chain,
+            vec![Wrapper::pack_from(who).sendPreApproved(id)],
+            keys,
+        )
+    };
+    let proposed_by = |who: AccountNumber, key: &SigningKey, nft: u32| -> u64 {
+        ok(push(
+            &chain,
+            vec![Wrapper::pack_from(who).propose(BOARD, vec![mint(BOARD, nft)], "x".into(), None)],
+            &[key],
+        ));
+        chain
+            .open::<_, ProposalTable>()
+            .get_index_by_account()
+            .range((BOARD, 0)..=(BOARD, u64::MAX))
+            .last()
+            .unwrap()
+            .id
+    };
+    let approved_by = |approvals: &[crate::tables::Approval]| -> Vec<AccountNumber> {
+        approvals.iter().map(|a| a.member).collect()
+    };
+    // What a refused send leaves: the proposal as it was, approved by
+    // alice and ready, and nothing run.
+    let still_ready = |id: u64, nft: u32| {
+        assert_eq!(
+            approved_by(&stored(&chain, id).unwrap().approvals),
+            vec![ALICE]
+        );
+        assert!(closed(&chain, BOARD, id).is_none());
+        assert_eq!(issuer_of(&chain, nft), None);
+    };
+
+    // Alice's proposal has the one approval it needs, hers: it is ready.
+    let first = proposed_by(ALICE, &a, 741);
+
+    // Somebody who is no member: with no key, with a key of their own,
+    // and with an action of their own in front of the send in one
+    // transaction (what an outsider's send would be for).
+    refused(sent_by(ASKER, &[], first), NOT_SENDER);
+    still_ready(first, 741);
+    refused(sent_by(ERIN, &[&e], first), NOT_SENDER);
+    still_ready(first, 741);
+    refused(
+        push(
+            &chain,
+            vec![
+                mint(ASKER, 749),
+                Wrapper::pack_from(ASKER).sendPreApproved(first),
+            ],
+            &[],
+        ),
+        NOT_SENDER,
+    );
+    assert_eq!(issuer_of(&chain, 749), None);
+    still_ready(first, 741);
+    // A member who may only view: in the words a viewer who proposes is
+    // told.
+    refused(sent_by(DAVE, &[&d], first), ONLY_VIEW);
+    still_ready(first, 741);
+    // The account itself, by the key of one member (enough for an
+    // ordinary action of its own): it is no member of itself.
+    refused(sent_by(BOARD, &[&a], first), NOT_SENDER);
+    still_ready(first, 741);
+
+    // A member who may propose, and approves nothing, sends it: it runs
+    // as the account, and her send was no approval.
+    let trace = sent_by(CAROL, &[&c], first);
+    assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![BOARD]);
+    ok(trace);
+    assert_eq!(issuer_of(&chain, 741), Some(BOARD));
+    let ended = closed(&chain, BOARD, first).unwrap();
+    assert_eq!((ended.outcome, ended.by), (EXECUTED, CAROL));
+    assert_eq!(approved_by(&ended.approvals), vec![ALICE]);
+
+    // An approver who has not approved it sends the next.
+    let second = proposed_by(ALICE, &a, 742);
+    ok(sent_by(BOB, &[&b], second));
+    assert_eq!(issuer_of(&chain, 742), Some(BOARD));
+    let ended = closed(&chain, BOARD, second).unwrap();
+    assert_eq!((ended.outcome, ended.by), (EXECUTED, BOB));
+    assert_eq!(approved_by(&ended.approvals), vec![ALICE]);
+
+    // Those who may not send are told that, and nothing of how the
+    // proposal stands: one that lacks its approval (carol's own: a
+    // proposer's carries none) is refused to them in the same words,
+    // and to carol for what it lacks. One there is not, is not there.
+    let third = proposed_by(CAROL, &c, 743);
+    refused(sent_by(ASKER, &[], third), NOT_SENDER);
+    refused(sent_by(DAVE, &[&d], third), ONLY_VIEW);
+    refused(sent_by(CAROL, &[&c], third), &not_approved(0, 1));
+    refused(sent_by(ASKER, &[], 99), "no such proposal");
+    refused(sent_by(DAVE, &[&d], 99), "no such proposal");
+
+    // WHO MAY SEND IS WHO MAY PROPOSE NOW. The board changes its people
+    // (alice's key is enough: one approval changes control here): dave
+    // proposes, carol views. Alice approves carol's proposal.
+    ok(push(
+        &chain,
+        vec![set_record(BOARD, people(VIEW, PROPOSE), 1, 1, false)],
+        &[&a],
+    ));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(ALICE).approve(third)],
+        &[&a],
+    ));
+    // Carol proposed it, and views now: not hers to send.
+    refused(sent_by(CAROL, &[&c], third), ONLY_VIEW);
+    still_ready(third, 743);
+    // Dave, who could not, can.
+    ok(sent_by(DAVE, &[&d], third));
+    assert_eq!(issuer_of(&chain, 743), Some(BOARD));
+    assert_eq!(closed(&chain, BOARD, third).unwrap().by, DAVE);
     Ok(())
 }
 
@@ -1336,17 +1521,28 @@ fn a_change_of_control_needs_the_control_rule(chain: psibase::Chain) -> Result<(
     ));
     let change = 1;
     assert!(stored(&chain, change).unwrap().control);
-    // whoever sends it: alice with her key (which alone sends an
-    // ordinary action as the board), the board itself by that key,
-    // somebody with none.
-    for (who, keys) in [(ALICE, vec![&a]), (BOARD, vec![&a]), (ASKER, vec![])] {
+    // whichever member sends it: alice with her key (which alone sends
+    // an ordinary action as the board), bob with his.
+    for (who, key) in [(ALICE, &a), (BOB, &b)] {
+        refused(
+            push(
+                &chain,
+                vec![Wrapper::pack_from(who).sendPreApproved(change)],
+                &[key],
+            ),
+            &not_approved(1, 2),
+        );
+    }
+    // The board itself, by alice's key, sends none of its own proposals
+    // (it is no member of itself), and somebody with no key neither.
+    for (who, keys) in [(BOARD, vec![&a]), (ASKER, vec![])] {
         refused(
             push(
                 &chain,
                 vec![Wrapper::pack_from(who).sendPreApproved(change)],
                 &keys,
             ),
-            &not_approved(1, 2),
+            NOT_SENDER,
         );
     }
     // while an ordinary proposal goes with one.
@@ -1355,7 +1551,11 @@ fn a_change_of_control_needs_the_control_rule(chain: psibase::Chain) -> Result<(
         vec![Wrapper::pack_from(ALICE).propose(BOARD, vec![mint(BOARD, 772)], "pay".into(), None)],
         &[&a],
     ));
-    ok(send(&chain, ASKER, 2));
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(BOB).sendPreApproved(2)],
+        &[&b],
+    ));
     assert_eq!(issuer_of(&chain, 772), Some(BOARD));
     assert_eq!(record_of(&chain, BOARD).unwrap(), before);
 
@@ -1942,6 +2142,62 @@ fn an_account_approves_at_another_account_by_a_proposal_of_its_own(
     Ok(())
 }
 
+// FAULT: the send is kept from a member that is itself an account (it
+// sends by a proposal of its own, as itself), so the approval that
+// completes a proposal, given in a role, needs a second round for the
+// send; or the sender that is tested is whoever signed the transaction
+// (a member of the inner account and none of the outer), not the account
+// the send is an action of.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_approval_with_its_send_proposed_at_a_member_account_sends_the_outer_proposal(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (llc, union) = (account!("llc"), account!("union"));
+    for name in [ALICE, BOB, CAROL, DAVE, ERIN, ASKER] {
+        open_account(&chain, name);
+    }
+    role(&chain, llc, &[ALICE, BOB, CAROL], 2);
+    role(&chain, union, &[llc, DAVE, ERIN], 2);
+    let approved_by = |approvals: &[crate::tables::Approval]| -> Vec<AccountNumber> {
+        approvals.iter().map(|a| a.member).collect()
+    };
+
+    // Dave proposes the union's payment: one of two.
+    let payment = propose(&chain, DAVE, union, vec![mint(union, 651)]);
+    // Alice, acting as the LLC, gives the approval that completes it
+    // WITH ITS SEND: the two, proposed at the LLC as the LLC's actions.
+    let pair = propose(&chain, ALICE, llc, approve_and_send(llc, payment));
+    assert_eq!(
+        approved_by(&stored(&chain, payment).unwrap().approvals),
+        vec![DAVE]
+    );
+    // Bob is a member of the LLC and none of the union: the union's
+    // proposal is not his to send,
+    refused(send(&chain, BOB, payment), NOT_SENDER);
+    // but his approval completes the LLC's proposal, and he sends that:
+    // his one transaction. In it the LLC approves the payment and sends
+    // it. The outer send is the LLC's action, and the LLC is a member of
+    // the union: one round, and the payment is made.
+    let trace = push(&chain, approve_and_send(BOB, pair), &[]);
+    assert_eq!(called(&trace, Wrapper::SERVICE, "approve"), vec![BOB, llc]);
+    assert_eq!(
+        called(&trace, Wrapper::SERVICE, "sendPreApproved"),
+        vec![BOB, llc]
+    );
+    assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![union]);
+    ok(trace);
+    assert_eq!(issuer_of(&chain, 651), Some(union));
+    // How each ended says who sent it: the union's, the LLC; the LLC's,
+    // bob.
+    let ended = closed(&chain, union, payment).unwrap();
+    assert_eq!((ended.outcome, ended.by), (EXECUTED, llc));
+    // (In the order the approvals were made.)
+    assert_eq!(approved_by(&ended.approvals), vec![DAVE, llc]);
+    let ended = closed(&chain, llc, pair).unwrap();
+    assert_eq!((ended.outcome, ended.by), (EXECUTED, BOB));
+    Ok(())
+}
+
 // FAULT: while a send runs a proposal's actions, the keys of the
 // transaction (the sender's, who only pays) are read as if the account
 // had brought them: an approval or a proposal the account then makes at
@@ -2045,8 +2301,9 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
 // FAULT: an action a send runs, calling back into this service as the
 // account, gets what nobody else would: the proposal that is being sent
 // is still there (sent twice, or without end), another proposal of the
-// account goes without its approvals because the account itself sends
-// it, or the account approves its own.
+// account goes because the account itself sends it (with its approvals
+// or without: the account is no member of itself), or the account
+// approves its own.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn a_sent_action_that_calls_back_into_the_service_gains_nothing(
     chain: psibase::Chain,
@@ -2072,8 +2329,9 @@ fn a_sent_action_that_calls_back_into_the_service_gains_nothing(
     assert_eq!(approvals(id), Some(2));
     assert!(closed(&chain, BOARD, id).is_none());
 
-    // A proposal that sends another of the account's: the other needs
-    // its own approvals, sent by the account or by anybody.
+    // A proposal that sends another of the account's: the account is no
+    // member of itself, so it sends none of its own, and is not told
+    // how the other stands.
     let other = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 792)]);
     let pushes = propose(
         &chain,
@@ -2082,7 +2340,7 @@ fn a_sent_action_that_calls_back_into_the_service_gains_nothing(
         vec![Wrapper::pack_from(BOARD).sendPreApproved(other)],
     );
     assert!(Wrapper::push_from(&chain, BOB).approve(pushes).get()?);
-    refused(send(&chain, BOB, pushes), &not_approved(1, 2));
+    refused(send(&chain, BOB, pushes), NOT_SENDER);
     assert_eq!(issuer_of(&chain, 792), None);
     assert_eq!((approvals(other), approvals(pushes)), (Some(1), Some(2)));
 
@@ -2098,19 +2356,27 @@ fn a_sent_action_that_calls_back_into_the_service_gains_nothing(
     refused(send(&chain, BOB, agrees), "only a member who may approve");
     assert_eq!(approvals(other), Some(1));
 
-    // Once the other has its approvals, the proposal that sends it does:
-    // once, as the account, and then it is gone for everybody.
+    // Once the other has its approvals it is still not the account's to
+    // send: the proposal that would is refused as before and stays, with
+    // the other, as they were.
     assert!(Wrapper::push_from(&chain, CAROL).approve(other).get()?);
     let trace = send(&chain, BOB, pushes);
     assert_eq!(
         called(&trace, Wrapper::SERVICE, "sendPreApproved"),
         vec![BOB, BOARD]
     );
+    assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![]);
+    refused(trace, NOT_SENDER);
+    assert_eq!(issuer_of(&chain, 792), None);
+    assert_eq!((approvals(other), approvals(pushes)), (Some(2), Some(2)));
+    assert!(closed(&chain, BOARD, pushes).is_none());
+    // A member sends it: once, as the account, and then it is gone for
+    // everybody.
+    let trace = send(&chain, BOB, other);
     assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![BOARD]);
     ok(trace);
     assert_eq!(issuer_of(&chain, 792), Some(BOARD));
-    assert_eq!(closed(&chain, BOARD, pushes).unwrap().by, BOB);
-    assert_eq!(closed(&chain, BOARD, other).unwrap().by, BOARD);
+    assert_eq!(closed(&chain, BOARD, other).unwrap().by, BOB);
     for who in [BOB, CAROL] {
         refused(send(&chain, who, other), "no such proposal");
     }
@@ -2184,7 +2450,10 @@ fn members_defined_by_another_service_are_asked_each_time(
     // The definer's answer changes: no action of this service ran, and
     // the new members are the ones that count. Alice's approval does not.
     define(&chain, BOARD, &[CAROL, DAVE], 1);
-    refused(send(&chain, ALICE, id), &not_approved(0, 1));
+    // (Nor is it hers to send any more: who may send is who the definer
+    // says may propose now. Carol may, and has not approved it.)
+    refused(send(&chain, ALICE, id), NOT_SENDER);
+    refused(send(&chain, CAROL, id), &not_approved(0, 1));
     Wrapper::push_from(&chain, BOB)
         .approve(id)
         .match_error("only a member who may approve")?;
