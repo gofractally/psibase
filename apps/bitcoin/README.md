@@ -1,6 +1,6 @@
 # Bitcoin
 
-One app, `bitcoin`, with two parts on one page
+One app, the account `btc`, with two parts on one page
 (gofractally/psibase#2335):
 
 - **Wallet**: a person's own bitcoin. Its keys are the vault's
@@ -23,7 +23,7 @@ apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
   service/            bitcoin: addresses, deposits, withdrawals, batches   -> server/service.wasm
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
-  query/              bitcoin+1                                            -> server/query.wasm
+  query/              btc+1                                                -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account
     src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
@@ -118,12 +118,16 @@ What the drawing left open, and what was chosen (each is small to change):
   are the ones the wallet always had: the app's sub-seed `bitcoin` (a
   24-word phrase, BIP32 on secp256k1; `m/84'/coin'/0'` and
   `m/86'/coin'/0'`) and the phrases a person brought in. They are the
-  vault's keys OF THIS APP'S ACCOUNT: the wallet of `bitcoin` is another
-  wallet than `btcwallet`'s was. Nobody is asked by the vault when a
-  payment is signed: the page's review screen is where a person agrees.
+  vault's keys OF THIS APP'S ACCOUNT (the vault makes an app's sub-seed
+  from the app's account and the name `bitcoin`): the wallet of `btc` is
+  another wallet than `bitcoin`'s was, as that was another than
+  `btcwallet`'s. A wallet is carried over by its recovery phrase: shown
+  by the app at the old account, brought in at the new one. Nobody is
+  asked by the vault when a payment is signed: the page's review screen
+  is where a person agrees.
 - **The bridge**, through the app's own client plugin and nothing else
   (`clientPlugin()`, called AS the account the page shows). The plugin
-  reads `bitcoin+1`'s GraphQL as the signed-in account and sends the
+  reads `btc+1`'s GraphQL as the signed-in account and sends the
   service's own actions (`newAddress`, `withdraw`, `cancel`); the host
   signs. The page fetches nothing of the chain and builds no transaction.
 - **Bitcoin**, for the wallet: public Esplora servers, fetched by the page
@@ -136,7 +140,7 @@ What the drawing left open, and what was chosen (each is small to change):
   Each provider runs `apps/signing/offchain/daemon`; it needs no Bitcoin
   node and knows nothing of Bitcoin.
 - **`tokens`**: the bridge's token, one unit per satoshi. What the bridge
-  credits is HELD FOR the account by the bridge (`bitcoin.<account>.16`),
+  credits is HELD FOR the account by the bridge (`btc.<account>.16`),
   which the account may withdraw into its own balance once it has accepted
   the token. A withdrawal's allowance is taken out of what is held. Nothing
   is minted to, credited to or debited from an account's balance.
@@ -180,7 +184,7 @@ held for the owner, and the service fee to what is held for the treasury.
   (the issuer's own balance) and one transfer into what the bridge holds
   for the account. Lock: one transfer out of it into the bridge's own
   balance. The token has no NFT.
-- The query service is `bitcoin+1` (was the account `r-bitcoin`) and
+- The query service is `btc+1` (was the account `r-bitcoin`) and
   asks for no flag. It used `isPrivileged` to open the relay's, the signing
   service's and the ledger's tables; it now ASKS them (`btcrelay.findState`,
   `findHeader`, `findAt`; `signhash.findRequest`; `tokens.getToken`). What

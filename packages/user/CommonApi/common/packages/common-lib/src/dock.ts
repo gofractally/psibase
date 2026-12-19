@@ -13,7 +13,9 @@
 //   (c) it never navigates the top window, and what would have left the
 //       page is asked of the dock instead: a round of signing in, a link to
 //       another app (the dock shows that app), a link that opens a tab of
-//       its own (the dock opens it).
+//       its own (the dock opens it: for a place of one of the network's
+//       apps, this app's included, the tab is at the dock's own address
+//       for that place, never at the app's own).
 //
 // WHEN A PAGE IS "IN THE DOCK", AND WHY A HOSTILE PARENT CANNOT MAKE IT SO.
 // Never because a message said so. Two things decide, both the browser's:
@@ -994,7 +996,7 @@ const instanceSaid = (state: PeerState, instance: unknown) => {
     state.instance = instance;
     for (const waits of state.instanceWaits?.splice(0) ?? []) waits(instance);
 };
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
+const ACCOUNT_NAME = /^(?=.{1,24}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** What the dock said to this page about the introducer (already known to be the dock's word). */
 export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown; instance?: unknown }) => {
@@ -1327,7 +1329,9 @@ export const dock = {
      * THE TAB GOES TO A PAGE OF THIS APP'S OWN that is shown at the top and never in a frame (an invite's accept
      * page). At the top of its own tab that is a plain move. In the dock the frame may not move the tab (its
      * sandbox): the dock is asked, and goes for the app in front, to an address of that app's own host and no
-     * other (Home `desk.ts` `appMayLeave`). A link with `target="_top"` to this app's own host does the same.
+     * other, AND ONLY FOR AN APP WHOSE HOST KEEPS AN ADDRESS OF ITS OWN (Home `desk.ts` `appMayLeave`: an invitation's
+     * page). Every other app is used in Home and never at its own address: for it the dock shows the page named as a
+     * place of the app, in this frame (`leaveInDock`). A link with `target="_top"` to this app's own host does the same.
      */
     leave(href: string) {
         const to = new URL(href, window.location.href);

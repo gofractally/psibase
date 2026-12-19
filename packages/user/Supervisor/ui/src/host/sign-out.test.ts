@@ -8,7 +8,7 @@ const NET = "https://tokens.net.test";
 const MINE = "https://supervisor.net.test";
 
 const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined, left: (app: string) => Promise<void> = async () => undefined) => {
-    const done = { logout: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[], arrived: [] as string[] };
+    const done = { logout: [] as string[], ended: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[], arrived: [] as string[] };
     return {
         done,
         doors: {
@@ -17,6 +17,8 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
                 done.order.push("logout");
                 await logout(origin);
             },
+            end: async (app: string, account: string) => void done.ended.push(`${app}:${account}`),
+            settled: (app: string) => void done.ended.push(`settled ${app}`),
             left: async (app: string) => {
                 done.left.push(app);
                 done.order.push("left");
@@ -54,6 +56,8 @@ describe("the frame's sign-out", () => {
         expect(done.logout).toEqual([NET]);
         expect(done.written.map((r) => JSON.parse(r))).toEqual([{ current: "alice", accounts: [{ name: "alice" }], apps: { tokens: "", btcwallet: "alice" } }]);
         expect(done.noted).toEqual([]);
+        // AND FOR NO OTHER: another app the record says is entered as the same account keeps its session. Only the dock's sign-out is the person's.
+        expect(done.ended).toEqual([]);
     });
 
     it("where the sign-in pages' record is not seen (kept apart): no record is made here, and the app is noted for the sign-in pages", async () => {

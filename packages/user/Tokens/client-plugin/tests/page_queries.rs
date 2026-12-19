@@ -19,6 +19,90 @@ const TOKENS: &str = include_str!("../../ui/src/queries/tokens.graphql");
 const GROUPS: &str = include_str!("../../ui/src/queries/groups.graphql");
 const FIGURES: &str = include_str!("../../ui/src/queries/figures.graphql");
 
+/// Every query of the page that reads a token's details (the page holds
+/// each answer to one shape, `zTokenInfo`: a member the query does not
+/// select is not there, and the page then has no token at all).
+const TOKEN_READERS: [(&str, &str); 9] = [
+    ("wallet", WALLET),
+    ("tokens", TOKENS),
+    ("groups", GROUPS),
+    ("figures", FIGURES),
+    ("token", TOKEN),
+    (
+        "findToken",
+        include_str!("../../ui/src/queries/findToken.graphql"),
+    ),
+    (
+        "issuedTokens",
+        include_str!("../../ui/src/queries/issuedTokens.graphql"),
+    ),
+    (
+        "keptByIssuer",
+        include_str!("../../ui/src/queries/keptByIssuer.graphql"),
+    ),
+    (
+        "acceptance",
+        include_str!("../../ui/src/queries/acceptance.graphql"),
+    ),
+];
+const TOKEN: &str = include_str!("../../ui/src/queries/token.graphql");
+
+/// WHETHER A TOKEN KEEPS A RECORD OF ITS TRANSFERS is part of what the
+/// page reads of a token, and is said again when the chain changes it:
+/// the issuer's page offers "Keep a record from now on" from it, and
+/// stops offering it when the record is on, with nothing asked again.
+///
+/// The faults this catches: a query of the page that reads a token's
+/// details without this member (the page's shape of a token requires it:
+/// every token the query answers is then refused by the page); the
+/// plugin not saying the setting again when it changes.
+#[test]
+fn a_token_as_the_page_reads_it_says_whether_it_keeps_a_record_of_its_transfers() {
+    let subscription = start();
+    answer(subscription, 40);
+    let token = Prepared::new(TOKEN);
+    let page = open(7, token.request(r#"{"id":1}"#));
+    let said = token.read(&item(page).answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    assert_eq!(
+        said["data"]["token"]["keepsHistory"],
+        serde_json::Value::Bool(false),
+        "{said}"
+    );
+    // Its issuer turns the record on (settings 16 | 8): said again.
+    block(
+        subscription,
+        41,
+        vec![Event::TokenFlagsSet {
+            token: 1,
+            flags: 24,
+        }],
+    );
+    let said = token.read(&last(page).answer);
+    assert_eq!(
+        (
+            &said["data"]["token"]["issuerSeesAll"],
+            &said["data"]["token"]["keepsHistory"]
+        ),
+        (
+            &serde_json::Value::Bool(true),
+            &serde_json::Value::Bool(true)
+        ),
+        "{said}"
+    );
+    // And every other query that reads a token's details reads it too,
+    // wherever it reads them.
+    for (name, text) in TOKEN_READERS {
+        Prepared::new(text);
+        assert_eq!(
+            (name, text.matches(" keepsHistory ").count()),
+            (name, text.matches(" issuerSeesAll ").count()),
+            "each token a query of the page reads says whether it keeps a record"
+        );
+        assert!(text.contains(" issuerSeesAll "), "{name} reads no token");
+    }
+}
+
 #[test]
 fn the_pages_figures_query_and_its_answer() {
     let subscription = start();

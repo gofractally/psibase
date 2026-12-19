@@ -25,7 +25,7 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { type Beside, transferOfBeside } from "./beside";
-import { failure } from "./failure";
+import { failure, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -53,7 +53,8 @@ export type ToHost =
           floor?: number;
       }
     /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
-    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean }
+    /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
+    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
     | { t: "view-module"; ch: string; id: number }
     | { t: "views"; ch: string; id: number; apps: string[] }
@@ -77,8 +78,11 @@ export type ToHost =
     | { t: "undecided"; ch: string; app: string; request: string }
     /** The page asks to go where its refusal pointed (host.ts `proceed`). */
     | { t: "proceed"; ch: string; hop: string }
+    /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
+    | { t: "background-answer"; ch: string; ask: number; answer: string }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
-    | { t: "submitted"; n: number; ok: false; error: string }
+    /** `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known. */
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -197,7 +201,11 @@ export const serveHost = (
      * up); undefined, the node could not be asked. Not given: never checked.
      */
     stillTaken?: (hello: Extract<ToHost, { t: "hello" }>, token: string) => Promise<boolean | undefined>,
+    /** The last frame that was on this host is gone and the host has been ended: see `lastGone`. */
+    whenEmpty?: () => void,
 ) => {
+    /** Frames that have connected and not yet said who they are. */
+    let arriving = 0;
     let host: Promise<ClientHost> | undefined;
     let first: Extract<ToHost, { t: "hello" }> | undefined;
     let token: string | undefined;
@@ -403,9 +411,49 @@ export const serveHost = (
         else start();
     };
 
+    /**
+     * NO FRAME IS ON THIS HOST ANY MORE (the account in front changed in the last frame that was on it, or that frame
+     * is gone): the host ENDS, with every plugin instance it started, and `whenEmpty` is told (a worker closes
+     * itself: worker.ts). Not while a frame has connected and not yet said who it is. What the plugins saved is in
+     * their store; a frame that enters this account again starts them anew.
+     *
+     * NOT IN THE MIDDLE OF A CALL: a call a plugin was given before its page went is not stopped by the page going
+     * (host.ts `underWay`), and what it has left to do by itself (keeping what the node answered in its tables,
+     * `table_apply`; a read it makes after its write) is done first: the host ends when the last such call is
+     * answered and the last such write is kept (`settled`), AND NO LATER THAN `LAST_CALLS_MS` AFTER THE LAST FRAME
+     * WENT. AT THE BOUND it ends as it is: a call still under way is given up where it stands, as every call was
+     * before there was this wait (its page is gone; nobody was to be answered). Until it has ended it is the host:
+     * A FRAME THAT COMES MEANWHILE IS SERVED BY IT, and it does not end.
+     * (What needs the page cannot be finished here whatever is waited: a transaction is signed and sent by the frame
+     * of the page that asked, `submit`; with the frame gone it is refused, "the page … that asked for this is gone".)
+     */
+    let emptying: object | undefined;
+    const lastGone = () => {
+        if (frames.size > 0 || arriving > 0 || emptying) return;
+        const ending = host;
+        const mine = (emptying = {});
+        const end = () => {
+            if (emptying !== mine) return;
+            emptying = undefined;
+            // (A frame has connected meanwhile and not yet said who it is: kept. One that has said so made this
+            // wait void already, at its hello. When it goes, this is asked anew.)
+            if (arriving > 0) return;
+            if (host === ending) {
+                host = undefined;
+                if (ending) void ending.then((h) => h.end(), () => undefined);
+            }
+            whenEmpty?.();
+        };
+        if (!ending) return end();
+        // (A host that could not be made has nothing under way.)
+        void ending.then((h) => h.settled()).then(end, end);
+        clock.setTimeout(end, LAST_CALLS_MS);
+    };
+
     const gone = (frame: Connected) => {
         if (!frames.delete(frame)) return;
         void host?.then((h) => frame.channels.forEach((c) => h.detach(c)));
+        lastGone();
         for (const [n, w] of waiting)
             if (w.frame === frame) {
                 waiting.delete(n);
@@ -427,13 +475,21 @@ export const serveHost = (
     return (port: Port<ToHost, FromHost>) => {
         const frame: Connected = { port, channels: new Map() };
         let greeted = false;
+        let arrived = false;
+        arriving++;
         port.onMessage((message) => {
             if (message.t === "hello") {
+                if (!arrived) {
+                    arrived = true;
+                    arriving--;
+                }
                 if (first && (message.user !== first.user || message.chain !== first.chain))
                     return port.post({ t: "refused", reason: "this host is another account's" });
                 first ??= message;
                 greeted = true;
                 frames.add(frame);
+                // (A host that was about to end for want of a frame has one: when this one goes, it is asked anew.)
+                emptying = undefined;
                 whenGone(message.lock, () => gone(frame));
                 // Only a block number is taken, and only upwards (a frame that joins a live host too).
                 const says = statedBlock(message.floor);
@@ -460,7 +516,7 @@ export const serveHost = (
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
                 if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
-                else asked.reject(new Error(message.error));
+                else asked.reject(message.sent === true ? markSent(new Error(message.error)) : new Error(message.error));
                 return;
             }
             if (message.t === "outside-answer") {
@@ -487,6 +543,7 @@ export const serveHost = (
                     // (Only the one mark is taken: ./shell.ts.)
                     ...(isShell(message.shell) ? { shell: message.shell } : {}),
                     ...(message.terminal === true ? { terminal: true } : {}),
+                    ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -567,6 +624,11 @@ export const serveHost = (
                 const channel = frame.channels.get(message.ch);
                 if (channel && typeof message.app === "string" && typeof message.request === "string")
                     void host?.then((h) => h.undecided(channel, message.app, message.request), () => undefined);
+            } else if (message.t === "background-answer") {
+                const channel = frame.channels.get(message.ch);
+                const answer = message.answer;
+                if (channel && typeof message.ask === "number" && (answer === "allow" || answer === "not-now" || answer === "undecided"))
+                    void host?.then((h) => h.backgroundAnswered(channel, message.ask, answer), () => undefined);
             } else if (message.t === "network-name") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
@@ -585,6 +647,13 @@ export const serveHost = (
     };
 };
 
+/**
+ * How long a host no frame is on is given to finish the calls under way (remote.ts `lastGone`). A call that needs
+ * nothing but the node answers in a second or two; ten covers a slow node, and is short enough that an account left
+ * (a role switched away from) does not keep its plugins for long.
+ */
+export const LAST_CALLS_MS = 10_000;
+
 /** Two ends in one context: what one posts the other receives, a turn later, in order. */
 export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromHost, ToHost> } => {
     let toHost: ((m: ToHost) => void) | undefined;
@@ -598,7 +667,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -642,7 +711,7 @@ export const remoteHost = (
             const answer = (work: Promise<Submitted>) =>
                 work.then(
                     ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),
-                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}) }),
                 );
             // Signed only for a page this frame still has.
             const channel = channels.get(message.ch);
@@ -659,7 +728,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);
@@ -699,6 +768,10 @@ export const remoteHost = (
         undecided(channel, app, request) {
             const ch = names.get(channel);
             if (ch !== undefined) port.post({ t: "undecided", ch, app, request });
+        },
+        backgroundAnswered(channel, ask, answer) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "background-answer", ch, ask, answer });
         },
         viewModule(channel, id) {
             const ch = names.get(channel);

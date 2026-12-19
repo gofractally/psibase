@@ -9,11 +9,12 @@ import { door } from "./door";
 import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
-import { createPql } from "./pql";
+import { OWN_NAMES, createPql } from "./pql";
 import { refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
+import { idbBackground, memoryBackground } from "./background-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
@@ -157,11 +158,14 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             if (res.status === 404) return undefined;
             throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));
         },
-        query: async (app, contentType, body, atLeast) => (await post(app, contentType, body, true, atLeast)).body,
+        // WHOSE PART OF THE ACCOUNT NAMES an answer is read with (pql.ts, `namesOf`): `read` is a plugin's
+        // read of its own service, and uses that app's; `query` and `stamped` are the host's own questions
+        // (host.ts makes no plugin's read with them), and use the host's own, which no app shares.
+        query: async (app, contentType, body, atLeast) => (await post(app, contentType, body, true, atLeast, OWN_NAMES)).body,
         read: (app, contentType, body, atLeast) => post(app, contentType, body, true, atLeast),
         // The host's own question (the network's name): a refusal of it fails that question and
         // does not put the user's sign-in in doubt (a guest without a token is refused it).
-        stamped: (app, contentType, body, atLeast) => post(app, contentType, body, false, atLeast),
+        stamped: (app, contentType, body, atLeast) => post(app, contentType, body, false, atLeast, OWN_NAMES),
         // The node stamps every answer with its head (`Psibase-Block`): the chain id at the supervisor's
         // own origin is the smallest there is, needs nobody's token and, from here, no preflight.
         // (It carries no floor: it is asked to learn where the node IS.)
@@ -181,6 +185,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
+        // (No IndexedDB: no switch is on in this context, and nothing is sent in the background.)
+        backgroundStore: typeof indexedDB !== "undefined" ? idbBackground(indexedDB) : memoryBackground(),
         outside: env.outside,
         appKeys: env.appKeys,
         now: () => Date.now(),

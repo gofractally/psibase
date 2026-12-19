@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { type Channel, ClientHost, type HostDeps, type Payload, TOKEN_ASKED_MS } from "./host";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
-const made = (answers: ("refused" | "none")[]) => {
+const made = (answers: ("refused" | "broken" | "none")[]) => {
     let loads = 0;
     const timers: { run: () => void; ms: number }[] = [];
     const host = new ClientHost({
@@ -16,6 +16,7 @@ const made = (answers: ("refused" | "none")[]) => {
         loadPlugin: async () => {
             const answer = answers[Math.min(loads++, answers.length - 1)];
             if (answer === "refused") throw new Error("not-signed-in: the network no longer takes this sign-in");
+            if (answer === "broken") throw new Error("Out of memory");
             return undefined;
         },
         subscribed: { get: async () => false, set: async () => undefined },
@@ -71,6 +72,27 @@ describe("a page whose app's client plugin could not be had", () => {
         h.host.end();
         h.timers[0].run();
         expect(shop.states()).toEqual(["starting"]);
+    });
+    it("because it could not be STARTED, once: the page is told why; when the page asks again (a live query) and the start then comes to something, the page is told that, not left with the old reason", async () => {
+        const h = made(["broken", "none"]);
+        const shop = h.page("shop");
+        const other = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        expect(shop.states()).toEqual(["starting", "stale: Out of memory"]);
+        // The person presses "Try again": the page opens its live query anew, which has the plugin started.
+        h.host.live(shop.channel, 1, new Uint8Array([1]));
+        await turns();
+        expect(h.loads()).toBe(2);
+        // (Here the node then says the app has none; with a plugin there the page would be live.)
+        expect(shop.states().slice(2)).toEqual(["starting", "stale: shop has no client plugin"]);
+        // A page that was not told of a failed start is told nothing more by another page's asking.
+        h.host.attach(other.channel);
+        await turns();
+        const before = other.states().length;
+        h.host.live(shop.channel, 2, new Uint8Array([1]));
+        await turns();
+        expect(other.states().length).toBe(before);
     });
     it("because the app HAS none (the node said `not there`): that is kept, and a renewed token asks nothing again", async () => {
         const h = made(["none"]);

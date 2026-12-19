@@ -1,7 +1,9 @@
 // What the views of the sign-in page share.
+import { accountNamePattern, freeAccountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { type GuestSession } from "../guest-session";
 import { type Network } from "./device";
 import { type Carried, type Unlocked } from "./passkey";
+import { noteResponse, noteSending } from "../host/signed-log";
 import { requireInBlock } from "./push-reply";
 
 export type View =
@@ -109,6 +111,7 @@ export const setLinks = (
 /** Sends a transaction the node prepared, and waits until it is in a published block. */
 export const pushPreparedToBlock = async (transactOrigin: string, hex: string) => {
     const bytes = Uint8Array.from(hex.match(/.{2}/g) ?? [], (b) => parseInt(b, 16));
+    const sent = noteSending(bytes, { path: "prepared" }, transactOrigin);
     const res = await fetch(`${transactOrigin}/push_transaction?wait_for=block`, {
         method: "POST",
         headers: {
@@ -117,6 +120,7 @@ export const pushPreparedToBlock = async (transactOrigin: string, hex: string) =
         },
         body: new Blob([bytes.buffer as ArrayBuffer]),
     });
+    noteResponse(sent, res);
     await requireInBlock(res);
 };
 
@@ -127,5 +131,5 @@ export const pushPreparedToBlock = async (transactOrigin: string, hex: string) =
  */
 export const SAY_ONCE_KEY = "psibase.sign-in.say-once.v1";
 
-export const NAME_RULE = /^[a-z][a-z0-9-]{7,9}$/;
-export const ANY_NAME_RULE = /^[a-z][a-z0-9-]{0,9}$/;
+export const NAME_RULE = freeAccountNamePattern;
+export const ANY_NAME_RULE = accountNamePattern;

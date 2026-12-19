@@ -186,6 +186,55 @@ describe("what you say of yourself", () => {
         expect(p.words("shown-name")).toBe("Alice");
     });
 
+    it("nothing could be read (the plugin could not be started): the reason is said, ONE control asks again, and the answer then shows", () => {
+        const dummy = makeDummy({ mine: ALICE });
+        dummy.unreadable("It could not be started.");
+        const p = page(dummy);
+        expect([p.words("save-status"), p.at("save-status").className, p.words("granted")]).toEqual(["It could not be started.", "note bad", "It could not be started."]);
+        expect(p.all("retry").length).toBe(1);
+        expect(p.can("retry")).toBe(true);
+        // Asked again while it still cannot be read: said again, the control stays.
+        p.press("retry");
+        expect([dummy.calls, p.words("save-status"), p.can("retry")]).toEqual([["retry"], "It could not be started.", true]);
+        // It can be read now: nothing changes until the person asks.
+        dummy.readable();
+        expect(p.words("shown-name")).toBe("@alice");
+        p.press("retry");
+        expect([p.words("shown-name"), p.value("display-name"), p.words("save-status"), p.words("granted")]).toEqual(["Alice", "Alice", "", "No app reads profiles for you."]);
+        expect(p.at("retry").hidden).toBe(true);
+    });
+
+    it("a profile that was never read: the fields can be typed in, NOTHING CAN BE SAVED over it, and what was typed stays when it is read", async () => {
+        const dummy = makeDummy({ mine: ALICE });
+        dummy.unreadable("It could not be started.");
+        const p = page(dummy);
+        p.type("display-name", "Alice typing");
+        expect(p.can("save")).toBe(false);
+        // (Also by the form's own submit, which a key press makes without the button.)
+        p.root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+        await settled();
+        expect(dummy.calls).toEqual([]);
+        dummy.readable();
+        p.press("retry");
+        // What was typed is kept; what was not typed is as the network has it; and now it can be saved, as a change of the name only.
+        expect([p.value("display-name"), p.value("bio"), p.can("save")]).toEqual(["Alice typing", "of the host", true]);
+        p.press("save");
+        await settled();
+        expect(dummy.calls).toEqual(["retry", `save ${JSON.stringify({ words: { displayName: "Alice typing", bio: "of the host" }, provider: null })}`]);
+    });
+
+    it("one answer that could not be read after the profile was shown: the control asks again, and nobody signed in is offered none", () => {
+        const p = open();
+        expect(p.at("retry").hidden).toBe(true);
+        p.dummy.failMine("It could not be read.");
+        expect(p.can("retry")).toBe(true);
+        p.press("retry");
+        expect([p.at("retry").hidden, p.words("save-status")]).toEqual([true, ""]);
+        p.dummy.failMine("It could not be read.");
+        p.dummy.signIn("");
+        expect(p.at("retry").hidden).toBe(true);
+    });
+
     it("another account: nothing of the first is left, and the other's profile is shown", () => {
         const p = open({ decisions: { permissions: [{ app: "chat", since: NOW }] } });
         p.type("display-name", "Alice typing");

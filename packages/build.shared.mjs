@@ -19,7 +19,14 @@ const NOT_SOURCE = new Set(['target', '.tmp', 'dist', '.vite-cache', '.svelte-ki
 //   record() - to be called after the build succeeded: stores the sources'
 //              hashes. A build that failed stores nothing, so the next
 //              run builds again.
-export function checkBuild(projectDir, buildDirs = []) {
+//
+// `implied` is for what a source reaches by a path that leaves every
+// listed directory: each entry is { mark, source }, and `source` (a file
+// or a directory) is a source of this build too when a file of
+// `buildDirs` has the text `mark` in it. An implied source that is not
+// there is left out: the build that needs it fails by itself, and one
+// that only mentions it needs nothing.
+export function checkBuild(projectDir, buildDirs = [], implied = []) {
   // Validate source directories and output parent directories exist
   for (const { source, output } of buildDirs) {
     if (!fs.existsSync(source)) {
@@ -36,14 +43,26 @@ export function checkBuild(projectDir, buildDirs = []) {
   }
 
   const inputs = new Set();
+  // The marks of `implied` found so far, looked for in the listed sources
+  // only (not in an implied source's own files).
+  const found = new Set();
+  let marks = implied.map(({ mark }) => mark);
+
+  function hashFile(file, fileHashes) {
+    inputs.add(file);
+    const content = fs.readFileSync(file);
+    for (const mark of marks) {
+      if (!found.has(mark) && content.includes(mark)) found.add(mark);
+    }
+    const hash = createHash('md5');
+    hash.update(content);
+    fileHashes.set(path.relative(projectDir, file), hash.digest('hex'));
+  }
 
   function calculateFileHashes(dir, fileHashes) {
     if (!fs.statSync(dir).isDirectory()) {
       // A single file named as a source
-      inputs.add(dir);
-      const hash = createHash('md5');
-      hash.update(fs.readFileSync(dir));
-      fileHashes.set(path.relative(projectDir, dir), hash.digest('hex'));
+      hashFile(dir, fileHashes);
       return;
     }
     // The directory itself is an input: a file added to it or removed
@@ -55,10 +74,7 @@ export function checkBuild(projectDir, buildDirs = []) {
         if (NOT_SOURCE.has(item)) continue;
         calculateFileHashes(filePath, fileHashes);
       } else {
-        inputs.add(filePath);
-        const hash = createHash('md5');
-        hash.update(fs.readFileSync(filePath));
-        fileHashes.set(path.relative(projectDir, filePath), hash.digest('hex'));
+        hashFile(filePath, fileHashes);
       }
     }
   }
@@ -67,6 +83,13 @@ export function checkBuild(projectDir, buildDirs = []) {
   const currentFileHashes = new Map();
   for (const { source } of buildDirs) {
     calculateFileHashes(source, currentFileHashes);
+  }
+  // ...and for what those sources reach outside them
+  marks = [];
+  for (const { mark, source } of implied) {
+    if (found.has(mark) && fs.existsSync(source)) {
+      calculateFileHashes(source, currentFileHashes);
+    }
   }
 
   const cacheFile = path.resolve(projectDir, '.vite-cache/hash.json');

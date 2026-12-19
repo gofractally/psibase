@@ -831,6 +831,50 @@ fn change<L: Ledger>(l: &mut L, token: Tid, what: Change, value: u64, by: Accoun
     );
 }
 
+/// THE CHAINS A TRANSFER IS PUT ON. For each of its two addresses whose
+/// row has `terms::LINKS` (`from_linked`, `to_linked`): the pair of that
+/// row's trustee and each OTHER account among the two addresses'
+/// trustees and beneficiaries. Each distinct pair once: its head row is
+/// read (the number of the pair's transfer before this one), rewritten
+/// with this transfer's number, and the link goes into the log entry.
+/// WHERE NEITHER ROW HAS THE BIT NOTHING IS READ AND NOTHING WRITTEN.
+fn link<L: Ledger>(
+    l: &mut L,
+    seq: Seq,
+    from: &Addr,
+    from_linked: bool,
+    to: &Addr,
+    to_linked: bool,
+) -> Vec<log::Link> {
+    if !from_linked && !to_linked {
+        return Vec::new();
+    }
+    let all = dedup(vec![
+        from.trustee,
+        from.beneficiary,
+        to.trustee,
+        to.beneficiary,
+    ]);
+    let mut pairs: Vec<(Account, Account)> = Vec::new();
+    for (linked, trustee) in [(from_linked, from.trustee), (to_linked, to.trustee)] {
+        if linked {
+            for other in all.iter().filter(|other| **other != trustee) {
+                pairs.push(log::pair(trustee, *other));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+        .into_iter()
+        .map(|(a, b)| {
+            let prev = l.pair_head(a, b).unwrap_or(0);
+            l.set_pair_head(a, b, Some(seq));
+            log::Link { a, b, prev }
+        })
+        .collect()
+}
+
 // ---- moving funds: the rule ----
 
 /// Where the funds of a transfer come from.
@@ -1177,12 +1221,13 @@ fn transfer<L: Ledger>(
     let dest = arrive(&mut w, sender, from, to, flags, expect, seq)?;
 
     // ---- move them ----
-    let (from_terms, from_orders) = match source {
+    // (`linked`: whether the row at each end has `terms::LINKS`.)
+    let (from_terms, from_orders, from_linked) = match source {
         Source::Unissued => {
             let mut totals = w.totals();
             totals.issued += amount; // (`leave` checked it against max_issued)
             w.set_totals(totals);
-            (0, 0)
+            (0, 0, false)
         }
         Source::Row(i) => {
             let row = slot_at(&mut w.rows, i)
@@ -1190,15 +1235,19 @@ fn transfer<L: Ledger>(
                 .as_mut()
                 .ok_or(Error::Insufficient)?;
             row.amount -= amount; // (`leave` checked it)
-            (if from.is_own() { 0 } else { row.terms }, row.orders)
+            (
+                if from.is_own() { 0 } else { row.terms },
+                row.orders,
+                row.terms & terms::LINKS != 0,
+            )
         }
     };
-    let (now_at, to_terms) = match dest {
+    let (now_at, to_terms, to_linked) = match dest {
         Dest::Retired => {
             let mut totals = w.totals();
             totals.retired = totals.retired.checked_add(amount).ok_or(Error::Overflow)?;
             w.set_totals(totals);
-            (*to, 0)
+            (*to, 0, false)
         }
         Dest::Row(i, at, opens_with) => {
             let row = slot_at(&mut w.rows, i).now.get_or_insert(Row {
@@ -1207,12 +1256,17 @@ fn transfer<L: Ledger>(
                 orders: 0,
             });
             row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
-            (at, if at.is_own() { 0 } else { row.terms })
+            (
+                at,
+                if at.is_own() { 0 } else { row.terms },
+                row.terms & terms::LINKS != 0,
+            )
         }
     };
     let supply = if w.totals_changed { w.totals } else { None };
     let holders = w.finish();
     count(l, &record, from, &now_at, amount, holders, seq);
+    let links = link(l, seq, from, from_linked, &now_at, to_linked);
     // THE LOG ENTRY, under the transfer's number: the one row that keeps
     // the memo and the data.
     l.log(
@@ -1226,6 +1280,7 @@ fn transfer<L: Ledger>(
             by: sender,
             memo: memo.into(),
             data: data.into(),
+            links,
         },
         listed(record.flags),
     );
@@ -1864,6 +1919,8 @@ fn issuer_event<L: Ledger>(
             by: sender,
             memo: memo.into(),
             data: data.into(),
+            // (No row moved: nothing is linked.)
+            links: Vec::new(),
         },
         listed(t.flags),
     );

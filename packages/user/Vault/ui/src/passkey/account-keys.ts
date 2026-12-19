@@ -3,13 +3,16 @@
 //
 //   H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //
-//   W, THE SECRET EVERYTHING IS MADE OF: 64 bytes, arrived at in one of three ways, and no network is in it:
-//     a passkey that answers  : W = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ), where `answer` is
-//                               the passkey's answer to its ONE input, `prfInput()` (`widened`)
-//     a secret key, typed     : W = the 64 bytes typed, as they are (secret-key.ts)
-//     a passkey's password    : W = the 64 bytes of the password, as they are (fallback.ts: a passkey that answers
+//   THE ROOT, WHAT EVERYTHING OF ONE PERSON ON ONE NETWORK IS MADE OF: 64 bytes, arrived at in one of three ways:
+//     a passkey that answers  : W    = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ), where `answer` is
+//                               the passkey's answer to its ONE input, `prfInput()` (`widened`); no network is in W
+//                               root = H(1, W[64])                     (`rootFrom`: this network's root of the passkey)
+//     a secret key, typed     : root = the 64 bytes typed, as they are (`rootFromSecretKey`; secret-key.ts)
+//     a passkey's password    : root = the 64 bytes of the password, as they are (fallback.ts: a passkey that answers
 //                               nothing works together with a password of 64 random bytes)
-//   root          = H(1, W[64])                                            64 bytes
+//   A SECRET KEY IS THE ROOT OF ONE NETWORK, written as 128 hex characters, and what is shown as a person's secret
+//   key is their root here (secret-key.ts `exportedSecretKey`): it opens their accounts on this network without the
+//   passkey, and nothing of theirs on any other (there the same 64 bytes are the root of accounts nobody has).
 //   owner seed    = H(3, root[64],      account u64le, ownerSeq  u64le)    64 bytes
 //   active seed   = H(4, ownerSeed[64], account u64le, activeSeq u64le)    64 bytes
 //   guest seed    = H(2, root[64])                                         64 bytes
@@ -27,6 +30,7 @@
 //
 // The root and the owner seed exist only while a passkey prompt is being
 // acted on. Nothing in this module stores anything.
+import { accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
 import { sha512 } from "@noble/hashes/sha512";
@@ -36,7 +40,7 @@ import { secp256k1PrivateKey } from "./signer-rules";
 
 export const SUITE = 3;
 
-/** How long the secret W, a root and every seed are. */
+/** How long a passkey's secret W, a root and every seed are. */
 export const WIDE = 64;
 
 /**
@@ -49,7 +53,7 @@ const PASSKEY_SECRET_LABEL = utf8ToBytes("psibase/vault/passkey-secret/v1\n");
 
 /**
  * W OF A PASSKEY'S ANSWER: the 32 bytes the passkey gave, made 64. No network is in it: one passkey has one W, and
- * that W typed as a secret key (secret-key.ts `exportedSecretKey`) is the same account everywhere the passkey is.
+ * a root of its own on each network (`rootFrom`). W is never shown and never typed: a secret key is a root.
  * The caller wipes `answer`.
  */
 export const widened = (answer: Uint8Array): Uint8Array => sha512(concatBytes(PASSKEY_SECRET_LABEL, need(answer, 32, "a passkey's answer")));
@@ -100,16 +104,16 @@ const leading32 = (wide: Uint8Array): Uint8Array => {
     return out;
 };
 
-/** The root of W on one network. `secret`: W, however it was arrived at (the head of this file). */
+/** THE ROOT OF A PASSKEY ON ONE NETWORK. `secret`: W, the passkey's answer made 64 bytes (`widened`). */
 export const rootFrom = (chainId: Uint8Array, secret: Uint8Array) =>
     H(chainId, PURPOSE.root, need(secret, WIDE, "passkey secret"));
 
 /**
- * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options").
- * The 64 bytes typed ARE W: they are the input of `rootFrom`, so one secret
- * key, like one passkey, gives a root of its own on every network, and there is one derivation, not two.
+ * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options"),
+ * and of a passkey's password (fallback.ts): THE 64 BYTES THEMSELVES, a copy of them. Nothing is hashed and no
+ * network goes in: the key is the root of the network it was made on or shown on, and of that network only.
  */
-export const rootFromSecretKey: typeof rootFrom = rootFrom;
+export const rootFromSecretKey = (key: Uint8Array): Uint8Array => need(key, WIDE, "secret key").slice();
 
 export const ownerSeed = (
     chainId: Uint8Array,
@@ -223,48 +227,10 @@ export const vaultWrapKey = (chainId: Uint8Array, root: Uint8Array, account: big
 export const vaultSecretOf = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
     leading32(H(chainId, PURPOSE.vaultSecret, need(root, WIDE, "root"), u64le(account)));
 
+export { accountNumber };
+
 // ------------------------------------------------- account name -> number
-// As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.
-
-const MAX_LEN = 10;
-const REGULAR = 36n;
-const tail = (() => {
-    const t = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < MAX_LEN; ++i) {
-        const withoutSep = REGULAR * t[i - 1].withSep;
-        t.push({ withoutSep, withSep: t[i - 1].withoutSep + withoutSep + 1n });
-    }
-    return t;
-})();
-const charIndex = (ch: string): bigint => {
-    if (ch === "-") return 0n;
-    if (ch >= "0" && ch <= "9") return BigInt(ch.charCodeAt(0) - 48 + 1);
-    if (ch >= "a" && ch <= "z") return BigInt(ch.charCodeAt(0) - 97 + 11);
-    return -1n;
-};
-
-/** The account's binary number, or 0n if the name is not valid. */
-export const accountNumber = (name: string): bigint => {
-    let result = 0n;
-    let maxlen = MAX_LEN;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = charIndex(ch);
-        if (maxlen === 0 || idx < 0n || (idx === 0n && !allowsSep)) return 0n;
-        if (allowsEnd) result += 1n;
-        if (idx === 0n) {
-            // A separator contributes nothing beyond its position.
-        } else {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    if (!allowsEnd) return 0n;
-    return result << 8n;
-};
+// As psibase::AccountNumber: the one statement of it is packages/shared-ui/lib/account-codec.ts (imported above).
 
 /**
  * THE KEY TYPES: each is named by the account number of the service that verifies its keys, and that number is the

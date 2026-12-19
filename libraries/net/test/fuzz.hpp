@@ -78,6 +78,13 @@ struct basic_fuzz_routing : psibase::net::message_serializer<Derived>
    {
       recv(psibase::net::BlockMessage{message});
    }
+   // The consensus gives up the peer outside a handler of one of its
+   // messages (routing_base::drop_peer). As where a handler throws above:
+   // it is said, and the one peer of the harness stays.
+   void drop_peer(psibase::net::peer_id, std::string_view reason)
+   {
+      PSIBASE_LOG(logger, warning) << reason;
+   }
    void init(Network* network)
    {
       _network = network;

@@ -81,6 +81,11 @@ mod service {
     fn newAccount(account: AccountNumber, key: SubjectPublicKeyInfo) {
         unimplemented!()
     }
+
+    #[action]
+    fn newNamed(name: String, key: SubjectPublicKeyInfo) {
+        unimplemented!()
+    }
 }
 
 #[test]

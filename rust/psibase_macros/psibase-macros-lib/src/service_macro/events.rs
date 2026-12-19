@@ -91,11 +91,7 @@ pub fn event_record(
     let annotations: Vec<_> = f.attrs.iter().filter(|a| is_psio(a)).cloned().collect();
     f.attrs.retain(|a| !is_psio(a));
     let name = &f.sig.ident;
-    let schema_name = format!(
-        "{}.{}",
-        interface_name,
-        name.to_string().trim_start_matches("r#")
-    );
+    let schema_name = format!("{}.{}", interface_name, super::method_name(name));
     let doc = format!("The arguments of the event `{}`.", name);
     let mut fields = Vec::new();
     let mut checks = Vec::new();
@@ -136,7 +132,7 @@ pub fn process_event_callers(
     index: usize,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
     let method_number =
         quote! {#psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str))};
     let inputs = &f.sig.inputs;
@@ -225,7 +221,7 @@ pub fn process_event_name(
     structs: &mut proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
     let method_number =
         quote! {#psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str))};
 
@@ -252,7 +248,7 @@ pub fn process_event_schema(
     insertions: &mut proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
     let access = options.access.to_string();
 
     *insertions = quote! {

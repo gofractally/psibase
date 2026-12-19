@@ -122,7 +122,7 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
         const apps = appsOf(names);
         expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
-        expect(called).toMatchObject({ bridge: "Token Bridge", ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
+        expect(called).toMatchObject({ bridge: "Token Bridge", ipfs: "Files", favor: "Favor", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
     });
 });
@@ -487,6 +487,14 @@ describe("the account panel's two ways to an account that is not listed", () => 
     // a "＋" on the row that makes nothing; a row to make an account on a network that has no Invite app.
     it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
         expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+    });
+    it("the rows that make an account under an auth service come before both, in the order handed in", () => {
+        const make = [
+            { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html" },
+            { way: "make" as const, id: "b", label: "＋ New shared account", app: "two", path: "/new.html" },
+        ];
+        expect(accountWays(true, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+        expect(accountWays(false, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
     });
     it("a network without the Invite app: logging in, and nothing else", () => {
         expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);

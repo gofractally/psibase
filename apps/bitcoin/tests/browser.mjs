@@ -42,7 +42,7 @@ const { hex } = require("@scure/base");
 const { secp256k1 } = require("@noble/curves/secp256k1");
 const { HDKey } = require("@scure/bip32");
 
-const APP = "bitcoin";
+const APP = "btc";
 const alice = `bt${rand()}`;
 const REGTEST = { bech32: "bcrt", pubKeyHash: 0x6f, scriptHash: 0xc4, wif: 0xef };
 

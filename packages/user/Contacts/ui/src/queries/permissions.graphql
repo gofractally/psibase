@@ -1,4 +1,3 @@
 {
-  user
-  permissions { app what since }
+    permissions { app what since }
 }

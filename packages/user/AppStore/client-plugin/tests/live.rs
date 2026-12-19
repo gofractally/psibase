@@ -21,7 +21,8 @@ const PAGE: &str = r#"query($a: String!) { user app(account: $a) { mine card { a
 const MINE: &str = "{ user myApps { account name } }";
 const LIST: &str = r#"{ apps(first: 24, category: "", search: "") { edges { node { account added reviews average } } hasNextPage } }"#;
 const FEATURED: &str = "{ featured { account name } }";
-const REVIEWS: &str = r#"{ reviews(app: "todo", first: 20) { reviews { account stars text } hasNextPage } }"#;
+const REVIEWS: &str =
+    r#"{ reviews(app: "todo", first: 20) { reviews { account stars text } hasNextPage } }"#;
 
 /// A store with `todo` (added by 2) and `chat` listed, `tokens` pre-added,
 /// and alice having tokens only. `asked` counts what was asked of it.
@@ -94,7 +95,11 @@ fn account_of(name: &str) -> psibase::AccountNumber {
 #[test]
 fn an_app_added_anywhere_shows_with_no_read_and_a_block_going_by_says_nothing() {
     start("alice");
-    let (page, mine_q, list) = (Prepared::new(PAGE), Prepared::new(MINE), Prepared::new(LIST));
+    let (page, mine_q, list) = (
+        Prepared::new(PAGE),
+        Prepared::new(MINE),
+        Prepared::new(LIST),
+    );
     let (a, b, c) = (
         open(7, page.request(r#"{"a":"todo"}"#)),
         open(8, mine_q.request("{}")),
@@ -140,7 +145,11 @@ fn an_app_added_anywhere_shows_with_no_read_and_a_block_going_by_says_nothing() 
         json!([{ "account": "tokens", "name": "Wallet" }, { "account": "todo", "name": "To do" }])
     );
     let said = list.read(&last(c).expect("the list after it").answer);
-    assert_eq!(said["data"]["apps"]["edges"][1]["node"], json!({ "account": "todo", "added": 3, "reviews": 0, "average": "" }), "{said}");
+    assert_eq!(
+        said["data"]["apps"]["edges"][1]["node"],
+        json!({ "account": "todo", "added": 3, "reviews": 0, "average": "" }),
+        "{said}"
+    );
 
     // Somebody else's add is nobody's here, whoever the node sent it to.
     block(subscription, 43, vec![mine("bob", "chat", true, 1)]);
@@ -153,7 +162,10 @@ fn an_app_added_anywhere_shows_with_no_read_and_a_block_going_by_says_nothing() 
         mine_q.read(&last(b).expect("my apps").answer)["data"]["myApps"],
         json!([{ "account": "tokens", "name": "Wallet" }])
     );
-    assert_eq!(page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"], json!(false));
+    assert_eq!(
+        page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"],
+        json!(false)
+    );
 
     // Let go: nothing more is said.
     withdraw(a);
@@ -176,7 +188,11 @@ fn the_accounts_apps_are_read_once_where_no_card_of_the_added_app_is_held() {
     block(subscription, 42, vec![mine("alice", "chat", true, 1)]);
     let with_chat = |query: &str| {
         if query.contains("myCards") {
-            Ok(format!(r#""myCards":[{},{}]"#, card("tokens", "Wallet", 0, true), card("chat", "Chat", 1, false)))
+            Ok(format!(
+                r#""myCards":[{},{}]"#,
+                card("tokens", "Wallet", 0, true),
+                card("chat", "Chat", 1, false)
+            ))
         } else {
             node(query)
         }
@@ -206,7 +222,10 @@ fn a_review_changes_the_rating_with_no_read_and_its_words_are_read_once() {
             node(query)
         }
     };
-    let (a, r) = (open(7, page.request(r#"{"a":"todo"}"#)), open(8, reviews.request("{}")));
+    let (a, r) = (
+        open(7, page.request(r#"{"a":"todo"}"#)),
+        open(8, reviews.request("{}")),
+    );
     let subscription = subscription();
     serve_with(&none);
     block(subscription, 40, vec![]);
@@ -226,16 +245,37 @@ fn a_review_changes_the_rating_with_no_read_and_its_words_are_read_once() {
         })],
     );
     let asked = serve_with(&node);
-    assert_eq!(asked.len(), 2, "her review's words and the newest reviews, once each: {asked:?}");
-    assert!(asked.iter().any(|q| q.contains("myReview(")) && asked.iter().any(|q| q.contains("reviews(app")));
-    assert!(!asked.iter().any(|q| q.contains("developerName")), "the page is not read again");
+    assert_eq!(
+        asked.len(),
+        2,
+        "her review's words and the newest reviews, once each: {asked:?}"
+    );
+    assert!(
+        asked.iter().any(|q| q.contains("myReview("))
+            && asked.iter().any(|q| q.contains("reviews(app"))
+    );
+    assert!(
+        !asked.iter().any(|q| q.contains("developerName")),
+        "the page is not read again"
+    );
     let said = page.read(&last(a).expect("the page").answer);
-    assert_eq!(said["data"]["app"]["rating"], json!({ "reviews": 1, "average": "4.0", "bars": [0, 1, 0, 0, 0] }), "{said}");
+    assert_eq!(
+        said["data"]["app"]["rating"],
+        json!({ "reviews": 1, "average": "4.0", "bars": [0, 1, 0, 0, 0] }),
+        "{said}"
+    );
     assert_eq!(said["data"]["app"]["card"]["reviews"], json!(1));
     assert_eq!(said["data"]["app"]["card"]["average"], json!("4.0"));
-    assert_eq!(said["data"]["app"]["myReview"], json!({ "stars": 4, "text": "Fine" }));
+    assert_eq!(
+        said["data"]["app"]["myReview"],
+        json!({ "stars": 4, "text": "Fine" })
+    );
     let said = reviews.read(&last(r).expect("the reviews").answer);
-    assert_eq!(said["data"]["reviews"]["reviews"].as_array().map(Vec::len), Some(2), "{said}");
+    assert_eq!(
+        said["data"]["reviews"]["reviews"].as_array().map(Vec::len),
+        Some(2),
+        "{said}"
+    );
 
     // She removes it: the event says all of it.
     block(
@@ -254,7 +294,11 @@ fn a_review_changes_the_rating_with_no_read_and_its_words_are_read_once() {
     assert_eq!(said["data"]["app"]["myReview"], json!(null), "{said}");
     assert_eq!(said["data"]["app"]["rating"]["reviews"], json!(0));
     let said = reviews.read(&last(r).expect("the reviews").answer);
-    assert_eq!(said["data"]["reviews"]["reviews"], json!([{ "account": "bob", "stars": 5, "text": "Good" }]), "{said}");
+    assert_eq!(
+        said["data"]["reviews"]["reviews"],
+        json!([{ "account": "bob", "stars": 5, "text": "Good" }]),
+        "{said}"
+    );
 }
 
 /// The faults this catches: a listing that changed not read again by the
@@ -292,10 +336,20 @@ fn a_listing_that_changed_is_read_again_by_what_shows_it_and_by_nothing_else() {
         }
     };
     let asked = serve_with(&renamed);
-    assert_eq!(asked.len(), 2, "chat's page and the featured cards: {asked:?}");
-    assert!(asked.iter().any(|q| q.contains(r#"app(account: "chat")"#)) && asked.iter().any(|q| q.contains("featured")));
+    assert_eq!(
+        asked.len(),
+        2,
+        "chat's page and the featured cards: {asked:?}"
+    );
+    assert!(
+        asked.iter().any(|q| q.contains(r#"app(account: "chat")"#))
+            && asked.iter().any(|q| q.contains("featured"))
+    );
     assert!(items(a).is_empty(), "todo's page did not change");
-    assert_eq!(page.read(&last(b).expect("chat's page").answer)["data"]["app"]["card"]["added"], json!(9));
+    assert_eq!(
+        page.read(&last(b).expect("chat's page").answer)["data"]["app"]["card"]["added"],
+        json!(9)
+    );
 
     // The store's own account features another app.
     block(
@@ -307,7 +361,10 @@ fn a_listing_that_changed_is_read_again_by_what_shows_it_and_by_nothing_else() {
     );
     let other = |query: &str| {
         if query.contains("featured") {
-            Ok(format!(r#""featured":[{}]"#, card("chat", "Chat", 0, false)))
+            Ok(format!(
+                r#""featured":[{}]"#,
+                card("chat", "Chat", 0, false)
+            ))
         } else {
             node(query)
         }
@@ -343,12 +400,21 @@ fn a_failure_is_kept_in_words_and_the_read_is_made_again_when_the_query_is_opene
     serve_with(&refusing);
     let said = featured.read(&last(f).expect("the failure").answer);
     assert_eq!(said["data"]["featured"], json!(null), "{said}");
-    assert!(said["errors"][0]["message"].as_str().unwrap_or("").contains("the node is not answering"), "{said}");
+    assert!(
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("the node is not answering"),
+        "{said}"
+    );
 
     // Blocks, and the account's own events: the failed read is not made again.
     block(subscription, 40, vec![]);
     block(subscription, 41, vec![mine("alice", "todo", true, 3)]);
-    assert!(serve_with(&refusing).is_empty(), "a failed read is not made again by itself");
+    assert!(
+        serve_with(&refusing).is_empty(),
+        "a failed read is not made again by itself"
+    );
 
     // "Try again": the view opens the query anew, and the read is made.
     withdraw(f);
@@ -369,7 +435,10 @@ fn a_failure_is_kept_in_words_and_the_read_is_made_again_when_the_query_is_opene
 fn another_accounts_answer_is_never_shown() {
     let secret = |query: &str| {
         if query.contains("myCards") {
-            Ok(format!(r#""myCards":[{}]"#, card("secret", "Alice's own", 1, false)))
+            Ok(format!(
+                r#""myCards":[{}]"#,
+                card("secret", "Alice's own", 1, false)
+            ))
         } else {
             node(query)
         }
@@ -411,7 +480,14 @@ fn another_accounts_answer_is_never_shown() {
     let asked = queries();
     assert_eq!(asked.len(), 1);
     login("bob");
-    reply(asked[0].0, OK, data(&format!(r#""myCards":[{}]"#, card("secret", "Alice's own", 1, false))));
+    reply(
+        asked[0].0,
+        OK,
+        data(&format!(
+            r#""myCards":[{}]"#,
+            card("secret", "Alice's own", 1, false)
+        )),
+    );
     serve_with(&bobs);
     shown_to_bob(&mine_q, items(b));
 }
@@ -422,10 +498,16 @@ fn another_accounts_answer_is_never_shown() {
 fn the_cards_of_given_accounts_come_in_the_order_asked_with_null_at_a_miss() {
     start("alice");
     let cards = Prepared::new("query($a: [String!]!) { cards(accounts: $a) { account name } }");
-    let c = open(7, cards.request(r#"{"a":["chat","nosuch","Not A Name","todo"]}"#));
+    let c = open(
+        7,
+        cards.request(r#"{"a":["chat","nosuch","Not A Name","todo"]}"#),
+    );
     let asked = serve_with(&node);
     assert_eq!(asked.len(), 1, "one read for all of them: {asked:?}");
-    assert!(!asked[0].contains("Not A Name"), "what is no account's name is not put into a query");
+    assert!(
+        !asked[0].contains("Not A Name"),
+        "what is no account's name is not put into a query"
+    );
     assert_eq!(
         cards.read(&last(c).expect("the cards").answer)["data"]["cards"],
         json!([{ "account": "chat", "name": "Chat" }, null, null, { "account": "todo", "name": "To do" }])
@@ -433,7 +515,13 @@ fn the_cards_of_given_accounts_come_in_the_order_asked_with_null_at_a_miss() {
     let many: Vec<String> = (0..201).map(|i| format!("a{i}")).collect();
     let c = open(8, cards.request(&json!({ "a": many }).to_string()));
     let said = cards.read(&last(c).expect("the refusal").answer);
-    assert!(said["errors"][0]["message"].as_str().unwrap_or("").contains("at most 200"), "{said}");
+    assert!(
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("at most 200"),
+        "{said}"
+    );
 }
 
 /// The fault this catches: another app's view, or another app's plugin,
@@ -442,10 +530,18 @@ fn the_cards_of_given_accounts_come_in_the_order_asked_with_null_at_a_miss() {
 fn only_the_stores_own_view_opens_a_live_query() {
     start("alice");
     let mine_q = Prepared::new(MINE);
-    for (from, origin) in [("evil/view", "evil"), ("evil", "evil"), ("evil", "appstore"), ("appstore/view", "evil")] {
+    for (from, origin) in [
+        ("evil/view", "evil"),
+        ("evil", "evil"),
+        ("evil", "appstore"),
+        ("appstore/view", "evil"),
+    ] {
         let q = open_as(9, from, origin, mine_q.request("{}"));
         assert!(items(q).is_empty(), "{from} in {origin} was answered");
-        assert!(ended(q).is_some_and(|why| why.contains("own view")), "{from} in {origin}");
+        assert!(
+            ended(q).is_some_and(|why| why.contains("own view")),
+            "{from} in {origin}"
+        );
     }
     assert!(queries().is_empty(), "nothing was read for them");
 }
@@ -457,14 +553,27 @@ fn only_the_stores_own_view_opens_a_live_query() {
 fn a_visitor_follows_nothing_and_is_read_only_what_its_view_selects() {
     start("");
     let (featured, mine_q) = (Prepared::new(FEATURED), Prepared::new(MINE));
-    let (f, m) = (open(7, featured.request("{}")), open(8, mine_q.request("{}")));
-    assert!(subscriptions().is_empty(), "nobody is signed in: nothing is followed");
+    let (f, m) = (
+        open(7, featured.request("{}")),
+        open(8, mine_q.request("{}")),
+    );
+    assert!(
+        subscriptions().is_empty(),
+        "nobody is signed in: nothing is followed"
+    );
     let asked = serve_with(&node);
-    assert_eq!(asked.len(), 1, "the featured cards and nothing else: {asked:?}");
+    assert_eq!(
+        asked.len(),
+        1,
+        "the featured cards and nothing else: {asked:?}"
+    );
     assert!(asked[0].contains("featured"));
     let item = last(f).expect("the featured apps");
     assert!(!item.followed);
-    assert_eq!(featured.read(&item.answer)["data"]["featured"][0]["account"], json!("todo"));
+    assert_eq!(
+        featured.read(&item.answer)["data"]["featured"][0]["account"],
+        json!("todo")
+    );
     assert_eq!(
         mine_q.read(&last(m).expect("nobody's apps").answer)["data"],
         json!({ "user": "", "myApps": [] })
@@ -488,7 +597,10 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     let added = Cell::new(false);
     let after = |query: &str| {
         if query.contains(r#"app(account: "todo")"#) && added.get() {
-            Ok(format!(r#""app":{}"#, page(&card("todo", "To do", 3, false), true, "null")))
+            Ok(format!(
+                r#""app":{}"#,
+                page(&card("todo", "To do", 3, false), true, "null")
+            ))
         } else {
             node(query)
         }
@@ -496,9 +608,15 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     call(20, "add", psio::to_pssz(&("todo".to_string(),)));
     added.set(true);
     let asked = serve_with(&after);
-    assert_eq!(answered(20), Some(Ok(psio::to_pssz(&"Added to your dock".to_string()))));
+    assert_eq!(
+        answered(20),
+        Some(Ok(psio::to_pssz(&"Added to your dock".to_string())))
+    );
     assert_eq!(asked.len(), 1, "the page, once: {asked:?}");
-    assert_eq!(app_page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"], json!(true));
+    assert_eq!(
+        app_page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"],
+        json!(true)
+    );
 
     // FOLLOWED: the command reads nothing; the event says it.
     block(subscription, 40, vec![]);

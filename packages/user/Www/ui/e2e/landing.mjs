@@ -475,25 +475,26 @@ await step("the featured apps lead to the apps", async () => {
         links.map((a) => ({ app: a.dataset.appLink, href: a.href, name: a.querySelector("h3").innerText.trim(), host: a.querySelector("small").innerText.trim() })),
     );
     const expected = [
-        ["exchange", "Exchange"],
         ["tokens", "Wallet"],
-        ["bitcoin", "Bitcoin"],
+        ["btc", "Bitcoin"],
         ["ethbridge", "Ethereum bridge"],
     ];
     check(apps.length === expected.length, `${apps.length} featured apps`);
     const name = root.replace(/:\d+$/, "");
     for (const [i, [app, title]] of expected.entries()) {
         check(apps[i].app === app && apps[i].name === title, `featured app ${i} is ${apps[i].app} "${apps[i].name}"`);
-        check(apps[i].href === `${S}://${app}.${root}/`, `${title} leads to ${apps[i].href}`);
+        // (An app is used in Home: the link is the app's place there, never the app's own address.)
+        check(apps[i].href === `${S}://home.${root}/@${app}/`, `${title} leads to ${apps[i].href}`);
         check(apps[i].host === `${app}.${name}`, `${title} says it is at "${apps[i].host}"`);
     }
     await page.locator("#landing #featured-apps").scrollIntoViewIfNeeded();
     await page.locator("#landing #featured-apps").screenshot({ path: `${shots}/landing-apps.png` });
     await clean();
-    // Pressed: the wallet's own host (which asks a visitor to sign in).
+    // Pressed: Home, at the wallet's place. The tab is never at the wallet's own address.
+    visited.length = 0;
     await page.click('#landing [data-app-link="tokens"]');
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    check(visited.some((u) => new URL(u).host === `tokens.${root}`) || page.url().includes("app=tokens"), `Wallet led to ${visited.join(" -> ")}`);
+    await page.waitForURL((u) => u.host === `home.${root}` && u.pathname.startsWith("/@tokens"), { timeout: T });
+    check(!visited.some((u) => new URL(u).host === `tokens.${root}`), `the tab was at the wallet's own address on the way: ${visited.join(" -> ")}`);
 });
 
 await step("the signing case files open from the landing page, show every part, fetch nothing from elsewhere and lead back", async () => {

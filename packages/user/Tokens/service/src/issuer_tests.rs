@@ -1976,7 +1976,12 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
         35
     );
 
-    // The rows, a page at a time.
+    // The rows, a page at a time, IN THE ORDER OF THE LIST'S KEY: the
+    // token, then the beneficiary's NUMBER (not its name's letters), the
+    // kind, the tag. carol's number is below bob's (0x4af8ec0000000000
+    // and 0x5c5dc00000000000: programs/psinode/tests/name.py, and bob's
+    // in doc/consensus/vectors/account-names.json), so carol's row is the
+    // first and bob's is what follows it.
     let first = ask("/held?trustee=ti-hold&limit=1").unwrap();
     assert_eq!(first["more"], true, "{first}");
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
@@ -1986,17 +1991,28 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
             row["token"].as_u64(),
             row["beneficiary"].as_str(),
             row["kind"].as_u64(),
+            row["tag"].as_str(),
             row["amount"].as_u64()
         ),
-        (Some(token as u64), Some("bob"), Some(k as u64), Some(35)),
+        (
+            Some(token as u64),
+            Some("carol"),
+            Some(k as u64 + 1),
+            // (`tag` above, 0xa100_0000_0000_00a1, in decimal digits.)
+            Some("11601272640106397857"),
+            Some(12)
+        ),
         "{row}"
     );
     assert_eq!(
         row["terms"].as_u64(),
-        Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64)
+        Some((terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS) as u64)
     );
+    // After carol's row (its whole key: the tag too).
     let rest = ask(&format!(
-        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}"
+        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=carol&kind={}&tag={}",
+        k + 1,
+        tag.0
     ))
     .unwrap();
     assert_eq!(rest["more"], false, "{rest}");
@@ -2009,14 +2025,20 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
             row["tag"].as_str(),
             row["amount"].as_u64()
         ),
-        (
-            Some("carol"),
-            Some(k as u64 + 1),
-            Some(tag.0.to_string().as_str()),
-            Some(12)
-        ),
+        (Some("bob"), Some(k as u64), Some("0"), Some(35)),
         "{row}"
     );
+    assert_eq!(
+        row["terms"].as_u64(),
+        Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64)
+    );
+    // After bob's row, the last: nothing.
+    let none = ask(&format!(
+        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}"
+    ))
+    .unwrap();
+    assert_eq!(none["more"], false, "{none}");
+    assert_eq!(none["rows"].as_array().unwrap().len(), 0, "{none}");
 
     // A RANGE OF THE PARTY'S OWN TRANSFERS (`transfersIn`): memo and data
     // intact, both addresses whole, NEWEST FIRST from a number, paged by
@@ -2093,12 +2115,15 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
         memos(&range(&format!("&token={}", token + 1)).unwrap()),
         Vec::<String>::new()
     );
-    // A COUNTERPARTY IS REFUSED, for the party itself too: there is no
-    // index of counterparties, and nothing is gone through in its place.
-    let refused = range("&counterparty=carol").unwrap_err();
-    assert!(
-        refused.contains("ti-hold has not turned on its counterparty index"),
-        "{refused}"
+    // WITH A COUNTERPARTY: the chain of the two accounts. None of these
+    // rows is linked (their terms have not the bit 8), so the pair has no
+    // chain: an empty page, and nothing is gone through in its place.
+    // (The chain itself: `history_tests`.)
+    let page = range("&counterparty=carol").unwrap();
+    assert_eq!(memos(&page), Vec::<String>::new());
+    assert_eq!(
+        (page["more"].as_bool(), page["last"].as_str()),
+        (Some(false), Some("0"))
     );
 
     // TRANSFERS BY THEIR NUMBERS (`transfersOf`), in the order asked: a
@@ -2170,14 +2195,10 @@ fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
         );
         assert!(!page.more);
         assert_eq!(page.last, Seq(numbers[0]));
-        let refused = r_tokens::Wrapper::push_from(&chain, asker)
+        let none = r_tokens::Wrapper::push_from(&chain, asker)
             .transfersIn(bob, None, Some(alice), Seq::NONE, 10)
-            .get();
-        let refused = format!("{:#}", refused.unwrap_err());
-        assert!(
-            refused.contains("bob has not turned on its counterparty index"),
-            "{asker}: {refused}"
-        );
+            .get()?;
+        assert!(none.transfers.is_empty() && !none.more, "{asker}");
         let found = r_tokens::Wrapper::push_from(&chain, asker)
             .transfersOf(bob, vec![nobodys, Seq(numbers[1])])
             .get()?;

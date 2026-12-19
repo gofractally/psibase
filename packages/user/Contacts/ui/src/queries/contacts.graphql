@@ -1,4 +1,0 @@
-query($first: Int!, $prefix: String!) {
-  user
-  contacts(first: $first, prefix: $prefix) { rows { account nickname note addedAt displayName avatar bio } more }
-}

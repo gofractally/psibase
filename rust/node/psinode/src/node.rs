@@ -88,6 +88,14 @@ pub struct Node {
     /// their signatures are settled before they are executed
     /// (`blocknet::execute_what_waits`).
     pub(crate) catch_up_unsettled: Vec<psibase::Checksum256>,
+    /// Blocks dated ahead of this node's clock that wait for their time,
+    /// and what came behind them, by connection
+    /// (`blocknet::FUTURE_BLOCK_BOUND`). A connection that has nothing
+    /// waiting has no entry.
+    pub(crate) held: std::collections::BTreeMap<PeerId, crate::blocknet::HeldQueue>,
+    /// The arrivals that were held, counted: their order over all
+    /// connections.
+    pub(crate) held_seq: u64,
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -225,6 +233,8 @@ impl Node {
             catch_up_pace: (0, std::time::Duration::ZERO),
             storage_full: None,
             catch_up_unsettled: Vec::new(),
+            held: Default::default(),
+            held_seq: 0,
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
@@ -361,6 +371,12 @@ impl Node {
         if self.storage_full.as_ref().is_some_and(|watch| watch.seen()) {
             return Ok(());
         }
+        // What waited for its time and waits no longer goes first
+        // (`blocknet::take_held`): it came first.
+        self.take_held()?;
+        if !self.connected.contains(&peer) {
+            return Ok(());
+        }
         self.stats.messages_received += 1;
         let began = crate::clock::now();
         let result = self.dispatch(peer, message);
@@ -399,7 +415,13 @@ impl Node {
         }
     }
 
-    fn dispatch(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+    pub(crate) fn dispatch(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+        // A message about a block that waits on this connection for its
+        // time waits behind it (`blocknet::hold_message`).
+        let message = match self.hold_message(peer, message) {
+            Ok(held) => return held,
+            Err(message) => message,
+        };
         // Catch-up (`blocknet::recv_block`): blocks wait only for more
         // blocks. Whatever else comes is handled after them, as it would
         // have been had each been executed when it came (a signature of a
