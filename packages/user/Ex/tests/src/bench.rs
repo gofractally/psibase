@@ -84,7 +84,7 @@ pub fn refusal(trace: &TransactionTrace) -> Option<String> {
     })
 }
 
-fn collect(traces: &[ActionTrace], out: &mut Vec<Sent>) {
+pub(super) fn collect(traces: &[ActionTrace], out: &mut Vec<Sent>) {
     for t in traces {
         if t.action.service == TOKENS && t.action.sender == EX && t.action.method == MethodNumber::from("transfer") {
             let a: tokens::action_structs::transfer = psio::from_pssz(&t.action.rawData).expect("a transfer's arguments");
@@ -113,6 +113,11 @@ pub struct Bench {
     pub accounts: Vec<AccountNumber>,
     /// Every token the bench made or a market made, for the audit.
     pub tokens: Vec<u32>,
+    /// The token service is read WITHOUT a transaction (the node's own
+    /// run of the read against the block being built): for a driver that
+    /// keeps several steps in one block, where a pushed read would be one
+    /// more transaction of that block.
+    pub in_block: bool,
 }
 
 impl Bench {
@@ -124,7 +129,7 @@ impl Bench {
     pub fn issued_by(chain: Chain, issuer: &str) -> Bench {
         let issuer = acct(issuer);
         chain.new_account(issuer).unwrap();
-        Bench { chain, issuer, accounts: Vec::new(), tokens: Vec::new() }
+        Bench { chain, issuer, accounts: Vec::new(), tokens: Vec::new(), in_block: false }
     }
 
     pub fn account(&mut self, name: &str) -> AccountNumber {
@@ -210,19 +215,47 @@ impl Bench {
         self.deposit(account, token, amount);
     }
 
-    /// What a row holds, asked as one of its parties.
+    /// A read of a service against the block being built, with no
+    /// transaction: its result, or the text it failed with.
+    pub fn read<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(&self, action: Action) -> Result<T, String> {
+        let trace = self.chain.run_action(RunMode::RPC, false, action);
+        match trace.error_text() {
+            Some(e) => Err(e),
+            None => psio::from_pssz::<T>(&trace.action_traces[0].raw_retval).map_err(|e| format!("{e:?}")),
+        }
+    }
+
+    /// The row at an address, asked as one of its parties.
+    pub fn escrow(&self, token: u32, address: Address) -> tokens::Escrow {
+        if self.in_block {
+            self.read(tokens::Wrapper::pack_from(address.trustee).getEscrow(token, address)).unwrap()
+        } else {
+            tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap()
+        }
+    }
+    /// What a row holds.
     pub fn at(&self, token: u32, address: Address) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap().amount.value
+        self.escrow(token, address).amount.value
     }
     /// The terms a row is on.
     pub fn terms(&self, token: u32, address: Address) -> u8 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap().terms.0
+        self.escrow(token, address).terms.0
     }
     pub fn spot(&self, account: AccountNumber, token: u32) -> u64 {
         self.at(token, spot(EX, account))
     }
     pub fn wallet(&self, account: AccountNumber, token: u32) -> u64 {
+        if self.in_block {
+            return self.read::<Quantity>(tokens::Wrapper::pack_from(account).getBalance(token, account)).map(|q| q.value).unwrap_or(0);
+        }
         tokens::Wrapper::push_from(&self.chain, account).getBalance(token, account).get().map(|q| q.value).unwrap_or(0)
+    }
+    /// A token as the token service has it.
+    pub fn token_row(&self, token: u32) -> tokens::TokenRow {
+        if self.in_block {
+            return self.read::<Option<tokens::TokenRow>>(tokens::Wrapper::pack_from(EX).getToken(token)).unwrap().expect("the token");
+        }
+        tokens::Wrapper::push_from(&self.chain, EX).getToken(token).get().unwrap().expect("the token")
     }
 
     fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
@@ -327,6 +360,67 @@ impl Bench {
         self.chain.open::<BookRow, BookTable>().get_index_pk().iter().collect()
     }
 
+    // Stage 2's rows.
+
+    pub fn config2(&self) -> Config2Row {
+        self.chain.open::<Config2Row, Config2Table>().get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: crate::MarginParams::DEFAULTS })
+    }
+    pub fn params(&self, market: u32) -> Option<crate::MarginParams> {
+        self.chain.open::<ParamsRow, ParamsTable>().get_index_pk().get(&market).map(|r| r.params)
+    }
+    pub fn clock(&self, market: u32) -> Option<ClockRow> {
+        self.chain.open::<ClockRow, ClockTable>().get_index_pk().get(&market)
+    }
+    pub fn positions(&self) -> Vec<PositionRow> {
+        self.chain.open::<PositionRow, PositionTable>().get_index_pk().iter().collect()
+    }
+    pub fn position(&self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        self.chain.open::<PositionRow, PositionTable>().get_index_pk().get(&(account, market))
+    }
+    /// What an account's two margin rows of a market hold (base, quote).
+    pub fn margin(&self, account: AccountNumber, m: &MarketRow) -> [u64; 2] {
+        let at = crate::rules::margin_row(EX, account, m.id);
+        [self.at(m.base, at), self.at(m.quote, at)]
+    }
+
+    /// THE AUDIT OF STAGE 2's ROWS (`actions-2.md` section 2), as far as
+    /// this build goes. I9: a margin row holds at least what `ex` has
+    /// counted of it. D14: a margin row that exists is on 0x25. I7 and
+    /// I15 in a build without debt and lending: no position has debt
+    /// shares or lend orders.
+    pub fn audit2(&self) -> Vec<String> {
+        let mut faults = Vec::new();
+        let markets: BTreeMap<u32, MarketRow> = self.markets().into_iter().map(|m| (m.id, m)).collect();
+        for p in self.positions() {
+            let Some(m) = markets.get(&p.market) else {
+                faults.push(format!("a position of no market: {p:?}"));
+                continue;
+            };
+            let has = self.margin(p.account, m);
+            if has[0] < p.held_base || has[1] < p.held_quote {
+                faults.push(format!("I9 {} in market {}: the margin rows hold {has:?}, counted ({}, {})", p.account, p.market, p.held_base, p.held_quote));
+            }
+            if (p.ds_base, p.ds_quote, p.lend_orders) != (0, 0, 0) {
+                faults.push(format!("a build without debt and lending has a position with debt shares or lend orders: {p:?}"));
+            }
+            if (p.held_base, p.held_quote, p.ds_base, p.ds_quote, p.lend_orders) == (0, 0, 0, 0, 0) {
+                faults.push(format!("a position that is all zero has a row: {p:?}"));
+            }
+        }
+        for m in markets.values() {
+            for a in &self.accounts {
+                let at = crate::rules::margin_row(EX, *a, m.id);
+                for token in [m.base, m.quote] {
+                    let row = self.escrow(token, at);
+                    if row.exists && row.terms.0 != crate::rules::TERMS_MARGIN {
+                        faults.push(format!("D14: the margin row {} of token {token} is on terms {}", address_text(&at), row.terms.0));
+                    }
+                }
+            }
+        }
+        faults
+    }
+
     /// Everything a refused action must leave as it was: `ex`'s rows and
     /// every row of the token service that `ex` or an account holds.
     pub fn picture(&self) -> String {
@@ -363,11 +457,11 @@ impl Bench {
                 faults.push(format!("I3 market {}: PAID holds {paid:?}, unclaimed ({}, {}), the generations' due {summed:?}", m.id, p.unclaimed_base, p.unclaimed_quote));
             }
             // I5: the share token's supply is T. I4: ISSUER holds nothing.
-            let share = tokens::Wrapper::push_from(&self.chain, EX).getToken(m.share_token).get().unwrap().expect("the share token");
+            let share = self.token_row(m.share_token);
             if share.issued - share.retired != p.t {
                 faults.push(format!("I5 market {}: supply {}, T {}", m.id, share.issued - share.retired, p.t));
             }
-            let own = tokens::Wrapper::push_from(&self.chain, EX).getBalance(m.share_token, EX).get().map(|q| q.value).unwrap_or(0);
+            let own = self.wallet(EX, m.share_token);
             if own != 0 {
                 faults.push(format!("I4 market {}: ISSUER holds {own} shares", m.id));
             }

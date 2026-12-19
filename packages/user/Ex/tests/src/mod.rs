@@ -7,8 +7,11 @@
 
 mod bench;
 mod direct;
+mod direct2;
 mod driver;
+mod driver2;
 mod events;
 mod indexed;
 mod join;
 mod queries;
+mod upgrade;
