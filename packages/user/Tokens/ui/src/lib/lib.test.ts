@@ -884,7 +884,7 @@ describe("the wallet a plugin answers with", () => {
         }
         // THE LONGEST LABEL is 47 characters (24, "+255", the dot, 18): each part from its own rule.
         expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
-        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
+        expect("abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {
