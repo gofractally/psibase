@@ -296,18 +296,19 @@ pub mod service {
         }
         let any = action.method.value == 0;
         if action.service == get_service() {
-            return any || [
-                "setActive",
-                "requestOwnerChange",
-                "requestPartnerChange",
-                "requestDelays",
-                "setKeys",
-                "pause",
-                "freeze",
-                "proposeRecovery",
-            ]
-            .iter()
-            .any(|name| action.method == method(name));
+            return any
+                || [
+                    "setActive",
+                    "requestOwnerChange",
+                    "requestPartnerChange",
+                    "requestDelays",
+                    "setKeys",
+                    "pause",
+                    "freeze",
+                    "proposeRecovery",
+                ]
+                .iter()
+                .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
             return any || action.method == method("setAuthServ");

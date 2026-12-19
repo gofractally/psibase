@@ -148,7 +148,10 @@ pub mod service {
             if account == sender {
                 abort_message("circular ownership");
             }
-            next = table.get_index_pk().get(&account).map(|record| record.owner);
+            next = table
+                .get_index_pk()
+                .get(&account)
+                .map(|record| record.owner);
         }
         accounts::Wrapper::call().incAuthSeq(sender);
         table
@@ -188,7 +191,10 @@ pub mod service {
                 if account == name {
                     abort_message("circular ownership");
                 }
-                next = table.get_index_pk().get(&account).map(|record| record.owner);
+                next = table
+                    .get_index_pk()
+                    .get(&account)
+                    .map(|record| record.owner);
             }
             table
                 .put(&AuthDelegateRecord {
