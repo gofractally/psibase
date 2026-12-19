@@ -1,0 +1,413 @@
+// live.mjs: PSI'S PAGE UNDER HOME, BESIDE ITS TERMINAL VIEW. The page (../src, served at psi.<network>/) and
+// `clpsi open psi` (../../cli-view) are two views of the same client plugin's live queries: what is paid in from
+// one shows in the other, open and only looked at, with nothing pressed there. One new account, one engine:
+//
+//   1. a new person signs up by the host's invitation in a headless browser and is in Home;
+//   2. the terminal: clpsi with A SCRATCH HOME OF ITS OWN, a new directory under /tmp, NEVER ~/.clpsi (the walk stops
+//      before clpsi is run if the directory is under the home of whoever runs it). The account's key is handed to it
+//      by the Vault's cli-login page in the browser;
+//   3. what the account has to pay with is read off the Wallet's own terminal view: the psi the network gives a new
+//      account. (The walk stops here where that is less than it pays in: nothing is sent to the account by anybody,
+//      and a transfer from another account would only wait in the Wallet until it is accepted there.)
+//   4. psi's page is opened in Home by a link to it: the store's page of psi, "Add app", then the page in Home's frame;
+//   5. EVERY SECTION is opened: it draws figures, nothing is wider than the window, no error is said; the reserves on
+//      the page are the reserves the terminal view shows; Supply's ring is drawn of three parts that make its whole,
+//      and the terminal view says the same three figures (how much psi there is is the Wallet's plugin's to say);
+//      History's chart has a point for each closing at which its term sold, and says the table's newest figure;
+//   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
+//      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
+//      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured;
+//   7. THE TERMINAL TO THE PAGE: psi is paid into the same pool in the terminal view (the Wallet's terminal view asks
+//      there); the open page (nothing pressed in it, not loaded again) is watched for it;
+//   8. Yours: the page lists the payment under "In the pools";
+//   9. Budget: what a line is due moves by itself (the page asks again with a later time), nothing pressed;
+//  10. a phone's width: every section again, nothing wider than the window;
+//  11. Home's Appearance set to Dark, then Light: the page, opened again, has the colours of each.
+// Held to: 6 and 7 within 5 s of the other side's "Paid in.", the page not loaded again, its note "not followed"
+// not shown, no error on the page's console. The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no
+// FAIL. The terminal's broker and vault are stopped by the walk at its end; its home is left for a look.
+// NOT WALKED HERE: Supply while nobody is signed in or the Wallet cannot say; btc paid into the day's pool, bonds
+// taken, redeemed or taken out on the page (they need a closing to pass and a maturity). The unit tests in
+// ../src/page.test.ts draw those from recorded answers. Nor: a line paid, the page while the node sends no changes,
+// WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree>
+//   [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
+//   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//       node live.mjs <https-port>
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+
+const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "CLPSI"].filter((name) => !process.env[name]);
+if (!/^\d+$/.test(process.argv[2] ?? "") || lacking.length) {
+    console.error(`not started: ${lacking.length ? `not set: ${lacking.join(", ")}` : "the first argument is the chain's https port"} (see the top of this file)`);
+    process.exit(2);
+}
+const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+const [VW, VH] = (process.env.VIEW ?? "1280x800").split("x").map(Number);
+const port = process.argv[2];
+const host = process.env.PSIBASE_HOST, ca = process.env.PSIBASE_CA, root = `${host}:${port}`, T = 60000;
+const shots = process.env.SHOTS;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const words = (t) => (t ?? "").replace(/\s+/g, " ").trim();
+const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const NAME = `t${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+const HOME = `https://home.${root}`;
+const say = (...a) => console.log(...a);
+const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
+const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+let browser, context;
+if (ENGINE === "webkit") {
+    browser = await pw.webkit.launch({ headless: true });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: VW, height: VH } });
+    await firstContact(context, "webkit");
+} else {
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks", `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`] });
+    context = await browser.newContext({ viewport: { width: VW, height: VH } });
+}
+const soft = await softPasskeys(context, { prf: true });
+const prompts = () => soft.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}`);
+let page = await context.newPage();
+let opened;
+context.on("page", (p) => void (opened = p));
+const hostOf = (p) => { try { return new URL(p.url()).host; } catch { return ""; } };
+const stop = async (code) => { await browser.close().catch(() => {}); process.exit(code); };
+const until = async (what, fn, ms = T, every = 150) => { for (const end = Date.now() + ms; ; ) { const got = await fn().catch(() => undefined); if (got) return got; if (Date.now() > end) { say(`WALK STOPPED: ${what}: not in ${ms / 1000} s`); if (shots && home) await home.screenshot({ path: path.join(shots, "stopped.png") }).catch(() => {}); await stop(1); } await new Promise((r) => setTimeout(r, every)); } };
+let home;
+
+// 1. a new account, in the browser
+await page.goto(`${HOME}/`);
+await page.getByText("Sign up / Sign in", { exact: true }).first().click();
+await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+await page.click("#view-welcome:not([hidden]) #start-providers button >> nth=0");
+await page.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });
+await page.click("#providers button >> nth=0");
+await page.waitForURL((u) => u.host === `invite.${root}` && u.pathname.startsWith("/i/"), { timeout: T });
+await page.fill("form #handle", NAME);
+await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), NAME, { timeout: T });
+await page.click('form button[type="submit"]');
+home = await until("Home as the new account", async () => {
+    for (const p of context.pages()) if (!p.isClosed() && hostOf(p) === `home.${root}` && (await p.evaluate(() => window.__home?.account)) === NAME) return p;
+    const v = opened && !opened.isClosed() && hostOf(opened) === `vault.${root}` ? opened : undefined;
+    if (v && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) await v.click("#act").catch(() => {});
+    else if (v && (await v.locator("#fb-keep:not([hidden]) #fb-kept").isVisible().catch(() => false))) await v.click("#fb-kept").catch(() => {});
+}, 150000);
+// (What the page's console and the browser say against it, from here on: an error, a refused load, a broken rule of the site's policy.)
+const problems = [];
+// (WEBKIT, A PICTURE: the tool puts a style element of its own in each frame before it takes one, and the site's policy
+// refuses it there, in words on that frame's console (seen on a bare page with the same policy, one for each picture).
+// Heard only while a picture is taken, and counted apart: it is the tool's and not the page's.)
+let picturing = 0, toolsOwn = 0;
+const picture = async (file) => { picturing += 1; try { await home.screenshot({ path: file }); await home.waitForTimeout(ENGINE === "webkit" ? 300 : 0); } finally { picturing -= 1; } };
+home.on("console", (m) => { if (ENGINE === "webkit" && picturing && m.type() === "error" && /^Refused to apply a stylesheet/.test(m.text())) toolsOwn += 1; else if (m.type() === "error" && /psi\./.test(m.location()?.url ?? "")) problems.push(`console: ${m.text().slice(0, 300)}`); else if (/Content Security Policy/i.test(m.text()) && /psi\./.test(`${m.location()?.url} ${m.text()}`)) problems.push(`policy: ${m.text().slice(0, 300)}`); });
+home.on("pageerror", (e) => problems.push(`pageerror: ${e.message.slice(0, 300)}`));
+// (Each time a frame of psi's under Home goes to an address, and what the dock says over the app's place: a page the dock has covered takes no press.)
+const moves = [];
+home.on("framenavigated", (f) => { if (hostOf(f) === `psi.${root}`) moves.push(`${new Date().toISOString().slice(11, 23)} ${f.url().replace(`https://psi.${root}`, "")}`); });
+const dockSays = () => home.evaluate(() => ({ covered: document.getElementById("cover")?.hidden === false, note: document.getElementById("note")?.hidden ? "" : (document.getElementById("note")?.innerText ?? "") }));
+const uncovered = async (when) => { const dock = await dockSays(); if (!dock.covered) return; say(`WALK STOPPED: ${when}, Home has its cover over psi's page and says "${words(dock.note)}"; psi's frame went to: ${moves.join(" | ")}`); if (shots) await home.screenshot({ path: path.join(shots, "covered.png") }).catch(() => {}); await stop(1); };
+say(`1. ${NAME} signed up in the browser (${ENGINE} ${VW}x${VH}); prompts so far: ${prompts().join(", ")}`);
+
+// 2. the terminal, a home of its own
+const clHome = fs.mkdtempSync("/tmp/psw-");
+// (Never the home of whoever runs the walk, nor anything in it: not ~/.clpsi.)
+if (fs.realpathSync(clHome).startsWith(fs.realpathSync(os.homedir()) + path.sep) || path.basename(clHome) === ".clpsi") { say(`WALK STOPPED: the terminal's home ${clHome} is under ${os.homedir()}`); await stop(1); }
+const env = { PATH: process.env.PATH, HOME: clHome, CLPSI_HOME: clHome, CLPSI_NO_BROWSER: "1", CLPSI_PASSPHRASE_STORE: "file", CLPSI_LOG: path.join(clHome, "dev.log"), CLPSI_SIGNIN_LINK_FILE: path.join(clHome, "link.txt") };
+const node = ["-a", `https://${root}`, "--ca", ca];
+const CLPSI = process.env.CLPSI;
+const clpsi = (args, input) => new Promise((resolve) => { const child = execFile(CLPSI, [...node, ...args], { env, timeout: 200000 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), err: String(err) })); child.stdin.end(input ?? ""); });
+let signIn, watching;
+process.on("exit", () => { signIn?.child.kill(); watching?.kill(); for (const which of ["broker", "vault"]) try { execFileSync(CLPSI, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {} });
+const password = `walk ${Math.random().toString(36).slice(2)} ${Math.random().toString(36).slice(2)}`;
+const unlock = () => clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
+const set = await unlock();
+const locked = await clpsi(["vault", "lock"]);
+say(`2. the terminal's home: ${clHome}; vault: password chosen (exit ${set.code}), locked (exit ${locked.code})`);
+const keys = `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${NAME} Enter until:Type_it_there dump until:taken_in dump`;
+const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
+signIn = { child, out: "", err: "", done: new Promise((resolve) => child.on("exit", (code) => resolve(code))) };
+child.stdout.on("data", (d) => (signIn.out += d));
+child.stderr.on("data", (d) => (signIn.err += d));
+await until("the terminal's sign-in screen", async () => signIn.out.includes("----\n") && fs.existsSync(env.CLPSI_SIGNIN_LINK_FILE) && fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n").length >= 2);
+const [link, code] = fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n");
+const cl = await context.newPage();
+await cl.goto(link);
+await cl.waitForSelector("#view-start:not([hidden]) #cl-name", { timeout: T });
+await cl.fill("#cl-name", NAME);
+await cl.fill("#cl-code", code);
+await cl.waitForSelector("#cl-approve:not([disabled])", { timeout: T });
+await cl.click("#cl-approve");
+const vaultSaid = await until("the Vault's page to finish", async () => {
+    const s = words(await cl.locator("main").innerText().catch(() => ""));
+    if (/signed in as|not signed in/i.test(s)) return s;
+    if (await cl.locator("#act:not([hidden])").isVisible().catch(() => false)) await cl.click("#act").catch(() => {});
+}, 90000);
+await Promise.race([signIn.done, new Promise((r) => setTimeout(() => r("still running"), 100000))]);
+await unlock();
+const chosen = await clpsi(["open", "--headless", "--size", "120x34", "--keys", "until:Create_an_account Enter until:its_key_is_in_this_terminal Down Enter wait:6000 dump"]);
+const who = await clpsi(["whoami"]);
+say(`   the Vault's page: "${vaultSaid.slice(0, 120)}"; whoami: "${words(who.out + who.err)}"`);
+if (!words(who.out).includes(`${NAME} on`)) { say("WALK STOPPED: the terminal is not signed in as the account. The screen: " + words(chosen.out + chosen.err).slice(-700)); await stop(1); }
+await cl.close();
+
+// 3. what the account has to pay with (the Wallet's own terminal view: the row of psi, "Yours" first)
+const PAGE_PAYS = 25, TERM_PAYS = 5;
+const num = (s) => Number(String(s).replaceAll(",", ""));
+const wallet = await clpsi(["open", "tokens", "--headless", "--size", "130x30", "--keys", "until:Balances wait:3000 dump"]);
+const psiRow = words(wallet.out.split("----\n")[0].split("\n").find((l) => /^\s*psi\s/.test(l)) ?? "");
+const has = num(psiRow.split(" ")[1] ?? "0");
+say(`3. the Wallet's terminal view for ${NAME}: "${psiRow || "no row of psi"}" (Yours, Held for you, Held by you)`);
+if (!(has >= PAGE_PAYS + TERM_PAYS)) { say(`WALK STOPPED: the account has ${has} psi of its own and the walk pays in ${PAGE_PAYS + TERM_PAYS}: this network gives a new account too little`); await stop(1); }
+
+// 4. psi's page in Home: a link to it, the store's page of psi, "Add app"
+const psiFrame = () => home.frames().find((f) => { try { const u = new URL(f.url()); return u.host === `psi.${root}` && u.pathname === "/"; } catch { return false; } });
+await home.bringToFront();
+await home.goto(`${HOME}/@psi/`);
+const added = await until("psi's page in Home's frame, or the store's page of psi", async () => {
+    if (psiFrame()) return "Home opened the page at once";
+    const store = home.frames().find((f) => hostOf(f) === `appstore.${root}`);
+    if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) {
+        const card = words(await store.locator("main, body").first().innerText()).slice(0, 110);
+        if (shots) await picture(path.join(shots, "store.png"));
+        await store.locator("button:has-text('Add app')").click();
+        return `the store's page of psi ("${card}"), "Add app" pressed`;
+    }
+});
+// (After "Add app" Home opens the place the link named by itself; where it has not in a while, the link is followed again.)
+for (const end = Date.now() + 15000; !psiFrame() && Date.now() < end; ) await home.waitForTimeout(250);
+const byItself = !!psiFrame();
+if (!byItself) await home.goto(`${HOME}/@psi/`);
+const view = await until("psi's page in Home's frame", async () => psiFrame());
+const rows = view.locator(".markets tbody tr:not(.panel-row)");
+await until("the page, drawn for the account", async () => (await rows.count()) === 7 && (await view.locator("#who").textContent()) === `@${NAME}`);
+const inDock = await view.evaluate(() => ({ dock: document.documentElement.dataset.dock ?? null, chrome: [...document.querySelectorAll("[data-dock-hide]")].map((e) => getComputedStyle(e).display) }));
+// (What the page shows of the first pool, and when: it looks only.)
+await view.evaluate(() => {
+    window.__probeMark = `${Date.now()}`;
+    window.__probeLog = [];
+    const text = (label) => document.querySelector(`.markets tbody tr td[data-label="${label}"]`)?.firstChild?.textContent ?? "";
+    const note = () => { const now = { at: Date.now(), paid: text("In the pool"), yours: text("Yours"), said: document.getElementById("said").hidden ? "" : document.getElementById("said").textContent, pending: !!document.getElementById("pending") }; const last = window.__probeLog.at(-1); if (!last || last.paid !== now.paid || last.yours !== now.yours || last.said !== now.said || last.pending !== now.pending) window.__probeLog.push(now); };
+    new MutationObserver(note).observe(document.querySelector("main"), { subtree: true, childList: true, attributes: true, characterData: true });
+    note();
+});
+const pageShows = () => view.evaluate(() => ({ mark: window.__probeMark, log: window.__probeLog, now: window.__probeLog.at(-1), standing: document.getElementById("standing").textContent, closes: Number(document.querySelector(".hero [data-left]")?.dataset.left ?? 0), closing: document.querySelector(".hero .eyebrow")?.firstChild?.textContent ?? "" }));
+const shot = async (name) => { if (shots) await picture(path.join(shots, `${name}-${VW}.png`)); };
+await shot("auctions");
+say(`4. THE PAGE in Home (${added}; ${byItself ? "Home then opened psi by itself" : "the link followed again"}): seven pools for @${NAME}; in the dock: ${inDock.dock === "1" ? "yes" : "NO"}, its own top bar ${inDock.chrome.every((d) => d === "none") ? "hidden" : `SHOWN (${inDock.chrome})`}; its standing line: "${(await pageShows()).standing}"`);
+
+// 5. every section
+const wide = () => view.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, width: document.documentElement.clientWidth }));
+// (A section, gone to as a person does: its tab, or the foot's link; then waited for until it is drawn and nothing in it is still "…".)
+const HAS = { history: "h1:has-text('History')", supply: "h1:has-text('Supply')", budget: "h1:has-text('Budget')", how: "#how-auctions", yours: "h1:has-text('Yours')", auctions: ".markets" };
+const go = async (id) => {
+    if (id === "how") await view.locator('#foot a[href="#how"]').click(); else await view.locator(`#tabs a[href="#${id}"]`).click();
+    await until(`the section ${id}`, async () => (await view.locator(`#view ${HAS[id]}`).count()) > 0 && !(await view.locator("#view .empty").filter({ hasText: /^…$/ }).count()), 20000);
+};
+const sections = async (label) => {
+    const out = [];
+    for (const id of ["history", "supply", "budget", "how", "yours", "auctions"]) {
+        await go(id);
+        const w = await wide();
+        const notice = words(await view.locator("#view .notice").allInnerTexts().then((a) => a.join(" / ")));
+        await shot(`${label}${id}`);
+        out.push({ id, over: w.over, width: w.width, notice, head: words(await view.locator("#view h1, #view h2").first().innerText().catch(() => "")) });
+    }
+    return out;
+};
+const first = await sections("");
+await uncovered("after every section was opened");
+await go("history");
+// (What a bond of the term picked cost, closing by closing: a point for each closing of the table at which that term
+// sold; and the newest place along the line says what the table's newest row says of that term.)
+const priced = await view.evaluate(() => {
+    const chart = document.querySelector("#prices .chart");
+    if (!chart) return { none: document.querySelector("#view .empty")?.textContent.trim() ?? "no chart" };
+    const term = document.querySelector(".chips button[aria-pressed=true]")?.textContent.trim() ?? "";
+    const table = document.querySelector("#view table.rtable");
+    const column = [...table.querySelectorAll("thead th")].findIndex((th) => th.textContent.trim() === term);
+    const cells = [...table.querySelectorAll("tbody tr")].map((row) => row.children[column]?.firstChild?.textContent.trim() ?? "?");
+    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
+});
+if (!priced.none) {
+    await view.locator("#prices .chart").focus();
+    priced.says = words(await view.locator("#prices .tip .tip-row").first().innerText().catch(() => ""));
+    priced.at = words(await view.locator("#prices .tip .tip-head").innerText().catch(() => ""));
+    await shot("history-chart");
+    await view.locator("#prices .chart").blur();
+}
+await go("supply");
+const reservesPage = words(await view.locator(".tile").filter({ hasText: "Reserves" }).first().locator(".tile-value").innerText());
+// (Where every psi is: the ring's slices, and its table, a row a part and the last the whole.)
+const ring = await view.evaluate(() => ({ slices: [...document.querySelectorAll("#ring svg .slice")].map((s) => s.getAttribute("class").replace("slice ", "")), rows: [...document.querySelectorAll("#ring tbody tr")].map((r) => [...r.children].map((c) => c.textContent.trim())), said: document.getElementById("ring")?.textContent.trim().slice(0, 120) ?? "", issued: document.getElementById("issued")?.textContent ?? "" }));
+const ringParts = ring.rows.slice(0, 3).map((r) => r[1]), ringWhole = ring.rows[3]?.[1] ?? "?";
+const units = (s) => BigInt(String(s).replace(/[,.]/g, "") || "0");
+await go("auctions");
+await unlock();
+const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"]);
+const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]+)/)?.[1] ?? "?";
+const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
+say(`5. sections: ${first.map((s) => `${s.id} "${s.head}" (${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px${s.notice ? `; says: ${s.notice}` : ""})`).join("; ")}`);
+say(`   reserves: the page "${reservesPage}", the terminal view "${reservesTerm}"`);
+say(`   history: ${priced.none ? `no chart ("${priced.none}")` : `the chart is about ${priced.term}: ${priced.points} points, the table has that term sold at ${priced.sold} of ${priced.closings} closings; its newest place (${priced.at}) says "${priced.says}", the table's newest row "${priced.newest}"`}`);
+say(`   supply: the page's ring ${ring.slices.join(", ") || `none ("${ring.said}")`}; ${ring.rows.map((r) => r.join(" ")).join("; ")}; ${ring.issued}; the terminal view ${supplyTerm.join(" / ") || "says none"}`);
+
+// (A closing that is about to pass would move the pools under the walk: wait for the next one.)
+const closesIn = async () => (await pageShows()).closes - Date.now() / 1000;
+if ((await closesIn()) < 150) { say(`   (the closing is ${Math.round(await closesIn())} s away: waiting for the next one)`); const was = (await pageShows()).closing; await until("the next closing", async () => (await pageShows()).closing !== was, 400000, 1000); }
+
+// 6. the page to the terminal
+const fix = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const before = (await pageShows()).now;
+const afterPage = fix(num(before.paid) + PAGE_PAYS);
+const waits = Array.from({ length: 150 }, () => "wait:1000 dump").join(" ");
+watching = spawn(CLPSI, [...node, "open", "psi", "--headless", "--size", "130x44", "--keys", `until:Bond_pools dump ${waits}`], { env, stdio: ["ignore", "pipe", "pipe"] });
+let outC = "", firstDumpAt = 0, seenAtC = 0;
+const moonRow = (dump) => dump.split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
+watching.stdout.on("data", (d) => { outC += d; if (!firstDumpAt && outC.includes("----\n")) firstDumpAt = Date.now(); if (!seenAtC && moonRow(outC.split("----\n").at(-2) ?? "").includes(afterPage)) seenAtC = Date.now(); });
+await until("the terminal view, open", async () => firstDumpAt, 60000);
+const promptsBefore = soft.asked.length;
+await uncovered("before the press on the first pool");
+await rows.nth(0).locator("button").click();
+await view.locator("#pay-amount").fill(String(PAGE_PAYS));
+// (Under the amount the page says what the plugin answers it would buy: looked at before the press.)
+const toldC = await until("what the amount typed would buy, under it", async () => { const t = words(await view.locator(".panel .estimate").innerText()); return /^As the pool stands: ≈ /.test(t) ? t : undefined; }, 20000);
+const quotedC = toldC.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+await shot("typed");
+const payButton = view.locator(".panel button.primary");
+const payWords = words(await payButton.innerText());
+const pressC = Date.now();
+await payButton.click();
+// (The Wallet asks, in its own page, which Home puts on top.)
+const approval = await until("the Wallet's approval page in Home", async () => {
+    const f = home.frames().find((x) => x.parentFrame() === home.mainFrame() && hostOf(x) === `tokens.${root}` && x.url().includes("/approve.html"));
+    if (f && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) return f;
+    const now = (await pageShows()).now;
+    if (now.said) { say(`WALK STOPPED: the page said "${now.said}" before the Wallet asked`); await stop(1); }
+});
+const asks = `${words(await approval.locator("#asker").innerText())} ${words(await approval.locator("#asks").innerText())}`;
+const leftSaid = words(await approval.locator("#left").innerText().catch(() => ""));
+await shot("approval");
+await approval.locator("#approve").click();
+const paidC = await until('"Paid in." on the page', async () => { const s = await pageShows(); if (s.now.said && s.now.said !== "Paid in.") { say(`WALK STOPPED: the page said "${s.now.said}"`); await stop(1); } return s.log.find((d) => d.said === "Paid in."); }, 90000);
+const shownC = await until("the payment on the page", async () => (await pageShows()).log.find((d) => d.paid === afterPage && num(d.yours) === PAGE_PAYS), 30000);
+await until("the open terminal view to show the page's payment", async () => seenAtC, 150000, 100);
+watching.kill();
+await shot("paid");
+// (Nobody else paid in meanwhile on this network: what was said before the press is what the pool then shows.)
+const cellC = async (label, sub) => words(await rows.nth(0).locator(`td[data-label="${label}"]${sub ? " .sub" : ""}`).innerText());
+const thenC = { price: (await cellC("Price")).split(" ")[0], bonds: (await cellC("Yours", true)).match(/≈ ([\d,.]+) bonds/)?.[1] ?? "?" };
+say(`6. THE PAGE: "Pay in" on the first pool, ${PAGE_PAYS} typed, under it: "${toldC}"; "${payWords}"; the Wallet's page in Home asked: "${asks.slice(0, 160)}"; and "${leftSaid}"; approved; the page showed ${afterPage} in the pool, yours ${shownC.yours}, ${shownC.at - pressC} ms after the press${shownC.pending ? ', marked "Sent. Not yet confirmed by the chain."' : ""}, and said "Paid in." ${paidC.at - pressC} ms after the press; prompts: ${prompts().slice(promptsBefore).join(", ") || "none"}`);
+const felt = (ms) => (ms < 0 ? `${-ms} ms before` : `${ms} ms after`);
+say(`   after it the first pool's row says ${thenC.price} psi a bond and ≈ ${thenC.bonds} bonds for the account`);
+say(`   THE OPEN TERMINAL VIEW, no key sent, had it in a dump ${felt(seenAtC - paidC.at)} the page said "Paid in." (dumped once a second): ${words(moonRow(outC.split("----\n").at(-2) ?? ""))}`);
+
+// 7. the terminal to the page
+const afterTerm = fix(num(afterPage) + TERM_PAYS);
+const markB = (await pageShows()).mark;
+await unlock();
+const startB = Date.now();
+const bid = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--yes", "--keys", `until:Bond_pools wait:1500 text:${TERM_PAYS} until:As_the_pool_stands dump Enter until:not_taken_back Enter until:Approve a until:Paid_in dump`]);
+const endB = Date.now();
+const saidB = /Paid in\./.test(bid.out);
+// (The first dump: the amount typed, and under it what the plugin says it would buy. The last: after "Paid in.".)
+const toldB = words(bid.out.split("----\n")[0].split("\n").find((l) => l.includes("As the pool stands")) ?? "");
+const quotedB = toldB.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[1] ?? "?";
+const seenB = await until("the open page to show the terminal's payment", async () => { const s = await pageShows(); return s.log.some((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS) ? s : undefined; }, 150000, 100);
+const atB = seenB.log.find((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS).at;
+await shot("paid-twice");
+say(`7. THE TERMINAL VIEW: ${TERM_PAYS} typed on the first pool, under it: "${toldB}"; Enter, Enter, the Wallet's view approved (exit ${bid.code}; it said "Paid in.": ${saidB ? "yes" : `NO: ${words(bid.out.split("----\n").at(-2) ?? bid.out).slice(-300)} ${bid.err.slice(-300)}`})`);
+say(`   THE OPEN PAGE shows ${seenB.now.paid} in the pool, yours ${seenB.now.yours}, with nothing pressed (loaded again: ${seenB.mark === markB ? "no" : "YES"}; its standing line: "${seenB.standing}"): ${atB - startB} ms after the terminal's command began (the command, which waits for "Paid in." and then writes its screen, took ${endB - startB} ms)`);
+
+// 8. Yours
+await go("yours");
+const yours = await until("the payment under Yours", async () => { const t = words(await view.locator("#view").innerText()); return t.includes(fix(PAGE_PAYS + TERM_PAYS)) ? t : undefined; }, 20000);
+await shot("yours-paid");
+say(`8. Yours: "${yours.slice(0, 260)}"`);
+
+// 9. Budget: what is due moves by itself
+await go("budget");
+const dueCell = view.locator("[data-due]").first();
+let dueMoved = "no line";
+if (await dueCell.count()) {
+    const was = words(await dueCell.innerText());
+    const t0 = Date.now();
+    const next = await until("what the line is due, moved", async () => { const now = words(await dueCell.innerText()); return now !== was ? now : undefined; }, 40000, 500);
+    dueMoved = `"${was}" then "${next}" after ${Math.round((Date.now() - t0) / 1000)} s, nothing pressed`;
+}
+say(`9. Budget, due now: ${dueMoved}`);
+
+// 10. a phone's width
+await home.setViewportSize({ width: 390, height: 844 });
+await home.waitForTimeout(600);
+const narrow = await sections("narrow-");
+say(`10. at 390 wide: ${narrow.map((s) => `${s.id} ${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px`).join("; ")}`);
+
+const last = await pageShows();
+
+// 11. Home's Appearance is the page's: Dark, then Light again (the page is opened anew each time, so this is last)
+await home.setViewportSize({ width: VW, height: VH });
+const colours = (frame) => frame.evaluate(() => {
+    const lum = (rgb) => { const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };
+    const body = getComputedStyle(document.body), card = getComputedStyle(document.querySelector(".markets") ?? document.body);
+    return { ground: lum(body.backgroundColor), ink: lum(body.color), card: lum(card.backgroundColor), said: `${body.backgroundColor} / ${body.color} / ${card.backgroundColor}` };
+});
+const lookIs = async (which) => {
+    // (Settings are Home's own: Home is loaded for them, and psi's page opened again after.)
+    await home.goto(`${HOME}/`);
+    await until(`Home as ${NAME}, loaded again`, async () => (await home.evaluate(() => window.__home?.account)) === NAME);
+    if (!(await home.locator("#settings").isVisible().catch(() => false))) {
+        if (!(await home.locator("#panel-me.open").isVisible().catch(() => false))) await home.locator("#me").click();
+        await home.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
+        await home.locator('#panel-me [data-do="me-settings"]').click();
+        await home.locator("#settings").waitFor({ state: "visible", timeout: T });
+    }
+    if (!(await home.locator(`#settings [data-do="look-${which}"]`).isVisible().catch(() => false))) await home.locator('#settings [data-settings-go="general"]').click();
+    await home.locator(`#settings [data-do="look-${which}"]`).click();
+    await until(`Home's appearance ${which}`, async () => (await home.evaluate(() => window.__home?.appearance)) === which);
+    await home.goto(`${HOME}/@psi/`);
+    const again = await until("psi's page in Home's frame, opened again", async () => { const f = psiFrame(); return f && (await f.locator(".markets tbody tr:not(.panel-row)").count()) === 7 ? f : undefined; });
+    await uncovered(`with Home's appearance ${which}`);
+    if (shots) await picture(path.join(shots, `${which}-${VW}.png`));
+    return colours(again);
+};
+const dark = await lookIs("dark");
+const light = await lookIs("light");
+say(`11. Home's Appearance (ground / words / table): Dark, the page is ${dark.said}; Light, ${light.said}`);
+
+const checks = [
+    ["4 the page is in Home's frame, drawn for the account, its own top bar hidden", inDock.dock === "1" && inDock.chrome.every((d) => d === "none")],
+    ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
+    ["5 nothing is wider than the window", first.every((s) => s.over <= 0)],
+    [`5 the page's reserves are the terminal view's (${reservesPage} / ${reservesTerm})`, reservesPage.startsWith(`${reservesTerm} `)],
+    [`5 History's chart has a point for each closing at which its term sold, and its newest place says the table's figure (${priced.none ? `none: ${priced.none}` : `${priced.term}: ${priced.points} / ${priced.sold}; "${priced.says}" / "${priced.newest}"`})`, priced.none ? /^(Nobody paid|No closing)/.test(priced.none) : priced.points > 0 && priced.points === priced.sold && (priced.newest === "–" ? priced.says.startsWith("–") : priced.says === `${priced.newest} psi a bond of ${priced.term}`)],
+    [`5 Supply's ring is drawn, a slice for each part that is something, and the parts make the whole (${ringParts.join(" + ")} = ${ringWhole})`, ring.rows.length === 4 && ring.slices.length > 0 && ring.slices.length === ringParts.filter((p) => units(p) > 0n).length && ringParts.reduce((sum, p) => sum + units(p), 0n) === units(ringWhole)],
+    [`5 the terminal view says the same three parts (${supplyTerm.join(" / ")})`, supplyTerm.length === 3 && supplyTerm.every((figure, i) => figure === ringParts[i])],
+    [`6 what the page said ${PAGE_PAYS} psi would buy is what the pool showed once it was paid (${quotedC[2]} psi a bond, ${quotedC[1]} bonds / ${thenC.price}, ${thenC.bonds})`, !!quotedC[1] && quotedC[2] === thenC.price && quotedC[1] === thenC.bonds],
+    ["6 the Wallet's own page asked, naming psi", /psi/.test(asks)],
+    [`6 the page's payment is in the open terminal view within 5 s of the page's "Paid in." (${felt(seenAtC - paidC.at)})`, seenAtC - paidC.at <= 5000],
+    ['7 the terminal view said "Paid in."', saidB],
+    [`7 the price the terminal view said ${TERM_PAYS} psi would come to is the pool's once it was paid (${quotedB[2]} / ${thenB})`, !!quotedB[2] && quotedB[2] === thenB],
+    [`7 the terminal's payment is on the open page within 5 s of the terminal's command ending (${atB <= endB ? "before it ended" : `${atB - endB} ms`})`, atB - endB <= 5000],
+    ["7 the page was not loaded again", last.mark === markB],
+    ['the page never said it is not followed', !/not/i.test(last.standing) || /Not yet confirmed/.test(last.standing)],
+    ["9 what a line is due moved by itself", dueMoved !== "no line"],
+    ["10 nothing is wider than a phone's window", narrow.every((s) => s.over <= 0)],
+    ["11 set to Dark in Home, the page is dark with light words", dark.ground < 0.2 && dark.ink > 0.6 && dark.card < 0.25],
+    ["11 set to Light again, the page is light with dark words", light.ground > 0.8 && light.ink < 0.3 && light.card > 0.85],
+    [`no error on the page's console (${problems.length}${problems.length ? `: ${problems.slice(0, 4).join(" | ")}` : ""}${toolsOwn ? `; apart from ${toolsOwn} refusals of the picture tool's own style element, heard only while it took a picture` : ""})`, problems.length === 0],
+];
+for (const [what, ok] of checks) say(`${ok ? "ok  " : "FAIL"} ${what}`);
+const bad = checks.filter(([, ok]) => !ok).length;
+say(`FELT page to terminal: ${felt(seenAtC - paidC.at)} the page said "Paid in."; terminal to page: ${atB - startB} ms after the terminal's command began, which took ${endB - startB} ms`);
+say(`${checks.length - bad} ok, ${bad} FAIL`);
+say(`home kept for a look: ${clHome}`);
+await stop(bad ? 1 : 0);

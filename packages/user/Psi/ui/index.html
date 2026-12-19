@@ -1,0 +1,43 @@
+<!doctype html>
+<!--
+    psi: the page of the `psi` app, at psi.<network>, drawn in Home's frame.
+
+    A VIEW of the app's client plugin (/client/client-plugin.wasm, under the
+    supervisor): it WATCHES what the plugin answers (five live queries,
+    src/queries) and tells it what the person did. What is shown changes
+    because a watched answer changed, never because the page read again. It
+    makes no request of its own, keeps no figure and holds no credential.
+-->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>psi</title>
+        <!-- The person's appearance (dark, auto, light), before the first picture. -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <header class="top">
+            <div class="wrap top-row">
+                <!-- The dock's bar says which app this is and who is signed in: these two are hidden there. -->
+                <a class="brand" href="#auctions" data-dock-hide><span class="brand-name">psi</span><span class="brand-sub">the network's token</span></a>
+                <nav id="tabs" aria-label="Sections"></nav>
+                <div id="who" class="who" data-dock-hide></div>
+            </div>
+        </header>
+        <main class="wrap">
+            <div id="standing"></div>
+            <p id="said" class="said" role="status" aria-live="polite" hidden></p>
+            <div id="view"></div>
+        </main>
+        <footer class="wrap foot" id="foot">
+            <p class="foot-links"><a href="#how">How psi works</a> <a href="/token/psi/terms" target="_blank" rel="noopener">The terms of psi</a></p>
+        </footer>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

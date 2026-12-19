@@ -307,6 +307,16 @@ add_test(
 )
 set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
 
+# psi's page (packages/user/Psi/ui): its unit tests, on the request and answer bytes the plugin's own test
+# recorded (Psi-client-tests, `the_pages_queries_and_what_the_plugin_answers_them`). They read the page's
+# prepared queries (ui/src/generated), which the page's build writes: build `Psi_js` first.
+add_test(
+    NAME Psi-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Psi/ui
+)
+set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -430,6 +440,20 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
 )
 set_tests_properties(AppStore-client-tests Contacts-client-tests PROPERTIES
+    RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
+
+# psi's client plugin (packages/user/Psi/client-plugin) with a played host: its live queries (what the service's
+# UI events say to an open query, what is read and what is not, who may open one), its intents (the payment
+# asked of the wallet's plugin and psi's action in one transaction, the pending state), and the schema files it
+# publishes. With them the declarations the service shares with it (packages/user/Psi/core): the calendar, the
+# shares, a bond's name; and psi's terminal view (packages/user/Psi/cli-view) as text, its prepared queries
+# answered by the plugin itself behind the same played host. In the cargo target directory of the other client
+# plugins of the user workspace: one at a time.
+add_test(
+    NAME Psi-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p psi-core -p psi-client-plugin -p psi-client-api -p psi-cli-view
+)
+set_tests_properties(Psi-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The App Store's page and the Contacts page (packages/user/AppStore/ui, packages/user/Contacts/ui): their unit

@@ -1,0 +1,57 @@
+# What everybody sees of psi at the time `$now` (the page's clock): what it
+# runs by, its totals, what is open, the budget's lines. Asked again with a
+# later time once the page's clock is past `closesAt` or the day's `endsAt`.
+query ($now: UInt64!) {
+    config {
+        token
+        btc
+        precision
+        btcPrecision
+        period
+        day
+        forSale
+        btcRate
+        terms
+    }
+    totals {
+        reserves
+        sold
+        redeemed
+        owed
+        paidLines
+        paidBtc
+        mintedLines
+        mintedRedeem
+        mintedBtc
+        minted
+        btc
+    }
+    open(at: $now) {
+        closing
+        closesAt
+        pools {
+            term
+            paid
+            bonds
+            price
+            yearly
+            maturesAt
+        }
+        day
+        today {
+            day
+            btc
+            psi
+            price
+            endsAt
+        }
+    }
+    lines {
+        id
+        trustee
+        beneficiary
+        rate
+        paid
+        minted
+    }
+}
