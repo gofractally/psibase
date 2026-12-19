@@ -20,7 +20,9 @@
 //! With one for all these change, and nothing else of this file:
 //!   - `lend_checks2` and `lent2`: the role (I15) and `lend_orders` are kept
 //!     per (account, market) by `position_of(account, market)`;
-//!   - `lend_follow`: the same count, lowered per (account, market).
+//!   - `lend_follow`: the same count, lowered per (account, market);
+//!   - `lender_text2` (run 5): the words of I15's refusal are chosen from
+//!     the sender's lend orders of THAT market.
 
 use crate::fault::Fault;
 use crate::ledger::Address;
@@ -418,6 +420,37 @@ impl Run {
         Ok(())
     }
 
+    /// 9m step 3, the words of the refusal when a lender tries to borrow
+    /// (I15). Run 5 (the coordinator's (xiii)): a lender whose order was
+    /// filled whole stays a lender of the market until he claims; when that
+    /// is ALL that keeps him one (every lend order he still has in the market
+    /// sits in a closed generation), the refusal says what he can do.
+    /// (Per (account, market): the open question "one margin account for all".)
+    /// The model reads his orders of the market for it, on the refusal's
+    /// path only; what a service reads is at 9m in actions-2.md, the run 5 line.
+    pub(crate) fn lender_text2(&self, mk: u32) -> &'static str {
+        // PLANTED (FilledLenderNotTold): one text whatever keeps him a lender.
+        if self.f().has(Fault::FilledLenderNotTold) {
+            return "lender cannot borrow";
+        }
+        let resting = self.m.s2.lend_orders.values().any(|lo| {
+            lo.owner == self.sender
+                && lo.key.0 == mk
+                && lo.sl > 0
+                && self
+                    .m
+                    .levels
+                    .get(&lo.key)
+                    .and_then(|l| l.gens.get(&lo.g))
+                    .is_some_and(|gen| gen.open)
+        });
+        if resting {
+            "lender cannot borrow"
+        } else {
+            "claim filled lend orders first"
+        }
+    }
+
     // ----- 7L ---------------------------------------------------------------
 
     /// L2, for the engine.
@@ -478,15 +511,24 @@ impl Run {
         let (mk, t) = (lo.key.0, lent_token(lo.key.1));
         let m = &self.m.markets[&mk];
         let token = [m.base, m.quote][t];
-        self.send(
-            token,
-            Address::pool(mk),
-            Address::spot(&lo.owner),
-            i,
-            Data::new("interest", mk)
-                .order(lo.key.1, id)
-                .at(Price::from_rank(lo.key.2)),
-        )?;
+        // PLANTED (InterestInTwo): the last atom apart, one transfer more
+        // than section 6 allows (the figures are right; only the bound sees it).
+        let parts = if f.has(Fault::InterestInTwo) && i > 1 {
+            vec![i - 1, 1]
+        } else {
+            vec![i]
+        };
+        for part in parts {
+            self.send(
+                token,
+                Address::pool(mk),
+                Address::spot(&lo.owner),
+                part,
+                Data::new("interest", mk)
+                    .order(lo.key.1, id)
+                    .at(Price::from_rank(lo.key.2)),
+            )?;
+        }
         if !f.has(Fault::InterestNotTaken) {
             self.m
                 .s2

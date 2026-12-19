@@ -221,19 +221,50 @@ impl Model {
                 .filter(|gen| gen.open && gen.s > 0)?;
             // W: `(SL - SN) + clamp(floor((E - now * SN) / notice_secs), 0, SN)`.
             let (now, secs) = (m2.time, m2.params.notice_secs.max(1));
-            let spent = w(lg.sn).mul(w(now));
-            let left = if lg.e <= spent {
+            // Run 5 (the coordinator's (xii)): a notice that has RUN OUT and
+            // that nobody has ended counts as nothing: it is left out of `SN`
+            // and `E` here, so it takes nothing from the other noticed orders
+            // of its level. (The model reads the level's orders for it; what
+            // a service keeps so that it need not is NOT DECIDED: actions-2.md
+            // at W, the run 5 line.)
+            // PLANTED (RunOutCountsAgainst): W as it was written before run 5.
+            let (mut sn, mut e) = (lg.sn, lg.e);
+            let unclamped = self.faults.has(Fault::NoticeNotClamped);
+            if !self.faults.has(Fault::RunOutCountsAgainst) && !unclamped {
+                for lo in self.s2.lend_orders.values().filter(|lo| {
+                    lo.key == *key
+                        && lo.g == *g
+                        && lo.sl > 0
+                        && lo.notice_ends != 0
+                        && lo.notice_ends <= now
+                }) {
+                    sn = sn.saturating_sub(lo.sl);
+                    e = e.sub(w(lo.sl).mul(w(lo.notice_ends)));
+                }
+            }
+            let spent = w(sn).mul(w(now));
+            let left = if e <= spent {
                 0
             } else if self.faults.has(Fault::NoticeNotThinned) {
                 // PLANTED: the whole commitment until the end.
-                lg.sn
+                sn
             } else {
-                lg.e.sub(spent)
+                e.sub(spent)
                     .div_floor(w(secs))
                     .to_u128()
-                    .map_or(lg.sn, |v| v.min(lg.sn))
+                    .map_or(sn, |v| v.min(sn))
             };
-            let counted = lg.sl - lg.sn.min(lg.sl) + left;
+            let mut counted = lg.sl - lg.sn.min(lg.sl) + left;
+            if unclamped && e < spent {
+                // PLANTED (NoticeNotClamped): neither run 5's rule nor W's clamp at 0: what
+                // the level's notices are past their end is taken from the rest of the level.
+                let under = spent
+                    .sub(e)
+                    .div_ceil(w(secs))
+                    .to_u128()
+                    .unwrap_or(u128::MAX);
+                counted = counted.saturating_sub(under);
+            }
             Some((
                 *key,
                 *g,
@@ -449,7 +480,15 @@ impl Run {
 
     /// A repayment of `r` atoms of token `t` by a position's `ds` shares:
     /// the figures (M2). The caller moves the money.
-    fn repay(&mut self, mk: u32, t: usize, ds: &mut u128, r: u64) -> R<()> {
+    ///
+    /// Run 5 (the coordinator's (xiv)): a repayment smaller than the debt
+    /// that would lower `SD` by nothing is REFUSED, `too little to repay`,
+    /// when the action ITSELF brought what repays (`own`: `toMargin` of the
+    /// token owed, a margin take's delivery, `payBack`'s sale). A deposit an
+    /// action only FOUND in the row (M1: a stranger's, or the owner's own
+    /// transfer) repays as before, and so does a cover step: nobody is
+    /// refused by an atom somebody else sent.
+    fn repay(&mut self, mk: u32, t: usize, ds: &mut u128, r: u64, own: bool) -> R<()> {
         let f = self.f();
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         let owes = debt_of(*ds, d.sd, d.ds);
@@ -475,6 +514,10 @@ impl Run {
             .div_floor(w(d.ds.max(1)))
             .to_u64()
             .expect("at most SD");
+        // PLANTED (RepayForNothing): the rule before run 5.
+        if own && r < owes && drop == 0 && !f.has(Fault::RepayForNothing) {
+            return no("too little to repay");
+        }
         // PLANTED (RepayLowersByAmount): `SD` falls by `r`, not by `drop`.
         d.sd -= if f.has(Fault::RepayLowersByAmount) {
             r.min(d.sd)
@@ -494,8 +537,9 @@ impl Run {
     }
 
     /// M2: while a position holds a token it owes, a repayment
-    /// MARGIN -> POOL (`"repay"`). Answers what was repaid.
-    pub(crate) fn m2(&mut self, who: &str, mk: u32, p: &mut Position) -> R<u64> {
+    /// MARGIN -> POOL (`"repay"`). Answers what was repaid. `own`: the
+    /// action itself brought what repays (`repay`, run 5).
+    pub(crate) fn m2(&mut self, who: &str, mk: u32, p: &mut Position, own: bool) -> R<u64> {
         let tokens = [self.m.markets[&mk].base, self.m.markets[&mk].quote];
         let mut repaid = 0;
         for t in 0..2 {
@@ -514,7 +558,7 @@ impl Run {
             if r == 0 {
                 continue;
             }
-            self.repay(mk, t, &mut p.ds[t], r)?;
+            self.repay(mk, t, &mut p.ds[t], r, own)?;
             p.held[t] -= r;
             self.send(
                 tokens[t],
@@ -1084,7 +1128,7 @@ impl Run {
         }
         // What was raised repays as M2 without passing through the margin row.
         let repaid = s.raised.min(d);
-        self.repay(mk, t, &mut p.ds[t], repaid)?;
+        self.repay(mk, t, &mut p.ds[t], repaid, false)?;
         let excess = s.raised - repaid;
         p.held[t] = add(p.held[t], excess)?;
         p.held[c] -= s.sold + s.fee;
@@ -1244,8 +1288,7 @@ impl Run {
         left -= from_reserve;
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         d.lost = add(d.lost, left)?;
-        let lost = d.lost;
-        self.x2.losses.push((mk, t, drop, left, lost));
+        self.x2.losses.push((mk, t, drop, left));
         Ok(drop)
     }
 
@@ -1322,7 +1365,8 @@ impl Run {
             return no("nothing done");
         }
         let repaid = s.raised.min(d);
-        self.repay(mk, t, &mut p.ds[t], repaid)?;
+        // (xiv): what the sale raised is the sender's own repayment.
+        self.repay(mk, t, &mut p.ds[t], repaid, true)?;
         let excess = s.raised - repaid;
         p.held[t] = add(p.held[t], excess)?;
         p.held[c] -= s.sold + s.fee;

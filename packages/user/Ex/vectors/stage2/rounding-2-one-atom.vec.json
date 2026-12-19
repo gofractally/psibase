@@ -2,7 +2,7 @@
   "v": 1,
   "name": "rounding-2-one-atom",
   "rules": ["M2", "C4", "9m", "12", "I7", "21"],
-  "note": "rounding-2: debts and repayments of one atom, as M2's two floors make them. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later she owes 111 (a share is no longer one atom's worth). She repays ONE atom: 110 are owed. She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. She repays ONE atom of the 2: half her shares are burnt, they are worth a little under one atom, `SD` falls by 0 and the atom goes to the pot: she still owes 2 (a repayment smaller than the debt can be lost to rounding whole when the debt is an atom or two; actions-2.md, M2, the run 4 line). She repays 2, what `debt(t)` says: her shares go and nothing is owed. Then collateral leaves freely. (Planted: a repayment burns shares rounded up.)",
+  "note": "rounding-2: debts and repayments of one atom, as M2's two floors make them, with run 5's `too little to repay`. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later dave's poke charges the interest: she owes 110, and a share is no longer one atom's worth. A deposit of ONE atom would burn shares worth a little under one atom and lower `SD` by nothing: `too little to repay` (run 5, the coordinator's (xiv); before it the atom went to the pot and she owed what she owed). She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. ONE atom of the 2 is `too little to repay` again (half her shares are worth a little under one atom). She repays 2, what `debt(t)` says: her shares go and nothing is owed (a repayment of the whole debt is never refused). Then collateral leaves freely. (Planted: a repayment burns shares rounded up. Planted: the repayment that lowers nothing is accepted.)",
   "config": { "max_levels": 32, "open": 47, "params": { "minDebtPpm": 0, "rateFloorPpm": 1000000, "rateInitialPpm": 1000000, "rateCeilingPpm": 1000000, "accrueMax": 2592000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -220,16 +220,13 @@
     },
     {
       "time": 2593005,
-      "sender": "carol",
-      "action": "toMargin",
-      "args": { "market": 1, "token": 2, "amount": "1" },
+      "sender": "dave",
+      "action": "poke",
+      "args": { "market": 1 },
       "expect": {
         "refused": null,
         "result": null,
-        "transfers": [
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.carol.17.1", "amount": "1", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } },
-          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "1", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } }
-        ],
+        "transfers": [],
         "events": [
           {
             "name": "clockChanged",
@@ -237,7 +234,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999999000", "100000100001", "1000000000", "0", "110", 2593005]
+            "fields": [1, "999999000", "100000100001", "1000000000", "0", "109", 2593005]
           },
           {
             "name": "debtChanged",
@@ -245,15 +242,12 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "110", "434104058154", 1000000, 2593005, 0, "0", "0", "0", 0, 0, "1000", "434104058154", 2593005]
-          },
-          {
-            "name": "positionChanged",
-            "fields": ["carol", 1, "1000", "0", "0", "434104058154", 0]
+            "fields": [1, 2, "110", "438086664192", 1000000, 2593005, 0, "0", "0", "0", 0, 0, "1000", "438086664192", 2593005]
           }
         ]
       }
     },
+    { "time": 2593006, "sender": "carol", "action": "toMargin", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "too little to repay" } },
     {
       "time": 2593006,
       "sender": "carol",
@@ -273,47 +267,20 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999999000", "100000100001", "1000000000", "0", "111", 2593006]
+            "fields": [1, "999999000", "100000100001", "1000000000", "0", "110", 2593006]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "2", "3946400529", 1000000, 2593005, 0, "0", "0", "0", 0, 0, "1000", "3946400529", 2593006]
+            "fields": [1, 2, "2", "3982606039", 1000000, 2593005, 0, "0", "0", "0", 0, 0, "1000", "3982606039", 2593006]
           },
           {
             "name": "positionChanged",
-            "fields": ["carol", 1, "1000", "0", "0", "3946400529", 0]
+            "fields": ["carol", 1, "1000", "0", "0", "3982606039", 0]
           }
         ]
       }
     },
-    {
-      "time": 2593006,
-      "sender": "carol",
-      "action": "toMargin",
-      "args": { "market": 1, "token": 2, "amount": "1" },
-      "expect": {
-        "refused": null,
-        "result": null,
-        "transfers": [
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.carol.17.1", "amount": "1", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } },
-          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "1", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } }
-        ],
-        "events": [
-          {
-            "name": "poolChanged",
-            "fields": [1, "999999000", "100000100001", "1000000000", "0", "112", 2593006]
-          },
-          {
-            "name": "debtChanged",
-            "fields": [1, 2, "2", "1973200265", 1000000, 2593005, 0, "0", "0", "0", 0, 0, "1000", "1973200265", 2593006]
-          },
-          {
-            "name": "positionChanged",
-            "fields": ["carol", 1, "1000", "0", "0", "1973200265", 0]
-          }
-        ]
-      }
-    },
+    { "time": 2593006, "sender": "carol", "action": "toMargin", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "too little to repay" } },
     {
       "time": 2593006,
       "sender": "carol",
@@ -366,13 +333,13 @@
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000001000", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 2, "amount": "9999999899887", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "9999999899889", "terms": 35 },
       { "address": "ex.carol.17.1", "token": 1, "amount": "0", "terms": 37 },
       { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "999999000", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100000100113", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100000100111", "terms": 33 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "100000000", "terms": 1 }
     ],
     "queries": [
@@ -380,7 +347,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999999000", "quote": "100000100001", "feeBase": "0", "feeQuote": "112", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999999000", "quote": "100000100001", "feeBase": "0", "feeQuote": "110", "shares": "1000000000" } }
           }
         }
       },

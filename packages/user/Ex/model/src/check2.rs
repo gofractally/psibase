@@ -443,15 +443,26 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
-        // 7L: stage 1's transfers and the interest. Section 6 says 3; SEEN
-        // (the streams of tests/k2.rs): 4, when the order is the last of its
-        // generation and stage 1 sweeps the generation's dust (what remains,
-        // the proceeds, the dust, the interest). The checker holds 4; the
-        // figure of section 6 is MEASURED, NOT DECIDED (actions-2.md).
+        // 7L: stage 1's transfers and the interest. Run 5 (the coordinator's
+        // (xi)): up to 4 (what remains, the proceeds, the dust of the
+        // proceeds when the order is the last of its generation, the
+        // interest). SEEN in run 5 (the vector `bounds-lend-order`): 5, in
+        // one corner the decision did not count: the LAST order of a CLOSED
+        // generation that kept something of what it offered (a bid left
+        // unable to buy one atom). Stage 1's sweep then sends two transfers,
+        // the dust of what was offered and the dust of the proceeds, and
+        // what remains is not 0. The checker holds 4, and 5 there only.
         Action::Cancel { order } | Action::Claim { order }
             if before.s2.lend_orders.contains_key(order) =>
         {
-            4
+            let kept = before.orders.get(order).is_some_and(|o| {
+                before
+                    .levels
+                    .get(&(o.market, o.side, o.price.rank()))
+                    .and_then(|l| l.gens.get(&o.g))
+                    .is_some_and(|g| !g.open && g.n == 1 && g.final_r > 0)
+            });
+            4 + kept as usize
         }
         Action::Two(a) => match a {
             Action2::OpenMargin { .. }
@@ -658,11 +669,12 @@ pub fn check_step(
         if m2.time < b.time {
             return fail(format!("C1: the clock of market {id} went back"));
         }
-        // Event 15 (run 4): one for each loss in the order booked; `toLost` is what the loss
-        // added to LOST and `lost` is LOST after it.
+        // Event 15: one for each loss in the order booked; `toLost` is what the loss added
+        // to LOST. (Run 5, the coordinator's (xv): the event no longer carries the total;
+        // what the events of an action told must add up to what LOST rose by.)
         for t in 0..2 {
             let token = [after.markets[id].base, after.markets[id].quote][t];
-            let told: Vec<(u64, u64, u64)> = out
+            let told: Vec<(u64, u64)> = out
                 .more
                 .events
                 .iter()
@@ -672,25 +684,18 @@ pub fn check_step(
                         token: of,
                         amount,
                         to_lost,
-                        lost,
-                    } if market == id && *of == token => Some((*amount, *to_lost, *lost)),
+                    } if market == id && *of == token => Some((*amount, *to_lost)),
                     _ => None,
                 })
                 .collect();
-            let booked: Vec<(u64, u64, u64)> = out
+            let booked: Vec<(u64, u64)> = out
                 .more
                 .losses
                 .iter()
                 .filter(|l| l.0 == *id && l.1 == t)
-                .map(|l| (l.2, l.3, l.4))
+                .map(|l| (l.2, l.3))
                 .collect();
-            let mut lost = b.debt[t].lost;
-            for (_, to_lost, after_it) in &told {
-                lost += to_lost;
-                if lost != *after_it {
-                    return fail(format!("event 15: market {id} token {t}: `lost` {after_it} after {to_lost} went to LOST, counted {lost}"));
-                }
-            }
+            let lost = b.debt[t].lost + told.iter().map(|x| x.1).sum::<u64>();
             if told != booked || lost != m2.debt[t].lost {
                 return fail(format!("event 15: market {id} token {t}: told {told:?}, booked {booked:?}; LOST was {} and is {}", b.debt[t].lost, m2.debt[t].lost));
             }

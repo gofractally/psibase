@@ -373,11 +373,7 @@ pub fn event2(e: &Event2) -> Value {
             token,
             amount,
             to_lost,
-            lost,
-        } => (
-            "lossBooked",
-            json!([market, token, s(amount), s(to_lost), s(lost)]),
-        ),
+        } => ("lossBooked", json!([market, token, s(amount), s(to_lost)])),
         Event2::CoverTraded(_) => {
             unreachable!("a cover's event 3 is written as stage 1's `traded`")
         }
@@ -645,6 +641,10 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("placeLimit", "borrower cannot lend"),
     ("placeLimit", "lend too small"),
     ("take(margin)", "lender cannot borrow"),
+    ("take(margin)", "claim filled lend orders first"),
+    ("toMargin", "too little to repay"),
+    ("take(margin)", "too little to repay"),
+    ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
     ("claim", "pool is lent out"),
     ("giveNotice", "no order"),

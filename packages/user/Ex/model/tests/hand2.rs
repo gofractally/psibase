@@ -1197,3 +1197,77 @@ fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
         "planted: the pot is passed over"
     );
 }
+
+/// Section 6 with run 5's (xi): what a lend order's `claim` and `cancel`
+/// send, and that the CHECKER holds it (I13), not only the file.
+///
+/// The level at 98.875 (791/8): the three orders offer
+/// ceil(4,000,007 * 791 / 8) = 395,500,693 and twice
+/// ceil(1,011,383 * 791 / 8) = 100,000,495: 595,501,683 quote. The level
+/// buys floor(595,501,683 * 8 / 791) = 6,022,773 base and pays
+/// floor(6,022,773 * 791 / 8) = 595,501,680: 3 atoms are left, less than
+/// the price of one base atom, and the generation closes with them.
+/// Of the 3 the large order has floor(3 * 395,500,693 / 595,501,683) = 1,
+/// the small ones floor(3 * 100,000,495 / 595,501,683) = 0: 2 are dust.
+/// Of the 6,022,773 base the large order has 4,000,006 and the small ones
+/// 1,011,383 each (rounded down): 1 is dust.
+#[test]
+fn a_lend_orders_claim_and_cancel_keep_their_bound() {
+    use vector::Trouble;
+    assert_eq!((4_000_007u64 * 791).div_ceil(8), 395_500_693);
+    assert_eq!((1_011_383u64 * 791).div_ceil(8), 100_000_495);
+    assert_eq!(595_501_683u64 * 8 / 791, 6_022_773);
+    assert_eq!(6_022_773u64 * 791 / 8, 595_501_680);
+    assert_eq!(3 * 395_500_693u64 / 595_501_683, 1);
+    assert_eq!(3 * 100_000_495u64 / 595_501_683, 0);
+    assert_eq!(6_022_773u128 * 395_500_693 / 595_501_683, 4_000_006);
+    assert_eq!(6_022_773u128 * 100_000_495 / 595_501_683, 1_011_383);
+
+    let v = run("bounds-lend-order");
+    let (level, paid, pool) = ("ex.ex.19.4298965783", "ex.ex.22.1", "ex.ex.18.1");
+    // A claim that is not the generation's last: the proceeds and the interest.
+    assert_eq!(transfers(&v, 13).len(), 2);
+    assert_eq!(transfers(&v, 13)[0], t(paid, "ex.carol.16.0", 1, "1011383"));
+    assert_eq!(transfers(&v, 14).len(), 2);
+    // The last order of the closed generation: FIVE.
+    let last = transfers(&v, 15);
+    assert_eq!(last.len(), 5, "{last:?}");
+    assert_eq!(
+        last[..4],
+        [
+            t(paid, "ex.dave.16.0", 1, "4000006"),
+            t(level, "ex.dave.16.0", 2, "1"),
+            t(level, pool, 2, "2"),
+            t(paid, pool, 1, "1"),
+        ]
+    );
+    assert_eq!(
+        (last[4].0.as_str(), last[4].1.as_str(), last[4].2),
+        (pool, "ex.dave.16.0", 2)
+    );
+    // The last order of an open generation, cancelled: four.
+    assert_eq!(transfers(&v, 16).len(), 4);
+
+    // The checker. With the interest in two transfers the claim of the
+    // closed generation's last order sends 6: I13 names the 5 it holds.
+    match vector::check(
+        &file("bounds-lend-order"),
+        Faults::one(Fault::InterestInTwo),
+    ) {
+        Err(Trouble::Invariant(15, text)) => {
+            assert!(text.contains("I13") && text.contains("at most 5"), "{text}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same script without the three claims: the cancel of the open
+    // generation's last order is the first to pay interest, and I13 holds 4 there.
+    let mut short = file("bounds-lend-order");
+    short["steps"].as_array_mut().unwrap().drain(13..16);
+    vector::write(&short, Faults::NONE).expect("the script without the claims");
+    match vector::write(&short, Faults::one(Fault::InterestInTwo)) {
+        Err(Trouble::Invariant(13, text)) => {
+            assert!(text.contains("I13") && text.contains("at most 4"), "{text}")
+        }
+        other => panic!("{other:?}"),
+    }
+}

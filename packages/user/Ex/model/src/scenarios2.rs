@@ -1390,7 +1390,7 @@ fn rounding2() -> Vec<(String, Value)> {
     );
     out.push(
         margins(
-            s2("rounding-2-one-atom", &["M2", "C4", "9m", "12", "I7", "21"], "rounding-2: debts and repayments of one atom, as M2's two floors make them. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later she owes 111 (a share is no longer one atom's worth). She repays ONE atom: 110 are owed. She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. She repays ONE atom of the 2: half her shares are burnt, they are worth a little under one atom, `SD` falls by 0 and the atom goes to the pot: she still owes 2 (a repayment smaller than the debt can be lost to rounding whole when the debt is an atom or two; actions-2.md, M2, the run 4 line). She repays 2, what `debt(t)` says: her shares go and nothing is owed. Then collateral leaves freely. (Planted: a repayment burns shares rounded up.)", DEBT)
+            s2("rounding-2-one-atom", &["M2", "C4", "9m", "12", "I7", "21"], "rounding-2: debts and repayments of one atom, as M2's two floors make them, with run 5's `too little to repay`. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later dave's poke charges the interest: she owes 110, and a share is no longer one atom's worth. A deposit of ONE atom would burn shares worth a little under one atom and lower `SD` by nothing: `too little to repay` (run 5, the coordinator's (xiv); before it the atom went to the pot and she owed what she owed). She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. ONE atom of the 2 is `too little to repay` again (half her shares are worth a little under one atom). She repays 2, what `debt(t)` says: her shares go and nothing is owed (a repayment of the whole debt is never refused). Then collateral leaves freely. (Planted: a repayment burns shares rounded up. Planted: the repayment that lowers nothing is accepted.)", DEBT)
                 .defaults(&[("minDebtPpm", 0), ("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000)])
                 .usual()
                 .step("alice", post(1, SELL, 100_000_000, p(801))),
@@ -1399,11 +1399,11 @@ fn rounding2() -> Vec<(String, Value)> {
         .step("carol", to_margin(1, 2, 100_000))
         .step("carol", take_m(1, BUY, 1_000, ANY_BUY, 0))
         .wait(2_592_000)
-        .step("carol", to_margin(1, 2, 1))
+        .step("dave", poke(1))
         .then(|v| {
             let m = v.model();
             let owes = m.debt(1, 1, m.s2.positions[&("carol".to_string(), 1)].ds[1]);
-            vec![("carol", to_margin(1, 2, owes - 1)), ("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, 2)), ("carol", to_spot(1, 1, 1_000))]
+            vec![("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, owes - 1)), ("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, 2)), ("carol", to_spot(1, 1, 1_000))]
         })
         .done(),
     );
@@ -1435,6 +1435,7 @@ fn across() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.extend(rounding2());
     out.extend(lenders());
+    out.extend(run5_small());
     out.push(shares2("shares-2-on-share-token", 3, "shares-2: stage 2 on a market whose base is another market's share token (token 3, market 1's): the same rules, no test of what a token is. Bob buys shares of market 1 in market 2, puts them in his margin account there, borrows quote against them and buys more; he takes collateral back to his line; alice sells into the pool and a day later dave's `cover` makes one step; alice asks to leave market 2 and is paid by the queue; bob pays back by selling shares. `shares-2-on-plain-token` is the same steps on a market whose base is a plain token of the same precision: tests/hand2.rs compares the two step by step (results, refusals, transfers, events). (Planted: a market on a share token refuses borrowing.)"));
     out.push(shares2("shares-2-on-plain-token", 5, "shares-2, the twin of `shares-2-on-share-token`: the same steps on a market whose base is a plain token (5) of the same precision. Every result, refusal, transfer amount and event is the same in both (tests/hand2.rs)."));
     out.push(timeless2("timeless-2-a-second-apart", 1));
@@ -2010,7 +2011,7 @@ fn covers() -> Vec<(String, Value)> {
             s2(
                 "loss-reaches-lost",
                 &["K6", "K3", "K4", "14", "I1'", "9b"],
-                "K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and in event 15 (run 4). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off and the cover step whole (`speedPpm` 0, `coverStepPpm` 1,000,000 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last two figures (what of this loss went to LOST; LOST after it) and `debt.lost`. The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
+                "K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and `toLost` in event 15 (run 4, run 5). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off and the cover step whole (`speedPpm` 0, `coverStepPpm` 1,000,000 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last figure (what of THIS loss went to LOST) and the query's `debt.lost`, the total (run 5, the coordinator's (xv): the event no longer carries the total). The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
                 DEBT,
             ),
             0,
@@ -2293,6 +2294,116 @@ fn lenders() -> Vec<(String, Value)> {
         .wait(21_600)
         .step("alice", end_notice(2))
         .step("dave", cancel(2))
+        .done(),
+    );
+    out
+}
+
+// ----- Run 5: the coordinator's (xi) to (xiv) ---------------------------------------------
+
+fn run5_small() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    // (xiv)
+    out.push(
+        short(
+            long(s2("repay-too-little", &["M2", "12", "9m", "15", "23", "M1"], "M2 with run 5's refusal (the coordinator's (xiv)): a repayment that would lower the debt by nothing is refused, `too little to repay`. Bob borrows quote; in the block of his borrow a share is one atom's worth and a deposit of ONE atom repays one atom. Dave sells borrowed base. An hour later interest has been charged on both debts: ONE atom burns shares worth a little under an atom and would lower `SD` by nothing. It is refused where the action ITSELF brings what repays: bob's `toMargin` of one quote atom; dave's margin buy of one base atom (what the trade delivers repays, rule 9m step 4); dave's `payBack` of one atom. Two atoms are accepted (bob's `toMargin`, dave's buy): `SD` falls by one and the other atom goes to the pot. It is NOT refused where the action only FOUND the atom in the margin row (M1): carol sends one quote atom into bob's margin row, twice; bob's `credit` counts it and it repays, lowering nothing (the atom goes to the pot), and so does his `toMargin` of BASE, the token he does not owe. Nobody's action is refused by an atom somebody else sent (actions-2.md, M2, the run 5 line). (Planted: the repayment that lowers nothing is accepted where the action brought it.)", DEBT).usual().wallet("carol", 2, 2), "bob", 10_000_000, 5_000_000)
+                .same()
+                .step("bob", to_margin(1, 2, 1)),
+            "dave",
+            1_000_000_000,
+            5_000_000,
+        )
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("bob", to_margin(1, 2, 1))
+        .step("bob", to_margin(1, 2, 2))
+        .step("dave", take_m(1, BUY, 1, ANY_BUY, 0))
+        .step("dave", pay_back(1, 1, ANY_BUY))
+        .step("dave", take_m(1, BUY, 2, ANY_BUY, 0))
+        .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1))
+        .step("bob", credit(1))
+        .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1))
+        .step("bob", to_margin(1, 1, 1_000))
+        .done(),
+    );
+    // (xiii)
+    out.push(
+        lend_build(s2("role-filled-lender", &["I15", "9m", "8", "7L", "6L"], "I15 and the words of its refusal (run 5, the coordinator's (xiii)): a lender whose order was filled whole stays a lender of the market until he claims, and the refusal says what he can do. Dave lends a bid at 99. His margin take that needs a borrow is `lender cannot borrow`: the order is on the book. Alice sells through the level: the order is filled whole, its generation closes, and dave has not claimed: `lendOrders` is still 1. The same take is now `claim filled lend orders first` (planted: `lender cannot borrow`, which does not say that a claim is all it takes; planted: accepted). He lends a second bid, at 97: with an order on the book the text is `lender cannot borrow` again. He cancels it (nobody owes: it is free) and the text is the claim's again. He claims: the proceeds, `lendOrders` 0, and the same take borrows.", LENDS))
+            .usual()
+            .step("dave", lend(1, BUY, 2_000_000, p(792)))
+            .step("dave", open_margin(1, 1))
+            .step("dave", open_margin(1, 2))
+            .step("dave", to_margin(1, 1, 50_000_000))
+            .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+            .step("alice", take(1, SELL, 10_000_000, ANY_SELL, 0))
+            .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+            .step("dave", lend(1, BUY, 2_000_000, p(776)))
+            .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+            .step("dave", cancel(2))
+            .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+            .step("dave", claim(1))
+            .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    // (xii)
+    out.push(
+        long(
+            long(
+                lend_build(s2("notice-run-out", &["W", "16", "L2", "M3", "I11"], "W with run 5's rule (the coordinator's (xii)): a notice that has run out and nobody has ended counts as NOTHING, and takes nothing from the other orders of its level. Dave has TWO equal lend orders on the bid at 99; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. Bob takes collateral back to 1,000 atoms inside his line (found by asking the model): the line counts the second order whole and the first as nothing, not as less than nothing (planted: the level's noticed part not clamped at 0: the run-out notice takes an hour's worth, 3,600 of 86,400 of an order, from the order beside it, and this step is `over the margin limit`). Dave gives notice for the second order (bob needs it: accepted). A notice just given counts whole, so in the same block bob's line is where it was: 1,001 atoms more are `over the margin limit`, 1,000 are accepted. (Planted: W as written before run 5, `E - now * SN` over both noticed orders of the level: the run-out order counts as minus an hour, 82,800 of 86,400 of ONE order are counted, bob is outside his line and the 1,000 atoms are refused.) Alice ends the notice that ran out: the level's `SN` and `E` lose it and nothing of bob's line moves: one atom more is still `over the margin limit`.", LENDS))
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801)))
+                    .step("dave", lend(1, BUY, 25_000_000, p(792)))
+                    .step("dave", lend(1, BUY, 25_000_000, p(792))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .step("dave", give_notice(2))
+        .step("bob", to_margin(1, 1, 3_000_000))
+        .wait(89_998)
+        .step("carol", poke(1))
+        .then(|v| {
+            let n = v.most("bob", 1_001, 3_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n - 1_000)), ("dave", give_notice(3))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("bob", 1, 3_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2)), ("bob", to_spot(1, 1, 1))]
+        })
+        .done(),
+    );
+    // (xi)
+    out.push(
+        long(
+            lend_build(s2("bounds-lend-order", &["I13", "7L", "8", "7", "L1"], "I13 for a lend order's `claim` and `cancel` (actions-2.md section 6; run 5, the coordinator's (xi)): 7L pays stage 1's transfers and ONE more, the interest. Dave (twice) and carol lend three bids on one level, 98.875, and dave one at 98; bob borrows and the levels come to earn. Alice sells through the first level and into the second: the first is left with 3 quote atoms, too little to buy one base atom, and its generation closes with them; the second is filled in part. A poke moves the earning set on, and an hour passes. Carol's and dave's claims of the two small orders send 2 transfers each (the proceeds, the interest; their part of the 3 atoms is 0). Dave's claim of the LAST order of the closed generation sends 5: the proceeds, what remains (1 atom), stage 1's sweep of the generation, which is two transfers (2 quote atoms of what was offered and 1 base atom of proceeds, both to the pool's pot), and the interest. That is one more than the 4 the coordinator's (xi) counts; it is this corner only (the last order of a closed generation that kept something of what it offered), and the model's checker holds 5 there and 4 everywhere else (section 6, the run 5 line). Dave's cancel of the order on the second level, the last of an OPEN generation, sends 4: what remains, the proceeds, the dust of the proceeds, the interest. (Planted: the interest paid in two transfers: I13 fails.)", LENDS))
+                .usual()
+                .step("dave", lend(1, BUY, 4_000_007, p(791)))
+                .step("carol", lend(1, BUY, 1_011_383, p(791)))
+                .step("dave", lend(1, BUY, 1_011_383, p(791)))
+                .step("dave", lend(1, BUY, 3_000_000, p(784))),
+            "bob",
+            300_000_000,
+            20_000_000,
+        )
+        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("alice", take(1, SELL, 17_500_000, ANY_SELL, 0))
+        .step("carol", poke(1))
+        .wait(3_600)
+        .step("carol", claim(2))
+        .step("dave", claim(3))
+        .step("dave", claim(1))
+        .step("dave", cancel(4))
         .done(),
     );
     out

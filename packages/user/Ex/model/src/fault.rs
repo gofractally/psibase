@@ -175,7 +175,7 @@ faults! {
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
-    LostUntold = "loss", "event 15 does not say what went to LOST (its last two figures are 0)";
+    LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
     LostUnanswered = "loss", "the query answers `lost` as 0";
     PayBackPenalty = "payback", "a penalty charged on payBack";
     InterestAfterStep = "interest", "interest charged at the rate after the step";
@@ -206,6 +206,12 @@ faults! {
     NoticeRateOff = "notice", "notice_until not kept: the rate does not climb under a notice";
     EndNoticeEarly = "notice", "endNotice accepted before the notice has ended";
     LendEventsMissing = "lend-place", "events 9 and 11 not sent";
+    // Stage 2, run 5: the coordinator's (xi) to (xv).
+    RepayForNothing = "repay", "a repayment the action itself brought that lowers the debt by nothing is accepted (the rule before run 5: the atom goes to the pot)";
+    RunOutCountsAgainst = "notice", "a notice that has run out and nobody has ended counts against the other noticed orders of its level (W before run 5)";
+    NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out counts as less than nothing, against the orders of its level that gave no notice";
+    FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
+    InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }
 
 /// A set of planted faults (the enum has more than 128 of them).

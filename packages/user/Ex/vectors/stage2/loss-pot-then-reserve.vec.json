@@ -1117,7 +1117,7 @@
           },
           {
             "name": "lossBooked",
-            "fields": [1, 2, "32616859", "0", "0"]
+            "fields": [1, 2, "32616859", "0"]
           },
           {
             "name": "positionChanged",

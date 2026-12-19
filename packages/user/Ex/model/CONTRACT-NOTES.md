@@ -1786,3 +1786,67 @@ measured again.
 After this piece: `ex-vec check` 174 vectors, 0 failed; `ex-vec coverage` 0 not covered
 (rule 17 and 2g not looked for); `ex-vec faults` 160 caught, 0 still passing, 10 with
 no family, 1 waits; suite (logged) 106 tests pass, 138.8 s.
+
+## Stage 2, run 5 (package A2c, 2026-12-18)
+
+Run 5 builds what the coordinator decided at actions-2.md K2 ((viii), (xi) to (xv)), rule 17,
+measures candidate (C) where run 4 did not, and writes the vectors and the derivation run 4
+left. Every line of the contract added by this run begins `A2c 2026-12-18 (run 5):`.
+
+### The small rules: (xi) to (xv)
+
+**(xiv) `too little to repay`.** `debt.rs` `repay` refuses a repayment `r < debt(t)` whose
+`drop` is 0. The text does not say WHERE; the smallest reading is built: only where the
+action itself brings what repays (`toMargin` of the token owed; a margin take's delivery,
+9m step 4; `payBack`'s sale). A deposit an action only FOUND in the margin row (M1) and a
+cover step repay as before: MARGIN rows take deposits from anybody, and a refused found atom
+would let a stranger's atom refuse the owner's `toSpot` and `credit` and every trade of the
+market whose K1 looks at the position. The three shapes are at M2. What it is in practice:
+`drop = 0` needs `r = 1`; the only borrower of a token is refused one atom from the first
+interest on (`floor(floor(DS / SD) * SD / DS) = 0`), among several borrowers one atom
+sometimes lowers `SD` by one. The whole debt is never refused.
+
+**(xii) A run-out notice counts as nothing.** `debt.rs` `walk_w` leaves out of `SN` and `E`
+every order of the level whose notice has run out (`notice_ends != 0`, `now >= notice_ends`)
+before the level's noticed part is worked out; the stored `SN`, `E` and event 9 are
+unchanged. The model reads the level's orders for it. A SERVICE CANNOT (not on the walk, and
+no table is ordered by time): what it stores instead is NOT DECIDED and changes a stored row
+or adds an index. The shapes are at W: (1) an index of notice ends per level and a bounded
+sweep that ends run-out notices at the level's next touch; (2) the level's noticed part in a
+fixed number of time buckets, each clamped apart; (3) as before with keepers. A page cannot
+work out `Level.lendable` from event 9 once a notice of the level has run out un-ended
+(live-2.md, derivation 3).
+
+**(xiii) The words when a lender tries to borrow.** `lend.rs` `lender_text2`: `claim filled
+lend orders first` when none of the sender's lend orders of the market is in an open
+generation, `lender cannot borrow` otherwise. The text is new in the list of texts in use.
+A service reads the sender's orders of the market on the refusal's path only.
+
+**(xi) The bound of a lend order's `claim` and `cancel`.** The checker (`check2.rs`
+`most_transfers`) held 4 since run 4. Run 5 looked for the worst case and FOUND 5, in one
+corner: the last order of a CLOSED generation that kept something of what it offered. What
+remains is then not 0 and stage 1's sweep sends two transfers. Vector `bounds-lend-order`,
+step 15: `claim 4,000,006; claim 1; dust 2; dust 1; interest 1,692`. The checker holds 4, and
+5 for that order only. A move stays 5 (an order in a closed generation cannot be moved).
+The coordinator's figure 4 is therefore not the worst case; shapes at section 6.
+
+**(xv) Event 15 carries `toLost` only.** `Event2::LossBooked { market, token, amount,
+to_lost }`. The checker holds `LOST` after = `LOST` before + the sum of the action's
+`toLost`. The picture (`tests/common/picture2.rs`) ADDS: it is the one pictured figure that
+is not an absolute value.
+
+**Planted faults, each seen red.**
+
+| planted | red in |
+|---|---|
+| `RepayForNothing` (the repayment that lowers nothing is accepted) | vectors `repay-too-little`, `rounding-2-one-atom` |
+| `RunOutCountsAgainst` (W as written before run 5) | vector `notice-run-out` (bob's 1,000 atoms are refused) |
+| `NoticeNotClamped` (no clamp at 0: a run-out notice takes from an order that gave none) | vector `notice-run-out` (the step before the second notice is refused) |
+| `FilledLenderNotTold` (one text for both cases) | vector `role-filled-lender` |
+| `LenderBorrows` (run 4's) | vectors `role-filled-lender`, `role-one-at-a-time` |
+| `InterestInTwo` (the interest in two transfers) | vector `bounds-lend-order` and 4 more; `hand2::a_lend_orders_claim_and_cancel_keep_their_bound`: I13 names "at most 5" at the closed generation's last order and "at most 4" at an open generation's |
+| `LostUntold` (run 4's; `toLost` 0) | vector `loss-reaches-lost`; `live2` (the picture's `lost` is 0, the read's is not) |
+
+After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec coverage` 0 not covered
+(rule 17 and 2g not looked for yet); `ex-vec faults` 165 caught, 0 still passing, 10 with no
+family, 1 waits (`LossFromOwed`); suite (logged) 107 tests pass, 123.1 s.

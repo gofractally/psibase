@@ -70,7 +70,7 @@ pub struct DebtPic {
     pub earn: (u16, i8),
     /// `held[c]` and `ds[t]` of the weakest position; both 0: none.
     pub weak: (u64, u128),
-    /// `LOST[t]`, from event 15 (run 4).
+    /// `LOST[t]`: the read's, and what each event 15 said went to it since (run 5).
     pub lost: u64,
 }
 
@@ -355,15 +355,18 @@ impl Picture2 {
                     built,
                     borrow_since,
                 } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
-                // 15 carries `LOST` after the loss, an absolute value like
-                // the rest: the one figure of a `DebtPool` event 7 leaves out.
+                // 15 carries what of the loss went to `LOST` (run 5, the
+                // coordinator's (xv): no longer the total): the one figure of
+                // a `DebtPool` event 7 leaves out is the read's, and each
+                // event 15 ADDS to it. Not absolute: an event 15 applied
+                // twice would count twice (live-2.md, the run 5 line).
                 Event2::LossBooked {
                     market,
                     token,
-                    lost,
+                    to_lost,
                     ..
                 } => {
-                    self.debts.entry((market, token)).or_default().lost = lost;
+                    self.debts.entry((market, token)).or_default().lost += to_lost;
                 }
                 Event2::LendChanged {
                     market,

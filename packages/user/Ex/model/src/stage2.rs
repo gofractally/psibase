@@ -460,13 +460,13 @@ pub enum Event2 {
     /// A cover step's event 3 (stage 1's `traded`), sent right after its 13.
     CoverTraded(Event),
     /// 15. Run 4 (the coordinator's (iv)): `to_lost`, what of `amount` neither the pot nor
-    /// the reserve paid, and `lost`, `LOST[t]` after it (a pool figure, no person in it).
+    /// the reserve paid (a pool figure, no person in it). Run 5 (the coordinator's (xv)):
+    /// `to_lost` ONLY; the total `LOST[t]` is the query's, and a picture adds.
     LossBooked {
         market: u32,
         token: u32,
         amount: u64,
         to_lost: u64,
-        lost: u64,
     },
     /// 9: once per generation whose lend figures changed.
     LendChanged {
@@ -592,8 +592,8 @@ pub struct More {
     pub covers: Vec<CoverLeg>,
     /// The positions K1 or rule 14 looked at (M1, M2), covered or not.
     pub looked: Vec<(String, u32)>,
-    /// K6: `(market, token place, L, what of L went to LOST, LOST after it)`.
-    pub losses: Vec<(u32, usize, u64, u64, u64)>,
+    /// K6: `(market, token place, L, what of L went to LOST)`.
+    pub losses: Vec<(u32, usize, u64, u64)>,
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -649,7 +649,7 @@ pub struct Scratch {
     pub(crate) looked: Vec<(String, u32)>,
     /// Events 13, each with its 3, in the order made.
     pub(crate) cover_events: Vec<Event2>,
-    pub(crate) losses: Vec<(u32, usize, u64, u64, u64)>,
+    pub(crate) losses: Vec<(u32, usize, u64, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -1377,7 +1377,8 @@ impl Run {
     /// Then M2: what it holds of a token it owes repays.
     pub(crate) fn count_of(&mut self, who: &str, mk: u32) -> R<Position> {
         let mut p = self.counted_of(who, mk);
-        self.m2(who, mk, &mut p)?;
+        // A deposit the action FOUND: it repays as before (run 5, (xiv)).
+        self.m2(who, mk, &mut p, false)?;
         self.put_position_of(who, mk, p.clone());
         Ok(p)
     }
@@ -1513,7 +1514,11 @@ impl Run {
                 self.send(token, spot, margin, amount, data)?;
                 p.held[t] = add(p.held[t], amount)?;
                 // M2: a deposit of the token owed repays. Never refused for the position.
-                self.m2(&who, mk, &mut p)?;
+                // Run 5 (xiv): a move of the token OWED that would lower the debt by nothing is
+                // `too little to repay`. (A move of the other token never is: what repays then
+                // is only a deposit M1 found.)
+                let own = p.ds[t] > 0;
+                self.m2(&who, mk, &mut p, own)?;
             }
             Move::ToSpot | Move::Withdraw => {
                 if p.held[t] < amount {
@@ -1613,7 +1618,7 @@ impl Run {
                 return no("borrowing not open");
             }
             if p.lend_orders > 0 && !self.f().has(Fault::LenderBorrows) {
-                return no("lender cannot borrow");
+                return no(self.lender_text2(mk));
             }
             borrowed = pay - p.held[pays];
             self.borrow(mk, pays, &mut p, borrowed)?;
@@ -1623,7 +1628,8 @@ impl Run {
         p.held[pays] -= pay;
         p.held[gets] = add(p.held[gets], if buy { l.base } else { l.quote })?;
         let who = self.sender.clone();
-        let repaid = self.m2(&who, mk, &mut p)?;
+        // (xiv): what the legs delivered is the sender's own repayment.
+        let repaid = self.m2(&who, mk, &mut p, true)?;
         self.put_position(mk, p.clone());
         // 5. New debt meets the creation test (M4); a position that owes
         // and took no new debt must be inside its line (M3).
@@ -2224,7 +2230,7 @@ impl Run {
         }
         // 13 with its 3, per cover step in the order made; then 15.
         events.extend(self.x2.cover_events.iter().cloned());
-        for (mk, t, amount, to_lost, lost) in &self.x2.losses {
+        for (mk, t, amount, to_lost) in &self.x2.losses {
             let pool = &self.m.markets[mk];
             // PLANTED (LostUntold): the event says nothing of LOST.
             let told = !self.f().has(Fault::LostUntold);
@@ -2233,7 +2239,6 @@ impl Run {
                 token: [pool.base, pool.quote][*t],
                 amount: *amount,
                 to_lost: if told { *to_lost } else { 0 },
-                lost: if told { *lost } else { 0 },
             });
         }
         // 10: the covered positions in the order covered, then the sender's (and any other that changed).
