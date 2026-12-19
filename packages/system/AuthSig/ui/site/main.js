@@ -323,22 +323,26 @@ const drawPeople = async () => {
     const nameOf = (m) => m.account ?? m.label;
     const mayChange = !r.definedBy && r.yourLevel === "approve";
 
-    // THE RECORD AS IT WOULD BE: the arguments of `setRecord`.
+    // THE RECORD AS IT WOULD BE: the arguments of `setRecord`. Somebody added here is INVITED (`inviteMembers`) and
+    // is a member once they accept: `setRecord` adds no account, so they are not in its list and count for nothing.
+    const invited = r.invited ?? [];
     const members = [...r.members.filter((m) => !edit.removed.includes(nameOf(m))).map((m) => ({ ...m, level: edit.levels[nameOf(m)] ?? m.level })), ...edit.added.map((a) => ({ account: a.account, level: a.level, label: "", added: true }))];
-    const approvers = members.filter((m) => m.level === "approve").length;
+    const approvers = members.filter((m) => !m.added && m.level === "approve").length;
     const solo = members.length === 1;
     const needed = Math.max(1, Math.min(edit.needed, approvers));
     const said = [];
-    for (const a of edit.added) said.push(`${a.account} is added with ${WORD[a.level]}`);
+    for (const a of edit.added) said.push(`${a.account} is invited with ${WORD[a.level]}`);
     for (const a of edit.removed) said.push(`${a} is removed`);
     for (const [a, level] of Object.entries(edit.levels)) said.push(`${a} goes to ${WORD[level]}`);
     if (needed !== r.approvalsNeeded) said.push(`approvals needed become ${needed} of ${approvers}`);
     if (edit.public !== r.public) said.push(edit.public ? "the account becomes public" : "the account is no longer public");
     const changed = said.length > 0;
+    // (What `setRecord` is proposed for: anything but an invitation.)
+    const recordChanged = said.length > edit.added.length;
     // (Who may view is not who controls: only the list, the levels and the count are.)
     const control = said.length > (edit.public !== r.public ? 1 : 0);
     /** @type {import("/hooks.js").NewRecord} */
-    const next = { members: members.map((m) => ({ ...(m.account ? { account: m.account } : { key: { service: m.keyService, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
+    const next = { members: members.filter((m) => !m.added).map((m) => ({ ...(m.account ? { account: m.account } : { key: { service: m.keyService, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
 
     const level = (m, fixed) =>
         h("span", { class: `lv${fixed ? " fixed" : ""}`, role: "group", "aria-label": `Level of ${nameOf(m)}` }, LEVELS.map(([k, label]) => h("button", { type: "button", class: m.level === k ? "on" : "", disabled: fixed, text: label, onclick: () => (m.added ? (edit.added.find((a) => a.account === m.account).level = k) : k === r.members.find((x) => nameOf(x) === nameOf(m)).level ? delete edit.levels[nameOf(m)] : (edit.levels[nameOf(m)] = k), redraw()) })));
@@ -354,6 +358,8 @@ const drawPeople = async () => {
             mayChange && !isMe && h("button", { class: "rm plain", type: "button", "aria-label": `Remove ${nameOf(m)}`, text: "✕", onclick: () => (m.added ? (edit.added = edit.added.filter((a) => a.account !== m.account)) : edit.removed.push(nameOf(m)), redraw()) }),
         );
     });
+    // Who is invited and has not accepted: no member, and nothing to set here.
+    const waiting = invited.map((i) => h("div", { class: "prow", data: { invited: i.account, level: i.level } }, face(i.account), h("div", { class: "nm" }, h("b", { text: i.account }), h("span", { class: "you", text: "Invited" })), level({ account: i.account, level: i.level }, true)));
     const flat = (row) => (Object.assign(row.style, { border: "0", margin: "0", padding: "0" }), row);
 
     const body = [];
@@ -364,19 +370,20 @@ const drawPeople = async () => {
             h("div", { class: "presets", role: "radiogroup" }, PRESETS.map(([k, title, sub]) => h("button", { class: `preset${edit.preset === k ? " on" : ""}`, type: "button", role: "radio", "aria-checked": String(edit.preset === k), data: { preset: k }, onclick: () => (Object.assign(edit, { preset: k, public: k === "public", needed: k === "second" || k === "shared" ? 2 : 1 }), redraw()) }, h("span", { class: "radio" }), h("div", {}, h("b", { text: title }), h("small", { text: sub }))))),
             h("h2", { text: "People" }),
         );
-    body.push(h("div", { class: "list" }, rows));
+    body.push(h("div", { class: "list" }, rows, waiting));
     if (mayChange) {
         const input = h("input", { class: "plain-input", type: "text", maxlength: "18", autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "Add person: account name", "aria-label": "Add person: account name" });
         const add = () => {
             const name = input.value.trim().toLowerCase();
             if (!ACCOUNT_NAME.test(name)) return say("That is not an account name.", true);
-            if (members.some((m) => m.account === name)) return say(`${name} is already here.`, true);
+            if (members.some((m) => m.account === name) || invited.some((i) => i.account === name)) return say(`${name} is already here.`, true);
             edit.added.push({ account: name, level: edit.preset === "second" || edit.preset === "shared" ? "approve" : "view" });
             redraw();
         };
         input.addEventListener("keydown", (event) => event.key === "Enter" && add());
         body.push(h("label", { class: "field" }, h("span", { class: "box" }, input, go("Add", "quiet", { data: { do: "add" }, onclick: add }))));
-        if ((edit.preset === "second" && approvers < 2) || (edit.preset === "shared" && approvers < 3)) body.push(h("p", { class: "reason", text: edit.preset === "second" ? "Add the other person, or your second device's account, above." : "Add the people who share this account above." }));
+        const hoped = approvers + edit.added.filter((a) => a.level === "approve").length;
+        if ((edit.preset === "second" && hoped < 2) || (edit.preset === "shared" && hoped < 3)) body.push(h("p", { class: "reason", text: edit.preset === "second" ? "Add the other person, or your second device's account, above." : "Add the people who share this account above." }));
     }
     const settings = h("div", { class: "pcard" });
     settings.style.marginTop = "14px";
@@ -414,7 +421,9 @@ const drawPeople = async () => {
                     data: { do: "save" },
                     onclick: async () => {
                         if (!edit.confirm) return (edit.confirm = true), void drawPeople();
-                        const id = await hooks.proposeSetRecord(who, next, "");
+                        let id;
+                        if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
+                        if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
                         peopleEdit = undefined;
                         await drawPeople();
                         say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : r.controlNeeded > 1 ? `Proposed as number ${id}. It takes effect when ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} have approved it: see Waiting.` : `Saved as change number ${id}.`);

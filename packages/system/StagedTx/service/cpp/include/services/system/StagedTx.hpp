@@ -25,14 +25,28 @@ namespace SystemService
    };
    PSIO_REFLECT(StagedTx, id, txid, propose_block, propose_date, proposer, action_list, auto_exec)
 
+   /// An account that stood behind a responder when it responded, with its
+   /// authSequence then.
+   struct Backer
+   {
+      psibase::AccountNumber account;
+      uint64_t               seq;
+   };
+   PSIO_REFLECT(Backer, account, seq)
+
    struct Response
    {
       uint32_t               id;
       psibase::AccountNumber account;
       uint64_t               seq;
       bool                   accepted;
+      /// The accounts that stood behind the responder when the response
+      /// was made (those its auth service names as its delegates, and
+      /// theirs), each with its authSequence then: the response counts
+      /// only while none has changed.
+      std::vector<Backer> backers;
    };
-   PSIO_REFLECT(Response, id, account, seq, accepted)
+   PSIO_REFLECT(Response, id, account, seq, accepted, backers)
 
    /// A service for staged transaction proposal and execution
    ///

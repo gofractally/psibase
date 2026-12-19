@@ -33,6 +33,7 @@
  * @property {"ok"} status           (Paused and frozen are auth-sig's.)
  * @property {MemberView[]} members
  * @property {boolean} membersHidden  The asker may not see the list (a public record, seen by the public).
+ * @property {{ account: Account, level: Level, by: Account }[]} [invited]  Who is invited and has not accepted: no members.
  * @property {Account} [definedBy]   A service that defines the members: then they are not editable here.
  * @property {number} approvalsNeeded
  * @property {number} approvers
@@ -121,6 +122,7 @@
  * @property {(person: Account, role: Account) => Promise<number>} waitingCount
  * @property {(account: Account, person: Account) => Promise<{ outcome: "refused" | "propose" | "propose-and-approve" | "approve-and-send", approvalsNeededAfter: number, canApprove: Account[] }>} sendOutcome
  * @property {(account: Account, record: NewRecord, reason: string) => Promise<number>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal's number.
+ * @property {(account: Account, invites: { account: Account, level: Level }[], reason: string) => Promise<number>} proposeInviteMembers  The action `propose(account, [inviteMembers(account, invites)], reason, none)`: people added on the People tab. Each is a member once they accept. The proposal's number.
  * @property {(id: number) => Promise<boolean>} approve                   The person's own send. True: complete.
  * @property {(id: number) => Promise<void>} sendPreApproved              A second send, unsigned, charged to the account.
  * @property {(id: number, reason: string) => Promise<void>} reject
@@ -194,6 +196,7 @@ export const hooks = {
     waitingCount: (person, role) => ok(role === "acme-treasury" ? open(person).filter((p) => p.canStillApprove.includes(person)).length : 0),
     sendOutcome: (account, person) => ok({ outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }),
     proposeSetRecord: (account, record, reason) => ok(54),
+    proposeInviteMembers: (account, invites, reason) => ok(55),
     approve: (id) => ok(true),
     sendPreApproved: (id) => ok(void closedHere.add(id)),
     reject: (id, reason) => ok(void closedHere.add(id)),

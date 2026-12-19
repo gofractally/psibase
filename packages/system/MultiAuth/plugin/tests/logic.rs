@@ -463,3 +463,65 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
         &[]
     )]));
 }
+
+#[test]
+fn people_to_invite_become_one_proposal_of_invite_members_that_needs_the_control_rule() {
+    let invites = [
+        ("erin".to_string(), "approve".to_string()),
+        ("frank".to_string(), "view".to_string()),
+    ];
+    let args = invite_members_proposal("larimerllc", &invites, "new people").unwrap();
+    let (role, actions, reason, lifetime) =
+        psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&args).unwrap();
+    assert_eq!(
+        (role, reason.as_str(), lifetime),
+        (name("larimerllc"), "new people", None)
+    );
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        (actions[0].sender, actions[0].service, actions[0].method),
+        (
+            name("larimerllc"),
+            name("auth-multi"),
+            MethodNumber::from("inviteMembers")
+        )
+    );
+    // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
+    let (account, packed) =
+        psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&actions[0].rawData)
+            .unwrap();
+    assert_eq!(account, name("larimerllc"));
+    assert_eq!(
+        packed,
+        [
+            (name("erin"), 3, String::new()),
+            (name("frank"), 1, String::new())
+        ]
+    );
+    // It changes who controls the account, as the service counts it; and says what it is.
+    let invite = act(
+        "larimerllc",
+        "auth-multi",
+        "inviteMembers",
+        &actions[0].rawData,
+    );
+    assert!(is_control(&[invite.clone()]));
+    assert_eq!(headline(&invite), "Invite 2 people to larimerllc");
+    assert_eq!(detail(&invite).as_deref(), Some("/#/larimerllc/people"));
+    // Nobody; somebody twice; the account itself; no such level.
+    assert!(invite_members_proposal("larimerllc", &[], "").is_err());
+    let twice = [invites[0].clone(), ("erin".to_string(), "view".to_string())];
+    assert!(invite_members_proposal("larimerllc", &twice, "").is_err());
+    assert!(invite_members_proposal(
+        "larimerllc",
+        &[("larimerllc".to_string(), "approve".to_string())],
+        ""
+    )
+    .is_err());
+    assert!(invite_members_proposal(
+        "larimerllc",
+        &[("erin".to_string(), "owner".to_string())],
+        ""
+    )
+    .is_err());
+}
