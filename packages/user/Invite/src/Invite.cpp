@@ -324,8 +324,9 @@ Quantity Invite::getGiftCost()
 namespace
 {
    // `giftInvite` and `hostInvite`: one invite, with or without the favor.
-   // `reserve`: what is set aside for the transaction that creates the
-   // account, taken from the deposit as it is given here.
+   // `reserve`: what the sender sets aside for the transaction that creates
+   // the account. Checked here against the price of this block, and taken
+   // from the deposit as named.
    uint32_t makeGift(Invite&              self,
                      uint32_t             inviteId,
                      std::vector<uint8_t> payload,
@@ -338,9 +339,10 @@ namespace
 uint32_t Invite::giftInvite(uint32_t             inviteId,
                             std::vector<uint8_t> payload,
                             Quantity             fuel,
-                            Quantity             gift)
+                            Quantity             gift,
+                            Quantity             reserve)
 {
-   return makeGift(*this, inviteId, std::move(payload), fuel, gift, getGiftCost(), false);
+   return makeGift(*this, inviteId, std::move(payload), fuel, gift, reserve, false);
 }
 
 uint32_t Invite::hostInvite(uint32_t             inviteId,
@@ -349,18 +351,6 @@ uint32_t Invite::hostInvite(uint32_t             inviteId,
                             Quantity             gift,
                             Quantity             reserve)
 {
-   // THE RESERVE IS THE SENDER'S, CHECKED HERE (gofractally/psibase#2673).
-   // The sender signed for a sum: what it was quoted, a block or more ago.
-   // Taking the price again now would take a sum the sender did not sign
-   // for, and the deposit it paid into in this transaction would be short
-   // by the difference, or keep it. The price of this block says only
-   // whether what was signed is still enough.
-   auto quote = getGiftCost();
-   // (`getGiftCost` is the expected cost and half as much again: less a
-   // third, it is the expected cost.)
-   check(reserve.value >= quote.value - quote.value / 3, reserveTooSmall.data());
-   check(reserve.value <= quote.value || reserve.value - quote.value <= quote.value,
-         reserveTooLarge.data());
    return makeGift(*this, inviteId, std::move(payload), fuel, gift, reserve, true);
 }
 
@@ -386,6 +376,18 @@ namespace
 
       check(fuel.value > 0 || gift.value > 0, giftEmpty.data());
       check(fuel.value <= Invite::favorMax && gift.value <= Invite::favorMax, giftTooLarge.data());
+      // THE RESERVE IS THE SENDER'S, CHECKED HERE (gofractally/psibase#2673).
+      // The sender signed for a sum: what it was quoted, a block or more
+      // ago. Taking the price again now would take a sum the sender did not
+      // sign for, and the deposit it paid into for this invite would be
+      // short by the difference, or keep it. The price of this block says
+      // only whether what was signed is still enough.
+      auto quote = self.getGiftCost();
+      // (`getGiftCost` is the expected cost and half as much again: less a
+      // third, it is the expected cost.)
+      check(reserve.value >= quote.value - quote.value / 3, reserveTooSmall.data());
+      check(reserve.value <= quote.value || reserve.value - quote.value <= quote.value,
+            reserveTooLarge.data());
       uint64_t total = fuel.value + gift.value;
       // The favor as `favor` will record it: refused now, not when the invite is used.
       // A host's invite carries none.

@@ -59,7 +59,8 @@ impl Key {
 struct World {
     chain: Chain,
     token: u32,
-    /// What `giftInvite` takes beyond the fuel and the gift.
+    /// What a sender of `giftInvite` is quoted for its reserve
+    /// (`getGiftCost`): what the invite takes beyond the fuel and the gift.
     cost: u64,
 }
 
@@ -278,12 +279,24 @@ impl World {
             .get()
             .unwrap();
     }
+    /// The inviter's `giftInvite` of the invite `id`, with the reserve it
+    /// was quoted.
     fn gift_invite_action(&self, id: u32, key: &Key) -> Action {
+        self.gift_invite_reserving(id, key, self.cost)
+    }
+    /// ... with the reserve its sender names.
+    fn gift_invite_reserving(&self, id: u32, key: &Key, reserve: u64) -> Action {
         let payload = psio::to_pssz(&InvPayload {
             fingerprint: psibase::sha256(&key.public).to_vec(),
             secret: "".to_string(),
         });
-        Invite::pack_from(INVITER).giftInvite(id, payload, Quantity::new(FUEL), Quantity::new(GIFT))
+        Invite::pack_from(INVITER).giftInvite(
+            id,
+            payload,
+            Quantity::new(FUEL),
+            Quantity::new(GIFT),
+            Quantity::new(reserve),
+        )
     }
     /// The action of an invite `id` as a host's sign-up makes it:
     /// `hostInvite`, with the reserve its sender names.
@@ -1523,6 +1536,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
             payload,
             Quantity::new(FUEL),
             Quantity::new(GIFT),
+            Quantity::new(w.cost),
         )],
         &[],
     );
@@ -2155,6 +2169,29 @@ fn a_gift_invite_is_made_although_the_price_rose_since_its_quote(
     );
     assert_eq!(before - w.balance(INVITER), FUEL + GIFT + w.cost);
     assert_eq!(w.deposit(), 0);
+
+    // THE BOUNDS, at the prices of the block that applies the action. The
+    // least that covers the creating transaction now is taken as named ...
+    let floor = now - now / 3;
+    let before = w.balance(INVITER);
+    w.pay_in(FUEL + GIFT + floor);
+    let least = w.push(vec![w.gift_invite_reserving(2, &Key::new(), floor)], &[]);
+    assert!(least.error.is_none(), "{:?}", least.error_text());
+    assert_eq!(before - w.balance(INVITER), FUEL + GIFT + floor);
+    assert_eq!(w.deposit(), 0);
+    // ... a unit less is refused, and more than twice the quote: in the
+    // invite service's words about the reserve, before it looks at the
+    // deposit.
+    // (The faults: an invite made with a reserve that pays for no account;
+    // a mistaken reserve, which nobody gets back, taken whole.)
+    for (reserve, why) in [
+        (floor - 1, "is less than"),
+        (2 * now + 1, "more than twice"),
+    ] {
+        let trace = w.push(vec![w.gift_invite_reserving(3, &Key::new(), reserve)], &[]);
+        let said = trace.error_text().unwrap_or_default();
+        assert!(said.contains(why), "reserve {reserve}: {said:?}");
+    }
     Ok(())
 }
 

@@ -188,29 +188,35 @@ mod service {
     ///
     /// `fuel` becomes the new account's fuel, all of it. `gift` is sent to
     /// the new account and WAITS for it (`{invite, account, pending}`) until
-    /// the account accepts the token and takes it. Both are in the token
-    /// resources are billed in and are taken now from the sender's deposit
-    /// ([`super::KIND_DEPOSIT`]), with `getGiftCost()` for the transaction
-    /// that creates the account.
+    /// the account accepts the token and takes it. `reserve` is set aside
+    /// for the transaction that creates the account. All three are in the
+    /// token resources are billed in and are taken now from the sender's
+    /// deposit ([`super::KIND_DEPOSIT`]), which must hold
+    /// `fuel + gift + reserve`.
+    ///
+    /// `reserve` is the sender's word, taken as named: what it was quoted
+    /// (`getGiftCost()`). It is checked at the prices of the block that
+    /// applies the action: at least two thirds of `getGiftCost()` (the
+    /// expected cost without its margin), at most twice `getGiftCost()`.
     ///
     /// When the invite is used, the `favor` service records the favor shown:
     /// `fuel + gift` in the sender's favor, in its denomination `PSI`. An
     /// invite nobody used gives `fuel + gift` back to the sender's deposit:
     /// by `delInvite`, or, once it has expired, by anybody's `reclaim`.
     #[action]
-    fn giftInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
+    fn giftInvite(
+        inviteId: u32,
+        payload: Vec<u8>,
+        fuel: Quantity,
+        gift: Quantity,
+        reserve: Quantity,
+    ) -> u32 {
         unimplemented!()
     }
 
-    /// The invite a host's sign-up makes: `giftInvite` in what the new
-    /// account is given and in how it ends, but for two things. No favor is
-    /// recorded when the invite is used, and its record says `fromHost`.
-    /// And `reserve`, what is set aside for the transaction that creates
-    /// the account, is the sender's word, taken as named: the deposit must
-    /// hold `fuel + gift + reserve`. It is checked at the prices of the
-    /// block that applies the action: at least two thirds of
-    /// `getGiftCost()` (the expected cost without its margin), at most
-    /// twice `getGiftCost()`.
+    /// The invite a host's sign-up makes: `giftInvite` in everything but
+    /// the favor. None is recorded when the invite is used, and its record
+    /// says `fromHost`.
     #[action]
     fn hostInvite(
         inviteId: u32,
@@ -222,8 +228,8 @@ mod service {
         unimplemented!()
     }
 
-    /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the
-    /// fuel of the invite's credential. Nothing where billing is off.
+    /// What a sender of `giftInvite` is quoted as its `reserve`: the fuel
+    /// of the invite's credential. Nothing where billing is off.
     #[action]
     fn getGiftCost() -> Quantity {
         unimplemented!()

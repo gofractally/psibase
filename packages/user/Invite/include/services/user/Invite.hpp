@@ -110,10 +110,26 @@ namespace UserService
          ///   own act): the account accepts the token and takes it, its own two
          ///   actions, which its fuel pays for.
          ///
-         /// Both are in the token resources are billed in, and both are taken now
-         /// from the sender's deposit with this service (`kindDeposit`), with what
-         /// the transaction that creates the account is expected to cost
-         /// (`getGiftCost`): the deposit must hold `fuel + gift + getGiftCost()`.
+         /// - `reserve`: what is set aside for the transaction that creates the
+         ///   account: the sender's word, as it was quoted (`getGiftCost`)
+         ///
+         /// All three are in the token resources are billed in, and all three are
+         /// taken now from the sender's deposit with this service (`kindDeposit`):
+         /// the deposit must hold `fuel + gift + reserve`, and that is what leaves
+         /// it, to the unit.
+         ///
+         /// THE RESERVE IS THE SENDER'S WORD, CHECKED (gofractally/psibase#2673).
+         /// A sender signs this action from a price it was quoted a block or more
+         /// before the action is applied, and pays into its deposit the sum it
+         /// was quoted; a price taken again here could differ from the one quoted
+         /// by a unit, and then either the deposit is short or something stays
+         /// behind in it. So the amount is not taken again: it is checked, at the
+         /// prices of the block that applies this action. It must cover what the
+         /// creating transaction is expected to cost now (`getGiftCost()` without
+         /// its margin: two thirds of it), and it may be at most twice
+         /// `getGiftCost()` (a reserve is not given back: more than that is a
+         /// mistake). A quote is `getGiftCost()`, which has half as much again as
+         /// the cost: it is refused only once prices have risen by half since.
          ///
          /// When the invite is used, the `favor` service records the favor shown:
          /// `fuel + gift` in the sender's favor on a line between the two, in its
@@ -128,43 +144,27 @@ namespace UserService
          uint32_t giftInvite(uint32_t              inviteId,
                              std::vector<uint8_t>  payload,
                              UserService::Quantity fuel,
-                             UserService::Quantity gift);
+                             UserService::Quantity gift,
+                             UserService::Quantity reserve);
 
          /// The invite a host's sign-up makes for somebody who signed up
-         /// through it: `giftInvite` in what the new account is given and
-         /// in how it ends, but for two things.
-         ///
-         /// THE FAVOR. A favor is good will between people, and the account
-         /// a host signs people up as is not the other side of one: none is
-         /// recorded when the invite is used, and its record says
-         /// `fromHost`. Any account may send it; it gives up the favor.
-         ///
-         /// THE RESERVE IS THE SENDER'S WORD (gofractally/psibase#2673).
-         /// `reserve` is what is set aside for the transaction that creates
-         /// the account, and it is taken as named: the deposit must hold
-         /// `fuel + gift + reserve`, and that is what leaves it, to the
-         /// unit. A host signs this action from a price it was quoted
-         /// (`getGiftCost`) a block or more before the action is applied,
-         /// and pays into its deposit, in the same transaction, the sum it
-         /// signed for; a price taken again here could differ from the one
-         /// quoted by a unit, and then either the deposit is short or
-         /// something stays behind in it. So the amount is not taken again:
-         /// it is CHECKED, at the prices of the block that applies this
-         /// action. It must cover what the creating transaction is expected
-         /// to cost now (`getGiftCost()` without its margin: two thirds of
-         /// it), and it may be at most twice `getGiftCost()` (a reserve is
-         /// not given back: more than that is a mistake). A quote is
-         /// `getGiftCost()`, which has half as much again as the cost: it
-         /// is refused only once prices have risen by half since.
+         /// through it: `giftInvite` in everything (what it takes from the
+         /// deposit, the reserve and its bounds, what the new account is
+         /// given, how it ends) but the favor. A favor is good will between
+         /// people, and the account a host signs people up as is not the
+         /// other side of one: none is recorded when the invite is used,
+         /// and its record says `fromHost`. Any account may send it; it
+         /// gives up the favor.
          uint32_t hostInvite(uint32_t              inviteId,
                              std::vector<uint8_t>  payload,
                              UserService::Quantity fuel,
                              UserService::Quantity gift,
                              UserService::Quantity reserve);
 
-         /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the fuel
-         /// of the invite's credential, which pays for the transaction that creates
-         /// the account. Nothing where billing is off.
+         /// What a sender of `giftInvite` is quoted as its `reserve`: the fuel of
+         /// the invite's credential, which pays for the transaction that creates
+         /// the account (what that is expected to cost at the prices of the
+         /// moment, and half as much again). Nothing where billing is off.
          Quantity getGiftCost();
 
          /// Called by an invite credential (not a user account) to create the specified
@@ -254,7 +254,7 @@ namespace UserService
          method(openDeposits),
          method(getInvCost, numAccounts),
          method(createInvite, inviteId, payload, numAccounts, useHooks, resources),
-         method(giftInvite, inviteId, payload, fuel, gift),
+         method(giftInvite, inviteId, payload, fuel, gift, reserve),
          method(hostInvite, inviteId, payload, fuel, gift, reserve),
          method(getGiftCost),
          method(createAccount, account, accountKey),
