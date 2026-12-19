@@ -1881,8 +1881,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   because it only reports what the source app says; an app that is not bundled needs that grant.
   No change to the supervisor. A change of the dock's account loads every app's frame anew at the
   same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
-  anywhere but on the device; Files, Contacts, Exchange and Resources dropping their own header in
-  a frame.
+  anywhere but on the device; Files, Contacts and Resources dropping their own header in a frame.
 - **What an account is called (a candidate, #2699, 18 December 2026; not on head; see "What
   an account is called"):** `host::account_names`, `host::account_of` and
   `rt::user_number` in the runtime (`psibase_client_plugin/src/host.rs`, `rt.rs`; the rule
@@ -2083,33 +2082,13 @@ tests):
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
   `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
-  says nothing of a connection until one is opened. `exchange` is among the apps the
-  landing page lists where its modules exist (a candidate without modules is not listed).
+  says nothing of a connection until one is opened. The landing page lists a candidate app
+  only where its modules exist (a candidate without modules is not listed).
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for
   themselves. With it every write action of tokens' service has a client method and a
   screen: the table is in `packages/user/Tokens/client-plugin/README.md`.
-
-- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
-  `ui/`, a view of the same plugin through the host-only frame; covered by
-  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
-  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
-  port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
-  modules (`/client/client-plugin.wasm`, `/cli/cli.wasm`) on the exchange's site; the package is
-  in the index, so it can be installed, and in none of the sets a chain boots with. What
-  the plugin does: an opened market followed by
-  the service's events (relay, book, the user's trading balances), every action a command,
-  and tickets: a command as a person fills it in, with the plugin's estimate before it is
-  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
-  also a hit region (a level of the book opens a limit ticket at its price), and says
-  "applied in block N" from the receipt; what changed arrives by events. The user's
-  positions are read once and then kept from `positionChanged`, `levelsChanged` and
-  `stopBatch` (an order is folded entirely by the crate the service shares,
-  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
-  again at the event's block, because no event carries the pool's trigger or the cohort's
-  units (the plugin's README says what would). Deposits and withdrawals are one
-  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
@@ -2213,8 +2192,25 @@ Known shortcuts and gaps in the prototype:
   passphrase one terminal gave are never used for another terminal's transaction; a
   read's and a push's block (`--at-least-block`) is the asking terminal's. *What is
   nobody's* (a plugin acted of its own accord, on an event or a timer; or the terminal has
-  left) is never put before whoever is attached, and it is not the user's "no" either:
-  a question, a transaction that crosses apps and a locked key's passphrase are refused
+  left) is never put before whoever is attached, and it is not the user's "no" either.
+  *A transaction no view asked for is not signed*, whatever kind it is (one that crosses
+  apps, one under a standing permission, one a plugin sends of its own accord with
+  `--yes` given): it is refused whole before anything is packed or asked, as the browser
+  host refuses one no page asked for, `host: no view asked for this transaction` (the
+  broker's `root` is 0), or, where the view's request it answers has ended since or was
+  another app's view's, with the sentence that says so (`driver.rs` `view_that_asked`).
+  *The one way through for it is the BACKGROUND branch* (above), which the terminal host
+  keeps as the browser does (`driver.rs` `in_background`): the app's own plugin's
+  `submit_under`, the user's switch on for the app (`clpsi background`), and a view of the
+  app open at a terminal of this run, whose transaction it then is; nobody is asked
+  anything for it, and `--yes` does not stand for the switch. What that rule refuses is
+  told `host: no view asked for this transaction: ` and which condition failed. What it
+  lets through is TOLD TO THE PERSON at that terminal when the network's answer is known
+  (`driver.rs` `acted`): clpsi's own sentence, and the app's words apart from it; on the
+  screen's bars in clpsi's colour until the person lets it go, or one line on the error
+  stream of a command's run.
+  A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
+  passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
   `needs-user`; `Error::needed()` is none for it; the word is the ONE constant
   `psibase_client_plugin::NO_TERMINAL`, built by `no_terminal(..)` and read by

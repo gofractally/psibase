@@ -1,7 +1,7 @@
 #!/bin/bash
 # A chain on which the landing page shows the network's apps
 # (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault, which
-# has the five apps the landing page lists (Ipfs, Favor, Exchange, Contacts,
+# has the four apps the landing page lists (Ipfs, Favor, Contacts,
 # Profiles), sign-up by the development provider, billing ON as the boot
 # leaves it (a new account is given fuel at sign-up).
 #
@@ -41,5 +41,5 @@ def walk(x):
 walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
 echo "token: #$(cat "$DIR/psi-token") is the network's token; billing is on; sign-up gives a new account fuel"
 echo "www:   https://www.$PSIBASE_HOST:$PORT/"
-for app in ipfs favor exchange contacts profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
+for app in ipfs favor contacts profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
 echo "stop:  kill \$(cat $DIR/psinode.pid)"
