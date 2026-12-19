@@ -2719,6 +2719,37 @@ fn a_view_keeps_of_a_page_what_it_shows() {
     }
 }
 
+/// THE FUEL LEFT OUT OF THE ACTIVITY IS THE USER'S BY NUMBER: the service
+/// answers an account as the text of its number, which for an account
+/// whose name is hashed is `#...`, and the user is known by its spelling.
+#[test]
+fn a_hashed_accounts_fuel_use_is_left_out_of_its_activity() {
+    let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+    assert!(hashed.is_hashed());
+    let text = hashed.to_string();
+    let fuel = ("vserver", text.as_str(), FUEL_KIND, 0);
+    let (me, vserver) = (
+        (text.as_str(), text.as_str(), 0, 0),
+        ("vserver", "vserver", 0, 0),
+    );
+    let page = page_json(
+        &[
+            (19, fuel, vserver, 1, "a price taken"),
+            (18, vserver, fuel, 1, "part given back"),
+            (17, fuel, me, 9, "takes fuel out"),
+            (16, me, fuel, 50, "buys fuel"),
+        ],
+        false,
+    );
+    let quiet = history_from_json(&page)
+        .unwrap()
+        .without_fuel_use("tkbznonku")
+        .page("tkbznonku", &BTreeMap::from([(1, 0)]))
+        .unwrap();
+    let memos: Vec<String> = quiet.items.iter().map(|line| line.memo.clone()).collect();
+    assert_eq!(memos, ["takes fuel out", "buys fuel"]);
+}
+
 /// THE FIRST FUEL an account was given is the oldest movement INTO its
 /// fuel address: the account's history of the billing token is asked
 /// oldest first, one page, and the first entry of it that is into the

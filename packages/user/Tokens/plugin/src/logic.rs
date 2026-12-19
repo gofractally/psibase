@@ -2635,14 +2635,18 @@ impl RawHistory {
     /// pays in and takes out itself stays. (On a network that bills,
     /// every transaction an account sends is one such movement.)
     pub fn without_fuel_use(mut self, user: &str) -> RawHistory {
+        // (Accounts by number: the service answers one as the text of its
+        // number, the user is known by its spelling.)
         let fuel = |place: &PlaceJson| {
-            place.kind == FUEL_KIND && place.trustee == BILLING_SERVICE && place.beneficiary == user
+            place.kind == FUEL_KIND
+                && same_account(&place.trustee, BILLING_SERVICE)
+                && same_account(&place.beneficiary, user)
         };
         let own = |place: &PlaceJson, account: &str| {
             place.kind == kind::NONE
                 && place.tag == 0
-                && place.trustee == account
-                && place.beneficiary == account
+                && same_account(&place.trustee, account)
+                && same_account(&place.beneficiary, account)
         };
         self.0.edges.retain(|edge| {
             edge.node.transfer.as_ref().is_none_or(|t| {
