@@ -596,6 +596,12 @@ struct Seen {
     /// (`not_by_the_sale`). With it the four add up: `weak_raw = weak_interest_only +
     /// weak_own_cover + weak_before_sale`.
     weak_before_sale: u32,
+    /// Of `weak_before_sale` (LEFTOVER 1, 19 Dec): the most atoms such a repayment owes more
+    /// when its sale begins than after its clock step alone (`before_sale_atoms`); how many
+    /// are exactly one atom; how many could not be measured (no pair of states to compare).
+    before_sale_most: u64,
+    before_sale_of_one: u32,
+    before_sale_unmeasured: u32,
     raw_cases: Vec<String>,
     /// Rule 15's break-even at work, measured against the rule before it (the same step sent
     /// under the planted `RepayAnyPrice`): `payBack`s that repaid and sold LESS collateral than
@@ -939,9 +945,15 @@ fn interest_only(m: &Model, next: &Model, who: &str, market: u32, now: u32) -> (
     };
     let row = Address::margin(who, market);
     let tokens = [mk.base, mk.quote];
-    let Ok((poked, _)) = m.step(now, who, &Action::Two(Action2::Poke { market })) else {
+    let Ok((poked, pout)) = m.step(now, who, &Action::Two(Action2::Poke { market })) else {
         return (false, "the poke alone is refused".into());
     };
+    // The clock step alone covered him: not this measure's case (`weak_own_cover` is).
+    let covered = pout
+        .more
+        .covers
+        .iter()
+        .any(|c| c.account == who && c.market == market);
     let (mut only, mut text) = (true, String::new());
     for t in 0..2 {
         if p.ds[t] == 0 || p1.ds[t] == 0 {
@@ -961,19 +973,88 @@ fn interest_only(m: &Model, next: &Model, who: &str, market: u32, now: u32) -> (
             Some(pp) => (held(&poked), owes(&poked, pp.ds[t]), pp.ds[t] == p.ds[t]),
             None => (0, 0, false),
         };
-        let ok = same && cp == c && c1 * dp >= c * d1;
+        // LEFTOVER 1 (19 Dec, the seven of seeds 0 to 300 that were "not traced"): the clock
+        // step alone may change his SHARES without touching what he owes: a deposit of the
+        // owed token found in his own margin row is counted and repaid in it (M1, M2: the
+        // clock's K1 looks at him). What he owes less that deposit, and his collateral, are
+        // the same before and after; so the measure no longer asks his shares to be the same,
+        // only that the clock step alone did not cover him and left his collateral alone.
+        let ok = !covered && cp == c && c1 * dp >= c * d1;
         only &= ok;
         text += &format!(
-            "token {t}: collateral {c}, owed before the action {d}, after its clock step alone {dp} (interest {}), after the repayment collateral {c1} and owed {d1}; raw C'*D {} < C*D' {}; from the clock step C'*Dp {} against {}: {}",
+            "token {t}: collateral {c}, owed before the action {d}, after its clock step alone {dp} (interest {}), after the repayment collateral {c1} and owed {d1}; raw C'*D {} < C*D' {}; from the clock step C'*Dp {} against {}; his shares after the clock step alone {}: {}",
             dp.saturating_sub(d),
             c1 * d,
             c * d1,
             c1 * dp,
             c * d1,
+            if same {
+                "as they were"
+            } else {
+                "fewer (a deposit found in his own row repaid)"
+            },
             if ok { "interest only" } else { "NOT interest only" }
         );
     }
     (only, text)
+}
+
+/// What a repayment that is lower "by what the action did before its sale began" owes MORE,
+/// in atoms, when its sale begins (the same `payBack` at a price nothing sells at) than after
+/// its clock step alone (the same sender's `poke`), his collateral being the same in both: the
+/// largest over the tokens he owes. `None`: no such pair of states to compare.
+fn before_sale_atoms(m: &Model, who: &str, market: u32, now: u32, act: &Action) -> Option<u64> {
+    let Action::Two(Action2::PayBack { amount, .. }) = act else {
+        return None;
+    };
+    let key = (who.to_string(), market);
+    let mk = m.markets.get(&market)?;
+    let row = Address::margin(who, market);
+    let tokens = [mk.base, mk.quote];
+    let (poked, _) = m
+        .step(now, who, &Action::Two(Action2::Poke { market }))
+        .ok()?;
+    let pp = poked.s2.positions.get(&key)?;
+    for worst_price in [
+        Ratio {
+            quote: u64::MAX,
+            base: 1,
+        },
+        Ratio {
+            quote: 1,
+            base: u64::MAX,
+        },
+    ] {
+        let none = Action::Two(Action2::PayBack {
+            market,
+            amount: *amount,
+            worst_price,
+        });
+        let Ok((began, out)) = m.step(now, who, &none) else {
+            continue;
+        };
+        if !matches!(&out.result, Answer::Take(r) if r.base == 0 && r.quote == 0) {
+            continue;
+        }
+        let pb = began.s2.positions.get(&key)?;
+        let mut most = 0u64;
+        for t in 0..2 {
+            if pb.ds[t] == 0 || pp.ds[t] == 0 {
+                continue;
+            }
+            let held = |m: &Model| m.ledger.balance(&row, tokens[1 - t]);
+            let owes = |m: &Model, ds: u128| {
+                m.debt(market, t, ds)
+                    .saturating_sub(m.ledger.balance(&row, tokens[t]))
+            };
+            if held(&began) != held(&poked) {
+                return None;
+            }
+            most = most.max(owes(&began, pb.ds[t]).saturating_sub(owes(&poked, pp.ds[t])));
+        }
+        return Some(most);
+    }
+    None
 }
 
 /// Whether a repayment that is lower by the RAW figures, and not by its clock step's interest
@@ -1285,11 +1366,24 @@ fn stream_under(
                             seen.weak_own_cover += 1;
                         } else if only {
                             seen.weak_interest_only += 1;
-                        } else if before_sale {
+                        }
+                        let mut atoms = String::new();
+                        if !own && !only && before_sale {
                             seen.weak_before_sale += 1;
+                            match before_sale_atoms(&m, who, *market, now, &act) {
+                                Some(a) => {
+                                    seen.before_sale_most = seen.before_sale_most.max(a);
+                                    seen.before_sale_of_one += (a == 1) as u32;
+                                    atoms = format!("; when its sale begins he owes {a} atom(s) more than after its clock step alone");
+                                }
+                                None => {
+                                    seen.before_sale_unmeasured += 1;
+                                    atoms = "; the atoms before its sale are not measured".into();
+                                }
+                            }
                         }
                         seen.raw_cases.push(said(format!(
-                            "{}{figures}{}",
+                            "{}{figures}{}{atoms}",
                             if own {
                                 "his own position was covered in the same action; "
                             } else {
@@ -1559,6 +1653,7 @@ fn the_streams_hold_no_default_long() {
     let (mut weak, mut paid) = (0u32, 0u32);
     let (mut raw, mut only, mut own, mut cases) = (0u32, 0u32, 0u32, vec![]);
     let mut before_sale = 0u32;
+    let (mut atoms_most, mut of_one, mut unmeasured) = (0u64, 0u32, 0u32);
     let (mut cut_short, mut nothing_sold) = (0u32, 0u32);
     let (mut waits, mut waiting) = ((0u32, 0u32), (0u32, 0u32));
     for seed in from..from + seeds {
@@ -1573,6 +1668,9 @@ fn the_streams_hold_no_default_long() {
                 only += seen.weak_interest_only;
                 own += seen.weak_own_cover;
                 before_sale += seen.weak_before_sale;
+                atoms_most = atoms_most.max(seen.before_sale_most);
+                of_one += seen.before_sale_of_one;
+                unmeasured += seen.before_sale_unmeasured;
                 cases.extend(seen.raw_cases.iter().cloned());
                 paid += seen.paid_back;
                 tally(&mut row, &seen)
@@ -1588,7 +1686,7 @@ fn the_streams_hold_no_default_long() {
     // machine's run of the emulation (`EX_GUARD`, commit 9af1d4964a: 56 held, 8,220 repaid, 0
     // weaker, 32,604 borrows, 17,848 cover steps, 0 losses, 0 steps short, no failing seed).
     println!(
-        "RULE 15, seeds {from}..{}: failing seeds {failed:?}; in the seeds that passed: payBacks that repaid {paid}; of them the break-even bound cut short {cut_short}; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) {nothing_sold}; left their sender weaker {weak}; weaker by the raw figures (the debt before the action began) {raw}, of which by the interest of the action's own clock step only {only}, with his own position covered in the same action {own}, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale {before_sale}; borrows {}; cover steps {}; K6 losses {}; steps short {} and of dust {} (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)",
+        "RULE 15, seeds {from}..{}: failing seeds {failed:?}; in the seeds that passed: payBacks that repaid {paid}; of them the break-even bound cut short {cut_short}; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) {nothing_sold}; left their sender weaker {weak}; weaker by the raw figures (the debt before the action began) {raw}, of which by the interest of the action's own clock step only {only}, with his own position covered in the same action {own}, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale {before_sale} (of them exactly one atom more owed when the sale begins than after the clock step alone: {of_one}; THE LARGEST SUCH DIFFERENCE: {atoms_most} atom(s); not measured: {unmeasured}); borrows {}; cover steps {}; K6 losses {}; steps short {} and of dust {} (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)",
         from + seeds, row[0], row[1], row[2], row[4], row[5]
     );
     for t in &cases {
@@ -1622,8 +1720,14 @@ fn the_streams_hold_no_default_long() {
 /// interest: seed 7's step 533 (TRACED: dave's sale sells nothing; his `payBack`'s own K1 looks
 /// at frank, finds 244 of the owed token in frank's margin row and repays it, M2; the
 /// repayment rounds the price of a debt share and dave owes 1,829,038 where his clock step
-/// alone leaves 1,829,037) and seed 76's step 909 (what he owes is the clock step's figure to
-/// the atom; his shares changed). Neither is the sale's doing (`not_by_the_sale`).
+/// alone leaves 1,829,037: one atom, measured by `before_sale_atoms`). AND TWO OF THE SEVEN
+/// THAT WERE "NOT TRACED" (LEFTOVER 1, 19 Dec; all seven are of this one kind): seed 76's step
+/// 909 and seed 144's step 1137: the sender's OWN margin row held a deposit of the token he
+/// owes (466,568; 6) that nothing had counted yet; the clock step alone counts and repays it
+/// (his shares fall, what he owes less the deposit does not move), and the `payBack` ends in
+/// the very state its clock step alone leaves: lower by the raw figures by the interest (25;
+/// 1) and by nothing else. The measure used to ask his shares to stand still; it now asks
+/// only that the clock step alone did not cover him.
 /// Figures: CONTRACT-NOTES.md, "the decided small things".
 #[test]
 fn the_raw_cases_are_the_clock_steps_interest() {
@@ -1669,7 +1773,7 @@ fn the_raw_cases_are_the_clock_steps_interest() {
 }
 
 /// (seed, the step, the figures of the case as the stream words them, what it is.)
-const RAW_CASES: [(u64, &str, &str, &str); 4] = [
+const RAW_CASES: [(u64, &str, &str, &str); 5] = [
     (
         65,
         "step 841 ",
@@ -1686,13 +1790,19 @@ const RAW_CASES: [(u64, &str, &str, &str); 4] = [
         7,
         "step 533 ",
         "collateral 63377, owed before the action 1827993, after its clock step alone 1829037 (interest 1044), after the repayment collateral 63377 and owed 1829038",
-        "NOT interest only; NOT BY THE SALE",
+        "; when its sale begins he owes 1 atom(s) more than after its clock step alone (seed",
     ),
     (
         76,
         "step 909 ",
         "collateral 425578, owed before the action 41438546, after its clock step alone 41438571 (interest 25), after the repayment collateral 425578 and owed 41438571",
-        "NOT interest only; NOT BY THE SALE",
+        "his shares after the clock step alone fewer (a deposit found in his own row repaid): interest only (seed",
+    ),
+    (
+        144,
+        "step 1137 ",
+        "collateral 10004, owed before the action 307154, after its clock step alone 307155 (interest 1), after the repayment collateral 10004 and owed 307155",
+        "his shares after the clock step alone fewer (a deposit found in his own row repaid): interest only (seed",
     ),
 ];
 

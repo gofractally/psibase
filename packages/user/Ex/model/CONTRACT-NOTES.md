@@ -3582,3 +3582,19 @@ walks run with it. It stands aside in K1b's trial (no leg) and where `LegsPastBa
 (the rule sets of earlier times in tests/k2.rs, where K2a is the rule). Shapes for the
 coordinator are at K2a in actions-2.md. Not measured: how often a stream reaches K2a through
 `payBack` (a probe on every real leg did not trip in the default streams).
+
+**Leftover 1: the 27 repayments that sold nothing and end lower by the raw figures** (seeds 0
+to 300, R1's saved run). All traced; no rule changed; none is a finding.
+
+| kind | how many | what happens | figures |
+|---|---|---|---|
+| one atom | 20 | the `payBack`'s own K1 repays what it finds in another's margin row; the repayment lowers `SD` by a whole atom less than the shares it burns are worth; the sender's figure, rounded up, is one atom over his clock step's | seed 7 step 533: 1,829,038 for 1,829,037; each of the 20 is exactly +1, collateral unchanged |
+| interest alone | 7 | the sender's own margin row held an uncounted deposit of the owed token; the clock step alone counts and repays it and leaves the very state the `payBack` leaves | 76/909 (deposit 466,568, interest 25), 94/709 (3,875,398; 4), 144/488 (779,636; 91), 144/1137 (6; 1), 162/471 (93,565; 24), 259/1375 (198; 1), 277/1216 (190; 1) |
+
+The seven were apart only because `interest_only` (tests/fuzz2.rs) asked the sender's shares to
+stand still across the clock step alone; it now asks that the clock step alone did not cover him
+and left his collateral alone. `before_sale_atoms` measures the class "before its sale began";
+the stream's line prints how many are exactly one atom, the largest difference, and how many
+could not be measured. No bound is asserted (reason at rule 15). Pinned in
+`the_raw_cases_are_the_clock_steps_interest`: seed 7 step 533 (1 atom), seed 76 step 909 and
+seed 144 step 1137 (interest only, a found deposit).
