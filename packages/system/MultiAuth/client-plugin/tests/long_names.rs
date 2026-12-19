@@ -616,3 +616,43 @@ fn an_invite_proposed_to_an_account_whose_name_is_long_is_found_again_by_the_acc
     );
     assert_eq!(host.reply(request), Some(Ok(psio::to_pssz(&43u64))));
 }
+
+/// THE SEND IS THE PERSON'S OWN TRANSACTION (`approve_and_send`, `send`),
+/// and whose picture it changes is found by the person's NUMBER: what the
+/// chain applied for somebody whose name is long is open no more at once,
+/// before the service's events of it come.
+#[test]
+fn what_a_person_whose_name_is_long_approved_and_sent_is_open_no_more_at_once() {
+    let mut host = Host::start_with(team(), HASHED, false);
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    host.item(page);
+    // The approval that completes bob's proposal, with its send.
+    host.approve_and_send(31);
+    host.item(page);
+    host.applied();
+    let (held, _) = all(&mut host, &shared, page);
+    assert_eq!(held["shared"][0]["waiting"], json!([]));
+}
+
+#[test]
+fn what_a_person_whose_name_is_long_sent_is_open_no_more_at_once() {
+    // (Bob's proposal has its approvals: alice approved it.)
+    let mut node = team();
+    node.approve(31, "alice");
+    let mut host = Host::start_with(node, HASHED, false);
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    host.item(page);
+    host.send_now(31);
+    host.applied();
+    // One new answer, and nothing is open in it.
+    let open: Vec<Value> = host
+        .items(page)
+        .iter()
+        .map(|item| shared.read(&item.answer)["data"]["shared"][0]["waiting"].clone())
+        .collect();
+    assert_eq!(open, [json!([])]);
+}

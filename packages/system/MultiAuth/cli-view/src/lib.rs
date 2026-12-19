@@ -140,14 +140,11 @@ pub fn may_send(level: &str) -> bool {
     matches!(level, "propose" | "approve")
 }
 
-/// The level of the signed-in person in the account `name`, as the screen
-/// holds it; empty: the account is not on the screen.
-fn level_in<'a>(m: &'a Model, name: &str) -> &'a str {
-    m.accounts
-        .iter()
-        .flatten()
-        .find(|a| a.name == name)
-        .map_or("", |a| a.level.as_str())
+/// The account `name` as the screen holds it, found by its number (the
+/// screen's row and a proposal may each say it by name or as the text of
+/// its number); none: it is not on the screen.
+fn account_on<'a>(m: &'a Model, name: &str) -> Option<&'a Account> {
+    m.accounts.iter().flatten().find(|a| same(&a.name, name))
 }
 
 fn level_words(level: &str) -> &'static str {
@@ -340,13 +337,16 @@ pub fn to_send(m: &Model) -> std::result::Result<u64, String> {
     let Some(p) = all.get(m.selected) else {
         return Err("There is no proposal to send.".to_string());
     };
+    // (The person's level in the proposal's own account; none: the account is not on the screen.)
+    let account = account_on(m, &p.account);
     match group(p, &m.user) {
-        Group::Ready if may_send(level_in(m, &p.account)) => Ok(p.id),
+        Group::Ready if account.is_some_and(|a| may_send(&a.level)) => Ok(p.id),
         // (Nothing is sent for the chain to refuse, and the person to pay for.)
-        Group::Ready => Err(match level_in(m, &p.account) {
-            "view" => format!(
+        Group::Ready => Err(match account {
+            // (The account as its row on the screen names it.)
+            Some(a) if a.level == "view" => format!(
                 "Proposal {} is not yours to send: you can view {} but not act for it.",
-                p.id, p.account
+                p.id, a.name
             ),
             _ => format!("Proposal {} is not yours to send.", p.id),
         }),

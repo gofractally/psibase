@@ -391,3 +391,32 @@ fn a_person_whose_name_the_service_says_as_a_number_is_that_member() {
         Err("You have approved proposal 7 already.".to_string())
     );
 }
+
+/// WHO MAY SEND is the person's level in the proposal's OWN account, and
+/// that account is found by its NUMBER (gofractally/psibase#2718 item 8):
+/// an account whose name does not fit its number has two texts, its name
+/// and the text of the number (`#` and 13 characters), and the screen's
+/// row and the service's proposal need not say it with the same one.
+fn ready_of_the_team(level: &str) -> Model {
+    // our-team-of-2026-treasur, as the service says it.
+    let mut ready = proposal(8, "alice", &["alice", "carol"], &[], true);
+    ready.account = "#kqeh35ftkuwaa".to_string();
+    let mut m = model(vec![ready]);
+    let row = &mut m.accounts.as_mut().unwrap()[0];
+    row.name = "our-team-of-2026-treasur".to_string();
+    row.level = level.to_string();
+    m
+}
+
+#[test]
+fn s_sends_what_is_ready_in_an_account_the_screen_names_and_the_service_numbers() {
+    assert_eq!(to_send(&ready_of_the_team("approve")), Ok(8));
+}
+
+#[test]
+fn who_may_only_look_is_told_so_of_the_account_as_the_screen_names_it() {
+    assert_eq!(
+        to_send(&ready_of_the_team("view")).unwrap_err(),
+        "Proposal 8 is not yours to send: you can view our-team-of-2026-treasur but not act for it."
+    );
+}
