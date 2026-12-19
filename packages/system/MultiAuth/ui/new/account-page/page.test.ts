@@ -75,6 +75,8 @@ const proposal = (over: Record<string, unknown> = {}): any => ({
 /** The hooks of a shared account with the open proposals `open` (the first is the one a test opens). */
 const hooksOf = (open: any[], over: Record<string, any> = {}) => ({
     answeredAs: async (_account: string, told: string) => told,
+    // (The person's level in an account: who may propose may send what it has approved.)
+    mayAct: vi.fn(async () => "approve"),
     awaiting: async (who: string) => open.filter((p) => p.canStillApprove.includes(who)),
     proposedBy: async (who: string) => open.filter((p) => p.proposer === who),
     proposalsOf: async () => open,
@@ -441,6 +443,40 @@ describe("after Approve is pressed", () => {
         expect(hooks.approve).not.toHaveBeenCalled();
         expect(hooks.approveAndSend).not.toHaveBeenCalled();
         expect(said()!.textContent).toBe("Sent.");
+    });
+
+    it("\"Send now\" is for a member who may propose or approve, whoever approved it; whoever may only look is shown that it is ready, and no control for it", async () => {
+        // (Ready, approved by three others: this person approved nothing of it.)
+        const ready = { approvals: 3, complete: true, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }, { member: "dave", when: new Date() }], canStillApprove: [] };
+        for (const [level, controls] of [["approve", ["Send now"]], ["propose", ["Send now"]], ["view", []], ["none", []]] as const) {
+            const hooks = hooksOf([proposal(ready)], { mayAct: vi.fn(async () => level) });
+            await show(hooks, `#/${ACCOUNT}/waiting/7`);
+            expect(texts(".decide .finish button"), level).toEqual(controls);
+            // The proposal itself is shown to each of them as it is: what it would do, and who approved it.
+            expect(q(".told .big-title")!.textContent, level).toBe(RECORD.title);
+            expect(texts(".facts .who-row b"), level).toEqual(expect.arrayContaining(["alice", "carol", "dave"]));
+            // The level is the person's own, in the proposal's own account.
+            expect(hooks.mayAct, level).toHaveBeenCalledWith(ACCOUNT, ME);
+            expect(hooks.sendPreApproved, level).not.toHaveBeenCalled();
+        }
+        // Whoever proposed it and may only look now keeps "Withdraw", and gets no "Send now" with it.
+        for (const [level, controls] of [["view", ["Withdraw"]], ["propose", ["Withdraw", "Send now"]]] as const) {
+            await show(hooksOf([proposal({ ...ready, proposer: ME })], { mayAct: vi.fn(async () => level) }), `#/${ACCOUNT}/waiting/7`);
+            expect(texts(".decide .finish button"), level).toEqual(controls);
+        }
+    });
+
+    it("no level is asked where nothing could be sent: in the list, of a proposal that still needs approvals, of one that ran out", async () => {
+        const ready = { approvals: 3, complete: true, approved: [{ member: "alice", when: new Date() }, { member: "carol", when: new Date() }, { member: "dave", when: new Date() }], canStillApprove: [] };
+        for (const [what, open, hash] of [
+            ["the list", [proposal(ready)], `#/${ACCOUNT}/waiting`],
+            ["needs approvals", [proposal()], `#/${ACCOUNT}/waiting/7`],
+            ["ran out", [proposal({ ...ready, expired: true })], `#/${ACCOUNT}/waiting/7`],
+        ] as const) {
+            const hooks = await show(hooksOf([...open]), hash);
+            expect(hooks.mayAct, what).not.toHaveBeenCalled();
+            expect(all(`[data-do="send"]`), what).toEqual([]);
+        }
     });
 
     it("one press is one approval with its send: the controls cannot be pressed again while it is on its way", async () => {

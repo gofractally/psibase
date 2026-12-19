@@ -125,7 +125,7 @@ export const hooks = {
         for (const person of [told, ...members.filter((m) => m !== told)]) if (await read("waiting_count", { person, role: account }).then(() => true, () => false)) return person;
         return told;
     },
-    /** The account's proposals that have the approvals they need and only wait to be sent (whoever sends one does so as themselves, and pays). */
+    /** The account's proposals that have the approvals they need and only wait to be sent (a member who may propose or approve sends one, as themselves, and pays). */
     readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
     waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),
     sendOutcome: async (account, who) => {
@@ -181,6 +181,7 @@ export const hooks = {
         return complete ? { sent: false, complete, why: refused } : { sent: false, complete };
     },
     // "Send now": the person's own transaction, the send alone (their approval, if they gave one, is there already).
+    // The service takes it from a member who may propose or approve (`mayAct`), and from nobody else.
     sendPreApproved: async (id) => {
         await command("api", "sendPreApproved", [BigInt(id)]);
         await until(() => hooks.proposal(id), (p) => !p);

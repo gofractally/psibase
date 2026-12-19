@@ -521,17 +521,20 @@ const drawWaiting = async () => {
     // with whatever else is open there and how the last ones ended.
     const [awaiting, proposed, atRole, closed, readyNow, one] = await Promise.all([hooks.awaiting(who), hooks.proposedBy(who), config.shared ? hooks.proposalsOf(role) : [], config.shared ? hooks.history(role) : [], config.shared ? hooks.readyOf(role) : [], id === undefined ? null : hooks.proposal(id)]);
     const here = (p) => !config.shared || p.account === role;
-    // READY TO SEND (the service's own list: approved by enough, not sent; whoever presses "Send now" sends it, as
-    // themselves, and pays for it) comes first and is in no other list.
+    // READY TO SEND (the service's own list: approved by enough, not sent; the member who presses "Send now" sends
+    // it, as themselves, and pays for it) comes first and is in no other list.
     const ready = readyNow.filter(here);
     const fresh = (list) => list.filter((p) => !ready.some((x) => x.id === p.id));
     const all = fresh(awaiting.filter(here)), mine = fresh(proposed.filter(here));
     const others = fresh(atRole).filter((p) => ![...all, ...mine].some((x) => x.id === p.id));
     // EVERY action of a proposal is described, not the first alone (of the open proposal alone, where one is open).
     const told = new Map(await Promise.all((one ? [one] : [...ready, ...all, ...mine, ...others]).map(async (p) => [p.id, await Promise.all(p.actions.map((a) => hooks.describe(a)))])));
+    // WHO MAY SEND IS WHO MAY PROPOSE (the service's rule): the person's level in the proposal's OWN account, as its
+    // people are now. Asked of the one proposal that is open and ready, where "Send now" would be; of no other.
+    const level = one && one.complete && !one.expired ? await hooks.mayAct(one.account, who) : "none";
     if (asked !== me || role !== subject() || tabNow().tab !== "waiting") return;
     waitingCount = SAMPLE ? 0 : all.length;
-    if (one) return shell(openProposal(one, told.get(one.id), who), SAMPLE);
+    if (one) return shell(openProposal(one, told.get(one.id), who, level === "propose" || level === "approve"), SAMPLE);
 
     const row = (p) => {
         const own = p.proposer === who;
@@ -586,7 +589,7 @@ const answer = async (p, what) => {
     say(words);
 };
 
-const openProposal = (p, told, who) => {
+const openProposal = (p, told, who, maySend) => {
     const done = sent.has(p.id);
     const own = p.proposer === who;
     const mayApprove = p.canStillApprove.includes(who) && !p.expired;
@@ -615,7 +618,9 @@ const openProposal = (p, told, who) => {
         },
     });
     if (done) finish.append(go("Sent", "lg off", { disabled: true }));
-    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), send].filter(Boolean));
+    // (Ready: "Send now" for a member who may propose or approve, whether or not they approved it. Whoever may only
+    // look is shown that it is ready, and no control for it.)
+    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), maySend && send].filter(Boolean));
     else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }));
     else if (mayApprove)
         finish.append(

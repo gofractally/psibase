@@ -133,7 +133,7 @@
  */
 /**
  * @typedef {object} Hooks
- * @property {(role: Account, person: Account) => Promise<Level>} mayAct
+ * @property {(role: Account, person: Account) => Promise<Level>} mayAct   The person's level in the account now: who may propose may send what it has approved.
  * @property {(account: Account) => Promise<RecordView>} record
  * @property {(person: Account) => Promise<ProposalView[]>} awaiting      Open proposals the person can approve, across accounts.
  * @property {(account: Account) => Promise<ProposalView[]>} proposalsOf
@@ -153,7 +153,7 @@
  *   approval; where that is refused too, this fails and the proposal is not approved). `sent`: it was sent. Not sent:
  *   `complete` is what the service says of the proposal after the approval, and `why` is why the send was refused
  *   (the refusal as it came), given only when it is complete.
- * @property {(id: number) => Promise<void>} sendPreApproved              The person's own transaction: the send of a proposal that has its approvals. Whoever sends pays.
+ * @property {(id: number) => Promise<void>} sendPreApproved              The person's own transaction: the send of a proposal that has its approvals. A member who may propose or approve may send (`mayAct`); whoever sends pays.
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
