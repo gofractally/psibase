@@ -19,6 +19,16 @@
 //     live", and the next attempt waits 30 to 60 s;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
+//
+// THE HOST'S OWN FILTERS (`own`) travel on the same connection, beside the
+// block event: events of services that the host itself listens to, whether
+// or not a plugin subscribed to them. The node keeps ONE filter for a service
+// on a socket (services/local/XEvents: a `subscribe` or a `query` for a
+// service replaces what the socket had for it, and `unsubscribe` removes it
+// whoever asked). So a plugin's subscription to such a service takes the
+// place of the host's filter, the host's events then arrive under the
+// plugin's number, and when that subscription is over the host's filter is
+// put back in its place instead of the service being unsubscribed.
 import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
@@ -50,6 +60,12 @@ export type EventSocketDeps = {
     token(): string | undefined;
     setTimeout: (run: () => void, ms: number) => unknown;
     random?: () => number;
+    /**
+     * THE HOST'S OWN FILTERS beside the block event: for each, a service and the mask of its events. Asked for
+     * with each connection's first request. None, or empty: the block event alone. (For a GUEST it must be: the
+     * node tells a guest of blocks only, and closes the socket of one that asks for more.)
+     */
+    own?: { service: string; mask: bigint }[];
 };
 
 export type EventSocketHandlers = {
@@ -62,6 +78,18 @@ export type EventSocketHandlers = {
     ended(sub: number, reason: string): void;
     /** The node's reset notice (the chain switched forks), told once, before the subscriptions are ended for it. */
     reset?(): void;
+    /**
+     * An event of `block` that the node sent for one of the services of `own`, as its bytes (which of the
+     * service's events it is, the body says: a plugin's subscription to the service is sent them all).
+     */
+    own?(block: number, body: Uint8Array): void;
+    /**
+     * WHETHER THE OWN FILTERS ARE HEARD. A block: they are in effect on this connection, and their events of
+     * every block AFTER it follow; what there was at or before it, since they were last heard, was not heard.
+     * `undefined`: they are not heard now (the connection is gone, or the node stopped sending for one of them),
+     * until a block is said again.
+     */
+    hearing?(block: number | undefined): void;
 };
 
 /** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
@@ -82,6 +110,28 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     let failures = 0;
     let stopped = false;
     let started = false;
+    const own = (deps.own ?? []).map(({ service, mask }) => ({ name: service, filter: { service: deps.accountNumber(service), mask, kinds: KIND_UI } }));
+    const isOwn = (service: string) => own.some((each) => each.name === service);
+    /** The own filters were asked for on this connection, and the node has not yet said from which block on they hold. */
+    let awaited = false;
+    /** `on.hearing` last said a block. */
+    let hearing = false;
+    const notHeard = () => {
+        awaited = false;
+        if (!hearing) return;
+        hearing = false;
+        on.hearing?.(undefined);
+    };
+    /**
+     * The host's own filters for `services` are asked for AGAIN, in the place of what the socket has for them at
+     * the node: a plugin's subscription to one of them that is over. Nothing is sent for a service that is not
+     * one of the host's.
+     */
+    const putBack = (services: string[]) => {
+        const filters = own.filter((each) => services.includes(each.name)).map((each) => each.filter);
+        if (filters.length > 0 && open) socket!.send(deps.codec.pack({ subscribe: filters }));
+        return filters.length > 0;
+    };
 
     const sendQuery = (sub: number, want: Wanted) => {
         socket!.send(
@@ -108,6 +158,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         socket = undefined;
         open = false;
         live = false;
+        notHeard();
         endAll(reason);
         failures += 1;
         const random = (deps.random ?? Math.random)();
@@ -132,27 +183,56 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         }
         switch (message.type) {
             case "subscribed":
+                // The FIRST of a connection answers its first request, which asked for the own filters. (Every
+                // later change of what the socket receives is answered by one too: nothing is missed across
+                // those, and nothing is told.)
+                if (awaited) {
+                    awaited = false;
+                    hearing = true;
+                    on.hearing?.(message.block);
+                }
                 return;
             case "result":
                 if (wanted.has(message.sub)) on.answer(message.sub, message.block, message.status, message.body);
                 return;
-            case "events":
+            case "events": {
                 if (message.sub === BLOCK_SUB) {
                     for (const body of message.bodies) {
                         const head = deps.codec.blockEvent(body, transact);
                         if (head) on.head(head.block);
+                        else if (own.length > 0) on.own?.(message.block, body);
                     }
-                } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
+                    return;
+                }
+                const want = wanted.get(message.sub);
+                if (!want) return;
+                // A plugin's subscription to a service the host itself listens to: the host's events come under it.
+                if (isOwn(want.service)) for (const body of message.bodies) on.own?.(message.block, body);
+                on.events(message.sub, message.block, message.bodies);
                 return;
+            }
             case "reset":
                 on.reset?.();
-                for (const sub of [...wanted.keys()]) on.ended(sub, failure("reset", "the chain switched forks"));
-                wanted.clear();
+                // Events were lost: the own filters are heard from the block the node names on.
+                if (hearing) on.hearing?.(message.block);
+                // The node goes on with the filters of the subscriptions that end here. Where one of them took
+                // the place of the host's own, the host's is put back BEFORE anybody is told: whoever is told
+                // may subscribe again in the same turn, and that then takes its place in turn.
+                putBack([...wanted.values()].filter((want) => want.sent).map((want) => want.service));
+                endAll(failure("reset", "the chain switched forks"));
                 return;
-            case "gap":
-                if (wanted.delete(message.sub))
-                    on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"));
+            case "gap": {
+                const want = wanted.get(message.sub);
+                if (!want) return;
+                wanted.delete(message.sub);
+                // The node sends NOTHING for a subscription it answers so. If it took the place of one of the
+                // host's own filters, that one is put back; what it would have told meanwhile was not heard, and
+                // from which block on it is heard again is not said in a way that can be told from the answer to
+                // an earlier request: the own filters count as not heard for the rest of this connection.
+                if (putBack([want.service])) notHeard();
+                on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"));
                 return;
+            }
         }
     };
 
@@ -183,13 +263,14 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         const opened = () => {
             if (socket !== mine) return;
             open = true;
-            // Who everything after is read as, and the node's block event.
+            // Who everything after is read as, the node's block event, and the host's own filters.
             mine.send(
                 deps.codec.pack({
                     token: deps.token() ?? "",
-                    subscribe: [{ service: transact, mask: BLOCK_EVENT_BIT, kinds: KIND_UI }],
+                    subscribe: [{ service: transact, mask: BLOCK_EVENT_BIT, kinds: KIND_UI }, ...own.map((each) => each.filter)],
                 }),
             );
+            awaited = own.length > 0;
             for (const [sub, want] of wanted) sendQuery(sub, want);
         };
         mine.onopen = opened;
@@ -235,7 +316,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             const want = wanted.get(sub);
             if (!want) return;
             wanted.delete(sub);
-            if (open && want.sent) socket!.send(deps.codec.pack({ unsubscribe: [deps.accountNumber(want.service)] }));
+            if (!open || !want.sent) return;
+            // (A service the host itself listens to is not unsubscribed: the host's own filter takes the subscription's place again.)
+            if (!putBack([want.service])) socket!.send(deps.codec.pack({ unsubscribe: [deps.accountNumber(want.service)] }));
         },
         /** Opens the socket for the head alone, if nothing has yet. */
         start() {
@@ -298,6 +381,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             socket = undefined;
             open = false;
             live = false;
+            notHeard();
             endAll(failure("lost", why));
             connect();
         },

@@ -70,6 +70,16 @@ export const BLOCK_EVENT_BIT = 1n << 55n;
 /** psibase::EventKind::ui as a `kinds` bit. */
 export const KIND_UI = 1;
 
+/**
+ * Any event's body: whose it is (the NODE's word: no service writes another's name there), which of that
+ * service's events (its type without the kind), and its data. None: the bytes are no body.
+ */
+export const eventOf = (body: Uint8Array): { service: bigint; event: bigint; data: Uint8Array } | undefined => {
+    if (!(body instanceof Uint8Array) || !UiEventBody.validate(body).ok) return undefined;
+    const { service, type, data } = UiEventBody.decode(body);
+    return { service, event: type & EVENT_TYPE_BITS, data };
+};
+
 /** What may be sent. The node applies the members in this order. */
 export type SocketRequest = {
     /** Who everything after is read as; "": nobody. */
