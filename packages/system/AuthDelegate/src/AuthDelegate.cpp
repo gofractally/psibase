@@ -66,11 +66,16 @@ namespace SystemService
    void AuthDelegate::setOwner(psibase::AccountNumber owner)
    {
       auto table  = open<AuthDelegateTable>();
-      auto record = table.getIndex<0>().get(owner);
       auto sender = getSender();
-      if (sender == owner || record && record->owner == sender)
+      // No ring of owners, of any length: follow the owners from `owner`;
+      // the sender must not be among them. (A chain here has no ring in
+      // it, since none is ever let in, so the walk ends.)
+      for (auto next = std::optional{owner}; next;)
       {
-         abortMessage("circular ownership");
+         if (*next == sender)
+            abortMessage("circular ownership");
+         auto record = table.getIndex<0>().get(*next);
+         next        = record ? std::optional{record->owner} : std::nullopt;
       }
 
       to<Accounts>().incAuthSeq(sender);

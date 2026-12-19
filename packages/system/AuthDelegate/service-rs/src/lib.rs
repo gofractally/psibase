@@ -139,10 +139,16 @@ pub mod service {
     fn setOwner(owner: AccountNumber) {
         let _entered = enter();
         let table = AuthDelegateTable::read_write();
-        let record = table.get_index_pk().get(&owner);
         let sender = get_sender();
-        if sender == owner || record.is_some_and(|record| record.owner == sender) {
-            abort_message("circular ownership");
+        // No ring of owners, of any length: follow the owners from
+        // `owner`; the sender must not be among them. (A chain here has
+        // no ring in it, since none is ever let in, so the walk ends.)
+        let mut next = Some(owner);
+        while let Some(account) = next {
+            if account == sender {
+                abort_message("circular ownership");
+            }
+            next = table.get_index_pk().get(&account).map(|record| record.owner);
         }
         accounts::Wrapper::call().incAuthSeq(sender);
         table
