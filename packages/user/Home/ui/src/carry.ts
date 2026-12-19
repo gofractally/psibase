@@ -353,10 +353,12 @@ export interface Carrier {
     signedMissed(): Promise<SignedMissed>;
     /**
      * `signed-told`, on the dock's own channel: THE PERSON HAS BEEN SHOWN the transactions with these ids. An id that
-     * is not 64 hex digits in small letters is not sent, and is said in the log; more than `TOLD_MAX` of them are no
-     * one call (`not-a-line`, as the frame would say, and nothing is sent). Never rejects; no word in time:
-     * `no-answer`. Sent only to a frame whose hello names `signed-elsewhere` (one that names none: `no-answer`, at
-     * once, nothing sent). WHAT THE FRAME DID NOT TAKE IS SAID IN THE LOG (`dropped`), whatever its word.
+     * is not 64 hex digits in small letters is not sent, and is said in the log. AN ID IS SENT ONCE WHILE THIS PAGE IS
+     * LOADED, whatever the frame said of it or did not say: one that a call before took with it is left out (none
+     * left: a yes, and nothing is sent). More than `TOLD_MAX` of them are no one call (`not-a-line`, as the frame
+     * would say, and nothing is sent). Never rejects; no word in time: `no-answer`. Sent only to a frame whose hello
+     * names `signed-elsewhere` (one that names none: `no-answer`, at once, nothing sent). WHAT THE FRAME DID NOT
+     * TAKE IS SAID IN THE LOG (`dropped`), whatever its word.
      */
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
     /**
@@ -615,6 +617,8 @@ export const carrier = (deps: {
     /** What the dock sent the frame of a line (or of what the person was shown) and waits to hear of, by id; what it asked was missed; and the one live list. */
     const signedWaits = new Map<number, { channel: string; took?: string; resolve(said: SignedSaid): void; timer: ReturnType<typeof setTimeout> }>();
     const missedWaits = new Map<number, { resolve(said: SignedMissed): void; timer: ReturnType<typeof setTimeout> }>();
+    /** The ids of the transactions the frame was told the person was shown, since this page was loaded: none is said a second time. */
+    const toldOnce = new Set<string>();
     let signedListing: { id: number; onSaid(said: { ok: true; apps: SignedLine[] } | { ok: false; why: SignedWhy }): void } | undefined;
     /** The frame's word with the id `id` on `channel`, if the dock waits for one there. False: it is not the dock's. */
     const signedWord = (channel: string, id: number, payload: unknown): boolean => {
@@ -888,24 +892,27 @@ export const carrier = (deps: {
             ).then(missedNot);
         },
         signedTold(ids) {
-            /** The frame was not told, or did not say it was: said in the log. */
-            const not = (said: SignedSaid): SignedSaid => {
-                if (!said.ok) deps.dropped?.(`the frame did not take that the person was shown ${ids.length} of the transactions applied as the account, not sent from this browser (${said.why}): it is not said again`);
+            /** The frame was not told of `count` of them, or did not say it was: said in the log. */
+            const not = (count: number, said: SignedSaid): SignedSaid => {
+                if (!said.ok) deps.dropped?.(`the frame did not take that the person was shown ${count} of the transactions applied as the account, not sent from this browser (${said.why}): it is not said again`);
                 return said;
             };
-            if (!deps.who() || deps.parted()) return Promise.resolve(not({ ok: false, why: "not-signed-in" }));
+            if (!deps.who() || deps.parted()) return Promise.resolve(not(ids.length, { ok: false, why: "not-signed-in" }));
             // (WHAT IS NO ID AS THE FRAME TAKES ONE IS NOT SENT, and is said in the log; the others are.)
-            const sent = ids.filter((id) => isSentId(id));
-            if (sent.length < ids.length) deps.dropped?.(`${ids.length - sent.length} of the ids of transactions the person was shown are not 64 hex digits in small letters, and were not sent`);
-            if (sent.length > TOLD_MAX) return Promise.resolve(not({ ok: false, why: "not-a-line" }));
+            const hex = ids.filter((id) => isSentId(id));
+            if (hex.length < ids.length) deps.dropped?.(`${ids.length - hex.length} of the ids of transactions the person was shown are not 64 hex digits in small letters, and were not sent`);
+            // (AN ID IS SENT ONCE WHILE THIS PAGE IS LOADED: what a call before took with it is not said again, whatever came of that call.)
+            const sent = hex.filter((id) => !toldOnce.has(id));
+            if (sent.length > TOLD_MAX) return Promise.resolve(not(sent.length, { ok: false, why: "not-a-line" }));
             if (!sent.length) return Promise.resolve({ ok: true });
+            for (const id of sent) toldOnce.add(id);
             return new Promise<SignedSaid>((resolve) =>
                 whenNamed(SIGNED_ELSEWHERE, (named) => {
                     if (!named) return resolve({ ok: false, why: "no-answer" });
                     own();
                     void signedPost(OWN, ++askId, { action: "signed-told", ids: sent }).then(resolve);
                 }),
-            ).then(not);
+            ).then((said) => not(sent.length, said));
         },
         frameUp(answers) {
             const names = (frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : []);

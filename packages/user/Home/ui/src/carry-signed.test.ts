@@ -910,8 +910,59 @@ describe("what the person was shown: `signed-told`, on the dock's own channel", 
     it("64 ids are one call; 65 are none: `not-a-line`, as the frame would say, nothing is sent, and it is said in the log", async () => {
         const c = made();
         void c.carry.signedTold(ids(64));
-        const word = await c.carry.signedTold(ids(65));
-        expect([c.sent("signed-told").map((message) => (message.ids as string[]).length), word, c.dropped]).toEqual([[64], { ok: false, why: "not-a-line" }, [NOT_TAKEN(65, "not-a-line")]]);
+        const said: unknown[] = [];
+        void c.carry.signedTold(Array.from({ length: 65 }, (_, i) => IDN(1000 + i))).then((word) => void said.push(word));
+        await turn();
+        await turn();
+        expect([c.sent("signed-told").map((message) => (message.ids as string[]).length), said, c.dropped]).toEqual([[64], [{ ok: false, why: "not-a-line" }], [NOT_TAKEN(65, "not-a-line")]]);
+    });
+    it("AN ID IS SENT ONCE WHILE THE PAGE IS LOADED: said again after the frame took it, it is not sent; the answer is a yes, and nothing is in the log", async () => {
+        const c = made();
+        const first = c.carry.signedTold(ids(2));
+        c.answers("dock", { id: c.sent("signed-told")[0]?.id as number, ok: true });
+        await first;
+        const said: unknown[] = [];
+        void c.carry.signedTold(ids(2)).then((word) => void said.push(word));
+        await turn();
+        await turn();
+        expect([c.sent("signed-told").map((message) => message.ids), said, c.dropped]).toEqual([[ids(2)], [{ ok: true }], []]);
+    });
+    it.each([
+        ["the frame refused", (c: ReturnType<typeof made>) => c.answers("dock", { id: c.sent("signed-told")[0]?.id as number, ok: false, why: "unavailable" }), "unavailable"],
+        ["the frame gave no answer in the dock's time", () => vi.advanceTimersByTimeAsync(ASK_WAIT_MS), "no-answer"],
+    ] as const)("said again after %s: NOT SENT AGAIN, while the page is loaded", async (_name, how, why) => {
+        vi.useFakeTimers();
+        const c = made();
+        const first = c.carry.signedTold(ids(2));
+        await how(c);
+        const before = await first;
+        const again: unknown[] = [];
+        void c.carry.signedTold(ids(2)).then((word) => void again.push(word));
+        await turn();
+        await turn();
+        expect([before, c.sent("signed-told").map((message) => message.ids), again, c.dropped]).toEqual([{ ok: false, why }, [ids(2)], [{ ok: true }], [NOT_TAKEN(2, why)]]);
+    });
+    it("of the ids of a call, those a call before took with it are left out, and the others are sent; refused, the log counts what was sent", async () => {
+        const c = made();
+        void c.carry.signedTold(ids(2));
+        const said = c.carry.signedTold(ids(5));
+        const calls = c.sent("signed-told");
+        c.answers("dock", { id: calls[1]?.id as number, ok: false, why: "unavailable" });
+        expect([calls.map((message) => message.ids), await said, c.dropped]).toEqual([[ids(2), [IDN(3), IDN(4), IDN(5)]], { ok: false, why: "unavailable" }, [NOT_TAKEN(3, "unavailable")]]);
+    });
+    it("the most a call takes is counted of what is left to send: 65 ids of which 64 went before are a call of one", () => {
+        const c = made();
+        void c.carry.signedTold(ids(64));
+        void c.carry.signedTold(ids(65));
+        expect(c.sent("signed-told").map((message) => (message.ids as string[]).length)).toEqual([64, 1]);
+    });
+    it("what was not sent, as nobody was signed in, is sent when it is said with somebody signed in", async () => {
+        let who: string | null = null;
+        const c = made({ who: () => who });
+        const before = await c.carry.signedTold(ids(2));
+        who = "alice";
+        void c.carry.signedTold(ids(2));
+        expect([before, c.sent("signed-told").map((message) => message.ids)]).toEqual([{ ok: false, why: "not-signed-in" }, [ids(2)]]);
     });
     it.each(["not-the-dock", "not-signed-in", "not-a-line", "unavailable"] as const)("refused (%s): answered that word, SAID IN THE LOG, and NOT SENT AGAIN", async (why) => {
         vi.useFakeTimers();
