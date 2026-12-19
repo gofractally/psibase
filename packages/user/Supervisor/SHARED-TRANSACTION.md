@@ -169,10 +169,9 @@ rest is signed unasked.
 | relay `prove_into` | evidence only, no action | that the message is for the caller |
 | virtual-server `top_up` | `refresh_res` | fuel, in the broker's own transaction |
 
-Bridge's and Exchange's plugins call `deposit_into` and `withdraw_from`;
-Bridge's also calls `accept_into`. Until those callers move to
-`request_payment`, their transactions are refused in a browser exactly as
-before this change.
+Bridge's plugin calls `deposit_into`, `withdraw_from` and `accept_into`.
+Until that caller moves to `request_payment`, its transactions are refused
+in a browser exactly as before this change.
 
 **Open, with the owner:** whether a movement INTO the user's own balance out of
 what an app holds for them needs no question, and whether accepting a token is

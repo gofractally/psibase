@@ -673,6 +673,54 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     };
     let mut guess = quote(super::helpers::TRANSACTION_RECORD as u64)?;
     let mut emptied = None;
+
+    // WHAT A TRY COSTS THE RESERVE IS A PRICE, AND NO TRY IS STOPPED BY THE
+    // CLOCK. (A transaction's time limit is the CPU its payer's fuel
+    // affords, at most a block's, and 5 ms: on the clock. The reserve paid
+    // for the CPU alone, at one unit a millisecond: a reserve that held
+    // what the transaction took held a few units, the limit was a few
+    // milliseconds more than the 5, and on a busy machine the node said
+    // "transaction timed out" before the service could refuse; and what a
+    // transaction took was what the clock said that time.) Two settings:
+    //
+    // * The billable unit of CPU is a block's CPU: whatever time a
+    //   transaction takes, it is billed one unit.
+    // * Alice has her billing kept in the history, and the price of a
+    //   record is the first guess: the reserve pays it for each
+    //   transaction billed to it.
+    //
+    // So a transaction costs the reserve the price of a record and one unit
+    // of CPU, whenever it runs. The first guess is short of that by the
+    // unit of CPU, and is refused for it; and a reserve that holds any
+    // guess affords a block's CPU (held below), so the limit is a block's.
+    let block_cpu_ns = {
+        use psibase::Table;
+        chain
+            .open::<_, crate::tables::tables::NetworkSpecsTable>()
+            .get_index_pk()
+            .get(&())
+            .expect("network specs")
+            .cpu_ns
+    };
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .cpu_min_unit(block_cpu_ns)
+        .get()?;
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .set_billing_params(guess.into(), 0)
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .set_billing_events(psibase::services::virtual_server::BILLING_HISTORY)
+        .get()?;
+    let cpu_unit = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .get_cpu_cost(1)
+        .get()?
+        .value;
+    assert_eq!(cpu_unit, super::helpers::block_cpu_cost(&chain));
+    assert!(cpu_unit > 0 && guess >= cpu_unit);
+    let (record, mut refused) = (guess, 0);
+
     for _ in 0..30 {
         Wrapper::push_from(&chain, alice)
             .del_res_sub("games".to_string())
@@ -686,6 +734,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             assert_error(billed, "alice.games has insufficient resource balance");
             // Refused whole: the reserve still waits in its escrow.
             assert_eq!(escrow_balance(&chain, token, games.clone()), guess);
+            refused += 1;
             guess += (guess / 50).max(1);
             continue;
         }
@@ -729,6 +778,9 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
         reserve_row(&chain, alice, "games").is_none(),
         "an empty reserve kept its row"
     );
+    // What it took is the price, to the unit; and the one try that was
+    // short of it, the first, was refused.
+    assert_eq!((guess, refused), (record + cpu_unit, 1));
 
     // The next deposit opens it again, paid for by whoever makes it.
     top_up(7)?;

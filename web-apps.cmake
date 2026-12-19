@@ -177,14 +177,6 @@ add_page_build(Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
 )
 set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
 
-# The Exchange's page: plain files copied by Node alone (no Yarn, no
-# dependencies); a view of the exchange's client plugin.
-add_page_build(Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
-    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
-    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
-)
-set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
-
 # PSIO's JavaScript (the pinned external/psio/js), built once for the build
 # directory: what prepares a page's queries (tools/pql-prepare.mjs and the
 # compiler it imports, dist/pql-prepare.js) and what a page ships to send

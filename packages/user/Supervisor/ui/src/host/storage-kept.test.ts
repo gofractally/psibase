@@ -11,7 +11,7 @@ const parts = () => {
     const removed: string[] = [];
     const now = (name: string) => () => void removed.push(name);
     const later = (name: string) => async () => void removed.push(name);
-    const kept: HostKept = { identity: now("identity"), floors: now("floors"), habits: later("habits"), outside: later("outside"), rows: later("rows"), tables: later("tables") };
+    const kept: HostKept = { identity: now("identity"), floors: now("floors"), habits: later("habits"), outside: later("outside"), rows: later("rows"), signed: later("signed"), tables: later("tables") };
     return { kept, removed };
 };
 
@@ -21,15 +21,15 @@ describe("signing out of the browser, and erasing what it kept, are two acts", (
         await forgetHostSession(kept);
         expect(removed).toEqual(["identity", "floors", "habits"]);
     });
-    it("ERASE LEAVES NO TABLE: the rows first, then the list of outside hosts, then the database itself; and nothing of the sign-out's", async () => {
+    it("ERASE LEAVES NO TABLE: the rows first, then the list of outside hosts, then the log of what this browser sent, then the database itself; and nothing of the sign-out's", async () => {
         const { kept, removed } = parts();
         await eraseHostKept(kept);
-        expect(removed).toEqual(["rows", "outside", "tables"]);
+        expect(removed).toEqual(["rows", "outside", "signed", "tables"]);
     });
     it("a network that is another chain now: everything, both groups", async () => {
         const { kept, removed } = parts();
         await clearHostState(undefined, kept);
-        expect([...removed].sort()).toEqual(["floors", "habits", "identity", "outside", "rows", "tables"]);
+        expect([...removed].sort()).toEqual(["floors", "habits", "identity", "outside", "rows", "signed", "tables"]);
     });
 });
 

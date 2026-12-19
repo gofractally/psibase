@@ -75,7 +75,13 @@ pub fn unsendable(account: &str, actions: &[Act]) -> Option<String> {
             actions.len()
         ));
     }
-    if let Some(other) = actions.iter().find(|a| a.sender != account) {
+    // (By number: the account and an action's sender may each be said by name or as the text of the number,
+    // which for an account with a hashed name are two texts. gofractally/psibase#2718 item 8.)
+    let own = account_number(account);
+    if let Some(other) = actions
+        .iter()
+        .find(|a| own.is_none() || account_number(&a.sender) != own)
+    {
         return Some(format!(
             "Every action must be sent by {account}; one is sent by {}.",
             other.sender
@@ -240,6 +246,13 @@ pub struct PackedInvite {
     pub label: String,
 }
 
+/// One person a new account invites, as `newAccount` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedInvited {
+    pub person: AccountNumber,
+    pub level: u8,
+}
+
 /// The arguments of the `propose` that holds one `inviteMembers` of
 /// `account`: `invites` are (account, level). Somebody, nobody twice, not
 /// the account itself.
@@ -401,16 +414,50 @@ fn short(text: String) -> String {
     }
 }
 
+/// THE METHOD OF AN ACTION AS A LINE MAY SAY IT (gofractally/psibase#2718
+/// item 8). A METHOD IS A NUMBER: the text of the number is the name in
+/// small letters where the name fits the number, and `#` and the digits of
+/// a hash where it does not, which is no name. This service's own method
+/// is said by its own spelling ([`method_name`]); another's by the text of
+/// its number, and where that is no name there is NONE to say: nothing
+/// gives a plugin another service's spelling of its method.
+pub fn method_said(service: &str, method: &str) -> Option<String> {
+    let method = if service == SERVICE_NAME {
+        method_name(method)
+    } else {
+        method.to_string()
+    };
+    (!method.starts_with('#')).then_some(method)
+}
+
+/// The plain "service: method" of an action nothing more is said of; the
+/// service alone where the method has no name to say ([`method_said`]).
+pub fn plain_title(service: &str, method: &str) -> String {
+    match method_said(service, method) {
+        Some(method) => format!("{service}: {method}"),
+        None => service.to_string(),
+    }
+}
+
+/// The line of an action a proposal holds, in a headline: its service and
+/// its method, under the same rule ([`method_said`]).
+pub fn sends_line(action: &Action) -> String {
+    let service = action.service.to_string();
+    match method_said(&service, &action.method.to_string()) {
+        Some(method) => format!("{service} · {method}"),
+        None => service,
+    }
+}
+
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
     short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
-                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
-                    "Propose to {role}: {} · {}",
-                    actions[0].service, actions[0].method
-                ),
+                Ok((role, actions, _, _)) if actions.len() == 1 => {
+                    format!("Propose to {role}: {}", sends_line(&actions[0]))
+                }
                 Ok((role, actions, _, _)) => {
                     format!("Propose to {role}: {} actions", actions.len())
                 }
@@ -448,6 +495,15 @@ pub fn headline(act: &Act) -> String {
             }
         }
         "setDefiner" => "Change which service names the members".to_string(),
+        "newAccount" => {
+            match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
+                Ok((name, needed, _, invited)) => format!(
+                    "Make the shared account {name}: {needed} to approve, {} invited",
+                    invited.len()
+                ),
+                Err(_) => "Make a shared account".to_string(),
+            }
+        }
         "inviteMembers" => match psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data) {
             Ok((role, invites)) => match &invites[..] {
                 [one] => format!("Invite {} to {role}", one.person),
@@ -489,22 +545,564 @@ pub fn cautions(act: &Act) -> Vec<String> {
     }
 }
 
-/// The page of this service's own site that shows the action in full.
+/// The address of an account's page on this service's own site. THE
+/// PAGE'S ADDRESS TAKES NAMES ONLY: a small letter, then small letters,
+/// digits and `-`, 24 at the most (the page's own rule, and the host's for
+/// an account in a path; none of these needs escaping). An account whose
+/// number does not give its name back is `#...` here (this plugin's world
+/// has no call that names an account), and a numbered account is `name+3`:
+/// neither is such a name, and neither gets an address that opens nothing.
+fn address(role: AccountNumber, tab: &str) -> Option<String> {
+    let name = role.to_string();
+    let mut letters = name.bytes();
+    let takes = name.len() <= 24
+        && letters.next().is_some_and(|b| b.is_ascii_lowercase())
+        && letters.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    takes.then(|| format!("/#/{name}/{tab}"))
+}
+
+/// The page of this service's own site that shows the action in full; none
+/// where the account's page cannot be addressed ([`address`]).
 pub fn detail(act: &Act) -> Option<String> {
     match method_name(&act.method).as_str() {
         "propose" => {
             psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data)
                 .ok()
-                .map(|(role, ..)| format!("/#/{role}/waiting"))
+                .and_then(|(role, ..)| address(role, "waiting"))
         }
         "setRecord" => {
             psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data)
                 .ok()
-                .map(|(role, ..)| format!("/#/{role}/people"))
+                .and_then(|(role, ..)| address(role, "people"))
         }
         "inviteMembers" => psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data)
             .ok()
-            .map(|(role, _)| format!("/#/{role}/people")),
+            .and_then(|(role, _)| address(role, "people")),
         _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// WHAT AN ACTION WOULD DO, IN FULL (`describe`): the one decoder the account's page draws.
+//
+// A member approves on the account's own page, and what that page says is approved is worked out HERE, from the
+// action's own data and the record as it is now, in fixed words. Nobody else's words stand for it: a reason and a
+// label are carried apart, as theirs (`quoted`, `label`), and are never a title, a name or a value. Of another
+// service's action nothing is said but its service and its method: its data is not read and not shown.
+
+/// A level in the pages' word for it.
+pub fn level_word(level: u8) -> String {
+    match level {
+        1 => "View".to_string(),
+        2 => "Propose".to_string(),
+        3 => "Approve".to_string(),
+        other => format!("Not a level ({other})"),
+    }
+}
+
+/// How long, in whole days, hours, minutes and seconds: nothing is rounded, so two times that differ never read
+/// the same.
+pub fn duration_words(seconds: u32) -> String {
+    let parts = [
+        (seconds / 86400, "day"),
+        (seconds % 86400 / 3600, "hour"),
+        (seconds % 3600 / 60, "minute"),
+        (seconds % 60, "second"),
+    ];
+    let said: Vec<String> = parts
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, one)| format!("{count} {one}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
+    if said.is_empty() {
+        "0 seconds".to_string()
+    } else {
+        said.join(" ")
+    }
+}
+
+/// Who a member is: an account, a key (its verify service and the key as that service reads it), or what the
+/// service would refuse (both, or neither).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub account: Option<String>,
+    pub key: Option<(String, Vec<u8>)>,
+}
+
+impl Who {
+    /// The name a line gives them. A key has no name: it is told from another by how its bytes end.
+    fn name(&self) -> String {
+        let key = |bytes: &[u8]| {
+            if bytes.is_empty() {
+                "Key (empty)".to_string()
+            } else {
+                format!("Key …{}", hex(&bytes[bytes.len().saturating_sub(4)..]))
+            }
+        };
+        match (&self.account, &self.key) {
+            (Some(account), None) => account.clone(),
+            (None, Some((_, bytes))) => key(bytes),
+            (Some(account), Some((_, bytes))) => format!("{account} with {}", key(bytes)),
+            (None, None) => "Neither an account nor a key".to_string(),
+        }
+    }
+}
+
+/// One member: of the record as it is now, or of the record an action holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub who: Who,
+    /// 1 view, 2 propose, 3 approve.
+    pub level: u8,
+    /// Whoever set it wrote it.
+    pub label: String,
+}
+
+/// The record of `account` as it is now, as the query service answers one of its people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordNow {
+    pub account: String,
+    pub members: Vec<Person>,
+    pub needed: u32,
+    pub approvers: u32,
+    pub control: u32,
+    pub public: bool,
+    pub lifetime: u32,
+    /// The service that names the members; none: the record's own list.
+    pub definer: Option<String>,
+}
+
+/// The fields `record_now` reads: what the plugin asks the query service for.
+pub const RECORD_NOW_FIELDS: &str = "members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
+
+/// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`). None where it is not whole: no
+/// answer, the people hidden from whoever asks, a member or a number that cannot be read. Nothing is compared
+/// with half a record.
+pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
+    if record["membersHidden"].as_bool() != Some(false) {
+        return None;
+    }
+    let number = |field: &str| record[field].as_u64().and_then(|n| u32::try_from(n).ok());
+    let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    let members = record["members"]
+        .as_array()?
+        .iter()
+        .map(|member| {
+            let key = match (text(&member["keyService"]), member["key"].as_str()) {
+                (Some(service), Some(key)) => Some((service, unhex(key)?)),
+                (None, None) | (None, Some("")) => None,
+                _ => return None,
+            };
+            let who = Who {
+                account: text(&member["account"]),
+                key,
+            };
+            if who.account.is_some() == who.key.is_some() {
+                return None;
+            }
+            Some(Person {
+                who,
+                level: level_number(member["level"].as_str()?)?,
+                label: member["label"].as_str()?.to_string(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(RecordNow {
+        account: account.to_string(),
+        members,
+        needed: number("approvalsNeeded")?,
+        approvers: number("approvers")?,
+        control: number("controlNeeded")?,
+        public: record["public"].as_bool()?,
+        lifetime: number("lifetime")?,
+        definer: text(&record["definedBy"]),
+    })
+}
+
+/// How a line stands against the record as it is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Change {
+    /// As now, or nothing to compare it with.
+    #[default]
+    Same,
+    Added,
+    Removed,
+    Changed,
+}
+
+impl Change {
+    /// The word the page is handed: "", "added", "removed" or "changed".
+    pub fn word(self) -> &'static str {
+        match self {
+            Change::Same => "",
+            Change::Added => "added",
+            Change::Removed => "removed",
+            Change::Changed => "changed",
+        }
+    }
+}
+
+/// One line of what an action would do.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Line {
+    /// What the line is about: a person's account, a key, a rule.
+    pub name: String,
+    /// What it would be.
+    pub value: String,
+    /// What it is now, where that is not the same. None: as now, or what it is now is not known.
+    pub now: Option<String>,
+    pub change: Change,
+    /// A member's label: THEIR words (whoever proposed it wrote it). Empty: none.
+    pub label: String,
+    /// The label now, where it is not the same (empty there: none now).
+    pub label_now: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Section {
+    pub title: String,
+    pub lines: Vec<Line>,
+}
+
+/// What one action would do, for the page that takes the approval.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Described {
+    /// False: this decoder cannot say what the action does (another service's, a method it does not know, data
+    /// it cannot read). Then the title is the plain "service: method" and there is nothing else.
+    pub known: bool,
+    pub title: String,
+    pub sections: Vec<Section>,
+    /// What an approver must be told before approving (`cautions`).
+    pub cautions: Vec<String>,
+    /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
+    pub quoted: Option<String>,
+    /// False: the action changes a record, and that record as it is now could not be read, so no line says
+    /// what differs.
+    pub compared: bool,
+}
+
+/// What is said of somebody who is not in the record now.
+pub const NOT_IN_IT: &str = "Not in it";
+/// What is said of somebody the record would no longer hold.
+pub const TAKEN_OUT: &str = "Taken out";
+/// Who names the members where no service does.
+pub const OWN_LIST: &str = "Its own list";
+
+/// The account whose record an action of this service changes, and so is compared with; none: no record is.
+pub fn compared_account(act: &Act) -> Option<String> {
+    if act.service != SERVICE_NAME {
+        return None;
+    }
+    let role = match method_name(&act.method).as_str() {
+        "setRecord" => psio::from_pssz::<SetRecord>(&act.data).ok()?.0,
+        "inviteMembers" => {
+            psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data)
+                .ok()?
+                .0
+        }
+        "setDefiner" => {
+            psio::from_pssz::<(AccountNumber, Option<AccountNumber>)>(&act.data)
+                .ok()?
+                .0
+        }
+        _ => return None,
+    };
+    Some(role.to_string())
+}
+
+type SetRecord = (AccountNumber, Vec<PackedMember>, u8, u8, bool, u32);
+
+fn person_of(member: &PackedMember) -> Person {
+    Person {
+        who: Who {
+            account: member.account.map(|account| account.to_string()),
+            key: member
+                .key
+                .as_ref()
+                .map(|key| (key.service.to_string(), key.rawData.to_vec())),
+        },
+        level: member.level,
+        label: member.label.clone(),
+    }
+}
+
+/// A line of a figure: what it would be and, where the record now has another, that one.
+fn figure(name: &str, value: String, now: Option<String>) -> Line {
+    let now = now.filter(|now| *now != value);
+    Line {
+        name: name.to_string(),
+        change: if now.is_some() {
+            Change::Changed
+        } else {
+            Change::Same
+        },
+        value,
+        now,
+        ..Line::default()
+    }
+}
+
+/// One member as they would be, against who is in the record now (none: not known).
+fn person_line(person: &Person, now: Option<&[Person]>) -> Line {
+    let mut line = Line {
+        name: person.who.name(),
+        value: level_word(person.level),
+        label: person.label.clone(),
+        ..Line::default()
+    };
+    let Some(now) = now else {
+        return line;
+    };
+    match now.iter().find(|other| other.who == person.who) {
+        None => {
+            line.change = Change::Added;
+            line.now = Some(NOT_IN_IT.to_string());
+        }
+        Some(same) => {
+            if same.level != person.level {
+                line.now = Some(level_word(same.level));
+            }
+            if same.label != person.label {
+                line.label_now = Some(same.label.clone());
+            }
+            if line.now.is_some() || line.label_now.is_some() {
+                line.change = Change::Changed;
+            }
+        }
+    }
+    line
+}
+
+fn keys_among(people: &[Person]) -> String {
+    match people.iter().filter(|p| p.who.key.is_some()).count() {
+        0 => "None".to_string(),
+        keys => keys.to_string(),
+    }
+}
+
+fn yes_no(yes: bool) -> String {
+    (if yes { "Yes" } else { "No" }).to_string()
+}
+
+fn of(needed: u32, approvers: u32) -> String {
+    format!("{needed} of {approvers}")
+}
+
+/// A `setRecord` in full: the people as they would be (each one, changed or not), who would no longer be in
+/// it, how many are keys, the approvals a send and a change of control would need, whether anyone may look, and
+/// how long proposals stay open. Where the record as it is now is known, every line that differs from it says
+/// what it is now.
+fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Section> {
+    let (_, members, needed, control, public, lifetime) = record;
+    let people: Vec<Person> = members.iter().map(person_of).collect();
+    let before = now.map(|record| &record.members[..]);
+    let mut lines: Vec<Line> = people
+        .iter()
+        .map(|person| person_line(person, before))
+        .collect();
+    for gone in before
+        .into_iter()
+        .flatten()
+        .filter(|old| !people.iter().any(|person| person.who == old.who))
+    {
+        lines.push(Line {
+            name: gone.who.name(),
+            value: TAKEN_OUT.to_string(),
+            now: Some(level_word(gone.level)),
+            change: Change::Removed,
+            label: gone.label.clone(),
+            label_now: None,
+        });
+    }
+    lines.push(figure("Keys", keys_among(&people), before.map(keys_among)));
+    let approvers = people.iter().filter(|p| p.level == 3).count() as u32;
+    vec![
+        Section {
+            title: "People".to_string(),
+            lines,
+        },
+        Section {
+            title: "Rules".to_string(),
+            lines: vec![
+                figure(
+                    "To send",
+                    of(*needed as u32, approvers),
+                    now.map(|r| of(r.needed, r.approvers)),
+                ),
+                figure(
+                    "To change who controls it",
+                    of(*control as u32, approvers),
+                    now.map(|r| of(r.control, r.approvers)),
+                ),
+                figure("Public", yes_no(*public), now.map(|r| yes_no(r.public))),
+                figure(
+                    "Proposals stay open for",
+                    duration_words(*lifetime),
+                    now.map(|r| duration_words(r.lifetime)),
+                ),
+            ],
+        },
+    ]
+}
+
+/// The plain line of an action this decoder cannot say anything about: its service and its method, by name
+/// (the service alone where the method's number gives no name: `plain_title`).
+fn cannot_say(act: &Act) -> Described {
+    Described {
+        known: false,
+        title: plain_title(&act.service, &act.method),
+        ..Described::default()
+    }
+}
+
+/// WHAT ONE ACTION WOULD DO. `now`: the record, as it is now, of the account whose record the action changes
+/// (`compared_account`); a record of another account is not compared with.
+///
+/// An action of this service is described from its own data: a `setRecord` and an `inviteMembers` in full, any
+/// other in its one line. An action of ANOTHER service, a method this decoder does not know and data it cannot
+/// read are not described at all (`known` is false): no words are made up for them, and their data is not shown.
+pub fn describe(act: &Act, now: Option<&RecordNow>) -> Described {
+    if act.service != SERVICE_NAME {
+        return cannot_say(act);
+    }
+    let now = now.filter(|record| Some(&record.account) == compared_account(act).as_ref());
+    let known = |sections: Vec<Section>, quoted: Option<String>, compared: bool| Described {
+        known: true,
+        title: headline(act),
+        sections,
+        cautions: cautions(act),
+        quoted: quoted.filter(|words| !words.trim().is_empty()),
+        compared,
+    };
+    let line = || known(Vec::new(), None, true);
+    match method_name(&act.method).as_str() {
+        "setRecord" => match psio::from_pssz::<SetRecord>(&act.data) {
+            Ok(record) => known(set_record_sections(&record, now), None, now.is_some()),
+            Err(_) => cannot_say(act),
+        },
+        "inviteMembers" => {
+            match psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data) {
+                Ok((_, invites)) => {
+                    let before = now.map(|record| &record.members[..]);
+                    let lines = invites
+                        .iter()
+                        .map(|invite| {
+                            let person = Person {
+                                who: Who {
+                                    account: Some(invite.person.to_string()),
+                                    key: None,
+                                },
+                                level: invite.level,
+                                label: invite.label.clone(),
+                            };
+                            // The label is the one the invited person would carry: an invitation takes
+                            // no label from anybody, so none is set against it.
+                            let mut line = person_line(&person, before);
+                            line.label_now = None;
+                            if line.now.is_none() {
+                                line.change = Change::Same;
+                            }
+                            line
+                        })
+                        .collect();
+                    known(
+                        vec![Section {
+                            title: "Invited".to_string(),
+                            lines,
+                        }],
+                        None,
+                        now.is_some(),
+                    )
+                }
+                Err(_) => cannot_say(act),
+            }
+        }
+        "setDefiner" => {
+            match psio::from_pssz::<(AccountNumber, Option<AccountNumber>)>(&act.data) {
+                Ok((_, definer)) => {
+                    let named = |definer: Option<String>| definer.unwrap_or(OWN_LIST.to_string());
+                    known(
+                        vec![Section {
+                            title: "People".to_string(),
+                            lines: vec![figure(
+                                "Named by",
+                                named(definer.map(|d| d.to_string())),
+                                now.map(|record| named(record.definer.clone())),
+                            )],
+                        }],
+                        None,
+                        now.is_some(),
+                    )
+                }
+                Err(_) => cannot_say(act),
+            }
+        }
+        "propose" => {
+            match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
+                Ok((_, actions, reason, lifetime)) => {
+                    let mut lines: Vec<Line> = actions
+                        .iter()
+                        .map(|inner| Line {
+                            name: plain_title(
+                                &inner.service.to_string(),
+                                &inner.method.to_string(),
+                            ),
+                            ..Line::default()
+                        })
+                        .collect();
+                    if let Some(seconds) = lifetime {
+                        lines.push(figure("Stays open for", duration_words(seconds), None));
+                    }
+                    known(
+                        vec![Section {
+                            title: "Proposed".to_string(),
+                            lines,
+                        }],
+                        Some(reason),
+                        true,
+                    )
+                }
+                Err(_) => cannot_say(act),
+            }
+        }
+        "reject" => match psio::from_pssz::<(u64, String)>(&act.data) {
+            Ok((_, reason)) => known(Vec::new(), Some(reason), true),
+            Err(_) => cannot_say(act),
+        },
+        "approve" | "withdraw" | "sendPreApproved" => match psio::from_pssz::<(u64,)>(&act.data) {
+            Ok(_) => line(),
+            Err(_) => cannot_say(act),
+        },
+        "acceptInvite" | "declineInvite" | "refresh" => {
+            match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+                Ok(_) => line(),
+                Err(_) => cannot_say(act),
+            }
+        }
+        "withdrawInvite" => match psio::from_pssz::<(AccountNumber, AccountNumber)>(&act.data) {
+            Ok(_) => line(),
+            Err(_) => cannot_say(act),
+        },
+        "newAccount" => {
+            match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
+                Ok(_) => line(),
+                Err(_) => cannot_say(act),
+            }
+        }
+        _ => cannot_say(act),
+    }
+}
+
+/// The line another service's own plugin says of its action (the host's `render-action`), where it says one:
+/// none where the host only gave back the plain "service: method" (whole, or cut to the host's 60 characters),
+/// or nothing. It is THAT SERVICE'S line: the page shows it as theirs, beside what `describe` says.
+pub fn own_line(act: &Act, said: &str) -> Option<String> {
+    let said = said.trim();
+    let plain = format!("{}: {}", act.service, act.method);
+    let cut: String = plain.chars().take(60).collect();
+    if said.is_empty() || said == plain || said == cut {
+        None
+    } else {
+        Some(said.to_string())
     }
 }

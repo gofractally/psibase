@@ -53,7 +53,9 @@ beforeEach(() => document.body.replaceChildren());
 
 describe("what is typed", () => {
     it("is made a name as it is typed, the account's and a person's", async () => {
-        expect(cleanName(SAMPLE_RULE, "Our_Team 12!")).toBe("our-team-1");
+        expect(cleanName(SAMPLE_RULE, "Our_Team 12!")).toBe("our-team-12");
+        // (No more is taken than a name has: 24 characters.)
+        expect(cleanName(SAMPLE_RULE, "Ourteam of the year 2026 and on")).toBe("ourteam-of-the-year-2026");
         expect(cleanPerson(SAMPLE_RULE, "@Bob Smith!")).toBe("bob-smith");
         const page = await open();
         page.type("#name", "Our Team!");
@@ -141,9 +143,9 @@ describe("creating", () => {
         await page.add("bob");
         await page.add("carol");
         await page.press("#create");
-        expect(page.hooks.calls).toEqual(["create our-team-1 [alice bob carol] 2"]);
+        expect(page.hooks.calls).toEqual(["create our-team-12 [alice bob carol] 2"]);
         const row = page.q("#created-row")!;
-        expect(row.dataset.account).toBe("our-team-1");
+        expect(row.dataset.account).toBe("our-team-12");
         expect(page.q("#name")).toBeNull();
         // THE MAKER IS IN IT ALONE; the others are invited, each with the chip, and count for nothing yet.
         expect(row.textContent).toContain("1 of 1");
@@ -152,13 +154,13 @@ describe("creating", () => {
             ["bob", "Invited"],
             ["carol", "Invited"],
         ]);
-        const group = page.q('[data-group="our-team-1"]')!;
+        const group = page.q('[data-group="our-team-12"]')!;
         expect(group.textContent).toContain("1 of 1");
         expect(group.querySelectorAll("[data-invited]").length).toBe(2);
         // Bob accepts elsewhere: in it, no chip, and it needs the 2 that were asked.
-        page.hooks.accepts("our-team-1", "bob");
+        page.hooks.accepts("our-team-12", "bob");
         await settle();
-        for (const shown of [page.q("#created-row")!, page.q('[data-group="our-team-1"]')!]) {
+        for (const shown of [page.q("#created-row")!, page.q('[data-group="our-team-12"]')!]) {
             expect(shown.textContent).toContain("2 of 2");
             expect([...shown.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice", "bob"]);
             expect([...shown.querySelectorAll<HTMLElement>("[data-invited]")].map((face) => face.dataset.invited)).toEqual(["carol"]);
@@ -254,24 +256,24 @@ describe("the person's shared accounts", () => {
         // (Every press what waits has, pressed: none approves, and the hooks have no such thing to ask.)
         for (const control of page.root.querySelectorAll<HTMLElement>("[data-waiting] button")) control.click();
         await settle();
-        expect(page.hooks.calls).toEqual(["review treasury"]);
+        expect(page.hooks.calls).toEqual(["review treasury 7"]);
         expect(Object.keys(page.hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
         expect(page.q('[data-waiting="7"] small')!.textContent).toBe("@bob · 1 of 2 approved");
     });
-    it("Review asks for the account's own page, of the account the notice is in", async () => {
+    it("Review asks for the page of the proposal the notice is of, in the account the notice is in", async () => {
         const FAMTRUST: SampleGroup = { account: "famtrust", people: ["alice", "carol"], needed: 2, approvers: 2, waiting: [{ id: 9, proposer: "carol", reason: "", approvals: 1, needed: 2 }] };
         const page = await open({ groups: [TREASURY, FAMTRUST] });
         await page.press('[data-group="famtrust"] [data-waiting="9"] button');
-        expect(page.hooks.calls).toEqual(["review famtrust"]);
+        expect(page.hooks.calls).toEqual(["review famtrust 9"]);
         await page.press('[data-group="treasury"] [data-waiting="7"] button');
-        expect(page.hooks.calls).toEqual(["review famtrust", "review treasury"]);
+        expect(page.hooks.calls).toEqual(["review famtrust 9", "review treasury 7"]);
     });
     it("says at the notice why the account's page was not opened, and invites Review again", async () => {
         const page = await open({ groups: [TREASURY], reviewFails: "That page was not opened here." });
         await page.press('[data-waiting="7"] button');
         expect(page.q('[data-waiting="7"] .bad')!.textContent).toBe("That page was not opened here.");
         expect(texts(page.q('[data-waiting="7"]')!)).toEqual(["Review"]);
-        expect(page.hooks.calls).toEqual(["review treasury"]);
+        expect(page.hooks.calls).toEqual(["review treasury 7"]);
     });
     it("is invited to review what is the person's to approve, and may look at what is not", async () => {
         const mine = await open({ groups: [TREASURY] });
