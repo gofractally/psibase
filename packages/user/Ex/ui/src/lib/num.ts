@@ -63,8 +63,43 @@ export const ratioNumber = (r: Ratio | Pair, basePrecision: number, quotePrecisi
 export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : 5);
 export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
 
-export const clock = (t: number): string => new Date(t * 1000).toISOString().slice(11, 19);
-export const stamp = (t: number): string => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
-export const shortStamp = (t: number): string => stamp(t).slice(5);
+// TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as
+// "Dec 19", an hour as "2:03 PM" or "14:03", whichever the device says). No time on the page is in another zone, and
+// none names a zone. (`t`: seconds since 1970, as everywhere in hooks.ts.)
+const written = (options: Intl.DateTimeFormatOptions) => {
+    let made: Intl.DateTimeFormat | null = null;
+    return (t: number): string => (made ??= new Intl.DateTimeFormat(undefined, options)).format(new Date(t * 1000));
+};
+/** A time of day with its seconds (the tape). */
+export const clock = written({ hour: "numeric", minute: "2-digit", second: "2-digit" });
+/** A time of day (a chart's axis). */
+export const timeText = written({ hour: "numeric", minute: "2-digit" });
+/** A day (a chart's axis). */
+export const dayText = written({ month: "short", day: "numeric" });
+const dateText = written({ year: "numeric", month: "short", day: "numeric" });
+/**
+ * A day and a time of day (a row). The two are the device's; they are joined HERE, by a comma: a device that joins
+ * them with a word of its own ("Dec 19 at 2:03 PM") would make "cancels at Dec 19 at 2:03 PM" of a row's words.
+ */
+export const shortStamp = (t: number): string => `${dayText(t)}, ${timeText(t)}`;
+/** The same with its year. */
+export const stamp = (t: number): string => `${dateText(t)}, ${timeText(t)}`;
+
+// A TIME THAT IS TYPED is the device's time too, in the field's own form: YYYY-MM-DD HH:MM (digits; the marks are put
+// in as they are typed, form.tsx `dateTyped`).
+const two = (v: number) => String(v).padStart(2, "0");
+/** A time as the field has it. */
+export const typedStamp = (t: number): string => {
+    const d = new Date(t * 1000);
+    return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+};
+/** The time a field's text names, in seconds; null: it is not a whole time (yet). */
+export const typedTime = (text: string): number | null => {
+    const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(text);
+    if (!m) return null;
+    const [y, mo, d, h, mi] = m.slice(1).map(Number);
+    const t = new Date(y, mo - 1, d, h, mi).getTime();
+    return isNaN(t) ? null : Math.floor(t / 1000);
+};
 export const inTime = (s: number): string =>
     s < 90 ? "in " + Math.max(0, Math.round(s)) + " s" : s < 5400 ? "in " + Math.round(s / 60) + " min" : s < 129600 ? "in " + Math.round(s / 3600) + " h" : "in " + Math.round(s / 86400) + " d";

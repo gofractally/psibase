@@ -6,6 +6,9 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
+vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 type Happy = { happyDOM: { setURL(url: string): void } };
 
@@ -25,6 +28,8 @@ afterEach(async () => {
     root = null;
 });
 const texts = (doc: Document, selector: string) => [...doc.querySelectorAll(selector)].map((e) => e.textContent?.replace(/\d+$/, "").trim());
+/** The numbers a person reads in a time, whatever the device's words between them. */
+const numbers = (text: string | null | undefined) => ((text ?? "").match(/\d+/g) ?? []).map(Number).sort((a, b) => a - b);
 const type = async (input: HTMLInputElement, text: string) => {
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     await act(async () => {
@@ -73,7 +78,10 @@ describe("the page", () => {
         const doc = await page("");
         const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
         // (the dummy's order 9102 has a time and the person's permission; 9101 has no time)
-        expect(when("9102").textContent).toMatch(/^cancels at \d\d-\d\d \d\d:\d\dwhile this app is open on one of your devices$/);
+        // Its time is 21 Dec 2026 15:30 UTC: on this device, the 22nd at 5:30. The row says the device's.
+        expect(when("9102").textContent).toMatch(/^cancels at \D*\d.*while this app is open on one of your devices$/);
+        expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
+        expect(numbers(when("9102").getAttribute("title"))).toEqual([5, 22, 30, 2026]);
         expect(when("9101").textContent).toBe("Until cancelled");
         await act(async () => when("9102").click());
         const then = doc.querySelector("#e-then") as HTMLSelectElement;
@@ -85,7 +93,8 @@ describe("the page", () => {
         expect(doc.querySelector("#e-while")).toBeNull();
         await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
-        expect(when("9102").textContent).toMatch(/^asks at \d\d-\d\d \d\d:\d\d$/);
+        expect(when("9102").textContent).toMatch(/^asks at \D*\d/);
+        expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
         // and given again, by the same sheet
         await act(async () => when("9102").click());
         expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
@@ -156,13 +165,50 @@ describe("the page", () => {
             expires.value = "3600";
             expires.dispatchEvent(new Event("change", { bubbles: true }));
         });
-        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \d{4}-\d\d-\d\d \d\d:\d\d while this app is open on one of your devices$/);
+        // (an hour from the dummy's start, 17 Dec 2026 14:30 UTC: on this device the 18th, 5:30)
+        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \D*\d.* while this app is open on one of your devices$/);
+        expect(numbers(doc.querySelector("#exp-does")?.textContent)).toEqual([5, 18, 30, 2026]);
         // (the dummy's stop s311: a sell stop of this device, armed)
         expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while this app is open on this device");
         await act(async () => (doc.querySelectorAll(".types button")[2] as HTMLButtonElement).click());
         await type(doc.querySelector("#price") as HTMLInputElement, "61000");
         // (the form opens on Buy)
         expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
+    });
+    it("a time is typed as the device has it and the order carries that time; no zone is named anywhere on the page but behind Details", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: { place_limit(o: { expires: number | null }): Promise<unknown> } }).exMock;
+        const placed: (number | null)[] = [];
+        const place = mock.place_limit.bind(mock);
+        mock.place_limit = (o) => (placed.push(o.expires), place(o));
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "custom";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        const at = doc.querySelector("#expat") as HTMLInputElement;
+        // (a day from the dummy's start, 17 Dec 2026 14:30 UTC: on this device the 19th, 04:30)
+        expect(at.value).toBe("2026-12-19 04:30");
+        // Digits only are typed: the marks are put in. 25 Dec 08:00 on this device is 24 Dec 18:00 UTC.
+        await type(at, "202612250800");
+        expect(at.value).toBe("2026-12-25 08:00");
+        expect(numbers(doc.querySelector("#exp-does")?.textContent)).toEqual([0, 8, 25, 2026]);
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        const go = doc.querySelector("#go") as HTMLButtonElement;
+        await act(async () => go.click());
+        for (let i = 0; i < 200 && go.disabled; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        expect(placed).toEqual([Date.UTC(2026, 11, 24, 18, 0) / 1000]);
+        // The order's sheet has the same time in its field, as the device has it.
+        const row = [...doc.querySelectorAll("#acct [data-expires]")].find((b) => numbers(b.textContent).join() === "0,8,25") as HTMLButtonElement;
+        await act(async () => row.click());
+        expect((doc.querySelector("#e-expat") as HTMLInputElement).value).toBe("2026-12-25 08:00");
+        // NO ZONE IS NAMED: not in a word, not in a hint, anywhere but behind Details.
+        const said = [...doc.querySelectorAll("body *")].filter((e) => !e.closest("#details")).flatMap((e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? "").concat(e.getAttribute("title") ?? "", e.getAttribute("placeholder") ?? "", e.getAttribute("aria-label") ?? ""));
+        expect(said.filter((text) => /UTC|GMT/.test(text))).toEqual([]);
+        expect(doc.querySelector("#today")?.getAttribute("title")).toMatch(/^Since \D*\d/);
+        // (the service's day began 17 Dec 2026 00:00 UTC: on this device, the 17th at 2 in the afternoon)
+        expect(numbers(doc.querySelector("#today")?.getAttribute("title"))).toEqual([0, 2, 17]);
     });
     it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not", async () => {
         const doc = await page("");

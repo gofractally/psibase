@@ -25,6 +25,8 @@ const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) =>
 const SCHEMES = (process.env.EX_SCHEMES ?? "light,dark").split(",");
 const SHOTS = process.env.EX_SHOTS ?? "";
 const BASE = `https://127.0.0.1:${PORT}/`;
+// THE DEVICE'S ZONE: one where neither the hour nor the minute is UTC's. Every time on the page is this device's.
+const ZONE = "Asia/Kolkata";
 
 if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
 
@@ -172,6 +174,18 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("chart");
     ok((await w.count("#plot svg")) === 1, "no price chart");
     ok((await w.text("#ohlc")).includes("O"), "no figures over the price chart");
+    // TIMES ARE THE DEVICE'S (it is five and a half hours ahead of UTC, ZONE below): an hour's candle begins at half
+    // past, and the axis says so; the tape's times are the device's hours; and no zone is named outside Details.
+    const axis = (await page.locator("#plot svg text").allTextContents()).filter((t) => t.includes(":"));
+    ok(axis.length > 1 && axis.every((t) => /^\d{1,2}:30\s[AP]M$/.test(t)), `the chart's hours are not the device's: ${axis.join(" | ")}`);
+    await w.section("trades");
+    const tape = await page.locator("#traderows .tr span:last-child").allInnerTexts();
+    // (the dummy's clock starts 17 Dec 2026 14:30 UTC, 8 in the evening on this device: its last trades are of that evening)
+    ok(tape.length > 3 && tape.every((t) => /^[5-8]:\d\d:\d\d\sPM$/.test(t)), `the tape's times are not the device's: ${tape.slice(0, 4).join(" | ")}`);
+    const zoned = await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => !e.closest("#details, script, style")).flatMap((e) => [...[...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent), e.getAttribute("title") ?? ""]).filter((t) => /UTC|GMT/.test(t)));
+    ok(zoned.length === 0, `a zone is named: ${zoned.join(" | ")}`);
+    ok(/^Since Dec 17, 5:30\sAM$/.test(await page.getAttribute("#today", "title")), `the day's start is not said in the device's time: ${await page.getAttribute("#today", "title")}`);
+    await w.section("chart");
     await w.press("#ivals button:nth-child(6)");
     await w.until("the 1d candles", async () => (await w.count("#plot svg")) === 1);
     await w.press("#mode button:nth-child(2)");
@@ -293,7 +307,8 @@ async function stage1(context, narrow, scheme, tag) {
     await w.choose("#e-expires", "3600");
     await w.press("#ok");
     await w.toast("Time set");
-    await w.until("the row says when", async () => (await w.text(when)).startsWith("cancels at"));
+    // (an hour from the dummy's start: 9 in the evening on this device)
+    await w.until("the row says when, in the device's time", async () => /^cancels at\sDec\s17,\s9:0\d\sPM/.test(await w.text(when)));
     // marked, it is shown on the depth chart
     await w.press('#acct tr[data-mark="9101"] td:nth-child(3)');
     await w.until("the depth chart", async () => (await page.getAttribute("#mode button:nth-child(2)", "aria-pressed")) === "true");
@@ -547,7 +562,7 @@ try {
         for (const [width, height] of SIZES) {
             const narrow = width <= 700;
             const run = async (name, device, walk) => {
-                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false });
+                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false, timezoneId: ZONE, locale: "en-US" });
                 const start = Date.now(), at = checks; // prettier-ignore
                 try {
                     await walk(context);

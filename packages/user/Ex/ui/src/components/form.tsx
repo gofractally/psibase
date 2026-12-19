@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { useLive } from "../lib/use";
@@ -23,12 +23,12 @@ export const dateTyped = (text: string) => {
     for (let i = 0; i < d.length; i++) o += (cut.includes(i) ? sep[cut.indexOf(i)] : "") + d[i];
     return o;
 };
-/** The time an order is cancelled at, from the choice: null for "Until cancelled"; a typed date is brought to at least a minute from now. */
+/** The time an order is cancelled at, from the choice: null for "Until cancelled"; a typed date (the device's time) is brought to at least a minute from now. */
 export const expiryTime = (choice: string, typed: string, now: number): number | null => {
     if (choice === "none") return null;
     if (choice !== "custom") return now + Number(choice);
-    const t = Date.parse(typed.replace(" ", "T") + ":00Z") / 1000;
-    return Math.max(now + 60, isNaN(t) ? now + 86400 : t);
+    const t = typedTime(typed);
+    return Math.max(now + 60, t === null ? now + 86400 : t);
 };
 
 export function OrderForm(props: {
@@ -306,14 +306,13 @@ export function OrderForm(props: {
                 <div className="fld" id="f-exp">
                     <span>Expires</span>
                     <div className="kind">
-                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(stamp(hooks.now() + 86400)); }}>
+                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
                             {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                         </select>
                     </div>
                     {expires === "custom" && (
                         <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
-                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(stamp(expiry() ?? hooks.now() + 86400))} />
-                            <em>UTC</em>
+                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
                         </div>
                     )}
                 </div>

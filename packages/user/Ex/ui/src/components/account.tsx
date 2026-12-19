@@ -154,7 +154,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const left = sell ? o.remaining : baseFloor(o.remaining, o.price);
                         const gets = sell ? m.quote : m.base;
                         const due = o.auto === "DUE";
-                        const ends = expiryWords(o.auto, o.expires === null ? "" : shortStamp(o.expires));
+                        // (the time stays whole on its line: where the row is narrow the line breaks before it, not in it)
+                        const ends = expiryWords(o.auto, o.expires === null ? "" : shortStamp(o.expires).replace(/ /g, "\u00a0"));
                         const when = <>{due ? <span className="tag wait">{ends.says}</span> : ends.says}{ends.whileOpen && <span className="l2">{ends.whileOpen}</span>}</>; // prettier-ignore
                         const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
                         return (
@@ -177,7 +178,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                         : <span className="dim">—</span>}
                                 </td>
                                 <td className="hide-n">
-                                    <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? undefined : stamp(o.expires) + " UTC"} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
+                                    <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? undefined : stamp(o.expires)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
                                         {when}
                                     </button>
                                 </td>

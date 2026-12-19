@@ -6,15 +6,14 @@ import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
-import { fixed, pct, shortStamp, trim, units } from "../lib/num";
+import { dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
 import { prices } from "../view";
 
 const R = 74; // the price axis at the right
-const iso = (t: number) => new Date(t * 1000).toISOString();
-const tickText = (t: number, iv: number) => (iv >= 86400 ? iso(t).slice(5, 10) : iso(t).slice(11, 16));
+const tickText = (t: number, iv: number) => (iv >= 86400 ? dayText(t) : timeText(t));
 
 /** A box that knows its size and where the pointer is over it. */
 /** What a chart draws: the line of figures that goes with it (placed by the panel that owns the chart), and the picture. */

@@ -4,7 +4,7 @@
 import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
 import type { Balance, MarginBalance, Market, Order, OrderExtra, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
-import { amount as show, clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
+import { amount as show, clean, fieldText, parseAmount, pct, typedStamp } from "../lib/num";
 import { sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useLive } from "../lib/use";
@@ -300,7 +300,7 @@ export function NewMarket({ shares, close, balances }: Pick<Common, "close" | "b
 function Expiry({ order, close, orders }: Common & { order: bigint }) {
     const page = usePage(), { hooks } = page, o = orders.find((x) => x.id === order); // prettier-ignore
     const [expires, setExpires] = useState(o?.expires == null ? "none" : "custom");
-    const [at, setAt] = useState(o?.expires == null ? "" : stamp(o.expires));
+    const [at, setAt] = useState(o?.expires == null ? "" : typedStamp(o.expires));
     // The person's permission for the one cancel at that time: theirs to give with the time, and to withdraw here.
     const [then, setThen] = useState(o?.auto === "ASK" ? "ask" : "cancel");
     if (!o) return null;
@@ -310,14 +310,13 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
             <div className="fld">
                 <span>Expires</span>
                 <div className="kind">
-                    <select id="e-expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !at) setAt(stamp(hooks.now() + 86400)); }}>
+                    <select id="e-expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !at) setAt(typedStamp(hooks.now() + 86400)); }}>
                         {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                     </select>
                 </div>
                 {expires === "custom" && (
                     <div className="inp" style={{ marginTop: 8 }}>
                         <input id="e-expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={at} onChange={(e) => setAt(dateTyped(e.target.value))} />
-                        <em>UTC</em>
                     </div>
                 )}
             </div>
