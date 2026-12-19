@@ -682,18 +682,31 @@ fn the_card_lists_balances_by_label_and_counts_what_waits() {
 }
 
 /// THE LONGEST LABEL (`tokens_core::name::MAX_LABEL`) is made of the
-/// rules' own lengths: an account's name (`psibase`'s), a sub-account's
-/// suffix, the dot and a name; and the longest label there is reads back.
+/// rules' own lengths: an account's longest SPELLING (`psibase`'s), a
+/// sub-account's suffix, the dot and a name; and the longest label there
+/// is reads back. (A name that long is hashed: the text of its NUMBER is
+/// `#` and 13 characters, shorter, and is not what a label shown to a
+/// person is made of.)
 #[test]
 fn the_longest_label_is_the_longest_issuer_a_dot_and_the_longest_name() {
     use tokens_core::name::{label, MAX_ISSUER, MAX_LABEL, MAX_NAME};
+    assert_eq!(psibase::MAX_ACCOUNT_NAME_LENGTH, 24);
     let account = "a".repeat(psibase::MAX_ACCOUNT_NAME_LENGTH as usize);
-    let issuer = psibase::AccountNumber::from_exact(&account)
-        .unwrap()
-        .with_subaccount(psibase::Subaccount(u8::MAX))
-        .to_string();
-    assert_eq!(issuer, format!("{account}+255"));
+    let issuer = format!("{account}+{}", u8::MAX);
+    // It is an account's spelling: that sub-account of the account
+    // spelled so, whose number does not give the spelling back.
+    let number = psibase::AccountNumber::from_exact(&issuer).unwrap();
+    assert_eq!(
+        number,
+        psibase::AccountNumber::from_exact(&account)
+            .unwrap()
+            .with_subaccount(psibase::Subaccount(u8::MAX))
+    );
+    assert!(number.is_hashed());
+    assert!(number.to_string().len() < issuer.len());
     assert_eq!(issuer.len(), MAX_ISSUER);
+    // No spelling is longer.
+    assert!(psibase::AccountNumber::from_exact(&format!("a{account}")).is_err());
     // (A name of 18 characters whose code fits 64 bits.)
     let name = "z".repeat(MAX_NAME);
     assert!(tokens_core::name::TokenName::parse(&name).is_some());
@@ -703,7 +716,7 @@ fn the_longest_label_is_the_longest_issuer_a_dot_and_the_longest_name() {
         1,
     );
     assert_eq!(longest, format!("{issuer}.{name}"));
-    assert_eq!((longest.len(), MAX_LABEL), (33, 33));
+    assert_eq!((longest.len(), MAX_LABEL), (47, 47));
     // An unnamed token's label is shorter, whatever its number.
     assert!(label(&issuer, None, u32::MAX).len() < MAX_LABEL);
     // It reads back, and no account's name is longer.
@@ -748,6 +761,30 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
             .unwrap_err()
             .to_string(),
         "bob.#3 is not a token: token 3 is alice.gold."
+    );
+    // The two accounts are compared BY NUMBER: a hashed issuer is written
+    // by its spelling and recorded as the `#` text of its number.
+    let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+    assert!(hashed.is_hashed());
+    assert_eq!(
+        token_name("tkbznonku.#3").unwrap(),
+        number(3, Some("tkbznonku"))
+    );
+    assert_eq!(
+        number_is_of(Some("tkbznonku"), 3, &hashed.to_string(), "tkbznonku.#3"),
+        Ok(())
+    );
+    assert_eq!(
+        number_is_of(Some("tkbznonkuu"), 3, &hashed.to_string(), "tkbznonku.#3")
+            .unwrap_err()
+            .to_string(),
+        "tkbznonkuu.#3 is not a token: token 3 is tkbznonku.#3."
+    );
+    // A label whose issuer is written as the text of its number names
+    // that account's token.
+    assert_eq!(
+        token_name(&format!("{hashed}.gold")).unwrap(),
+        named(&hashed.to_string(), "gold")
     );
     // By its issuer's name of it; the name may have hyphens.
     assert_eq!(token_name("alice.gold").unwrap(), named("alice", "gold"));

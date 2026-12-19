@@ -114,9 +114,9 @@ export const tokenName = (tokenId: number) =>
 export const MAX_TOKEN_NAME_LENGTH = 18;
 /**
  * THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can name
- * one (the plugin's `tokens_core::name::MAX_LABEL`): an account's name
- * (10), a sub-account's suffix ("+255": 4), the dot, and a token's name
- * (18): 33. `TOKEN_NAME_PATTERN` is made of the same parts.
+ * one (the plugin's `tokens_core::name::MAX_LABEL`): an account's spelling
+ * (24), a sub-account's suffix ("+255": 4), the dot, and a token's name
+ * (18): 47. `TOKEN_NAME_PATTERN` is made of the same parts.
  */
 export const MAX_TOKEN_LABEL_LENGTH =
     MAX_ACCOUNT_NAME_LENGTH +

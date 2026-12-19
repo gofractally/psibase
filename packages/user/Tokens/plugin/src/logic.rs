@@ -917,15 +917,27 @@ pub fn token_name(text: &str) -> Result<TokenName> {
 /// issuer and the label of the token of that number as it was read.
 /// `Err`: the number was written with an account that is not the token's
 /// issuer ("bob.#3 is not a token: token 3 is alice.gold.").
+///
+/// THE TWO ACCOUNTS ARE COMPARED BY NUMBER: `written` is a spelling (or
+/// the `#` text of a number) and `issuer` is the text a record holds the
+/// account as, which for a hashed account is another text of the same
+/// number. (Whether an account is STORED under the spelling is not asked
+/// here: the client plugin asks its host before it comes here.)
 pub fn number_is_of(written: Option<&str>, id: u32, issuer: &str, called: &str) -> Result<()> {
+    let number = |text: &str| account_value(text).unwrap_or(0);
     match written {
-        Some(written) if !tokens_core::name::is_issuers(Some(written), issuer) => Err(
-            ErrorType::NotIssuersToken(tokens_core::name::not_issuers(written, id, called)),
-        ),
+        Some(written) if !tokens_core::name::is_issuers(Some(number(written)), number(issuer)) => {
+            Err(ErrorType::NotIssuersToken(tokens_core::name::not_issuers(
+                written, id, called,
+            )))
+        }
         _ => Ok(()),
     }
 }
 
+/// The token `issuer` named `name`. `issuer`: a text of the account's
+/// number (the service reads it as an account: a spelling's number is the
+/// same account's as its `#` text).
 pub fn token_by_name_query(issuer: &str, name: &tokens_core::name::TokenName) -> String {
     // (A name made by `typed` is a text's exact code.)
     let name = name.text().unwrap_or_default();
@@ -1890,6 +1902,10 @@ pub struct Notice {
 
 /// HOW A TOKEN IS CALLED, everywhere the wallet says it
 /// (`tokens_core::name::label`: "psi", "mybank.usd-savings", "alice.#7").
+/// THE ISSUER HERE IS THE TEXT OF ITS NUMBER, which is all this file has:
+/// a hashed issuer's token is `#lahl5g6q6hxia.gold`. What a person is
+/// SHOWN is worded with the issuer's spelling by whoever can ask for it
+/// (the client plugin's `names::called`).
 pub fn token_label(id: u32, info: &TokenInfo) -> String {
     tokens_core::name::label(&account_name(info.issuer), info.name.as_ref(), id)
 }
