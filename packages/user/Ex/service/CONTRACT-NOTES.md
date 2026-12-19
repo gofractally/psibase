@@ -467,6 +467,55 @@ What the service adds to that:
   transaction is held to answer the same. Code calling from inside its own action needs a test
   service: a crate, a lock file entry and a build step outside what this package has.
 
+## Rule 4c: the entry `enterInProportion` (2026-12-19)
+
+The rule in its numbered steps, what the answer holds, why `paidIn` is in general a little
+under the two amounts, and why its two texts (`too much`, `fault: leg`) are this tree's:
+`model/CONTRACT-NOTES.md`, "Rule 4c". What the service adds to that:
+
+- `enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult`, by
+  anybody who holds the funds. `rules::enter_in_proportion` has no arithmetic of its own:
+  `Act::new` (`no market`); `rules::proportion` on the market's and the pool's rows (rule 4b's
+  own function: `not this market's token`, `zero amount`, `overflow`); the bound (`too much`);
+  `Act::enter_with_no_leg`, which is rule 4's `Act::enter` of the two amounts with `atLeast` 0
+  (`insufficient funds`, `too few shares`), then the test that it made no leg (`fault: leg`),
+  then `returned` set to nothing; and `Act::done`, as every action ends.
+- THE FIGURE IS TAKEN ON THE ROWS THE ACTION HAS IN HAND, the ones its entry then changes: the
+  pool is not read a second time between the figure and the entry. **Stage 2 (NOT BUILT):**
+  the action's own clock step and its covers go before that line, on the same rows.
+- `fault: leg` is tested after rule 4's entry has sent its transfers. A refusal aborts the
+  action and nothing of them stays, so rule 4's code is left as it is. The test names five
+  things: something sold, something bought, a fee, a level traded with, a trade for the tape.
+  A leg that rule 4 can make today sets the first two and the last together: a test sees the
+  whole test removed (`an_entry_in_proportion_that_would_trade_is_refused`), not one of the
+  five alone.
+- `returned` is `{0, 0}`. Rule 4's `returned` is what the entrant offered less `paidIn`; here
+  the second amount is the action's own figure, nothing but `paidIn` leaves SPOT(sender), and
+  the rest of the two amounts never moved. By `enterPool(amount, figure)` the same atoms would
+  be named `returned`: `amount - paidIn` of the given token, `figure - paidIn` of the other.
+- What the sender must HOLD in his spot rows is the two amounts, `amount` and the figure
+  (rule 4's read of each row), never `atMost`.
+- No new event, table, row or field: the action sends rule 4's transfers and says rule 4's
+  events, and `EnterResult` is `enterPool`'s. No dry run of it in the query service; the
+  client plugin, the page and the terminal view do not name it.
+- Tests (`tests/src/proportion.rs`): the service's rule against the model's over 500 pools of
+  any size in a world kept in memory, from either token, under a bound one atom short, exact,
+  generous and absent (the refusal's words, the result, the pool's row, every transfer with
+  its `data`, the events); rule 4c's entry of two amounts that are not in proportion, refused
+  where rule 4's own entry of them converts; the real action on a chain over the three markets
+  of very different atoms, from either token (one atom under the figure is `too much`; the
+  sender's rows fall by `paidIn` and by nothing else; no leg; the pool's figures scaled to the
+  atom; the shares the most the two amounts pay for); and an account WITH A SERVICE'S CODE that
+  pays in its amount and its bound, enters and finds the rest in its rows, in one transaction,
+  the typed `EnterResult` read back from it, first from the base and then from the quote. The
+  five `proportion-enter-` vectors are played by the driver. Each assertion was seen red from
+  a fault planted in the service and put back; the two counts that end the property tests
+  (that a run was not a run of refusals) from the test itself narrowed, no fault of the
+  service reaching them before another assertion.
+- WHAT THE LAST TEST IS NOT: as rule 4b's, the account is the sender of a pushed transaction,
+  not code that calls `ex` from an action of its own. Here nothing depends on it: the
+  transaction's arguments are the amount and the bound, and the figure is the action's.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

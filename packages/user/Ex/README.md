@@ -141,6 +141,18 @@ the token service's words).
   then converts nothing (`sold`, `bought`, `fee` 0). What the rule is and
   is not, and what comes back: `model/CONTRACT-NOTES.md`, "Rule 4b". No
   page and no terminal view calls it.
+- ANOTHER SERVICE THAT PUTS AN AMOUNT OF ONE TOKEN INTO A POOL WITHOUT
+  ASKING FIRST calls `enterInProportion(market, token, amount, atMost)`
+  (rule 4c). The action takes rule 4b's figure itself, on the pool's rows
+  as they stand, refuses `too much` where it is over `atMost`, and makes
+  rule 4's entry of the two amounts from the sender's spot rows. It never
+  sells: `sold`, `bought`, `fee` and `levels` are 0, and an entry that
+  would trade is refused (`fault: leg`). `paidIn` is what left the
+  sender's rows: at most the two amounts, and a little under them in
+  general, shares being whole. `returned` is `{0, 0}`: nothing but
+  `paidIn` was taken, and the rest never left the sender's row. The rule:
+  `model/CONTRACT-NOTES.md`, "Rule 4c". No page, no client plugin and no
+  terminal view calls it.
 - LIVE. ONE subscription on `r-ex` names every part in use (the list, each
   open market, the person); the views say "Not live" from the answers'
   `followed`.
@@ -149,7 +161,9 @@ the token service's words).
 
 - STAGE 2: margin and lending. The service refuses them (`margin not
   open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off.
+  switch, which is off. `enterInProportion` (rule 4c) is built without
+  what stage 2 puts before its figure, the action's own clock step and
+  its covers: today nothing runs between its start and the figure.
 - THE PERSON'S HISTORY ON A CHAIN FAILS TODAY, and not in this package:
   `r-ex` asks the token service for the pair's transfers
   (`transfersIn(ex, token?, the person, before, limit)`) and step 3's

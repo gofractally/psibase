@@ -105,6 +105,7 @@ pub(super) const TEXTS: &[&str] = &[
     "fault: paid",
     "fault: due",
     "not this market's token",
+    "too much",
 ];
 
 struct Run {
@@ -167,6 +168,13 @@ impl Run {
                 arg(args, "market") as u32,
                 tk("token"),
                 arg(args, "amount"),
+            ),
+            "enterInProportion" => b.enter_in_proportion(
+                sender,
+                arg(args, "market") as u32,
+                tk("token"),
+                arg(args, "amount"),
+                arg(args, "atMost"),
             ),
             "exitPool" => b.exit_pool(
                 sender,
