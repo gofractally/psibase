@@ -22,7 +22,10 @@
 //! `tokens.transfer`, in the same transaction as the plugin's own actions;
 //! its live query's `heldBy`: the rows read from the REAL token service by
 //! the query the wallet's plugin sends, [`Rig::held_of`], answered again at
-//! the end of every block); the device's tables (the runtime's own `Store`).
+//! the end of every block; its live query's `userBalances`: the person's
+//! own balance read from the REAL token service by the query the wallet's
+//! plugin reads one with, [`Rig::own_of`], the same); the device's tables
+//! (the runtime's own `Store`).
 
 use super::super::bench::*;
 use super::super::driver::TEXTS;
@@ -43,7 +46,7 @@ use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use tokens_client_api::HeldByRow;
+use tokens_client_api::{HeldByRow, OneBalance};
 
 pub const VIEW: &str = "ex/view";
 pub const ISSUER: &str = "mint1";
@@ -422,7 +425,36 @@ impl Rig {
             .collect()
     }
 
-    /// What the wallet's plugin answers a live query now.
+    /// THE PERSON'S OWN BALANCE of `token`, read from the REAL token service
+    /// with the person's session, by the query the wallet's plugin reads
+    /// one balance with (`Tokens/plugin/src/logic.rs`, `balance_query`: the
+    /// address whose trustee and beneficiary are the person, kind 0, no
+    /// tag), as the wallet says it to an app (`OneBalance`: nothing where
+    /// the person has no record of the token). None: no such token.
+    pub fn own_of(&mut self, user: &str, token: u32) -> Option<OneBalance> {
+        let text = format!("query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") {{ amount }} token(tokenId: {token}) {{ precision }} }}");
+        let session = self.login_at(user, TOKENS);
+        let reply = self.b.chain.post_auth(TOKENS, "/graphql", HttpBody::graphql(&text), &session).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let said: Value = serde_json::from_slice(&reply.body).unwrap_or_else(|e| panic!("{text}: not JSON: {e}"));
+        let digits = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()));
+        let precision = digits(&said["data"]["token"]["precision"])?;
+        let units = match &said["data"]["address"] {
+            Value::Null => 0,
+            row => digits(&row["amount"]).unwrap_or_else(|| panic!("{text}: the token service says {said}")),
+        };
+        Some(OneBalance { units, text: ex_mock_backends::tokens::decimal(units, precision as u8) })
+    }
+
+    /// What the wallet's plugin answers a live query of `userBalances` now (the person let the exchange read).
+    fn own_answer(&mut self, query: &[u8]) -> Vec<u8> {
+        let user = self.user.clone();
+        let tokens = played::wallet_own_tokens(query).expect("a query of userBalances");
+        let own: BTreeMap<u32, OneBalance> = tokens.into_iter().filter_map(|token| self.own_of(&user, token).map(|one| (token, one))).collect();
+        let own = if self.wallet.read == Some(true) { Ok(own) } else { Err(played::NOT_GRANTED.to_string()) };
+        played::wallet_own_answer(query, !user.is_empty(), Some(own))
+    }
+
+    /// What the wallet's plugin answers a live query of `heldBy` now.
     fn held_answer(&mut self, query: &[u8]) -> Vec<u8> {
         let user = self.user.clone();
         let rows: BTreeMap<u32, Vec<HeldByRow>> = played::wallet_live_tokens(query).into_iter().map(|token| (token, self.held_of(&user, token))).collect();
@@ -430,22 +462,34 @@ impl Rig {
     }
 
     /// A live query on the wallet's plugin, as the real one serves it: its
-    /// first answer comes before the wallet has read the rows (`heldBy`
-    /// null), the next when it has.
+    /// first answer comes before the wallet has read (the field null), the
+    /// next when it has.
     fn wallet_live(&mut self, id: u64, body: &[u8]) {
         let (query,): (Vec<u8>,) = psio::from_pssz(body).unwrap();
         self.wallet.calls.push("live".into());
-        self.wallet.opened.push(played::wallet_live_tokens(&query));
         let block = self.head();
-        let unread = played::wallet_live_answer(&query, !self.user.is_empty(), None);
-        broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: unread }));
-        let answer = self.held_answer(&query);
-        broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: answer.clone() }));
-        self.wallet.lives.insert(id, (query, answer));
+        let said = |answer: Vec<u8>| psio::to_pssz(&Live { block, pending: false, followed: true, answer });
+        match played::wallet_own_tokens(&query) {
+            Some(tokens) => {
+                self.wallet.own_opened.push(tokens);
+                broker::reply(plugin, id, NEXT, said(played::wallet_own_answer(&query, !self.user.is_empty(), None)));
+                let answer = self.own_answer(&query);
+                broker::reply(plugin, id, NEXT, said(answer.clone()));
+                self.wallet.own_lives.insert(id, (query, answer));
+            }
+            None => {
+                self.wallet.opened.push(played::wallet_live_tokens(&query));
+                broker::reply(plugin, id, NEXT, said(played::wallet_live_answer(&query, !self.user.is_empty(), None)));
+                let answer = self.held_answer(&query);
+                broker::reply(plugin, id, NEXT, said(answer.clone()));
+                self.wallet.lives.insert(id, (query, answer));
+            }
+        }
     }
 
     /// A block ended: the wallet's plugin heard the token service's events
-    /// of it, and each live query whose rows changed is answered again.
+    /// of it, and each live query whose answer is another now is answered
+    /// again.
     fn wallet_lives_again(&mut self) {
         let block = self.head();
         let ids: Vec<u64> = self.wallet.lives.keys().copied().collect();
@@ -455,6 +499,15 @@ impl Rig {
             if answer != self.wallet.lives[&id].1 {
                 broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: answer.clone() }));
                 self.wallet.lives.get_mut(&id).unwrap().1 = answer;
+            }
+        }
+        let ids: Vec<u64> = self.wallet.own_lives.keys().copied().collect();
+        for id in ids {
+            let query = self.wallet.own_lives[&id].0.clone();
+            let answer = self.own_answer(&query);
+            if answer != self.wallet.own_lives[&id].1 {
+                broker::reply(plugin, id, NEXT, psio::to_pssz(&Live { block, pending: false, followed: true, answer: answer.clone() }));
+                self.wallet.own_lives.get_mut(&id).unwrap().1 = answer;
             }
         }
     }
@@ -518,6 +571,7 @@ impl Rig {
         self.items.clear();
         self.replies.clear();
         self.wallet.lives.clear();
+        self.wallet.own_lives.clear();
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         self.serve(None);
@@ -607,6 +661,7 @@ impl Rig {
                 if envelope.to == HOST && envelope.method == CANCEL {
                     let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
                     self.wallet.lives.remove(&gone);
+                    self.wallet.own_lives.remove(&gone);
                     self.subs.remove(&gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
                     continue;

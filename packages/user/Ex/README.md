@@ -94,8 +94,11 @@ the token service's words).
 - BALANCES. The exchange balance is the wallet plugin's live `heldBy`
   (the row the token service holds: trustee `ex`, the person, kind 16).
   In orders and to collect are the person's orders on `r-ex`. The wallet
-  balance is the wallet's `sources_of_user` under the read grant. `ex` has
-  no action and no event for a balance (CONTRACT-NOTES 5).
+  balance ("In wallet") is the wallet plugin's live `userBalances` under
+  the read grant: a second live query beside `heldBy`, kept in the
+  plugin's picture and drawn from there; nothing reads it once and no
+  timer asks again (CONTRACT-NOTES 11). `ex` has no action and no event
+  for a balance (CONTRACT-NOTES 5).
 - A DEPOSIT is `ex.open` and the wallet's transfer, which the wallet adds
   by `request_payment` when the person allowed it there; a WITHDRAWAL is
   the wallet's transfer alone. Neither is `ex`'s to sign for. Where the
@@ -163,13 +166,12 @@ the token service's words).
   (CONTRACT-NOTES 10). The two approvals follow each other at once, and
   Home then offers to block the app ("Block @ex from making requests?"):
   a press of Not now more.
-- WHAT IS LEFT IN THE WALLET, AFTER A MARKET PAID IN FROM IT, is at times
-  the figure of before, until the person's next action or navigation (the
-  wallet's own page is right). The wallet's figures are one-shot reads of
-  tables that move when the wallet hears the block; the plugin reads them
-  again at the wallet's word of the exchange balances, which is not always
-  after that. The wallet's live `userBalances` is the read with no race
-  (CONTRACT-NOTES 10).
+- WHICH TOKENS THE WALLET LISTS (`walletTokens`, the New market sheet) is
+  still a call, not a live answer: the wallet has no live list. It is
+  read when a view opens it, when the wallet's live answer says a figure
+  moved while such a view is open, and when the read grant is given. A
+  token that comes into an EMPTY wallet row the plugin never asked about
+  is in the list at the next of those (CONTRACT-NOTES 11).
 - NOT THE EXCHANGE'S, MET BY ITS WALK: at an app's own address the node
   first sends a tab with no session of that host to its entering page
   (`/common/enter`, which frames the vault) and the network's sign-in page

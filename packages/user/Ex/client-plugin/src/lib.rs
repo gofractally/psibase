@@ -4,8 +4,10 @@
 //! answered from THE PICTURE the plugin holds ([`picture`]): the answer of
 //! one subscription per part (the market list; each open market; the
 //! person's orders) and then ONLY the service's UI events, folded in as
-//! they come; and from THE PERSON'S EXCHANGE BALANCES as the wallet's
-//! plugin says them, in ONE live query on it ([`seam_held`]: `heldBy`).
+//! they come; and from what the wallet's plugin says in TWO live queries
+//! this plugin keeps open on it: THE PERSON'S EXCHANGE BALANCES
+//! ([`seam_held`]: `heldBy`) and WHAT IS IN THEIR WALLET ([`seam_purse`]:
+//! `userBalances`, under the read grant). No call reads a figure.
 //! Nothing is polled and no timer reads data. A
 //! gap or a reset ends a subscription: subscribing again is the one
 //! re-read. A node that answers and does not follow leaves the picture
@@ -29,6 +31,7 @@ pub mod picture;
 pub mod preview;
 pub mod query;
 pub mod seam_held;
+pub mod seam_purse;
 pub mod wire;
 
 use api::{ApiHandler, OrderInput, RatioInput, Receipt, StopInput};
@@ -149,8 +152,12 @@ thread_local! {
     static WAKE: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     /// The markets the plugin itself has open for its armed stops ([`keep_watch`]).
     static WATCH: RefCell<BTreeSet<u32>> = const { RefCell::new(BTreeSet::new()) };
-    /// The one live query on the wallet's plugin ([`held_watch`]); dropped, it is withdrawn.
+    /// The live query on the wallet's plugin for the exchange balances ([`held_watch`]); dropped, it is withdrawn.
     static HELD_WATCH: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
+    /// The live query on the wallet's plugin for what is in the wallet ([`purse_watch`]); dropped, it is withdrawn.
+    static PURSE_WATCH: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
+    /// How many open queries show the wallet's list of the person's tokens.
+    static LIST_VIEWS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn world() -> Rc<RefCell<World>> {
@@ -172,6 +179,8 @@ pub fn start_again_for_tests() {
     WAKE.with(|w| w.set((0, 0)));
     WATCH.with(|w| w.borrow_mut().clear());
     HELD_WATCH.with(|h| h.borrow_mut().take());
+    PURSE_WATCH.with(|p| p.borrow_mut().take());
+    LIST_VIEWS.with(|l| l.set(0));
 }
 
 /// What is held now. For this crate's tests, which compare it with a
@@ -881,6 +890,14 @@ fn again() {
     if held {
         held_watch(true);
     }
+    // And its query for what is in the wallet, the same.
+    let purse = {
+        let w = w.borrow();
+        !w.purse.wanted.is_empty() && !w.purse.fresh && (!w.purse.open || w.purse.failed.is_some())
+    };
+    if purse {
+        purse_watch(true);
+    }
     announce();
 }
 
@@ -930,6 +947,14 @@ async fn read_again() -> Result<()> {
     };
     if held {
         held_watch(true);
+    }
+    // What is in the wallet, the same.
+    let purse = {
+        let w = w.borrow();
+        !w.purse.asked.is_empty() && !w.purse.fresh && !w.purse.followed
+    };
+    if purse {
+        purse_watch(true);
     }
     announce();
     Ok(())
@@ -1003,7 +1028,6 @@ fn held_watch(again: bool) {
 /// failed, leaves what was held standing, not followed, and says why.
 fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
     let w = world();
-    let said = matches!(&item, Ok(live) if matches!(seam_held::read(&live.answer), Ok(Some(_))));
     let moved = {
         let mut w = w.borrow_mut();
         let held = &mut w.held;
@@ -1038,17 +1062,6 @@ fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
         if moved {
             // Something moved the person's balance (on any device): newer history may exist.
             w.history.due = true;
-        }
-        // THE WALLET'S OWN TABLES ARE AS OF WHAT IT HAS HEARD BY NOW (this word of it is from them): its figures
-        // of the person's OWN balances, which it sends no event of, are read again here where a balance moved,
-        // and after the person's own payment through it. (Asked at the applied action alone they may be asked
-        // before the wallet heard that block, and are then what they were, for good.)
-        if said && (moved | std::mem::take(&mut w.wallet_due)) && !w.wallet.is_empty() {
-            pcp::spawn(async {
-                wallet_again().await;
-                announce();
-                Ok(())
-            });
         }
         moved && w.history_ready
     };
@@ -1085,66 +1098,140 @@ async fn token_meta(token: u32) -> Result<TokenMeta> {
     Ok(meta)
 }
 
-/// The person's own balance of a token, as the wallet says it now, under
-/// the read grant (asked again after the person's own action; none: this
-/// app may not read it).
-async fn wallet_says(token: u32) {
-    let balance = match tokens_plugin().sources_of_user(token).await {
-        Ok(sources) => Some(sources.iter().filter(|s| s.what == "balance").map(|s| s.units).sum::<u64>()),
-        Err(_) => None,
-    };
+// ------------------------------------------------------ what is in the wallet
+
+/// THE LIVE QUERY ON THE WALLET'S PLUGIN FOR WHAT IS IN THE WALLET:
+/// `userBalances` of the tokens a view asked the figure of, kept open from
+/// when a view first shows one. THE WALLET'S OWN ANSWER IS THE FIGURE: it
+/// says it again whenever its tables say another (a payment through this
+/// plugin, one on another device, anything), and by itself when the person
+/// lets this app read. No call reads a figure, so none can be read before
+/// the wallet heard the block that moved it and then stand for good (met on
+/// a node, 2026-12-18: after a market paid in from the wallet the figure of
+/// before stayed until the person's next action).
+///
+/// It is opened anew (the one before is withdrawn) when the tokens to ask
+/// about change, and with `again` (the query ended or could not say, or
+/// the wallet is not followed and the person acted or pressed). Nothing
+/// here waits or asks on a clock.
+fn purse_watch(again: bool) {
+    let user = host::user();
     let w = world();
-    let mut w = w.borrow_mut();
-    w.read_grant = balance.is_some() || (w.read_grant && w.wallet.values().any(Option::is_some));
-    w.wallet.insert(token, balance);
+    let (tokens, request) = {
+        let mut w = w.borrow_mut();
+        if user.is_empty() || w.purse.wanted.is_empty() {
+            return;
+        }
+        let tokens: Vec<u32> = w.purse.wanted.iter().copied().take(seam_purse::MAX_TOKENS).collect();
+        // Opened: the first time; when the tokens to ask a query that STANDS about changed; and `again`.
+        // (A query that ended is not asked for again from here: only by `again`.)
+        let first = !w.purse.open && w.purse.asked.is_empty();
+        let changed = w.purse.open && w.purse.asked != tokens;
+        if !(again || first || changed) {
+            return;
+        }
+        let request = match seam_purse::request(&tokens) {
+            Ok(request) => request,
+            Err(why) => {
+                w.purse.failed = Some(why);
+                return;
+            }
+        };
+        if first {
+            w.purse.followed = true;
+        }
+        w.purse.asked = tokens.clone();
+        w.purse.open = true;
+        w.purse.fresh = true;
+        w.purse.failed = None;
+        (tokens, request)
+    };
+    let watch = pcp::live::watch(api::WALLET, request, move |item| purse_said(&tokens, item));
+    PURSE_WATCH.with(|p| *p.borrow_mut() = Some(watch));
+}
+
+/// What the wallet's query said: the figures of `asked` replace what was
+/// held of what is in the wallet. The person has not let this app read:
+/// nothing is held, and that is known. A query that ended, or a field that
+/// failed otherwise, leaves what was held standing, not followed, and says
+/// why.
+fn purse_said(asked: &[u32], item: Result<Live>) {
+    let w = world();
+    let moved = {
+        let mut w = w.borrow_mut();
+        let purse = &mut w.purse;
+        purse.fresh = false;
+        match item {
+            Err(error) => {
+                purse.open = false;
+                purse.followed = false;
+                purse.failed = Some(error.text().to_string());
+                false
+            }
+            Ok(live) => match seam_purse::read(asked, &live.answer) {
+                // Not read yet: the wallet answers again when it has.
+                Ok(seam_purse::Said::NotYet) => false,
+                Ok(seam_purse::Said::NotGranted) => {
+                    purse.granted = Some(false);
+                    purse.own.clear();
+                    purse.answered.clear();
+                    purse.followed = live.followed;
+                    purse.failed = None;
+                    false
+                }
+                Ok(seam_purse::Said::Figures(own)) => {
+                    // (A token that was not asked before is not a balance that moved.)
+                    let moved = purse.granted == Some(true) && purse.answered.iter().any(|token| purse.own.get(token) != own.get(token));
+                    purse.answered = asked.iter().copied().collect();
+                    purse.own = own;
+                    purse.granted = Some(true);
+                    purse.followed = live.followed;
+                    purse.failed = None;
+                    moved
+                }
+                Err(why) => {
+                    purse.followed = false;
+                    purse.failed = Some(why);
+                    false
+                }
+            },
+        }
+    };
+    // WHICH TOKENS THE WALLET LISTS has no live answer for another app: where a view shows the list, it is
+    // read again here, when the wallet's own tables said that something of the person's moved (a token
+    // that came into the wallet has a line from now on). Read at the applied action it could be read
+    // before the wallet heard the block.
+    if moved && LIST_VIEWS.with(Cell::get) > 0 {
+        pcp::spawn(async {
+            wallet_lists().await;
+            announce();
+            Ok(())
+        });
+    }
+    announce();
 }
 
 /// THE WALLET'S OWN LIST of the person's tokens (`balances_of_user`: the
 /// lines of its balance table, its first hundred), under the read grant:
-/// which tokens the person has is the wallet's to say, and nothing of the
-/// exchange keeps a list of them. What a line says is held as the wallet's
-/// figure of that token. Not readable (no grant): held as that. Returns
-/// the tokens it said.
-async fn wallet_lists() -> BTreeSet<u32> {
-    let mut said: Vec<(u32, u64)> = Vec::new();
+/// WHICH tokens the person has is the wallet's to say, and nothing of the
+/// exchange keeps a list of them. How much of each is not taken from it:
+/// that is the wallet's live answer ([`purse_watch`]). Not readable (no
+/// grant): held as that.
+async fn wallet_lists() {
     let listed = match tokens_plugin().balances_of_user(Page::first(pcp::page::MAX_PAGE)).await {
         Ok(lines) => {
+            let mut tokens = Vec::new();
             for line in lines.nodes() {
                 // (The token's own facts are the wallet's too: its name, its places, whether a market can be made of it.)
-                let (Ok(_), Some(units)) = (token_meta(line.token_id).await, seam_held::atoms(&line.balance)) else { continue };
-                said.push((line.token_id, units));
+                if token_meta(line.token_id).await.is_ok() {
+                    tokens.push(line.token_id);
+                }
             }
-            true
+            Some(tokens)
         }
-        Err(_) => false,
+        Err(_) => None,
     };
-    let w = world();
-    let mut w = w.borrow_mut();
-    for (token, units) in &said {
-        w.wallet.insert(*token, Some(*units));
-    }
-    if listed {
-        w.read_grant = true;
-    }
-    w.listed = Some(listed.then(|| said.iter().map(|(token, _)| *token).collect()));
-    said.into_iter().map(|(token, _)| token).collect()
-}
-
-/// After the person's own applied action: the wallet's figures that are
-/// held are asked for again (they have no event). The list, where a view
-/// asked for it, in its one call; any other token by its own.
-async fn wallet_again() {
-    let (listed, tokens) = {
-        let w = world();
-        let w = w.borrow();
-        (w.listed.is_some(), w.wallet.keys().copied().collect::<Vec<u32>>())
-    };
-    let said = if listed { wallet_lists().await } else { BTreeSet::new() };
-    for token in tokens {
-        if !said.contains(&token) {
-            wallet_says(token).await;
-        }
-    }
+    world().borrow_mut().listed = Some(listed);
 }
 
 // ------------------------------------------------------ history
@@ -1412,10 +1499,28 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
         Want::Token(token) => {
             token_meta(*token).await?;
         }
-        Want::Wallet(token) => wallet_says(*token).await,
-        Want::WalletList => {
-            wallet_lists().await;
+        Want::Wallet(token) => {
+            w.borrow_mut().purse.wanted.insert(*token);
+            purse_watch(false);
+            // The wallet's own answer is waited for: its figure of this token, or that this app may not read.
+            loop {
+                let changed = CHANGED.with(Signal::wait);
+                {
+                    let w = w.borrow();
+                    if w.purse.said(*token) {
+                        break;
+                    }
+                    if let Some(why) = &w.purse.failed {
+                        return Err(Error::new(why.clone()));
+                    }
+                    if !w.purse.asked.contains(token) {
+                        return Err(Error::new("the balances of at most 100 tokens are read at a time"));
+                    }
+                }
+                changed.await;
+            }
         }
+        Want::WalletList => wallet_lists().await,
     }
     Ok(())
 }
@@ -1428,7 +1533,7 @@ struct Selects {
     history: bool,
     /// Pages of older history this query already had read.
     older: BTreeSet<u64>,
-    /// The wallet's list was read for this query.
+    /// The wallet's list was read for this query: it shows the list ([`LIST_VIEWS`]).
     listed: bool,
 }
 
@@ -1464,6 +1569,9 @@ impl Drop for Selects {
             return;
         }
         self.set(BTreeSet::new(), false);
+        if self.listed {
+            let _ = LIST_VIEWS.try_with(|l| l.set(l.get().saturating_sub(1)));
+        }
     }
 }
 
@@ -1505,10 +1613,13 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         });
         // THE WALLET'S LIST IS READ ONCE FOR EACH QUERY THAT SELECTS IT, when the query is opened (a navigation):
         // the wallet sends no event of it, and a list read for an earlier view does not have a token the
-        // person got since. After that it is answered from what is held (and read again by the person's own
-        // applied action, and by the read grant given).
-        if touched.listed && !std::mem::replace(&mut selects.listed, true) && !wants.contains(&Want::WalletList) {
-            wants.push(Want::WalletList);
+        // person got since. After that it is answered from what is held (and read again when the wallet says
+        // that what is in the wallet moved, and by the read grant given).
+        if touched.listed && !std::mem::replace(&mut selects.listed, true) {
+            LIST_VIEWS.with(|l| l.set(l.get() + 1));
+            if !wants.contains(&Want::WalletList) {
+                wants.push(Want::WalletList);
+            }
         }
         selects.set(touched.markets, touched.history);
         round += 1;
@@ -1523,8 +1634,9 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         let stuck: Vec<Want> = if round == ROUNDS + 1 { wants.iter().filter(|want| held_in.get(*want) == Some(&ROUNDS)).cloned().collect() } else { Vec::new() };
         if wants.is_empty() || (round > ROUNDS && stuck.is_empty()) {
             let w = w.borrow();
-            // Followed: every part held is, and the balances are where a view selected them.
-            let followed = w.picture.followed() && (!w.held.wanted || w.held.followed);
+            // Followed: every part held is, and the balances are where a view selected them (those at the
+            // exchange, and what is in the wallet).
+            let followed = w.picture.followed() && (!w.held.wanted || w.held.followed) && (w.purse.asked.is_empty() || w.purse.followed);
             return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed, answer });
         }
         if !stuck.is_empty() {
@@ -1534,12 +1646,18 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             }
             continue;
         }
-        // The tokens whose balance is wanted are asked of the wallet together: one query, opened once.
+        // The tokens whose balance is wanted are asked of the wallet together: one query of each kind, opened once.
         {
             let mut w = w.borrow_mut();
             for want in &wants {
-                if let Want::Held(Some(token)) = want {
-                    w.held.extra.insert(*token);
+                match want {
+                    Want::Held(Some(token)) => {
+                        w.held.extra.insert(*token);
+                    }
+                    Want::Wallet(token) => {
+                        w.purse.wanted.insert(*token);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1838,11 +1956,11 @@ fn wallet_said(error: Error) -> Result<Receipt> {
 }
 
 /// After the person's own applied action: what has no event is asked for
-/// again (a part that is not followed; the wallet's figures).
+/// again (a part that is not followed). What is in the wallet is not asked
+/// for here: the wallet says it when its own tables have the block.
 async fn applied() {
     again();
     let _ = read_again().await;
-    wallet_again().await;
     // The person's own transaction moved something: newer history exists.
     // It is walked now if a view shows it, else when one next does.
     let ready = {
@@ -1958,8 +2076,6 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     announce();
     Ok(match result {
         Ok(done) => {
-            // (What the wallet says next of the exchange balances is from tables that have this block.)
-            w.borrow_mut().wallet_due = true;
             applied().await;
             Receipt::applied(done.id)
         }
@@ -1977,7 +2093,9 @@ impl ApiHandler for Ex {
         let other = w.borrow().picture.mine.as_ref().is_some_and(|m| m.user != user) || w.borrow().user != user;
         if other {
             dropped(|part| matches!(part, Part::Mine(_)));
+            // (The wallet's queries were for the person before: withdrawn, and no later answer of them is taken.)
             HELD_WATCH.with(|h| h.borrow_mut().take());
+            PURSE_WATCH.with(|p| p.borrow_mut().take());
             let mut w = w.borrow_mut();
             let kept = std::mem::take(&mut *w);
             *w = World { picture: Picture { mine: None, ..kept.picture }, tokens: kept.tokens, reached: kept.reached, user, ..World::default() };
@@ -2015,8 +2133,12 @@ impl ApiHandler for Ex {
         signed_in()?;
         match tokens_plugin().request_read().await {
             Ok(answer) if answer == wallet::read::GRANTED => {
-                world().borrow_mut().read_grant = true;
-                wallet_again().await;
+                // WHAT IS IN THE WALLET the wallet now says by itself, on the query that is open on it. Which
+                // tokens it lists is read here, where a view asked for the list (no query may be open yet: a
+                // person with nothing at the exchange, and no token known).
+                if world().borrow().listed.is_some() {
+                    wallet_lists().await;
+                }
                 announce();
                 Ok(Receipt::applied(""))
             }
@@ -2282,7 +2404,6 @@ impl ApiHandler for Ex {
         own_view_only()?;
         again();
         read_again().await?;
-        wallet_again().await;
         announce();
         Ok(true)
     }

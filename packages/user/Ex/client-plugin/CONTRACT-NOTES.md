@@ -309,7 +309,7 @@ WHICH PATH GIVES EACH FIGURE:
 |---|---|
 | Exchange balance (`Balance.spot`, the forms' "Available") | The wallet plugin's live `heldBy(tokens)`: the row whose trustee is `ex`, kind 16, tag 0 (`seam_held.rs`: a query prepared against the wallet's own `Tokens/client-plugin/api/schema.bin`). ONE live query on the wallet's plugin (`lib.rs::held_watch`), opened anew when the tokens to ask about change. |
 | In orders, to collect (`inOrders`, `claimable`) | The person's orders on `ex+1` (the person's part of the one subscription) and the levels' events. |
-| Wallet balance (`Balance.wallet`) | The wallet's `sources_of_user` under the read grant, read when a view first needs it and after the person's own applied action. NOT live (the wallet has a live `userBalances`; not used). |
+| Wallet balance (`Balance.wallet`, "In wallet") | The wallet plugin's live `userBalances(tokens)` under the read grant (`seam_purse.rs`: a query prepared against the wallet's own `Tokens/client-plugin/api/schema.bin`). ONE live query on the wallet's plugin beside `heldBy` (`lib.rs::purse_watch`), kept in the picture (`World.purse`). No call reads a figure (section 11). |
 | A token's name and places | The wallet's `token(id)`. |
 
 The old path is deleted with no second one left: `seam_balance.rs`, `ex`'s
@@ -630,7 +630,8 @@ The walk types a price and an amount and presses at once.
   wallet's own list for the person, `balances_of_user`, its first hundred
   lines, in ONE call, under the read grant; null while the wallet has not
   let this app read (never an empty list). It is read once for each view
-  that opens it and again after the person's own applied action; never at
+  that opens it, when the wallet's live answer says a figure moved while
+  such a view is open, and when the read grant is given (11); never at
   a block. No list of tokens is kept by the exchange and nothing is
   scanned. The sheet's tokens are what the exchange holds for the person,
   then what the wallet lists; what there is of one is both together.
@@ -708,28 +709,80 @@ seconds puts up its bar, "Block @ex ("Exchange") from making requests?",
 over the top of the page: Not now is one press more. One approval for the
 two payments (the wallet's to offer) would leave no second request.
 
-WHAT IS LEFT IN THE WALLET. The wallet's figures of the person's own
-balances are one-shot reads (`sources_of_user`, `balances_of_user`) of the
-wallet's tables, which move when the WALLET hears the block: nothing tells
-another app's plugin when that is. Read at the applied action alone they
-were the figures of before after every market paid in from the wallet. They
-are now read again when the wallet says its rows of the exchange balances
-(`held_said`: where a balance moved, and once after the person's own
-payment through it), which is right after a deposit and a withdrawal (the
-wallet's word comes with its tables). After a NEW MARKET it is still wrong
-in some runs (two of five on the node): the exchange's live query is opened
-anew for the market's share token, the wallet answers a query newly opened
-by reading the rows, and that answer can come before its own tables have
-the block; when they then have it, the rows it said do not change and it
-says nothing. The figure is then the old one until the person's next action
-or navigation. THE READ WITH NO RACE is the wallet's live `userBalances`
-(in its schema for another app's plugin with the read grant): a second live
-query beside `heldBy`, so that a wallet without that field costs the figure
-its liveness and nothing else. Not built: it binds the plugin to one more
-field of the wallet's schema, and wants its own tests on the mock wallet.
+WHAT IS LEFT IN THE WALLET was the figure of before in some runs after a
+NEW MARKET paid in from the wallet (two of five, then two of eight). The
+figures were one-shot reads of the wallet's tables. Cause and mend: 11.
 
 THE DEVICE'S ZONE. Chromium under Playwright does not give the app's frame
 under the dock the zone the walk asks for (the frame has the machine's);
 WebKit does. The walk types an order's time as the PAGE's zone has it, read
 from the page: America/Chicago in Chromium, Pacific/Kiritimati in WebKit.
 Neither is UTC.
+
+## 11. "In wallet" is the wallet's live answer (H5, 2026-12-18)
+
+THE CAUSE OF THE FIGURE OF BEFORE (10.1), PROVEN on the played host, not
+only reasoned. After a new market the plugin opens `heldBy` anew for the
+market's share token; the wallet answers a newly opened `heldBy` by reading
+the NODE, so that answer can come before the WALLET's own tables have the
+block. The plugin then read the person's own figures by a call
+(`sources_of_user`), which the wallet answers from those tables: the
+figures of before. When the tables then had the block, the rows of
+`heldBy` did not change, the wallet said nothing, and nothing read again.
+The test that orders the two that way
+(`tests/purse.rs`, `a_market_paid_in_from_the_wallet_is_seen_in_the_wallets_figure_though_the_wallet_hears_the_block_last`)
+was red on the plugin as it was (500 and 500 shown where 490 and 498 were
+left) and is green now.
+
+THE MEND: NO CALL READS A FIGURE. The plugin keeps ONE more live query on
+the wallet's plugin, `userBalances(tokens) { units }` (`seam_purse.rs`,
+prepared against the wallet's schema; `lib.rs::purse_watch`,
+`purse_said`), and `Balance.wallet` and `hasPermission.read` are drawn
+from what it last said (`query.rs`, `Purse`). The calls `sources_of_user`,
+and every re-read after an action or at the wallet's word of `heldBy`, are
+taken out; no second path is left. The plugin has no timer for it and the
+page none: the wallet says a figure when its tables move.
+
+- THE READ GRANT IS THE SAME ONE. The wallet answers `userBalances` to
+  another app's plugin under the grant the page already asks for ("Let
+  @ex read these"); a live query asks the person nothing. Without the
+  grant the field fails in the wallet's words (`not-granted: ...`): the
+  figure is null ("—") and `hasPermission.read` false, and the query
+  STANDS, so the grant given in the wallet's page brings the figures by
+  itself, and a grant taken back takes them away.
+- A LIVE QUERY NEEDS NO PAGE CALL BEHIND IT (the wallet's callers' rule,
+  8.1): what 8.4 said of the figure after a transaction the plugin started
+  no longer holds.
+- NOT SAID IS NOT 0 AND NOT "MAY NOT READ". Until the wallet's first
+  answer a query that wants the figure waits. A figure of nothing is a
+  figure (0, drawn as 0). A token that is no token of the wallet's is null.
+- THE ORDER OF THE TWO ANSWERS DOES NOT MATTER: the wallet's answer that
+  comes after the action's own answer, before it, or with no action of the
+  exchange at all (a payment from another device) ends on the wallet's
+  figure, with no press.
+- ANOTHER PERSON, OR NOBODY. At a sign-in of another account, and at
+  sign-out, the query is withdrawn and the picture's figures dropped
+  before anything is answered; an answer for the person before that
+  arrives late is not taken.
+- A QUERY THAT ENDED, or a field failure that is not the grant's, leaves
+  the answers not followed ("Not live") and is opened again only by the
+  person's action or a navigation (`again`, `refresh`), as `heldBy` is.
+- ONE QUERY FOR EVERY TOKEN IN VIEW, at most 100 (the wallet's bound);
+  a view of more fails in words. The query is withdrawn and opened anew
+  when a token comes into view (a new market's shares the person holds),
+  and only then: each opening names more tokens than the one before
+  (the join: four openings for five tokens over its whole stream). Cost
+  on the wallet's side: one read of its own table a token for each
+  opening and each change it hears.
+- WHICH TOKENS THE WALLET LISTS (`walletTokens`) IS STILL A CALL
+  (`balances_of_user`, membership only: no figure is taken from it). The
+  wallet has no live list. It is read when a view opens it, when the
+  live answer says a figure moved while such a view is open, and when the
+  grant is given. A token that comes into a wallet row the plugin never
+  asked about, with no figure in view moving, is listed at the next of
+  those.
+
+TESTS (`tests/purse.rs`, `tests/intents.rs`, `tests/seam.rs`; the join's
+`fold.rs` holds the figure to the real token service's row at every step
+of a seeded stream). Twenty-one faults were planted in the implementation
+alone, one at a time, and each went red: `build/runs/h5-purse-faults.log`.
