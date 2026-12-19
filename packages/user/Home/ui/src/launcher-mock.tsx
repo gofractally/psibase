@@ -49,10 +49,6 @@
 //   #signed-elsewhere-many three were (one of them told twice, and one more applied as another account)
 //   #signed-elsewhere-none one was, and no app may read the record
 //   #signed-elsewhere-long one was, as an account with the longest name the chain takes (24 characters), signed in
-//   #signed-elsewhere-role the person acts in a role: one was applied as them, two as the role's account (a line of
-//                          its own, which says that account), and one more as an account that is neither
-//   #signed-elsewhere-role-left   from that state: the person leaves the role while Home is open (nothing else of the
-//                          page changes, and nothing starts anew)
 //   #signed-missed         Home is opened after one was applied while it was closed, three days ago
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
@@ -144,9 +140,8 @@ const READERS = (): SignedLine[] => [
     { app: "mail", allowed: true, at: 1 },
     { app: READER, allowed: true, at: 2 },
 ];
-/** An account with the longest name the chain takes (24 characters), and the account of the role the person acts in where a state says they act in one. */
+/** An account with the longest name the chain takes (24 characters). */
 const LONG_PERSON = "maria-fernanda-castillo9";
-const ROLE_IN_USE = "acme-treasury";
 /** The id of the sample's `n`th transaction that this browser did not send (64 hex digits). */
 const SENT_ELSEWHERE = (n: number) => String(n).repeat(64);
 /** And of the `n`th that was applied while Home was closed; when the newest of those was heard of (three days before now); and how many the sample's supervisor has where it has more than it lists. */
@@ -283,9 +278,8 @@ const sheets = sheetTurns();
 const sheet = mountBackground($("bg-root"), sheets);
 const readSheet = mountSigned($("signed-root"), sheets);
 const notice = mountNotices($("bg-notice-root"));
-/** Who the sample is signed in as where no state says another; and the account of the role in use (none: the person acts as themselves). */
+/** Who the sample is signed in as where no state says another. */
 const PERSON = dummy.data.account;
-let acting: string | undefined;
 /** The list of notices starts empty whenever this is another. */
 let noticesFrom = 0;
 /** What the apps submitted in the background, in order (noted on the page for whoever reads it), and whose turn it is at the strip's "Acts". */
@@ -414,7 +408,6 @@ const draw = () => {
                 draw();
             },
         },
-        acting,
     );
     launcher.draw(`${dummy.data.account} ${turn}`, {
         apps,
@@ -529,11 +522,6 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    // (THE ROLE IS LEFT WHILE HOME IS OPEN: the notices are told so, and nothing else of the page changes or starts anew.)
-    if (location.hash === "#signed-elsewhere-role-left") {
-        acting = undefined;
-        return draw();
-    }
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
@@ -546,13 +534,11 @@ const toState = () => {
     dummy.data.signed = !lined ? [] : rest === "-none" ? [{ app: READER, allowed: false, at: 2 }] : READERS();
     // (What the supervisor's frame says it has: all of it, but where Settings is opened under one that has no leave to give.)
     dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);
-    // (Who is signed in: the sample's person, but in the state of an account with the longest name there is. And the role
-    // they act in: none, but in the state that says one.)
+    // (Who is signed in: the sample's person, but in the state of an account with the longest name there is.)
     const was = dummy.data.account;
     dummy.data.account = word === "signed-elsewhere" && rest === "-long" ? LONG_PERSON : PERSON;
     // (The bar says who is signed in: drawn again where that is another account than it said.)
     if (dummy.data.account !== was) fillTop();
-    acting = word === "signed-elsewhere" && rest === "-role" ? ROLE_IN_USE : undefined;
     // (What was applied as the account while Home was closed: the supervisor's rows, the newest first, written before the
     // notice asks for them.)
     dummy.data.elsewhere = [];
@@ -610,11 +596,6 @@ const toState = () => {
         dummy.signedSeen(SENT_ELSEWHERE(1));
         if (rest === "-many") {
             for (const n of [2, 2, 3]) dummy.signedSeen(SENT_ELSEWHERE(n));
-            dummy.signedSeen(SENT_ELSEWHERE(4), { account: "somebody-else" });
-        }
-        // (In a role: two more as the role's account, and one as an account the person neither is nor acts as.)
-        if (rest === "-role") {
-            for (const n of [2, 3]) dummy.signedSeen(SENT_ELSEWHERE(n), { account: ROLE_IN_USE });
             dummy.signedSeen(SENT_ELSEWHERE(4), { account: "somebody-else" });
         }
         draw();

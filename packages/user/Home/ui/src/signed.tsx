@@ -216,10 +216,9 @@ export const whenOf = (at: number, now: number = Date.now()) => {
     return `${then.toLocaleDateString([], { day: "numeric", month: "short", ...(then.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) })}, ${timeOf(at)}`;
 };
 
-/** `notices`: the person's notice (signed-core.ts), heard since before this was first drawn; or, with `role`, that of the role they act in: the same line under a name of its own. */
-export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices; role?: boolean }) {
+/** `notices`: the person's notice (signed-core.ts), heard since before this was first drawn. */
+export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices }) {
     const { notices } = props;
-    const id = props.role ? "signed-elsewhere-role" : "signed-elsewhere";
     const seen = useSyncExternalStore(notices.subscribe, notices.snapshot, notices.snapshot);
     const line = useRef<HTMLElement>(null);
     const up = seen !== undefined;
@@ -256,12 +255,12 @@ export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices;
         </>
     );
     return (
-        <article className="bg-notice signed-notice" id={id} data-count={seen.count} ref={line}>
+        <article className="bg-notice signed-notice" id="signed-elsewhere" data-count={seen.count} ref={line}>
             {seen.open ? (
                 // (An app may read the record: the line is the press that opens it, and says which app, by its account.)
                 <button
                     className="grow signed-open"
-                    id={`${id}-open`}
+                    id="signed-elsewhere-open"
                     type="button"
                     data-app={seen.open}
                     onClick={() => {
@@ -282,26 +281,10 @@ export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices;
     );
 }
 
-/** No role is in use: no notice of one. */
-const NO_ROLE = { subscribe: () => () => undefined, snapshot: () => undefined };
-
-/**
- * THE DOCK'S NOTICES, one list: Home's own line of a transaction this browser did not send first, then a line for each
- * app that submitted in the background. `acting`: the notice of the role the person acts in, where they act in one:
- * A LINE OF ITS OWN UNDER THE PERSON'S, which says the role's account (a line says one account).
- */
-export function Notices(props: NoticePage & SignedNoticePage & { notices: BackgroundNotices; seen: SignedNotices; acting?: SignedNotices }) {
-    const acting = props.acting ?? NO_ROLE;
+/** THE DOCK'S NOTICES, one list: Home's own line of a transaction this browser did not send first, then a line for each app that submitted in the background. */
+export function Notices(props: NoticePage & SignedNoticePage & { notices: BackgroundNotices; seen: SignedNotices }) {
     const line = useSyncExternalStore(props.seen.subscribe, props.seen.snapshot, props.seen.snapshot);
-    const role = useSyncExternalStore(acting.subscribe, acting.snapshot, acting.snapshot);
-    const first =
-        line || role ? (
-            <>
-                {line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : null}
-                {role && props.acting ? <SignedNotice notices={props.acting} role named={props.named} open={props.open} /> : null}
-            </>
-        ) : undefined;
-    return <BackgroundNoticeList notices={props.notices} app={props.app} capacity={props.capacity} first={first} />;
+    return <BackgroundNoticeList notices={props.notices} app={props.app} capacity={props.capacity} first={line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : undefined} />;
 }
 
 /**
@@ -312,28 +295,18 @@ export const mountNotices = (into: HTMLElement) => {
     const root = createRoot(into);
     into.classList.add("bg-notice-root");
     let of: { whose: string; notices: BackgroundNotices; seen: SignedNotices; stop: () => void } | undefined;
-    /** The notice of the role the person acts in, heard since that role was first said here. */
-    let acting: { account: string; seen: SignedNotices; stop: () => void } | undefined;
-    const left = () => {
-        acting?.stop();
-        acting = undefined;
-    };
-    /** The device's own notification as well, only where the person has allowed Home's before: never asked for here. */
-    const raised = (account: string) => (sentence: string) => void raiseOnDevice(typeof Notification === "undefined" ? undefined : Notification, account, sentence);
     return {
         /**
          * `whose`: whose notices these are (another: another list, which starts empty); they are heard from this call
-         * on. `account`: who Home is signed in as. What was applied as them while Home was closed is asked for once,
-         * for each `whose`. `role`: the account of the role they act in, where they act in one: A TRANSACTION THAT
-         * THIS BROWSER DID NOT SEND IS TOLD FOR THOSE TWO ACCOUNTS AND NO OTHER, each in a line that says which. A
-         * role's is heard from the call that first says it until one says another, or none; entering one asks nothing.
+         * on. `account`: who Home is signed in as, the only account a transaction that this browser did not send is
+         * told for. What was applied as them while Home was closed is asked for once, for each `whose`.
          */
-        draw(whose: string, account: string, hooks: Pick<BackgroundHooks, "backgroundActs"> & Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, page: NoticePage & SignedNoticePage, role?: string) {
+        draw(whose: string, account: string, hooks: Pick<BackgroundHooks, "backgroundActs"> & Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, page: NoticePage & SignedNoticePage) {
             if (of?.whose !== whose) {
                 of?.stop();
-                left();
                 const notices = backgroundNotices(hooks);
-                const seen = signedNotices(hooks, account, raised(account));
+                // (The device's own notification as well, only where the person has allowed Home's before: never asked for here.)
+                const seen = signedNotices(hooks, account, (sentence) => void raiseOnDevice(typeof Notification === "undefined" ? undefined : Notification, account, sentence));
                 const [unheard, unseen] = [notices.start(), seen.start()];
                 of = {
                     whose,
@@ -345,20 +318,11 @@ export const mountNotices = (into: HTMLElement) => {
                     },
                 };
             }
-            const as = role === account ? undefined : role;
-            if (acting?.account !== as) {
-                left();
-                if (as !== undefined) {
-                    const seen = signedNotices(hooks, as, raised(as), "role");
-                    acting = { account: as, seen, stop: seen.start() };
-                }
-            }
-            root.render(<Notices key={whose} notices={of.notices} seen={of.seen} acting={acting?.seen} {...page} />);
+            root.render(<Notices key={whose} notices={of.notices} seen={of.seen} {...page} />);
         },
         /** Nobody is signed in, or the list is to start empty: no notice, and nothing is heard. */
         clear() {
             of?.stop();
-            left();
             of = undefined;
             root.render(null);
         },

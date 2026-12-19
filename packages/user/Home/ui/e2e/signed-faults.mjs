@@ -39,16 +39,14 @@ const FAILED_SAID = `            el("p", { class: "said", id: "signed-failed", r
 const NOTICE_GROUND = "border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text);";
 const SHEET_GROUND = "padding: 16px 14px 0; background: var(--bar); color: var(--text);";
 const HELD = "#signed-ask .row .press { animation: signed-held 1.25s steps(1, end); }";
-const RAISED = "const seen = signedNotices(hooks, account, raised(account));";
+const RAISED = "const seen = signedNotices(hooks, account, (sentence) => void raiseOnDevice(typeof Notification === \"undefined\" ? undefined : Notification, account, sentence));";
 /** Whether the person can see the notice's line, as the view says it (signed.tsx); and what the notice does when its line has been in view (signed-core.ts). */
 const IN_VIEW = `const say = () => notices.seen(within && document.visibilityState === "visible" && !drawn.closest("[inert]"));`;
 const HELD_SEEN = "            shown(these);\n            hold();\n        }, SIGNED_HOLD_MS);\n";
 const SAYS = "        void hooks.signedTold(owed.splice(0, TOLD_MAX)).then(after, after);\n";
 const MISSED_JOIN = "                    if (mine !== starts || stopped || !said.ok) return;\n";
-/** What was missed is asked for the person and never for a role (signed-core.ts); and Home's reader of the frame's notice reads the account by the account's rule (signed-wire.ts). */
-const ASKS_MISSED = `            const missed = of === "role" ? undefined : hooks.signedMissed();\n`;
+/** Home's reader of the frame's notice reads the account by the account's rule (signed-wire.ts). */
 const WIRE = "src/signed-wire.ts";
-const ROLE_LINE = "{role && props.acting ? <SignedNotice notices={props.acting} role named={props.named} open={props.open} /> : null}";
 
 /** The apps' lines in the list of notices, as background.tsx writes them. */
 const APPS_LINES = `            {lines.map((line) => {
@@ -217,7 +215,7 @@ const FAULTS = [
     { name: "an error is thrown whenever Home's notice is drawn", file: TSX, find: "    if (!seen) return null;\n    const words = (\n", put: `    if (!seen) return null;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n    const words = (\n` },
     // ---- what was applied while Home was closed ----
     { name: "what was applied while Home was closed is asked for and not shown", file: CORE, find: MISSED_JOIN, put: MISSED_JOIN.replace("!said.ok) return;", "said.ok) return;") },
-    { name: "what was missed is asked for twice", file: CORE, find: ASKS_MISSED, put: `            void hooks.signedMissed();\n${ASKS_MISSED}` },
+    { name: "what was missed is asked for twice", file: CORE, find: "            const missed = hooks.signedMissed();\n", put: "            void hooks.signedMissed();\n            const missed = hooks.signedMissed();\n" },
     { name: "one that is told of now and is listed as missed is counted twice", file: CORE, find: "const fresh = said.missed.filter((row) => !ids.has(row.id));", put: "const fresh = said.missed;" },
     { name: "that the supervisor has more than it lists is not said", file: CORE, find: "                    if (told && said.more) told.more = true;\n", put: "" },
     { name: "the line says more than 50 whatever the supervisor said", file: CORE, find: "more: told?.more ?? false };", put: "more: true };" },
@@ -238,18 +236,9 @@ const FAULTS = [
     { name: "every id the person has seen goes in one call", file: CORE, find: SAYS, put: SAYS.replace("owed.splice(0, TOLD_MAX)", "owed.splice(0)") },
     { name: "what the person was said to have seen is said again", file: CORE, find: "const unseen = () => [...rows.values()].filter((row) => !row.shown);", put: "const unseen = () => [...rows.values()];" },
     { name: "the page's notice is not handed the way to say what was seen", file: MOCK, find: "signedMissed: reading.signedMissed, signedTold: reading.signedTold },", put: "signedMissed: reading.signedMissed, signedTold: () => Promise.resolve({ ok: true }) }," },
-    // ---- whose it was: an account of any length the chain takes; in a role, the role's account in a line of its own ----
+    // ---- whose it was: an account of any length the chain takes ----
     { name: "the notice's sentence is kept on one line", file: BGCSS, find: ".bg-notice b { font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }", put: ".bg-notice b { font-size: 14px; line-height: 1.3; white-space: nowrap; }" },
     { name: "the reader holds the account to the app's pattern", file: WIRE, find: "!accountNamePattern.test(said.account)) return undefined;", put: "!APP.test(said.account)) return undefined;" },
-    { name: "the role's line is not drawn", file: TSX, find: ROLE_LINE, put: "{null}" },
-    { name: "the role's line is drawn where the person's has one, and not alone", file: TSX, find: "        line || role ? (\n", put: "        line ? (\n" },
-    { name: "the role's line has the name of the person's line", file: TSX, find: `const id = props.role ? "signed-elsewhere-role" : "signed-elsewhere";`, put: `const id = "signed-elsewhere";` },
-    { name: "the role's line stands over the person's", file: TSX, find: `                {line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : null}\n                ${ROLE_LINE}\n`, put: `                ${ROLE_LINE}\n                {line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : null}\n` },
-    { name: "the role's notice asks what was missed", file: CORE, find: ASKS_MISSED, put: "            const missed = hooks.signedMissed();\n" },
-    { name: "the role's notice is the person's over again", file: TSX, find: `const seen = signedNotices(hooks, as, raised(as), "role");`, put: `const seen = signedNotices(hooks, account, raised(account), "role");` },
-    { name: "the page's notices are not told the role in use", file: MOCK, find: "        acting,\n    );", put: "    );" },
-    { name: "a role's line stays when the role is left", file: TSX, find: "            if (acting?.account !== as) {\n", put: "            if (!acting && as !== undefined) {\n" },
-    { name: "leaving a role starts the person's notice anew", file: TSX, find: "            const as = role === account ? undefined : role;\n", put: "            const as = role === account ? undefined : role;\n            if (acting && as === undefined) {\n                of.stop();\n                const again = signedNotices(hooks, account, raised(account));\n                of = { ...of, seen: again, stop: again.start() };\n            }\n" },
     // ---- under a supervisor whose frame names no such call ----
     { name: "a supervisor whose frame names no such call lists its lines all the same", file: DUMMY, find: `signedList: watch("signedList", () => (named.includes("signed") ? `, put: `signedList: watch("signedList", () => (named.length >= 0 ? ` },
     { name: "the page says of every supervisor that it names everything", file: MOCK, find: `dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);`, put: `dummy.names(["signed", "signed-elsewhere"]);` },

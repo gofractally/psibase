@@ -9,8 +9,8 @@
 //   - the dock's answer is the app's line, written on the channel the question came on;
 //   - the list is the frame's live one, on the dock's own channel, let go of with `signed-unwatch`;
 //   - a switch is a line written on the dock's own channel, and every refusal comes back as its word;
-//   - a transaction this browser did not send is taken on whichever channel it comes, for an account the dock is
-//     entered as (who it is signed in as, of whatever length the chain takes; in a role, the role's account too), with
+//   - a transaction this browser did not send is taken on whichever channel it comes, for who the dock is signed in as
+//     (of whatever length the chain takes; a role's account is not that, while the role is in use as at any time), with
 //     its row's place in the record;
 //   - what the frame's hello does not name is not sent to it;
 //   - what the person was not told of is asked once (`signed-missed`), and what they were shown is said
@@ -66,6 +66,9 @@ const asks = (app: string, ask = 1, session = SESSION) => ({ kind: "dock-signed-
 const over = (ask = 1, session = SESSION) => ({ kind: "dock-signed-over", session, ask });
 const ID = "0123456789abcdef".repeat(4);
 const seen = (account = "alice1", more: object = {}) => ({ kind: "dock-signed-elsewhere", session: 7, account, id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24), ...more });
+/** The account of a role the person acts in, where a test says they act in one; and what the log says of a notice that names an account the dock is not signed in as. */
+const ROLE = "acme-treasury";
+const NOT_WHO = (account: string) => `a notice of a transaction applied as ${account}, who is not who Home is signed in as, was dropped`;
 const state = (session: number, user = "alice1") => ({ kind: "state", state: { user, status: session ? "live" : "starting", session } });
 const turn = () => Promise.resolve().then(() => undefined);
 
@@ -708,11 +711,11 @@ describe("a transaction applied as the account that this browser did not send: t
         expect(heard).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) }]);
         expect([told, dropped]).toEqual([[], []]);
     });
-    it("ONLY FOR AN ACCOUNT THE DOCK IS ENTERED AS: one that names another account is dropped and said in the log", () => {
+    it("ONLY FOR WHO THE DOCK IS SIGNED IN AS: one that names another account is dropped and said in the log", () => {
         const { heard, dropped, says } = made();
         says("dock", seen("bob22"));
         expect(heard).toEqual([]);
-        expect(dropped).toEqual(["a notice of a transaction applied as bob22, which is not an account Home is entered as, was dropped"]);
+        expect(dropped).toEqual([NOT_WHO("bob22")]);
     });
     it("nobody is signed in: dropped", () => {
         const { heard, dropped, says } = made({ who: () => null });
@@ -729,36 +732,36 @@ describe("a transaction applied as the account that this browser did not send: t
         const long = "a".repeat(24);
         const { heard, dropped, says } = made({ who: () => long });
         says("dock", seen(long.slice(0, 18)));
-        expect([heard, dropped]).toEqual([[], [`a notice of a transaction applied as ${long.slice(0, 18)}, which is not an account Home is entered as, was dropped`]]);
+        expect([heard, dropped]).toEqual([[], [NOT_WHO(long.slice(0, 18))]]);
     });
-    // IN A ROLE the dock is entered as the person and as the role's account (`actsAs`): the frame tells it of either.
-    it("IN A ROLE: one applied as the role's account is heard, as the frame said it", () => {
-        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
-        says("dock/appstore", seen("acme-treasury"));
-        expect([heard, dropped]).toEqual([[{ kind: "dock-signed-elsewhere", session: 7, account: "acme-treasury", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) }], []]);
+    // WHILE THE PERSON ACTS IN A ROLE the dock is signed in as the person still (`who`); the role's account is on the
+    // stack (`onStack`) and is what an app's page is told (`shownTo`), and the host of such a page says that account
+    // in its state. NOTHING OF THE SUPERVISOR'S LISTENS AS A ROLE'S ACCOUNT: its frame posts the notice for the person
+    // alone, naming the person (Supervisor SIGNED-LOG.md, "Not built"). One that names the role's account is another
+    // account's, as at any time.
+    const inRole = () => {
+        const c = made({ onStack: (account) => account === ROLE, shownTo: () => ROLE });
+        const page = c.opens(3, "activity");
+        c.says(page, state(SESSION, ROLE));
+        return { ...c, page };
+    };
+    it("WHILE A ROLE IS IN USE, ONE THAT NAMES THE ROLE'S ACCOUNT IS DROPPED AND SAID IN THE LOG, on the dock's channel and on that of a page that is told the role", () => {
+        const { heard, dropped, says, page } = inRole();
+        says("dock", seen(ROLE));
+        says(page, seen(ROLE, { id: ID.replace("0", "f") }));
+        expect([heard, dropped]).toEqual([[], [NOT_WHO(ROLE), NOT_WHO(ROLE)]]);
     });
-    it("in a role, one applied as the person is heard as it is with none", () => {
-        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
+    it("while a role is in use, one applied as the person is heard as it is with none, on either of those channels", () => {
+        const { heard, dropped, says, page } = inRole();
         says("dock", seen("alice1"));
-        expect([heard.map((event) => (event as SignedElsewhere).account), dropped]).toEqual([["alice1"], []]);
-    });
-    it("in a role, one applied as an account that is neither the person nor the role is dropped and said in the log", () => {
-        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
-        says("dock", seen("bob22"));
-        expect([heard, dropped]).toEqual([[], ["a notice of a transaction applied as bob22, which is not an account Home is entered as, was dropped"]]);
-    });
-    it("THE ROLE IS LEFT: one applied as its account after that is dropped and said in the log; the one before was heard", () => {
-        let role: string | null = "acme-treasury";
-        const { heard, dropped, says } = made({ actsAs: () => role });
-        says("dock", seen("acme-treasury"));
-        role = null;
-        says("dock", seen("acme-treasury", { id: ID.replace("0", "f") }));
-        expect([heard.map((event) => (event as SignedElsewhere).id), dropped]).toEqual([[ID], ["a notice of a transaction applied as acme-treasury, which is not an account Home is entered as, was dropped"]]);
-    });
-    it("nobody is signed in, whatever role is said: one applied as that role's account is dropped", () => {
-        const { heard, dropped, says } = made({ who: () => null, actsAs: () => "acme-treasury" });
-        says("dock", seen("acme-treasury"));
-        expect([heard, dropped]).toEqual([[], ["a notice of a transaction applied as acme-treasury, which is not an account Home is entered as, was dropped"]]);
+        says(page, seen("alice1", { id: ID.replace("0", "f") }));
+        expect([heard.map((event) => [(event as SignedElsewhere).account, (event as SignedElsewhere).id]), dropped]).toEqual([
+            [
+                ["alice1", ID],
+                ["alice1", ID.replace("0", "f")],
+            ],
+            [],
+        ]);
     });
     it.each([
         ["an id that is no transaction's", { id: "abc" }],
@@ -842,14 +845,6 @@ describe("WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT, and what it na
         const before = frame.contentWindow.postMessage.mock.calls.length;
         for (const hear of listeners) hear({ source: frame.contentWindow, origin: "https://supervisor.example", data: { type: READY, protocol: PROTOCOL, answers: WITH, signedReader: "activity" } });
         expect([before, frame.contentWindow.postMessage.mock.calls.map((call) => (call[0] as { action: string }).action)]).toEqual([0, ["open", "background-list", "signed-list", "signed-missed"]]);
-    });
-    it("HOME'S PAGE SAYS THE ROLE IN USE FROM ONE PLACE (main.ts `actsAs`: the account in use, where the person acts in a role), to the door, which keeps a notice by it, and to the notices, which draw a line for it", () => {
-        const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
-        expect([
-            main.includes("const actsAs = (): string | null => (who && rolePath.length ? inUse(who, rolePath) : null);\n"),
-            /\n {8}onStack: [^\n]*\n {8}actsAs,\n/.test(main),
-            /\n {4}backgroundNotice\.draw\(who, who, hooks, \{[^\n]*\}, actsAs\(\) \?\? undefined\);\n/.test(main),
-        ]).toEqual([true, true, true]);
     });
     it("NOTHING OF HOME'S READS WHICH APP THE HELLO NAMES AS THE READER (`signedReader`): no file of its source has the word", () => {
         const folder = new URL("./", import.meta.url);

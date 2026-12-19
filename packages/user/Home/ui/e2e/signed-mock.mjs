@@ -9,8 +9,8 @@
 // The states are the page's own addresses (src/launcher-mock.tsx): #signed-ask, #signed-ask-long, #signed-ask-after,
 // #signed-ask-refused, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
 // #settings/apps/activity-failed, #settings/apps/activity-other, #settings/apps/activity-absent, #signed-ask-settings,
-// #signed-elsewhere, #signed-elsewhere-many, #signed-elsewhere-none, #signed-elsewhere-long, #signed-elsewhere-role,
-// #signed-elsewhere-role-left, #signed-missed, #signed-missed-many, #signed-missed-more, #signed-missed-asked. A page that
+// #signed-elsewhere, #signed-elsewhere-many, #signed-elsewhere-none, #signed-elsewhere-long, #signed-missed,
+// #signed-missed-many, #signed-missed-more, #signed-missed-asked. A page that
 // gives up its question is the strip's "Ends" at the foot of the page, an app that asks to act in the background its
 // "Ask", and one that submits a transaction in the background its "Acts".
 //
@@ -26,8 +26,8 @@
 //
 // WHAT THIS CANNOT SHOW: the supervisor (the dummy answers in its place: nothing here is asked of it; what its frame
 // names, and that a notice without its row's name is dropped, are the carry's, held by its unit tests; so is which
-// account's notice the dock keeps: the dummy tells every one that Home's reader reads, and the lines take their own);
-// entering and leaving a role (a state says the role in use; Home's own menu of roles is not here); a question
+// account's notice the dock keeps, the person's and no role's: the dummy tells every one that Home's reader reads, and
+// the line takes its own); a question
 // that comes from a real app's page; the device's own notification (a stand-in for the browser's `Notification` is
 // put in the page, and what is raised on it is read); a page the person is really not looking at (a headless browser
 // has none: one part tells the page it is hidden, until the walk says it is looked at); a real finger; real Safari
@@ -69,10 +69,9 @@ const ELSEWHERE = (count) => (count === 1 ? `A transaction was applied as @${ME}
 const MORE_THAN_LISTED = `More than 50 transactions were applied as @${ME} that were not sent from this browser.`;
 /** The id of the sample's `n`th transaction that was applied while Home was closed (src/launcher-mock.tsx `SENT_MISSED`). */
 const MISSED_ID = (n) => n.toString(16).padStart(64, "0");
-/** The id of the sample's `n`th transaction that this browser did not send, as the page says it; the sample's account with the longest name the chain takes (24 characters); and the role the person acts in, in the state that says one. */
+/** The id of the sample's `n`th transaction that this browser did not send, as the page says it; and the sample's account with the longest name the chain takes (24 characters). */
 const ELSEWHERE_ID = (n) => String(n).repeat(64);
 const LONG_PERSON = "maria-fernanda-castillo9";
-const ROLE = "acme-treasury";
 const AS = (account, count) => (count === 1 ? `A transaction was applied as @${account} that was not sent from this browser.` : `${count} transactions were applied as @${account} that were not sent from this browser.`);
 const HOLD_MS = 1200;
 /** The app whose page reads the record, and the one with the longest account and a long name: each as Home names it. */
@@ -682,21 +681,8 @@ async function nobodyReads(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// WHOSE IT WAS: an account of any length the chain takes; and, in a role, the role's account in a line of its own.
+// WHOSE IT WAS: an account of any length the chain takes.
 // ---------------------------------------------------------------------------------------------------------
-/** The lines of Home's own in the list of notices, top to bottom: each one's id, its sentence, its count, where it stands and its presses. */
-const ownLines = (page) =>
-    page.evaluate(() =>
-        [...document.querySelectorAll("#bg-notices .signed-notice")].map((line) => ({
-            id: line.id,
-            what: line.querySelector(".bg-notice-what")?.textContent ?? null,
-            count: line.dataset.count,
-            top: line.getBoundingClientRect().top,
-            bottom: line.getBoundingClientRect().bottom,
-            presses: [...line.querySelectorAll("button")].map((press) => press.id || press.getAttribute("aria-label")),
-        })),
-    );
-
 async function longAccount(t) {
     const { page, check } = t;
     const up = await noticeIs(page, 1);
@@ -721,58 +707,6 @@ async function longAccount(t) {
     check(said && same(told.map((call) => call.ids), [[ELSEWHERE_ID(1)]]), `in view for Home's moment, the supervisor is told the person has seen that transaction (${told.length} call(s))`);
     await pressOn(t, "#signed-elsewhere > .ask-x", "the ×");
     check(await noticeGone(page), "the × closes it");
-    noErrors(t);
-}
-
-async function inRole(t) {
-    const { page, check, scheme } = t;
-    await until(page, () => document.querySelectorAll("#bg-notices .signed-notice").length === 2);
-    let lines = await ownLines(page);
-    check(
-        same(lines.map((line) => [line.id, line.what]), [
-            ["signed-elsewhere", AS(ME, 1)],
-            ["signed-elsewhere-role", AS(ROLE, 2)],
-        ]) && lines[1]?.top >= lines[0]?.bottom - 1,
-        `the person acts in a role; one was applied as them, two as the role's account and one as an account that is neither: Home's line for the person, and under it a line of the role's own, which says the role's account and counts only its two (${lines.map((line) => line.what).join(" | ")})`,
-    );
-    const whole = [await seen(t, "#signed-elsewhere", "the person's line", false), await seen(t, "#signed-elsewhere-role", "the role's line", false), await seen(t, "#signed-elsewhere-role-open", "the role's line's press"), await seen(t, "#signed-elsewhere-role > .ask-x", "the role's line's ×")];
-    const look = await page.evaluate(() => {
-        const line = document.getElementById("signed-elsewhere-role");
-        return line && { ground: getComputedStyle(line).backgroundColor, words: getComputedStyle(line.querySelector(".bg-notice-what")).color };
-    });
-    check(whole.every(Boolean) && same(lines[1]?.presses, ["signed-elsewhere-role-open", "Close"]) && look?.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5, `both lines are whole in the window, the role's with a press and a × of its own, in the device's scheme, ${scheme} (${JSON.stringify(lines[1]?.presses)}, ${look?.ground})`);
-    await t.picture(`notice-role-${scheme}`);
-    // ---- in view for Home's moment: the supervisor is told of each line's own, and was asked what was missed once ----
-    const said = await toldIs(page, 2);
-    const [told, asked] = [await toldSeen(page), await missedAsked(page)];
-    const calls = told.map((call) => call.ids.join()).sort();
-    check(said && same(calls, [ELSEWHERE_ID(1), [ELSEWHERE_ID(2), ELSEWHERE_ID(3)].join()].sort()) && asked.length === 1, `in view for Home's moment, the supervisor is told the person has seen each line's transactions, a call for each line; what was missed was asked for once, for the person, and the role asked nothing (${told.length} call(s), asked ${asked.length} time(s))`);
-    // ---- the × of the role's line closes it alone ----
-    await pressOn(t, "#signed-elsewhere-role > .ask-x", "the × of the role's line");
-    await until(page, () => !document.getElementById("signed-elsewhere-role"));
-    lines = await ownLines(page);
-    check(same(lines.map((line) => [line.id, line.what]), [["signed-elsewhere", AS(ME, 1)]]) && (await inFront(page)) === "home", `the × of the role's line closes that line and nothing else: the person's stays, and nothing is opened (${lines.map((line) => line.id).join(", ")})`);
-    // ---- THE ROLE IS LEFT WHILE HOME IS OPEN: its line goes; the person's is the same line, and nothing is asked anew ----
-    await t.address("#signed-elsewhere-role");
-    await until(page, () => document.querySelectorAll("#bg-notices .signed-notice").length === 2);
-    await toldIs(page, 2);
-    const before = { lines: (await ownLines(page)).map((line) => line.id), asked: (await missedAsked(page)).length, told: (await toldSeen(page)).length };
-    await page.goto(`${address}#signed-elsewhere-role-left`);
-    const left = await until(page, () => !document.getElementById("signed-elsewhere-role"));
-    lines = await ownLines(page);
-    const after = { asked: (await missedAsked(page)).length, told: (await toldSeen(page)).length };
-    check(
-        left && same(before, { lines: ["signed-elsewhere", "signed-elsewhere-role"], asked: 1, told: 2 }) && same(lines.map((line) => [line.id, line.what]), [["signed-elsewhere", AS(ME, 1)]]) && same(after, { asked: 1, told: 2 }),
-        `the person leaves the role while Home is open: the role's line goes, the person's stays as it was, and the supervisor is asked and told nothing anew (${before.lines.join(", ")} → ${lines.map((line) => line.id).join(", ")}; asked ${after.asked}, said ${after.told})`,
-    );
-    // ---- the × of the person's line closes it alone: the role's line stands by itself ----
-    await t.address("#signed-elsewhere-role");
-    await until(page, () => document.querySelectorAll("#bg-notices .signed-notice").length === 2);
-    await pressOn(t, "#signed-elsewhere > .ask-x", "the × of the person's line");
-    await until(page, () => !document.getElementById("signed-elsewhere"));
-    lines = await ownLines(page);
-    const alone = await seen(t, "#signed-elsewhere-role", "the role's line", false);
-    check(same(lines.map((line) => [line.id, line.what]), [["signed-elsewhere-role", AS(ROLE, 2)]]) && Boolean(alone), `the × of the person's line closes that line and nothing else: the role's line stays, alone in the list, whole in the window (${lines.map((line) => line.id).join(", ")})`);
     noErrors(t);
 }
 
@@ -941,7 +875,6 @@ const parts = [
     part("390 dark, several not sent here", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-elsewhere-many", tag: "390-elsewhere", notify: "granted" }, manyElsewhere),
     part("390, nobody may read", { width: 390, height: 844, touch: true, fragment: "#signed-elsewhere-none", tag: "390-none" }, nobodyReads),
     part("390, an account of 24 characters", { width: 390, height: 844, touch: true, fragment: "#signed-elsewhere-long", tag: "390-long-account" }, longAccount),
-    part("1280 dark, acting in a role", { width: 1280, height: 900, scheme: "dark", fragment: "#signed-elsewhere-role", tag: "1280-role" }, inRole),
     part("1280, one applied while Home was closed", { width: 1280, height: 900, fragment: "#signed-missed", tag: "1280-missed", notify: "granted", hidden: true }, oneMissed),
     part("390 dark, several while closed", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-missed-many", tag: "390-missed", notify: "granted" }, manyMissed),
     part("1280 dark, more than are listed", { width: 1280, height: 900, scheme: "dark", fragment: "#signed-missed-more", tag: "1280-missed-more" }, moreMissed),
