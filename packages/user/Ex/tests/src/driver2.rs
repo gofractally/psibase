@@ -13,10 +13,10 @@
 //!   (`ex.setOpen` of the value that stands: one `openChanged`, nothing
 //!   else) and cuts the block's events at the markers.
 //! - After every accepted step, BEFORE its outcome is compared: stage 1's
-//!   audit (I1 to I6), and what `actions-2.md` section 2 adds as far as
-//!   the build goes: I9, I10 (the wall), I13 (the transfers of section
-//!   6), I14 (the band), C1 (the clock of the market named, and of no
-//!   other).
+//!   audit (I1' to I6), and what `actions-2.md` section 2 adds as far as
+//!   the build goes: I9, I10 (the wall), I12 and I5' (the exit queue),
+//!   I13 (the transfers of section 6), I14 (the band), C1 (the clock of
+//!   the market named, and of no other).
 //! - Before step 0: `setParams(0, config.params over the defaults)`, then
 //!   `setOpen(config.open)`.
 //!
@@ -25,8 +25,10 @@
 //!
 //! NOT COMPARED, said once per vector: the final queries only the query
 //! service of stage 2 answers. Those that are a stored figure (`config {
-//! open }`, a market's `clock` and `params`, the defaults, `me.position`,
-//! `me.margin`) are compared with the service's own rows instead.
+//! open }`, a market's `clock`, `params` and `queue`, the defaults,
+//! `me.position`, `me.margin`, `me.exit`) are compared with the service's
+//! own rows instead; what `me.exit` computes (`waiting`, `claimable`) is
+//! the service's own `rules::queue::exit_figures`.
 
 use super::bench::*;
 use super::driver::{arg, fresh_chain, num, ratio_of, same, setup, Run, SHIFT, TEXTS};
@@ -240,12 +242,17 @@ fn audit_step(b: &Bench, was: &Before, sender: AccountNumber, action: &str, args
             faults.push(format!("D14: {} is on terms {}", address_text(&s.to), b.terms(s.token, s.to)));
         }
     }
+    let config = b.config2();
     // I13: the transfers of section 6.
     let most = match action {
         "take" if margin_mode => Some(was.max_levels as usize + 5),
         "take" | "payBack" => Some(was.max_levels as usize + 3),
         "toMargin" | "toSpot" | "withdrawMargin" | "credit" => Some(2),
         "poke" | "openMargin" | "setOpen" | "setParams" => Some(0),
+        // Rule 18: the shares; 18b: the two payments and the burn; 18c: and the shares that return.
+        "exitPool" if config.open & part::QUEUE != 0 => Some(1),
+        "claimExit" => Some(3),
+        "cancelExit" => Some(4),
         _ => None,
     };
     if let Some(most) = most.filter(|most| sent.len() > *most) {
@@ -258,7 +265,6 @@ fn audit_step(b: &Bench, was: &Before, sender: AccountNumber, action: &str, args
         _ => args.get("market").map(|m| num(m) as u32),
     }
     .filter(|id| *id != 0);
-    let config = b.config2();
     for (i, (m, pool)) in was.pools.iter().enumerate() {
         let (clock, now) = (b.clock(m.id), b.pool(m.id));
         // C1: once per market and block time, by an action that names the market, and by no other.
@@ -320,6 +326,7 @@ fn unshifted(run: &Run, e: &Value, blocks: &[(u32, u64)]) -> Value {
         }
         "poolChanged" => time(&mut e["fields"][6]),
         "clockChanged" => time(&mut e["fields"][2]),
+        "queueChanged" => time(&mut e["fields"][7]),
         "openChanged" => time(&mut e["fields"][2]),
         _ => {}
     }
@@ -617,6 +624,20 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
             let Some(p) = b.params(id) else { return Some(Err("the market has no parameters".into())) };
             return Some(Ok(json!({ "public": { "market": { "params": serde_json::to_value(p).unwrap() } } })));
         }
+        if query.contains("queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } }") {
+            // The market's row, and the generations its own list of the live ones names, each by its key.
+            let q = b.queue(id);
+            let mut live = Vec::new();
+            let mut waiting = 0u64;
+            for g in q.as_ref().map_or(&[][..], |q| &q.live[..]) {
+                let Some(gen) = b.qgen(id, *g) else { return Some(Err(format!("the queue lists the generation {g}, which has no row"))) };
+                waiting += gen.qr;
+                live.push(json!({ "generation": gen.g, "waiting": gen.qr.to_string(), "units": gen.qs.to_string(), "accBase": u256(&gen.acc_base), "accQuote": u256(&gen.acc_quote) }));
+            }
+            let (generation, retired, paid_at) = q.map_or((0, 0, 0), |q| (q.qg, q.retired, q.paid_at));
+            let paid_at = if paid_at >= SHIFT { paid_at - SHIFT } else { paid_at };
+            return Some(Ok(json!({ "public": { "market": { "queue": { "generation": generation, "waiting": waiting.to_string(), "retired": retired.to_string(), "paidAt": paid_at, "live": live } } } })));
+        }
     }
     if let (Some(user), Some(id)) = (super::queries::user_of(query), number_after(query, "(market: ")) {
         if query.contains("position(market:") && query.contains("{ held { base quote } debtShares lendOrders }") {
@@ -627,8 +648,28 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
             let has = b.margin(user, &b.market(id));
             return Some(Ok(json!({ "me": { "margin": [has[0], has[1]] } })));
         }
+        if query.contains("{ exit(market:") && query.contains("{ generation stake acc0Base acc0Quote taken { base quote } owed { base quote } sharesIn burnt waiting claimable { base quote } }") {
+            let exit = match b.exit(user, id) {
+                None => Value::Null,
+                Some(e) => {
+                    let Some(gen) = b.qgen(id, e.g) else { return Some(Err(format!("the exit is of generation {}, which has no row", e.g))) };
+                    let Some((waiting, claimable)) = crate::rules::queue::exit_figures(&e, &gen) else { return Some(Err("the exit's figures do not fit".into())) };
+                    json!({
+                        "generation": e.g, "stake": e.stake.to_string(), "acc0Base": u256(&e.acc0_base), "acc0Quote": u256(&e.acc0_quote),
+                        "taken": { "base": e.taken_base, "quote": e.taken_quote }, "owed": { "base": e.owed_base, "quote": e.owed_quote },
+                        "sharesIn": e.shares_in, "burnt": e.burnt, "waiting": waiting, "claimable": { "base": claimable[0], "quote": claimable[1] }
+                    })
+                }
+            };
+            return Some(Ok(json!({ "me": { "exit": exit } })));
+        }
     }
     None
+}
+
+/// A 256-bit figure as the vectors write it: its decimal digits.
+fn u256(v: &psio::pssz::Uint256) -> String {
+    crate::rules::queue::wide(v).to_string()
 }
 
 /// Plays one stage 2 vector file, or says why it is not played.

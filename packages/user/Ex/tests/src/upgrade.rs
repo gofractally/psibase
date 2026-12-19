@@ -22,7 +22,8 @@
 //!   defaults AS THEY STAND THEN (event 16) and starts its clock at the
 //!   pool's price and the block's time (event 8); a market not named
 //!   stays as it was;
-//! - stage 2's actions then work on the upgraded market.
+//! - stage 2's actions then work on the upgraded market, and once QUEUE
+//!   is open `exitPool` as stage 1 packs it joins the exit queue.
 
 use super::bench::*;
 use crate::params::part;
@@ -204,6 +205,21 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
     assert!(moved.error.is_none(), "toMargin on the upgraded market: {}", moved.error.unwrap_or_default());
     assert_eq!((b.at(quote, margin_row(EX, bob, m1)), b.terms(quote, margin_row(EX, bob, m1))), (1_000_000, TERMS_MARGIN));
     assert_eq!(b.position(bob, m1).map(|p| (p.held_base, p.held_quote)), Some((0, 1_000_000)));
+    b.sound();
+    assert_eq!(b.audit2(), Vec::<String>::new());
+
+    // 2f on the upgraded chain. Once QUEUE is open, `exitPool` AS STAGE 1
+    // PACKS IT joins the market's exit queue: the shares wait in QUEUE(M),
+    // nothing is paid, and `atLeast` is not read (more than any pool pays
+    // for the shares is accepted).
+    assert!(crate::Wrapper::push_from(&b.chain, EX).setOpen(part::MARGIN | part::BAND | part::QUEUE).trace.error.is_none());
+    let share = b.market(m1).share_token;
+    let (shares, had) = (b.spot(bob, share), (b.spot(bob, base), b.spot(bob, quote)));
+    assert!(shares > 1_000, "bob is a pool member: {shares}");
+    stage1(&b, bob, "exitPool", json!({ "market": m1, "shares": 1_000, "atLeast": { "base": 1_000_000_000_000_000u64, "quote": 1_000_000_000_000_000u64 } }));
+    assert_eq!((b.spot(bob, share), b.at(share, crate::rules::queue_row(EX, m1))), (shares - 1_000, 1_000), "the shares wait in QUEUE(M)");
+    assert_eq!((b.spot(bob, base), b.spot(bob, quote)), had, "rule 18 pays nothing at the request");
+    assert_eq!(b.exit(bob, m1).map(|e| (e.g, e.shares_in)), Some((1, 1_000)));
     b.sound();
     assert_eq!(b.audit2(), Vec::<String>::new());
     println!("upgrade: RUN from stage 1's package in the folder {}", std::env::var(STAGE1).unwrap());

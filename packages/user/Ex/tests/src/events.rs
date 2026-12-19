@@ -66,6 +66,21 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                 assert_eq!(audience, event_wire::Audience::of(&[e.account.value]), "positionChanged of {} is sent to {audience:?}", e.account);
                 ("positionChanged", vec![s(e.account), json!(e.market), s(e.heldBase), s(e.heldQuote), s(e.sharesBase), s(e.sharesQuote), json!(e.lendOrders)])
             }
+            ui::QUEUE_CHANGED => {
+                let e: ui::QueueChanged = psio::from_pssz(data).unwrap();
+                let wide = crate::rules::queue::wide;
+                ("queueChanged", vec![json!(e.market), json!(e.generation), s(e.QR), s(e.QS), s(wide(&e.accBase)), s(wide(&e.accQuote)), s(e.retired), json!(e.paidAt), json!(e.open)])
+            }
+            ui::EXIT_CHANGED => {
+                let e: ui::ExitChanged = psio::from_pssz(data).unwrap();
+                // A PERSONAL event goes to its account only.
+                assert_eq!(audience, event_wire::Audience::of(&[e.account.value]), "exitChanged of {} is sent to {audience:?}", e.account);
+                let wide = crate::rules::queue::wide;
+                (
+                    "exitChanged",
+                    vec![s(e.account), json!(e.market), json!(e.generation), s(e.stake), s(wide(&e.acc0Base)), s(wide(&e.acc0Quote)), s(e.takenBase), s(e.takenQuote), s(e.owedBase), s(e.owedQuote), s(e.sharesIn), s(e.burnt)],
+                )
+            }
             ui::PARAMS_CHANGED => {
                 let e: ui::ParamsChanged = psio::from_pssz(data).unwrap();
                 ("paramsChanged", vec![json!(e.market), serde_json::to_value(e.params).unwrap()])
