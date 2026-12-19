@@ -66,10 +66,14 @@ namespace SystemService
       /// * `authorizers`: The set of accounts that have already authorized the execution of the transaction.
       ///
       /// Returns:
-      /// * `true`: If the sender's owner is among the authorizers
+      /// * `true`: If the sender's owner is among the authorizers; or the
+      ///   sender itself is, and its owner's auth service says that the
+      ///   owner alone is enough for `method` (what the account sends is
+      ///   its owner's: its acceptance is its owner's acceptance)
       /// * `false`: Otherwise
       bool isAuthSys(psibase::AccountNumber              sender,
-                     std::vector<psibase::AccountNumber> authorizers);
+                     std::vector<psibase::AccountNumber> authorizers,
+                     std::optional<ServiceMethod>        method);
 
       /// Check whether a specified set of rejecter accounts are sufficient to reject (cancel) a
       /// transaction from a specified sender.
@@ -144,7 +148,7 @@ namespace SystemService
                 method(checkAuthSys, flags, sender, action, claims),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
-                method(isAuthSys, sender, authorizers),
+                method(isAuthSys, sender, authorizers, method),
                 method(isRejectSys, sender, rejecters),
                 method(setOwner, owner),
                 method(newAccount, name, owner, mode),

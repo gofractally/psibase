@@ -501,9 +501,10 @@ fn chains_of_owners_are_followed_and_bounded(chain: psibase::Chain) -> Result<()
     assert_eq!(answered(&chain, ALICE), (expected, false));
 
     // A cycle of owners: ring1000 owns ring2000, which owns ring3000,
-    // which owns ring1000 (auth-delg refuses only a ring of two). Carol
-    // is told a role in it, at propose: she is answered each account of
-    // the ring once, at that level and no higher, and the answer ends.
+    // which would own ring1000: auth-delg refuses a ring of any length
+    // (gofractally/psibase#2666). Carol is told a role at the first, at
+    // propose: she is answered each account of the chain once, at that
+    // level and no higher, and the answer ends.
     let ring = [
         account!("ring1000"),
         account!("ring2000"),
@@ -512,10 +513,10 @@ fn chains_of_owners_are_followed_and_bounded(chain: psibase::Chain) -> Result<()
     make_owned(&chain, BOB, ring[0], BOB);
     make_owned(&chain, BOB, ring[1], ring[0]);
     make_owned(&chain, BOB, ring[2], ring[1]);
-    auth_delegate::Wrapper::push_from(&chain, ring[0])
+    assert!(auth_delegate::Wrapper::push_from(&chain, ring[0])
         .setOwner(ring[2])
-        .get()?;
-    assert_eq!(answered(&chain, BOB), (vec![], false));
+        .get()
+        .is_err_and(|e| e.to_string().contains("circular ownership")));
     Wrapper::push_from(&chain, DELG)
         .tell(CAROL, ring[0], PROPOSE)
         .get()?;
