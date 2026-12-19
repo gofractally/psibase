@@ -1,0 +1,135 @@
+# Psi
+
+The network's token as its issuer runs it: bond pools at each full moon, a
+daily pool for btc, and a budget. Everything psi pays comes out of its
+reserves first and is newly issued after.
+
+A first build of the service, its query service and its client plugin. The
+page is still the mock (`mock/`, canned figures): no view reads the plugin
+yet.
+
+| Part | Crate | Where it runs |
+|---|---|---|
+| `service/` | `psi` | account `psi` |
+| `query-service/` | `r-psi` | account `psi+1`; also serves the terms pages of psi's tokens and the app's site |
+| `core/` | `psi-core` | the calendar, the shares and the UI events, shared by the three |
+| `client-plugin/` | `psi-client-plugin`, interface `client-plugin/api` | `psi`'s `/client/client-plugin.wasm` |
+| `mock/` | an app folder | the page, the store listing, and (at its top, `client/client-plugin.wasm`) the built plugin |
+
+## What the service does
+
+**Custody.** An account pays in and is paid out through one row of the
+token service: what it holds at psi, `{psi, account, kind 16}`. The account
+puts funds there and takes them out with its own transfers; nobody else can
+pay into it. psi moves only what is there.
+
+| Action | Who | What |
+|---|---|---|
+| `start(token, anchor, period, day, forSale, btcRate)` | psi, once | The token, the calendar (closing 0 at `anchor`, one every `period` seconds; a day is `day` seconds), the bonds each pool sells, the psi a day sells for btc |
+| `setBtc(token)` | psi, once | Which token is btc |
+| `count()` | anybody | What was paid into psi's own balance is added to the reserves |
+| `bid(term, amount)` | anybody | Pays psi into the pool of `term` (1, 3, 6, 12, 24, 60 or 120 moons) at the coming closing. Not taken back. A pool takes one psi a bond at most |
+| `claim(closing, term)` | the payer, once the pool closed | Its share of the pool's bonds as tokens of the bond `bYYMMDD` (the day it matures), made the first time |
+| `redeem(closing, term)` | the payer, from maturity | Bonds never taken as tokens: one psi each |
+| `redeemBonds(maturity, amount)` | a holder, from maturity | Bond tokens retired: one psi each |
+| `bidBtc(amount)` | anybody | Pays btc into today's pool |
+| `claimDay(day)` | the payer, once the day is over | Its share of the psi that day sold |
+| `setLine(id, to, rate)` | psi | A budget line: `to` is due `rate` psi a day. Moves nothing: what the line was due stays due |
+| `payLine(id)` | anybody | Pays a line what it is due for the time passed |
+
+A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
+
+**UI events** (`core/src/lib.rs`, `PsiUi`): `Config`, `Totals`, `Pool`,
+`Day`, `Line`, `Bond` are public; `Bid` and `BtcBid` go to the payer alone.
+Each says whole values, so one heard twice changes nothing.
+
+**Queries** (`psi+1`): `config`, `totals`, `pools(from, to)` (at most 12
+closings), `days(from, to)` (31), `lines`, `bonds(maturities)` (64), and,
+for the account itself, signed in, `bids(account, …)` and
+`btcBids(account, …)` (64 rows a page).
+
+## The client plugin
+
+Its schema is `client-plugin/api/schema.graphql` (written by the schema
+test). Beside what the service says it derives: when a pool closes and
+matures, a bond's name, what is owed, a payer's bonds in a pool, the psi of
+a day's payment. `me` is the person's own: their payments, and what they
+hold at psi, which it asks of the wallet's plugin, live.
+
+Intents, each one transaction: `bid`, `bid_btc` (the person's own transfer
+into what they hold at psi, asked of the wallet, then the service's action),
+`claim`, `redeem`, `redeem_bonds`, `claim_day`, `pay_line`, `take_out`.
+
+Every method is for psi's own view.
+
+## Not here yet
+
+- A page and a terminal view on the plugin's live queries.
+- The day's btc going into a psi/btc market on Ex with matching psi (waits
+  for Ex's `inProportion`).
+- The miners' contracts (`minebtc`, `minewasm`) and the producers' own.
+- A live query for another app's plugin; the `Mutation` and `Subscription`
+  roots (intents are methods); prepared reads of the node (the plugin asks
+  the query service in GraphQL text).
+- `bid` always moves the whole amount in from the person's balance: psi
+  already held there is not used first.
+- `me.held` lists psi, btc and the bonds whose maturities a query of the
+  same view selects (`bonds(maturities)`).
+- The package does not carry its site: the page and the plugin are put
+  there as the app folder `mock/`.
+- A scenario for the client-state audit.
+
+## Known
+
+- `me.held` goes stale in the terminal host (seen 2026-12-19 on the tree
+  of PR 2669): after a change of what is held, the wallet's plugin reads
+  the node again and is answered as of before the change, so its live
+  `heldBy` says the old amount until the next change. The fault is on the
+  wallet's or the host's side of the read, not here; nothing here works
+  around it.
+
+## Build, test, install
+
+```sh
+# Chain tests of the service, with the real token service (the Tokens
+# package is taken from the installed packages, PSIBASE_DATADIR):
+cargo psibase test --manifest-path packages/user/Psi/service/Cargo.toml
+
+# The plugin's tests with a played host. From the TOP of the tree: under
+# packages/ cargo builds for wasm.
+cargo test -r --manifest-path packages/user/Cargo.toml \
+    -p psi-client-plugin -p psi-client-api -p psi-core
+# (PSIO_WRITE_FIXTURES=1 with `--test schema` writes api/schema.bin and schema.graphql again.)
+
+# The service and query service, as a package, installed in place:
+cargo psibase package --manifest-path packages/user/Psi/Cargo.toml
+psibase install --reinstall <target>/wasm32-wasip1/release/packages/Psi.psi
+
+# The plugin, built and put where its host finds it, then the app folder:
+(cd packages/user && cargo build -r --target wasm32-wasip1 -p psi-client-plugin)
+cp <target>/wasm32-wasip1/release/psi_client_plugin.wasm packages/user/Psi/mock/client/client-plugin.wasm
+psibase files upload packages/user/Psi/mock -S psi && psibase files deploy packages/user/Psi/mock -S psi
+```
+
+Once installed, psi itself starts it (`start`, then `setBtc`); nothing runs
+before. Where the token's whole supply is issued already (Genesis does so
+today), psi can issue none: what it pays then comes out of the reserves or
+fails, so the reserves are given psi first (a transfer to `psi`, then
+`count`).
+
+A stored table takes a new field only at its end, and only optional
+(`LineTable.carried`): the chain refuses any other change of a row.
+
+**A walk in the terminal host.** `clpsi call psi live` takes a query as its
+prepared bytes; `client-plugin/examples/pql.rs` makes them and reads an
+answer:
+
+```sh
+pql request '{ totals { reserves } }'              # hex, for: clpsi call psi live '{"query":"<hex>"}'
+pql read    '{ totals { reserves } }' <answer hex>  # JSON
+```
+
+`clpsi session psi --yes` keeps one plugin open across calls. A payment the
+wallet has no permission for is answered `needs-user` with the request's
+id; the person allows it in the wallet (`clpsi call tokens decide`), and the
+intent is sent again.

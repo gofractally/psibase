@@ -1,0 +1,324 @@
+//! What the `psi` service, its query service and its client plugin all
+//! say: the calendar of the auctions, the limits, the arithmetic of a
+//! pool's shares, and the service's UI events. Declarations and plain
+//! arithmetic only: no chain access, nothing formatted.
+//!
+//! THE DESIGN IN SHORT (the owner's decisions of 2026-12-18; the write-up
+//! is the app's "How psi works").
+//!
+//! - BOND POOLS. At each full moon seven pools close, one for each term
+//!   ([`TERMS`], in moons). A pool sells a fixed number of bonds for
+//!   whatever psi was paid into it: everyone pays the same price, the
+//!   pool's psi divided by its bonds. A pool takes no more than one psi a
+//!   bond, and what is paid in is never taken back. A bond is redeemed for
+//!   one psi from its maturity on: the closing that many moons later.
+//! - THE DAILY BTC POOL. Each day a fixed amount of psi is sold for the
+//!   btc paid into that day's pool, divided as the btc was.
+//! - THE BUDGET. Lines, each an address and a rate a day, paid for the
+//!   time that has passed whenever anybody asks.
+//! - Whatever psi the service pays out (a redemption, a day's psi, a
+//!   budget line) comes out of its reserves first (the psi the bond pools
+//!   took in) and is newly issued only for what the reserves lack.
+
+/// One psi in the units amounts are counted in (4 decimal places).
+pub const UNIT: u64 = 10_000;
+
+/// The length of a lunar month in seconds (29.530589 days), and the full
+/// moon the closings are counted from: 2026-12-24 01:28 UTC. Closing `n`
+/// is at `ANCHOR + n * PERIOD`. (A chain may be started with another
+/// calendar: a test chain that cannot wait a month. See `Calendar`.)
+pub const PERIOD: u32 = 2_551_443;
+pub const ANCHOR: u32 = 1_798_075_680;
+/// A day of the btc pool and of a budget rate, in seconds. Day `n` is
+/// the seconds `n * DAY` up to `(n + 1) * DAY`: the UTC day.
+pub const DAY: u32 = 86_400;
+
+/// The terms sold at each closing, in moons.
+pub const TERMS: [u8; 7] = [1, 3, 6, 12, 24, 60, 120];
+
+/// The bonds each pool sells, where the chain was started with no other number.
+pub const FOR_SALE: u64 = 1_000_000 * UNIT;
+/// The psi sold for btc each day, where the chain was started with no other number.
+pub const BTC_RATE: u64 = 70_000 * UNIT;
+
+/// THE KIND OF THE ROW AN ACCOUNT HOLDS AT PSI in the token service:
+/// `{psi, account, HELD, 0}` of a token. What an account pays in is taken
+/// from it, and what psi pays an account is put there; the account moves
+/// tokens in and out of it itself (its trustee and its beneficiary may
+/// both withdraw).
+pub const HELD: u8 = 16;
+/// The terms such a row has: the trustee and the beneficiary may withdraw.
+pub const HELD_TERMS: u8 = 3;
+
+/// The most budget lines.
+pub const MAX_LINES: u8 = 16;
+/// The shortest calendar a chain is started with: a closing a minute.
+pub const MIN_PERIOD: u32 = 60;
+
+/// Whether `term` is one of the terms sold.
+pub const fn is_term(term: u8) -> bool {
+    let mut i = 0;
+    while i < TERMS.len() {
+        if TERMS[i] == term {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// When the pools close and when a day ends: three numbers a chain is
+/// started with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Calendar {
+    /// The time of closing 0, in seconds since 1970.
+    pub anchor: u32,
+    /// The seconds from one closing to the next.
+    pub period: u32,
+    /// The seconds of a day.
+    pub day: u32,
+}
+
+impl Calendar {
+    /// The network's own: a closing at each full moon, UTC days.
+    pub const LUNAR: Calendar = Calendar {
+        anchor: ANCHOR,
+        period: PERIOD,
+        day: DAY,
+    };
+
+    /// The closing that a payment made at `now` is for: the first that is
+    /// not before `now`. A payment at the very second of a closing is for
+    /// that closing.
+    pub const fn closing_at(&self, now: u32) -> u32 {
+        if now <= self.anchor {
+            return 0;
+        }
+        let past = (now - self.anchor) as u64;
+        past.div_ceil(self.period as u64) as u32
+    }
+
+    /// When closing `index` is, in seconds since 1970 (64 bits: a closing
+    /// far ahead is past what 32 bits hold).
+    pub const fn time_of(&self, index: u32) -> u64 {
+        self.anchor as u64 + index as u64 * self.period as u64
+    }
+
+    /// Whether closing `index` is over at `now`: no payment at `now` is for it.
+    pub const fn closed(&self, index: u32, now: u32) -> bool {
+        (now as u64) > self.time_of(index)
+    }
+
+    /// The day `now` is in.
+    pub const fn day_at(&self, now: u32) -> u32 {
+        now / self.day
+    }
+
+    /// Whether `day` is over at `now`.
+    pub const fn day_over(&self, day: u32, now: u32) -> bool {
+        self.day_at(now) > day
+    }
+}
+
+/// `part * of / whole`, rounded down: a payer's share of what a pool
+/// sells. 0 where the pool took nothing in.
+pub const fn share(part: u64, whole: u64, of: u64) -> u64 {
+    if whole == 0 {
+        return 0;
+    }
+    (part as u128 * of as u128 / whole as u128) as u64
+}
+
+/// What a line of `rate` a day is due for `elapsed` seconds, rounded down.
+/// It does not pass what 64 bits hold.
+pub const fn due(rate: u64, elapsed: u32, day: u32) -> u64 {
+    let all = rate as u128 * elapsed as u128 / day as u128;
+    if all > u64::MAX as u128 {
+        u64::MAX
+    } else {
+        all as u64
+    }
+}
+
+/// The year, month and day of a time (the proleptic Gregorian calendar, UTC).
+pub const fn date_of(time: u64) -> (u32, u32, u32) {
+    // (Days since 1970 to a civil date: the usual arithmetic on eras of 400 years.)
+    let z = time / 86_400 + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year as u32, month as u32, day as u32)
+}
+
+/// THE NAME OF THE BOND THAT MATURES AT `time`, as its issuer names the
+/// token: `b` and the date, `b271213` for 13 December 2027. Where the
+/// calendar's closings are less than a day apart (a test chain) the hour
+/// and minute follow, `b2612191530`, so that two closings of one day
+/// are two names. A letter and digits, at most 11 bytes, and no hyphen:
+/// a token name is a 64-bit code, and with a hyphen some of these did
+/// not fit one (every date and every minute of this form does).
+pub fn bond_name(time: u64, period: u32) -> String {
+    let (year, month, day) = date_of(time);
+    let mut name = String::with_capacity(11);
+    name.push('b');
+    let mut two = |n: u32| {
+        name.push((b'0' + (n / 10 % 10) as u8) as char);
+        name.push((b'0' + (n % 10) as u8) as char);
+    };
+    two(year % 100);
+    two(month);
+    two(day);
+    if period < DAY {
+        let of_day = (time % 86_400) as u32;
+        let mut two = |n: u32| {
+            name.push((b'0' + (n / 10 % 10) as u8) as char);
+            name.push((b'0' + (n % 10) as u8) as char);
+        };
+        two(of_day / 3_600);
+        two(of_day % 3_600 / 60);
+    }
+    name
+}
+
+/// THE SERVICE'S UI EVENTS. Every one carries NEW VALUES, whole: a reader
+/// that holds the row replaces it, a reader that does not drops the
+/// event, and applying one twice changes nothing. All amounts are in the
+/// smallest unit of their token.
+pub mod ui {
+    use psibase::services::tokens::Address;
+    use psibase::AccountNumber;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum PsiUi {
+        /// THE SERVICE WAS STARTED, or told which token is btc: what it
+        /// runs by, whole. Public. `btc` 0: no btc pool yet.
+        #[bit(0)]
+        Config {
+            token: u32,
+            btc: u32,
+            anchor: u32,
+            period: u32,
+            day: u32,
+            for_sale: u64,
+            btc_rate: u64,
+            /// The decimal places of psi and of every bond.
+            precision: u8,
+        },
+        /// THE SERVICE'S TOTALS, whole, after an action changed any of
+        /// them. Public. The members are those of the query's `Totals`.
+        #[bit(1)]
+        Totals {
+            reserves: u64,
+            sold: u64,
+            redeemed: u64,
+            paid_lines: u64,
+            paid_btc: u64,
+            minted_lines: u64,
+            minted_redeem: u64,
+            minted_btc: u64,
+            btc: u64,
+        },
+        /// A POOL OF A CLOSING now holds `paid` psi for its `bonds`
+        /// bonds. Public: a pool's total is what sets its price.
+        #[bit(2)]
+        Pool {
+            closing: u32,
+            term: u8,
+            paid: u64,
+            bonds: u64,
+        },
+        /// WHAT `account` HAS PAID INTO A POOL is now `paid`; 0: it has
+        /// nothing there any more (its bonds were taken as tokens, or
+        /// redeemed). To that account only.
+        #[bit(3)]
+        Bid {
+            account: AccountNumber,
+            closing: u32,
+            term: u8,
+            paid: u64,
+        },
+        /// A DAY'S BTC POOL now holds `btc` for its `psi`. Public.
+        #[bit(4)]
+        Day { day: u32, btc: u64, psi: u64 },
+        /// WHAT `account` HAS PAID INTO A DAY'S POOL is now `paid`; 0: it
+        /// has nothing there any more (it took its psi). To that account
+        /// only.
+        #[bit(5)]
+        BtcBid {
+            account: AccountNumber,
+            day: u32,
+            paid: u64,
+        },
+        /// A BUDGET LINE, whole, after it was set or paid. Public. `rate`
+        /// 0: the line is ended (it stays, with what it was paid and
+        /// what it is still due). `carried`: what it was due and not
+        /// paid when it was last set.
+        #[bit(6)]
+        Line {
+            id: u8,
+            to: Address,
+            rate: u64,
+            since: u32,
+            paid_since: u64,
+            paid: u64,
+            minted: u64,
+            carried: u64,
+        },
+        /// THE BOND THAT MATURES AT A CLOSING HAS ITS TOKEN. Public.
+        #[bit(7)]
+        Bond { maturity: u32, token: u32 },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payment_is_for_the_first_closing_not_before_it() {
+        let c = Calendar::LUNAR;
+        assert_eq!(c.closing_at(0), 0);
+        assert_eq!(c.closing_at(ANCHOR), 0);
+        assert_eq!(c.closing_at(ANCHOR + 1), 1);
+        assert_eq!(c.closing_at(ANCHOR + PERIOD), 1);
+        assert_eq!(c.closing_at(ANCHOR + PERIOD + 1), 2);
+        assert!(!c.closed(1, ANCHOR + PERIOD));
+        assert!(c.closed(1, ANCHOR + PERIOD + 1));
+        assert_eq!(c.time_of(120), ANCHOR as u64 + 120 * PERIOD as u64);
+    }
+
+    #[test]
+    fn a_bond_is_named_by_the_date_it_matures() {
+        // 2026-12-24 01:28 UTC, and twelve moons on: 2027-12-13.
+        assert_eq!(bond_name(ANCHOR as u64, PERIOD), "b261224");
+        assert_eq!(bond_name(Calendar::LUNAR.time_of(12), PERIOD), "b271213");
+        assert_eq!(bond_name(ANCHOR as u64, 600), "b2612240128");
+        assert_eq!(date_of(0), (1970, 1, 1));
+        assert_eq!(date_of(951_782_400), (2000, 2, 29));
+        // Past what 32 bits of seconds hold.
+        assert_eq!(date_of(4_294_967_296), (2106, 2, 7));
+    }
+
+    #[test]
+    fn a_share_is_rounded_down_and_never_overflows() {
+        assert_eq!(share(1, 3, 10), 3);
+        assert_eq!(share(5, 0, 10), 0);
+        assert_eq!(share(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(due(70_000 * UNIT, 43_200, DAY), 35_000 * UNIT);
+        assert_eq!(due(u64::MAX, u32::MAX, 1), u64::MAX);
+    }
+
+    #[test]
+    fn the_terms_are_the_seven() {
+        for term in TERMS {
+            assert!(is_term(term));
+        }
+        assert!(!is_term(0) && !is_term(2) && !is_term(121));
+    }
+}

@@ -1,0 +1,233 @@
+scalar UInt64
+
+type Query {
+  """
+  What psi runs by: its tokens, its calendar, what each pool and
+  each day sells. Null: psi has not been started.
+  """
+  config: Config
+  """
+  Psi's totals: its reserves, the bonds sold and redeemed, what was
+  paid out and how much of that was newly issued.
+  """
+  totals: Totals!
+  """
+  The pools of the closings `from` to `to`, both included, by
+  closing then term: those that took a payment (a pool nobody paid
+  into is not among them and sold nothing). At most 12 closings;
+  more is this field's failure.
+  """
+  pools(from: Int!, to: Int!): [Pool!]
+  """
+  The btc pools of the days `from` to `to`, both included: those
+  that took a payment. At most 31 days; more is this field's failure.
+  """
+  days(from: Int!, to: Int!): [Day!]
+  "The budget lines, by number: at most 16."
+  lines: [Line!]!
+  """
+  The tokens of the bonds that mature at these closings: one entry
+  for each, in the order given; null where no token has been made
+  for that maturity yet. At most 64; more is this field's failure.
+  """
+  bonds(maturities: [Int!]!): [Bond]
+  """
+  The signed-in person's own: what they paid into pools and days and
+  have not taken, and what they hold at psi. It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  me: Mine
+}
+
+"What psi runs by. From the service, but `terms`."
+type Config {
+  "The token of psi."
+  token: Int!
+  "The token the daily pool takes; 0: there is no btc pool yet."
+  btc: Int!
+  "Closing `n` is at `anchor + n * period` seconds since 1970."
+  anchor: Int!
+  "The seconds from one closing to the next."
+  period: Int!
+  "The seconds of a day: day `n` is from `n * day`."
+  day: Int!
+  "The bonds each pool sells."
+  forSale: UInt64!
+  "The psi each day's btc pool sells."
+  btcRate: UInt64!
+  "The decimal places of psi and of every bond."
+  precision: Int!
+  "The terms sold at each closing, in moons. Derived (fixed)."
+  terms: [Int!]!
+}
+
+"""
+Psi's totals, in the smallest unit of psi (`btc`: of btc). From the
+service, but `owed` and `minted`.
+"""
+type Totals {
+  "The psi held to pay from before any is issued."
+  reserves: UInt64!
+  "The bonds of every pool that took a payment."
+  sold: UInt64!
+  "The bonds redeemed."
+  redeemed: UInt64!
+  "The bonds not yet redeemed: `sold` less `redeemed`. Derived."
+  owed: UInt64!
+  "The psi paid to budget lines."
+  paidLines: UInt64!
+  "The psi paid to those who paid btc."
+  paidBtc: UInt64!
+  "Of what was paid out, the part newly issued: for the budget lines."
+  mintedLines: UInt64!
+  "The same, for redemptions."
+  mintedRedeem: UInt64!
+  "The same, for btc."
+  mintedBtc: UInt64!
+  "All that was newly issued: the three together. Derived."
+  minted: UInt64!
+  "The btc the day pools took in."
+  btc: UInt64!
+}
+
+"""
+The pool of one term at one closing: `bonds` are sold for `paid`. From
+the service, but the two times.
+"""
+type Pool {
+  closing: Int!
+  "The term in moons."
+  term: Int!
+  """
+  The psi paid in. With the person's own payment that the chain has
+  not yet confirmed, where there is one.
+  """
+  paid: UInt64!
+  "The bonds the pool sells."
+  bonds: UInt64!
+  "When the pool closes, in seconds since 1970. Derived."
+  closesAt: UInt64!
+  "When its bonds mature. Derived."
+  maturesAt: UInt64!
+}
+
+"A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`."
+type Day {
+  day: Int!
+  """
+  The btc paid in. With the person's own unconfirmed payment, where
+  there is one.
+  """
+  btc: UInt64!
+  "The psi the day sells."
+  psi: UInt64!
+  "When the day is over, in seconds since 1970. Derived."
+  endsAt: UInt64!
+}
+
+"""
+A budget line: its address is due `carried` and `rate` a day from
+`since`, of which `paid_since` is paid. From the service.
+"""
+type Line {
+  id: Int!
+  "The address paid: the account that keeps the funds."
+  trustee: String!
+  "The account they are kept for."
+  beneficiary: String!
+  "The address's kind and tag in the token service."
+  kind: Int!
+  tag: UInt64!
+  "Psi a day; 0: the line is ended."
+  rate: UInt64!
+  "From when the rate counts, in seconds since 1970."
+  since: Int!
+  "What it was due and not paid at `since`."
+  carried: UInt64!
+  "What was paid of the two since then."
+  paidSince: UInt64!
+  "All the line was ever paid."
+  paid: UInt64!
+  "The part of that newly issued."
+  minted: UInt64!
+}
+
+"""
+The token of the bond that matures at a closing. `token` from the
+service; the rest derived.
+"""
+type Bond {
+  maturity: Int!
+  token: Int!
+  "The token's name as psi names it: `b271213`. Derived."
+  name: String!
+  "When it matures, in seconds since 1970. Derived."
+  maturesAt: UInt64!
+}
+
+"The signed-in person's own."
+type Mine {
+  "The person's account name."
+  account: String!
+  """
+  The payments into pools not yet taken, by closing then term: the
+  first 64.
+  """
+  bids: [Bid!]!
+  "There are more than those."
+  moreBids: Boolean!
+  "The payments into day pools not yet taken, by day: the first 64."
+  btcBids: [BtcBid!]!
+  "There are more than those."
+  moreBtcBids: Boolean!
+  """
+  What the person holds at psi: of psi, of btc, and of each bond
+  whose token an open query selects (`bonds`). Only tokens of which
+  there is a row. Null until the wallet has answered. From the wallet.
+  """
+  held: [Held!]
+  "Why the wallet could not say, in its words; empty otherwise."
+  heldFailed: String!
+}
+
+"""
+What the person paid into a pool and has not taken. `paid` from the
+service; the rest derived from it and the pool.
+"""
+type Bid {
+  closing: Int!
+  term: Int!
+  paid: UInt64!
+  """
+  The bonds this buys as the pool stands: the pool's bonds times
+  `paid` over all that was paid in, rounded down. Derived.
+  """
+  bonds: UInt64!
+  "When the pool closes, and when the bonds mature. Derived."
+  closesAt: UInt64!
+  maturesAt: UInt64!
+  "The closing at which the bonds mature. Derived."
+  maturity: Int!
+}
+
+"""
+What the person paid into a day's pool and has not taken its psi for.
+`paid` from the service; the rest derived.
+"""
+type BtcBid {
+  day: Int!
+  paid: UInt64!
+  """
+  The psi this buys as the day stands: the day's psi times `paid`
+  over all the btc paid in, rounded down. Derived.
+  """
+  psi: UInt64!
+  "When the day is over. Derived."
+  endsAt: UInt64!
+}
+
+"What the person holds at psi of one token. From the wallet."
+type Held {
+  token: Int!
+  amount: UInt64!
+}

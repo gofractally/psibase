@@ -1,0 +1,237 @@
+//! What a live query of psi's plugin selects from (`live(query)`).
+//!
+//! The plugin publishes ONE schema ([`SCHEMA`], the file `schema.bin`
+//! beside this crate's manifest). A view prepares its queries against it
+//! when it is built, sends the prepared bytes, and reads each answer with
+//! the reader made for that query. What each type and field is, is
+//! published as text beside the bytes, `schema.graphql`, written from the
+//! `///` lines here and of the plugin's resolvers.
+//!
+//! EVERY FIELD SAYS WHERE ITS VALUE COMES FROM: the service (what its
+//! query service answers and its UI events keep current), DERIVED (worked
+//! out by the plugin from what the service says), or THE WALLET (asked of
+//! the tokens app's plugin, live).
+//!
+//! NO FIELD DEPENDS ON THE TIME. Which closing or day is "now" is not
+//! here: a closing's and a day's own times are, and the view sets them
+//! against its clock.
+//!
+//! All amounts are whole numbers of the token's smallest unit.
+
+use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// The schema the plugin publishes: what queries are prepared against.
+/// (Kept the plugin's own by a test of the plugin's crate.)
+pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
+
+/// The most closings one `pools(from, to)` spans, the most days one
+/// `days(from, to)`, the most maturities one `bonds(maturities)`. More is
+/// that field's failure, not a shorter answer.
+pub const MAX_CLOSINGS: u32 = 12;
+pub const MAX_DAYS: u32 = 31;
+pub const MAX_BONDS: usize = 64;
+
+/// Nobody is signed in.
+pub const NOT_SIGNED_IN: &str = "not-signed-in";
+
+// THE `///` LINES FROM HERE ON ARE PUBLISHED: each is the description of
+// its type or field for whoever reads this plugin's query schema.
+
+/// What psi runs by. From the service, but `terms`.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Config {
+    /// The token of psi.
+    pub token: u32,
+    /// The token the daily pool takes; 0: there is no btc pool yet.
+    pub btc: u32,
+    /// Closing `n` is at `anchor + n * period` seconds since 1970.
+    pub anchor: u32,
+    /// The seconds from one closing to the next.
+    pub period: u32,
+    /// The seconds of a day: day `n` is from `n * day`.
+    pub day: u32,
+    /// The bonds each pool sells.
+    pub for_sale: u64,
+    /// The psi each day's btc pool sells.
+    pub btc_rate: u64,
+    /// The decimal places of psi and of every bond.
+    pub precision: u8,
+    /// The terms sold at each closing, in moons. Derived (fixed).
+    pub terms: Vec<u8>,
+}
+
+/// Psi's totals, in the smallest unit of psi (`btc`: of btc). From the
+/// service, but `owed` and `minted`.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Totals {
+    /// The psi held to pay from before any is issued.
+    pub reserves: u64,
+    /// The bonds of every pool that took a payment.
+    pub sold: u64,
+    /// The bonds redeemed.
+    pub redeemed: u64,
+    /// The bonds not yet redeemed: `sold` less `redeemed`. Derived.
+    pub owed: u64,
+    /// The psi paid to budget lines.
+    pub paid_lines: u64,
+    /// The psi paid to those who paid btc.
+    pub paid_btc: u64,
+    /// Of what was paid out, the part newly issued: for the budget lines.
+    pub minted_lines: u64,
+    /// The same, for redemptions.
+    pub minted_redeem: u64,
+    /// The same, for btc.
+    pub minted_btc: u64,
+    /// All that was newly issued: the three together. Derived.
+    pub minted: u64,
+    /// The btc the day pools took in.
+    pub btc: u64,
+}
+
+/// The pool of one term at one closing: `bonds` are sold for `paid`. From
+/// the service, but the two times.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Pool {
+    pub closing: u32,
+    /// The term in moons.
+    pub term: u8,
+    /// The psi paid in. With the person's own payment that the chain has
+    /// not yet confirmed, where there is one.
+    pub paid: u64,
+    /// The bonds the pool sells.
+    pub bonds: u64,
+    /// When the pool closes, in seconds since 1970. Derived.
+    pub closes_at: u64,
+    /// When its bonds mature. Derived.
+    pub matures_at: u64,
+}
+
+/// A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Day {
+    pub day: u32,
+    /// The btc paid in. With the person's own unconfirmed payment, where
+    /// there is one.
+    pub btc: u64,
+    /// The psi the day sells.
+    pub psi: u64,
+    /// When the day is over, in seconds since 1970. Derived.
+    pub ends_at: u64,
+}
+
+/// A budget line: its address is due `carried` and `rate` a day from
+/// `since`, of which `paid_since` is paid. From the service.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Line {
+    pub id: u8,
+    /// The address paid: the account that keeps the funds.
+    pub trustee: String,
+    /// The account they are kept for.
+    pub beneficiary: String,
+    /// The address's kind and tag in the token service.
+    pub kind: u8,
+    pub tag: u64,
+    /// Psi a day; 0: the line is ended.
+    pub rate: u64,
+    /// From when the rate counts, in seconds since 1970.
+    pub since: u32,
+    /// What it was due and not paid at `since`.
+    pub carried: u64,
+    /// What was paid of the two since then.
+    pub paid_since: u64,
+    /// All the line was ever paid.
+    pub paid: u64,
+    /// The part of that newly issued.
+    pub minted: u64,
+}
+
+/// The token of the bond that matures at a closing. `token` from the
+/// service; the rest derived.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Bond {
+    pub maturity: u32,
+    pub token: u32,
+    /// The token's name as psi names it: `b271213`. Derived.
+    pub name: String,
+    /// When it matures, in seconds since 1970. Derived.
+    pub matures_at: u64,
+}
+
+/// What the person paid into a pool and has not taken. `paid` from the
+/// service; the rest derived from it and the pool.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Bid {
+    pub closing: u32,
+    pub term: u8,
+    pub paid: u64,
+    /// The bonds this buys as the pool stands: the pool's bonds times
+    /// `paid` over all that was paid in, rounded down. Derived.
+    pub bonds: u64,
+    /// When the pool closes, and when the bonds mature. Derived.
+    pub closes_at: u64,
+    pub matures_at: u64,
+    /// The closing at which the bonds mature. Derived.
+    pub maturity: u32,
+}
+
+/// What the person paid into a day's pool and has not taken its psi for.
+/// `paid` from the service; the rest derived.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct BtcBid {
+    pub day: u32,
+    pub paid: u64,
+    /// The psi this buys as the day stands: the day's psi times `paid`
+    /// over all the btc paid in, rounded down. Derived.
+    pub psi: u64,
+    /// When the day is over. Derived.
+    pub ends_at: u64,
+}
+
+/// What the person holds at psi of one token. From the wallet.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Held {
+    pub token: u32,
+    pub amount: u64,
+}
+
+/// The signed-in person's own.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Mine {
+    /// The person's account name.
+    pub account: String,
+    /// The payments into pools not yet taken, by closing then term: the
+    /// first 64.
+    pub bids: Vec<Bid>,
+    /// There are more than those.
+    pub more_bids: bool,
+    /// The payments into day pools not yet taken, by day: the first 64.
+    pub btc_bids: Vec<BtcBid>,
+    /// There are more than those.
+    pub more_btc_bids: bool,
+    /// What the person holds at psi: of psi, of btc, and of each bond
+    /// whose token an open query selects (`bonds`). Only tokens of which
+    /// there is a row. Null until the wallet has answered. From the wallet.
+    pub held: Option<Vec<Held>>,
+    /// Why the wallet could not say, in its words; empty otherwise.
+    pub held_failed: String,
+}
