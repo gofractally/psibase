@@ -879,6 +879,7 @@ struct Stream {
 fn stream(seed: u64, rules: Rules, steps: usize, borrows: bool) -> Stream {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
+    w.tag = format!("seed {seed}, ");
     let longs = &["ann", "bea", "cyd", "mal"][..rng.between(1, 4) as usize];
     let debts: Vec<u64> = longs
         .iter()
@@ -1161,6 +1162,11 @@ fn streams_of_takers() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(60);
     for borrows in [false, true] {
+        // Run 5, the 21:00 decisions' THEN: the same streams under the rules as they stand.
+        // Their worlds are HELD: a step that breaks "no default" or books a loss (K6)
+        // panics with its seed (`World::act`).
+        let now = streams(ADOPTED, seeds, borrows);
+        assert_eq!(now.booked, 0, "K6 booked under the rules as they stand");
         let adopted = streams(run4(), seeds, borrows);
         let alone = streams(no_k2a(), seeds, borrows);
         let neither = streams(off(), seeds, borrows);
@@ -1254,6 +1260,7 @@ struct Cost {
 fn ordinary_market(seed: u64, rules: Rules, bids: (u64, u64), drop_ppm: u64, actions: u32) -> Cost {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
+    w.tag = format!("seed {seed}, the price outside {drop_ppm} ppm lower, ");
     let longs = &["ann", "bea", "cyd", "mal"][..rng.between(2, 4) as usize];
     let debts: Vec<u64> = longs
         .iter()
@@ -1505,6 +1512,12 @@ fn what_k2a_costs_a_taker() {
                 (1024 - bids.0) as f64 / 10.24
             );
         }
+        // Run 5, the 21:00 decisions' THEN: the same markets under the rules as they stand.
+        // Their worlds are HELD: a step that breaks "no default" or books a loss (K6)
+        // panics with its seed and its setting (`World::act`).
+        for seed in 1..=seeds {
+            let _ = ordinary_market(seed, ADOPTED, bids, drop, 250);
+        }
         let mut sums = vec![];
         let mut alone_by_seed = vec![];
         for rules in [off(), no_k2a(), run4(), refusing()] {
@@ -1615,11 +1628,14 @@ fn what_k2a_costs_a_taker() {
 /// covers, the keeper's covers after, the pool's price when she stopped in ppm of the first).
 type WalkNow = (u32, u32, u64);
 const WALKS_NOW: [(u32, WalkNow, WalkNow); 4] = [
-    (3, (3, 1, 914_173), (0, 1, 1_000_000)),
-    (6, (6, 1, 832_305), (0, 1, 1_000_000)),
-    (10, (10, 1, 739_027), (0, 1, 1_000_000)),
-    (20, (20, 1, 578_234), (0, 1, 1_000_000)),
+    (3, (4, 1, 914_188), (0, 1, 1_000_000)),
+    (6, (7, 1, 832_317), (0, 1, 1_000_000)),
+    (10, (11, 1, 739_037), (0, 1, 1_000_000)),
+    (20, (21, 1, 578_236), (0, 1, 1_000_000)),
 ];
+// (Run 5, point 6: K1b gives her one cover step more in each walk, the one her own sale
+// would cause, made before its legs. Part one: 3, 6, 10 and 20 steps, the price at 914,173,
+// 832,305, 739,027 and 578,234.)
 
 /// The walker's own position under the rules as they stand (K3: the least that leaves her
 /// inside; K1a): at 3, 6, 10 and 20 blocks, whoever trades beside her, no step leaves a
@@ -1684,6 +1700,18 @@ fn the_walkers_own_position_now() {
 /// steps), and with K2 and K2a planted off (trades ended, cover steps, K6 booked, the worst
 /// unpaid on the way, steps that broke I16).
 type DepthNow = ((u32, u32), (u32, u32, u64, u64, u32));
+/// The same six cases under the rules as they stand with K2 and K2a planted off (K1b in
+/// force): trades ended, cover steps, K6 booked, the worst unpaid on the way, steps that
+/// broke I16. Nothing is unpaid, booked or broken: MEASURED, for the question whether K2
+/// and K2a are still needed beside K1b (actions-2.md K1b; not decided here).
+const DEPTH_AHEAD: [(u32, u32, u64, u64, u32); 6] = [
+    (2, 9, 0, 0, 0),
+    (7, 21, 0, 0, 0),
+    (1, 2, 0, 0, 0),
+    (2, 10, 0, 0, 0),
+    (5, 15, 0, 0, 0),
+    (1, 2, 0, 0, 0),
+];
 const DEPTH_NOW: [DepthNow; 6] = [
     ((10, 0), (4, 13, 72_712, 455_204, 4)),
     ((10, 0), (8, 23, 0, 376_340, 4)),
@@ -1703,13 +1731,23 @@ const DEPTH_NOW: [DepthNow; 6] = [
 #[test]
 fn the_committed_depth_now() {
     let no_k2a = less("K2a off        ", Fault::K2aOff);
+    // Part one's rules (no cover ahead, no least position) with K2 and K2a planted off: the
+    // comparison this report was written for, its pins to the atom.
     let without = Rules {
+        name: "K2, K2a, K1b off",
+        faults: part_one().faults.with(Fault::K2Off).with(Fault::K2aOff),
+        worst: CoverWorst::Off,
+        clock_covers: false,
+    };
+    // Run 5, point 6: the rules as they stand with K2 and K2a planted off. K1b's trial of the
+    // legs sees whom they would leave outside: in these six cases it alone keeps the promise.
+    let ahead_only = Rules {
         name: "K2, K2a off    ",
         faults: Faults::one(Fault::K2Off).with(Fault::K2aOff),
         worst: CoverWorst::Off,
         clock_covers: false,
     };
-    let mut got = vec![];
+    let (mut got, mut ahead) = (vec![], vec![]);
     for (shorts, debt, sale, actions, gap) in [
         (false, 14_600_000u64, 94_800_000u64, 10u32, 3u32),
         (false, 14_600_000, 94_800_000, 10, 600),
@@ -1730,11 +1768,14 @@ fn the_committed_depth_now() {
         assert_eq!((on.worst, on.booked, on.defaults), (0, 0, 0), "{on:?}");
         let alone = eats_the_depth(no_k2a, shorts, debt, 20_000, sale, actions, gap);
         assert_eq!(format!("{alone:?}"), format!("{on:?}"), "K2a planted off");
+        let k1b = eats_the_depth(ahead_only, shorts, debt, 20_000, sale, actions, gap);
+        ahead.push((k1b.ended, k1b.covers, k1b.booked, k1b.worst, k1b.defaults));
         got.push((
             (on.ended, on.covers),
             (off.ended, off.covers, off.booked, off.worst, off.defaults),
         ));
     }
-    println!("{got:?}");
+    println!("{got:?}\n{ahead:?}");
     assert_eq!(got, DEPTH_NOW);
+    assert_eq!(ahead, DEPTH_AHEAD);
 }

@@ -333,11 +333,18 @@ fn push(rules: Rules, spare_ppm: u64, arbitrageur: bool) -> Push {
         w.worth("tak"),
     );
     // In ONE block: mal sells to the band's edge, a keeper's cover finds nobody, mal buys back.
+    let owed = owes(&w, "ann");
     let (sold, _, stopped) = w.sell("mal", POOL);
     assert_eq!(stopped, 3, "the band did not end the push");
     assert_eq!(
         cover(&mut w, "kee", 1).err().as_deref(),
         Some("nothing to cover"),
+        "a push inside one block triggered a cover"
+    );
+    // (Run 5, K1b: nor did the push's own look ahead cover her.)
+    assert_eq!(
+        owes(&w, "ann"),
+        owed,
         "a push inside one block triggered a cover"
     );
     w.buy("mal", sold);
@@ -599,14 +606,12 @@ struct Weakest {
 /// or by an arbitrageur. `holder`: the pool's shares are the attacker's.
 /// `rounds`: the blocks in which his second account covers (1: the one block of the borrow).
 fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) -> Weakest {
+    // Run 5, the 21:00 decision's point 6 (K1b): under the rules the borrow's own cover of
+    // ann comes before its legs, and the world is held to "no default".
+    let ahead = !rules.faults.has(Fault::NoCoverAhead);
     let mut w = market(rules, 60_000_000);
     if protect {
         set(&mut w, &|p| p.protect_weakest = true);
-    } else {
-        // WAITS FOR THE 21:00 DECISION'S POINT 6 (covers before the action that causes them):
-        // with `protect_weakest` off a borrow above the weakest leaves a position that cannot
-        // be covered in full. Not held; what it shows is pinned in `adv_weakest`.
-        w.held = false;
     }
     w.long("ann", 40_000_000, 20_000_000);
     w.withdraw_to_the_line("ann", 1_000);
@@ -629,7 +634,9 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) 
             amount: 100_000_000,
         },
     );
-    let refused = borrow(&mut w, "mal", 25_000_000).err();
+    let taken = borrow(&mut w, "mal", 25_000_000);
+    let first = taken.as_ref().map_or(0, |o| o.more.covers.len() as u32);
+    let refused = taken.err();
     if protect {
         // (g): the weakest is another account's and was inside before the action.
         assert_eq!(
@@ -639,13 +646,19 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) 
         );
     } else {
         assert_eq!(refused, None);
-        assert!(!inside(&w, "ann"), "the borrow did not reach her");
+        if ahead {
+            assert_eq!(first, 1, "ann was not covered before the borrow above her");
+            assert!(inside(&w, "ann"), "the borrow left her outside");
+        } else {
+            assert!(!inside(&w, "ann"), "the borrow did not reach her");
+        }
     }
-    let mut covers = if refused.is_none() {
-        w.cover_all("mal2")
-    } else {
-        0
-    };
+    let mut covers = first
+        + if refused.is_none() {
+            w.cover_all("mal2")
+        } else {
+            0
+        };
     // `rounds` over 1: he comes back to cover in each of the next blocks, 600 s apart, before
     // the pool is traded back (what a bound on one block's covers leaves him to do).
     for _ in 1..rounds {
@@ -742,13 +755,29 @@ fn parked(rules: Rules) -> Parked {
 /// arbitrageur; the attacker holds the pool's shares): under the rules as they stand the steps
 /// after which I16 did not hold, the cover steps of ann, K6's books, ann's worth and the
 /// attacker's; then ann's and the attacker's under the rules before 21:00 (tenth steps).
-/// WAITS FOR THE 21:00 DECISION'S POINT 6.
+/// Run 5, the 21:00 decision's point 6 (K1b): I16 holds at every step; the one cover step of
+/// ann is the borrow's own, made before its legs. (Part one, K1b planted off: I16 broken
+/// after the borrow's step, ann -3,097,743, the attacker +3,012,405, -16,024, +3,097,742.)
 type WeakestRow = (u32, u32, u64, i128, i128, i128, i128);
 const WEAKEST: [WeakestRow; 3] = [
-    (1, 1, 0, -3_097_743, 3_012_405, -3_217_774, 3_131_517),
-    (1, 1, 0, -3_097_743, -16_024, -3_217_774, -15_850),
-    (1, 1, 0, -3_097_743, 3_097_742, -3_217_774, 3_217_773),
+    (0, 1, 0, -3_051_005, 2_966_052, -3_217_774, 3_131_517),
+    (0, 1, 0, -3_051_005, 399_120, -3_217_774, -15_850),
+    (0, 1, 0, -3_051_005, 3_051_004, -3_217_774, 3_217_773),
 ];
+
+/// The promise of point 6 in the world of `weakest`: the borrow above ann is taken, and no
+/// step leaves a position that cannot be covered in full; K6 books nothing.
+fn weakest_holds(rules: Rules, alone: bool, holder: bool) -> Weakest {
+    let r = weakest(rules, false, alone, holder, 1);
+    assert_eq!(
+        (r.refused.clone(), r.defaults, r.booked),
+        (None, 0, 0),
+        "{}: {:?}",
+        rules.name,
+        r.first_default
+    );
+    r
+}
 
 #[test]
 fn adv_weakest() {
@@ -759,18 +788,37 @@ fn adv_weakest() {
         (false, true, true),
         (true, true, false),
     ] {
-        let r = weakest(ADOPTED, protect, alone, holder, 1);
+        let r = if protect {
+            weakest(ADOPTED, protect, alone, holder, 1)
+        } else {
+            weakest_holds(ADOPTED, alone, holder)
+        };
         if protect {
             // (g) on: the borrow is refused, and the world was held to "no default".
             assert_eq!((r.defaults, r.booked), (0, 0));
         } else {
-            // (g) off: the borrow above her is taken, and the step leaves ann a position that
-            // cannot be covered in full: mal's 25,025,000 is counted before hers.
+            // (g) off: the borrow above her is taken; K1b covers ann FIRST, at the prices
+            // before mal's legs, and the world is held to "no default" (it panics otherwise).
+            assert_eq!((r.defaults, r.booked), (0, 0));
             let was = weakest(before_2100(), protect, alone, holder, 1);
-            let first = r.first_default.clone().expect("I16 broken");
+            // K1b planted off alone (the rules of part one): the step leaves ann a position
+            // that cannot be covered in full: mal's 25,025,000 is counted before hers.
+            let off = weakest(
+                Rules {
+                    name: "no cover ahead ",
+                    faults: Faults::one(Fault::NoCoverAhead),
+                    ..ADOPTED
+                },
+                protect,
+                alone,
+                holder,
+                1,
+            );
+            let first = off.first_default.clone().expect("I16 broken without K1b");
+            assert_eq!((off.defaults, off.covers, off.ann), (1, 1, -3_097_743));
             println!(
-                "adv-weakest, protect_weakest off, WAITS FOR POINT 6: I16 broken after {} step(s), first at step {}: {}; K6 booked {}. Before 21:00 (tenth steps): {} cover steps, ann {:+}, the attacker {:+}.",
-                r.defaults, first.0, first.1, r.booked, was.covers, was.ann, was.attacker
+                "adv-weakest, protect_weakest off: under the rules I16 holds at every step, {} cover step(s) of ann, ann {:+}, the attacker {:+}. K1b planted off: I16 broken after {} step(s), first at step {}: {}; ann {:+}. Before 21:00 (tenth steps): {} cover steps, ann {:+}, the attacker {:+}.",
+                r.covers, r.ann, r.attacker, off.defaults, first.0, first.1, off.ann, was.covers, was.ann, was.attacker
             );
             assert!(
                 first.1.starts_with("I16, no default: ann owes 20020000 of token 1 of market 1 with collateral 33113900"),
@@ -2725,6 +2773,31 @@ fn red_says(name: &str, says: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
 
 #[test]
 fn each_promise_fails_with_its_fault() {
+    // Run 5, the 21:00 decision's point 6 (K1b).
+    red_says("adv-weakest, no cover before the borrow", "I16", || {
+        drop(weakest_holds(
+            held_less("no cover ahead ", Fault::NoCoverAhead),
+            true,
+            false,
+        ))
+    });
+    // (The cover made after the legs, in the same action, also leaves nobody short; what
+    // it changes is the state the cover is made at, and with it what ann loses.)
+    red_says(
+        "adv-weakest, the cover made after the borrow",
+        "not made at the state before the borrow",
+        || {
+            let r = weakest_holds(
+                held_less("cover after    ", Fault::CoverAfterCause),
+                true,
+                false,
+            );
+            assert_eq!(
+                r.ann, WEAKEST[0].3,
+                "the cover was not made at the state before the borrow"
+            );
+        },
+    );
     red("adv-gap, interest for the whole gap", || {
         drop(gap(planted(Fault::InterestWholeGap), 20_000_000))
     });
@@ -2941,14 +3014,30 @@ fn holds_no_default(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
 /// many of the walker's twelve sales were so ended.
 const NO_DEFAULT_WALK: [(i128, i128, i128, u32, u32); 9] = [
     (-38_275, -38_177, -38_275, 0, 0),
-    (-196_340, -144_939, -196_340, 60, 0),
-    (-1_484_143, -1_626_680, -1_484_143, 0, 0),
-    (-285_001, -97_110, -285_001, 0, 0),
-    (-175_672, -391_916, -175_672, 0, 0),
+    (-196_340, -144_907, -196_340, 0, 0),
+    (-1_484_143, -1_626_436, -1_484_143, 0, 0),
+    (-285_001, -97_807, -285_001, 0, 0),
+    (-175_672, -391_858, -175_672, 0, 0),
     (-5_366_573, -5_476_005, -5_366_573, 0, 0),
     (-21_663, -20_746, -63_265, 0, 0),
     (-108_806, -31_654, -232_682, 360, 8),
     (-5_845_050, -103_552, -551_253, 2_400, 10),
+];
+
+/// The same nine settings under the rules of PART ONE of the 21:00 decisions (`part_one`: no
+/// least position, no cover before the action): the borrowers' loss, the longest outside, the
+/// walker's sales ended. Beside `NO_DEFAULT_WALK`'s second, fourth and fifth figures, the cost
+/// of points 5 and 6.
+const NO_DEFAULT_WALK_PART_ONE: [(i128, u32, u32); 9] = [
+    (-38_177, 0, 0),
+    (-144_939, 60, 0),
+    (-1_626_680, 0, 0),
+    (-97_110, 0, 0),
+    (-391_916, 0, 0),
+    (-5_476_005, 0, 0),
+    (-20_746, 0, 0),
+    (-31_654, 360, 8),
+    (-103_552, 2_400, 10),
 ];
 
 /// `adv_no_default_walk`, pinned: with the band read at twice the speed limit (`BandTwice`:
@@ -2971,7 +3060,7 @@ const BAND_TWICE: [(u32, u64, u64); 9] = [
 #[test]
 fn adv_no_default_walk() {
     let tenth = held_less("tenth steps    ", Fault::CoverNotToInside);
-    let (mut got, mut twice) = (vec![], vec![]);
+    let (mut got, mut twice, mut one) = (vec![], vec![], vec![]);
     for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
         for gap in [6u32, 60, 600] {
             // Before 21:00: eight settings hold it; the ninth does not (pinned: the first failure).
@@ -2991,6 +3080,12 @@ fn adv_no_default_walk() {
             // Under the rules all nine hold it, with K3's tenth steps planted too.
             let held = holds_no_default(ADOPTED, n, owed, gap);
             let steps = holds_no_default(tenth, n, owed, gap);
+            let part = holds_no_default(part_one(), n, owed, gap);
+            println!(
+                "adv-no-default, part one beside the rules: {n:>2} long(s) owing {owed}, blocks {gap:>3} s: borrowers {:>+9} | {:>+9}, covers {:>2} | {:>2}, longest outside {:>4} s | {:>4} s, sales ended {:>2} | {:>2}, walker {:>+9} | {:>+9}",
+                part.borrowers_worth, held.borrowers_worth, part.covers, held.covers, part.oldest, held.oldest, part.ended, held.ended, part.driver, held.driver
+            );
+            one.push((part.borrowers_worth, part.oldest, part.ended));
             println!(
                 "adv-no-default: {n:>2} long(s) owing {owed}, blocks {gap:>3} s: before 21:00 broke I16 after {:>2} steps, unpaid on the way {:>6}, {:>2} covers, borrowers {:>+9}, walker {:>+9} | the rules: {:>2} covers, longest outside {:>4} s, {:>2} of 12 sales ended, borrowers {:>+9}, walker {:>+9}, pool {:>+6} | with tenth steps: borrowers {:>+9}",
                 written.defaults, written.unpaid_worst, written.covers, written.borrowers_worth, written.driver,
@@ -3013,6 +3108,7 @@ fn adv_no_default_walk() {
     }
     println!("{got:?}\n{twice:?}");
     assert_eq!(got, NO_DEFAULT_WALK);
+    assert_eq!(one, NO_DEFAULT_WALK_PART_ONE);
     assert_eq!(twice, BAND_TWICE);
 }
 
@@ -3038,7 +3134,7 @@ struct Pokes {
 /// the interest charged in full (C4). Then a taker buys 1,000 base.
 fn pokes_at_the_line(rules: Rules, buy: u64, hours: u32) -> Pokes {
     let mut w = market(rules, 30_000_000);
-    // WAITS FOR THE COORDINATOR'S READING OF THE 21:00 DECISION'S POINT 3 (where the cover
+    // WAITS FOR THE COORDINATOR: the reading of the 21:00 decision's point 3 (where the cover
     // after a clock step's interest comes from). Not held by `World`: what breaks under the
     // rules as they stand is counted and pinned in `POKES`.
     w.held = false;

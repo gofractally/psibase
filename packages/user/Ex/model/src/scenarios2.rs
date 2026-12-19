@@ -461,11 +461,14 @@ fn bits_and_params() -> Vec<(String, Value)> {
             ("exitRatePpm", 1_000_000),
         ],
         &[("rateFloorPpm", 50_000), ("rateCeilingPpm", 50_000)],
-        // The largest ceiling, with the longest clock step the tie allows beside it.
+        // The largest ceiling, with the longest clock step the tie allows beside it; a band
+        // of 2% beside them (run 5, point 5), so that the least position has a floor: the
+        // slack is 55,000 - 40,000 - 5,499 = 9,501, the floor 3,895.
         &[
             ("rateCeilingPpm", 100_000_000),
             ("rateInitialPpm", 100_000_000),
             ("accrueMax", 1_734),
+            ("speedPpm", 20_000),
         ],
         &[
             ("ratePeriod", 1),
@@ -482,6 +485,8 @@ fn bits_and_params() -> Vec<(String, Value)> {
             ("edgeWalkMax", 256),
             ("earnStep", 32),
             ("rateStepsMax", 4_096),
+            // Run 5 (point 5): 32 levels a step ask a least position of 30,030 atoms.
+            ("minPosition", 30_030),
         ],
         &[
             ("coverStepPpm", 1_000_000),
@@ -617,9 +622,9 @@ fn bits_and_params() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("tie-interest", &["21", "P", "C4"], "Rule 21's tie, third line: what one clock step can charge at the rate's ceiling is at most a tenth of the cushion: `rateCeilingPpm * accrueMax * 10 <= (maintenanceMarginPpm - 1,000,000) * 31,536,000`. With the defaults (ceiling 5,000,000, cushion 55,000) the right side is 1,734,480,000,000: `accrueMax` 34,689 is taken (1,734,450,000,000) and 34,690 is `bad params` (1,734,500,000,000). Thirty days in one step (2,592,000) at that ceiling is refused; it is taken with a margin of 5,110,000 (cushion 4,110,000: 129,612,960,000,000 against 129,600,000,000,000). The edge to the atom: a margin of 5,109,590 is taken (129,600,030,240,000) and 5,109,589 is `bad params` (129,599,998,704,000).", 0)
-            .step("ex", set_params(0, &[("accrueMax", 34_689)]))
-            .step("ex", set_params(0, &[("accrueMax", 34_690)]))
+        s2("tie-interest", &["21", "P", "C4"], "Rule 21's tie, third line: what one clock step can charge at the rate's ceiling is at most a tenth of the cushion: `rateCeilingPpm * accrueMax * 10 <= (maintenanceMarginPpm - 1,000,000) * 31,536,000`. With the defaults (ceiling 5,000,000, cushion 55,000) the right side is 1,734,480,000,000: `accrueMax` 34,689 is taken (1,734,450,000,000) and 34,690 is `bad params` (1,734,500,000,000); both beside a band of 2% (`speedPpm` 20,000), because at the default band the second line stands on its edge and leaves 5,000 of the cushion, less than the 5,500 this step charges: no least position would be enough (run 5, the 21:00 decision's point 5; vector `least-floor`). Thirty days in one step (2,592,000) at that ceiling is refused; it is taken with a margin of 5,110,000 (cushion 4,110,000: 129,612,960,000,000 against 129,600,000,000,000). The edge to the atom: a margin of 5,109,590 is taken (129,600,030,240,000) and 5,109,589 is `bad params` (129,599,998,704,000).", 0)
+            .step("ex", set_params(0, &[("accrueMax", 34_689), ("speedPpm", 20_000)]))
+            .step("ex", set_params(0, &[("accrueMax", 34_690), ("speedPpm", 20_000)]))
             .step("ex", set_params(0, &[("accrueMax", 2_592_000)]))
             .step("ex", set_params(0, &[("accrueMax", 2_592_000), ("maintenanceMarginPpm", 5_110_000), ("creationMarginPpm", 5_110_000)]))
             .step("ex", set_params(0, &[("accrueMax", 2_592_000), ("maintenanceMarginPpm", 5_109_590), ("creationMarginPpm", 5_109_590)]))
@@ -1452,9 +1457,10 @@ fn rounding2() -> Vec<(String, Value)> {
     );
     out.push(
         margins(
-            s2("rounding-2-one-atom", &["M2", "C4", "9m", "12", "I7", "21"], "rounding-2: debts and repayments of one atom, as M2's two floors make them, with run 5's `too little to repay`. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later dave's poke charges the interest: she owes 110, and a share is no longer one atom's worth. A deposit of ONE atom would burn shares worth a little under one atom and lower `SD` by nothing: `too little to repay` (run 5, the coordinator's (xiv); before it the atom went to the pot and she owed what she owed). She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. ONE atom of the 2 is `too little to repay` again (half her shares are worth a little under one atom). She repays 2, what `debt(t)` says: her shares go and nothing is owed (a repayment of the whole debt is never refused). Then collateral leaves freely. (Planted: a repayment burns shares rounded up. Planted: the repayment that lowers nothing is accepted.)", DEBT)
-                .defaults(&[("minDebtPpm", 0), ("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000), ("maintenanceMarginPpm", 1_830_000), ("creationMarginPpm", 1_830_000)])
+            s2("rounding-2-one-atom", &["M2", "C4", "9m", "12", "I7", "21"], "rounding-2: debts and repayments of one atom, as M2's two floors make them, with run 5's `too little to repay`. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later dave's poke charges the interest: she owes 110, and a share is no longer one atom's worth. A deposit of ONE atom would burn shares worth a little under one atom and lower `SD` by nothing: `too little to repay` (run 5, the coordinator's (xiv); before it the atom went to the pot and she owed what she owed). Her own repayment of 109 would leave her owing 2 atoms: `position too small` (run 5, the coordinator's 21:00 decision, point 5: an owner's own action leaves nothing owed or a position of size; `minPosition` is 54 in this vector's config, the floor of its parameters). A stranger can still leave such a remainder: bob sends 109 into her margin row and her `credit` counts them (M1, M2): the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. ONE atom of the 2 is `too little to repay` again (half her shares are worth a little under one atom). She repays 2, what `debt(t)` says: her shares go and nothing is owed (a repayment of the whole debt is never refused). Then collateral leaves freely. (Planted: a repayment burns shares rounded up. Planted: the repayment that lowers nothing is accepted.)", DEBT)
+                .defaults(&[("minDebtPpm", 0), ("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000), ("maintenanceMarginPpm", 1_830_000), ("creationMarginPpm", 1_830_000), ("minPosition", 54)])
                 .usual()
+                .wallet("bob", 2, 1_000)
                 .step("alice", post(1, SELL, 100_000_000, p(801))),
             "carol",
         )
@@ -1465,13 +1471,13 @@ fn rounding2() -> Vec<(String, Value)> {
         .then(|v| {
             let m = v.model();
             let owes = m.debt(1, 1, m.s2.positions[&("carol".to_string(), 1)].ds[1]);
-            vec![("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, owes - 1)), ("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, 2)), ("carol", to_spot(1, 1, 1_000))]
+            vec![("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, owes - 1)), ("bob", move_tokens(2, "bob.bob.0.0", "ex.carol.17.1", owes - 1)), ("carol", credit(1)), ("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, 2)), ("carol", to_spot(1, 1, 1_000))]
         })
         .done(),
     );
     out.push(
         margins(
-            s2("rounding-2-precision", &["M3", "M4", "9m", "12", "N5", "N6"], "rounding-2: Tokens' smallest and largest precisions, 0 for the base and 8 for the quote (the contract's family table says 18; Tokens allows at most 8). One whole base unit is one atom, so the pool's base floor is the 2,048 atoms of the least pool. Bob puts 400 base in his margin account and buys 200 more with borrowed quote; the most he may take back is found by asking the model, one atom either side of his line; then he repays all with one deposit.", DEBT)
+            s2("rounding-2-precision", &["M3", "M4", "9m", "12", "N5", "N6"], "rounding-2: Tokens' smallest and largest precisions, 0 for the base and 8 for the quote (the contract's family table says 18; Tokens allows at most 8). One whole base unit is one atom, so the pool's base floor is the 2,048 atoms of the least pool. Bob puts 30,000 base in his margin account and buys 10,000 more with borrowed quote (run 5: it was 400 and 200, under the least position of 10,000 atoms a side that the 21:00 decision's point 5 asks; a token whose atom is a whole unit cannot carry a smaller position); the most he may take back is found by asking the model, one atom either side of his line; then he repays all with one deposit.", DEBT)
                 .token(1, 0)
                 .token(2, 8)
                 .fund("alice", 1, 10_000_000_000_000)
@@ -1481,14 +1487,119 @@ fn rounding2() -> Vec<(String, Value)> {
                 .step("alice", create(1, 2, 1_000_000, 10_000_000_000_000, 1000)),
             "bob",
         )
-        .step("bob", to_margin(1, 1, 400))
-        .step("bob", take_m(1, BUY, 200, ANY_BUY, 0))
+        .step("bob", to_margin(1, 1, 30_000))
+        .step("bob", take_m(1, BUY, 10_000, ANY_BUY, 0))
         .then(|v| {
-            let n = v.most("bob", 1, 600, |n| to_spot(1, 1, n));
+            let n = v.most("bob", 1, 40_000, |n| to_spot(1, 1, n));
             vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
         })
         .step("bob", to_margin(1, 2, 1_000_000_000_000))
         .done(),
+    );
+    out
+}
+
+// ----- Run 5, the coordinator's 21:00 decision, points 5 and 6 ---------------------------
+
+/// Bob is long 19,100 base on borrowed quote with 20,000 base of his own, taken back to
+/// his line; carol's sale of 10,000,000 base and a day put him outside; then the market's
+/// least position is set to `least` and dave covers.
+fn least_cover(name: &str, note: &str, least: u64) -> (String, Value) {
+    long(
+        s2(name, &["K3", "14", "M4", "21", "P"], note, DEBT)
+            .defaults(&[("minDebtPpm", 0)])
+            .usual()
+            .step("alice", post(1, SELL, 100_000_000, p(801))),
+        "bob",
+        20_000,
+        19_100,
+    )
+    .then(|v| {
+        let n = v.most("bob", 1, 39_100, |n| to_spot(1, 1, n));
+        vec![("bob", to_spot(1, 1, n))]
+    })
+    .step("carol", take(1, SELL, 10_000_000, ANY_SELL, 0))
+    .wait(86_400)
+    .step("ex", set_params(1, &[("minDebtPpm", 0), ("minPosition", least)]))
+    .step("dave", cover(1, 1))
+    .step("dave", cover(1, 1))
+    .done()
+}
+
+fn run5_least() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    // Point 5: the least position at an owner's own actions.
+    let v = margins(
+        margins(
+            s2("least-position", &["M4", "9m", "12", "15", "M2", "21"], "THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position that owes holds at least `minPosition` atoms of its collateral and owes at least `minPosition` atoms (10,000, the default), or its owner's own action is refused `position too small`. A market with no least debt (`minDebtPpm` 0 in this vector's config), so that only the least position speaks. COLLATERAL: bob holds 9,000 base and buys on margin from the pool: 999 more would leave him owing with 9,999 base, refused; 1,000 is taken (10,000 base, 100,102 quote owed: 100,001 and the fee of 101). DEBT: carol holds 50,000 base: buying 99 would leave her owing 9,911 quote (9,901 and the fee of 10), refused; 100 is taken (10,012 owed). A REPAYMENT of his own that would leave bob owing under 10,000 is refused (90,103 would leave 9,999); 90,102 is taken and he owes 10,000. Then `payBack` of one atom (it would sell one base atom and repay about 100: 9,900 left), `toSpot` and `withdrawMargin` of one base atom (9,999 left) are each `position too small`. Paying all is never refused: 20,000 quote repay the 10,000 and the rest stays in his row; then his collateral leaves freely. (Planted: the least position is not asked.)", DEBT)
+                .defaults(&[("minDebtPpm", 0)])
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+            "bob",
+        ),
+        "carol",
+    )
+    .step("bob", to_margin(1, 1, 9_000))
+    .then(|v| {
+        let n = v.least("bob", 1, 5_000, |n| take_m(1, BUY, n, ANY_BUY, 0));
+        vec![("bob", take_m(1, BUY, n - 1, ANY_BUY, 0)), ("bob", take_m(1, BUY, n, ANY_BUY, 0))]
+    })
+    .step("carol", to_margin(1, 1, 50_000))
+    .then(|v| {
+        let n = v.least("carol", 1, 1_000, |n| take_m(1, BUY, n, ANY_BUY, 0));
+        vec![("carol", take_m(1, BUY, n - 1, ANY_BUY, 0)), ("carol", take_m(1, BUY, n, ANY_BUY, 0))]
+    })
+    .then(|v| {
+        let m = v.model();
+        let owes = m.debt(1, 1, m.s2.positions[&("bob".to_string(), 1)].ds[1]);
+        let n = v.most("bob", 1, owes - 1, |n| to_margin(1, 2, n));
+        vec![
+            ("bob", to_margin(1, 2, n + 1)),
+            ("bob", to_margin(1, 2, n)),
+            ("bob", pay_back(1, 1, ANY_SELL)),
+            ("bob", to_spot(1, 1, 1)),
+            ("bob", withdraw(1, 1, 1)),
+            ("bob", to_margin(1, 2, 20_000)),
+            ("bob", to_spot(1, 1, 10_000)),
+        ]
+    });
+    out.push(v.done());
+    // Point 5: a cover step that would leave less than the least position takes all.
+    out.push(least_cover("least-cover-partial", "THE LEAST POSITION after a cover step (run 5, the coordinator's 21:00 decision, point 5), one side of the edge: bob holds 20,211 base at his line and owes 1,911,948 quote; carol's sale and a day put him outside. K3's least amount sells 7,358 base for 721,323 quote (fee 8, penalty 7) and leaves him inside his line with 12,838 base, owing 1,190,636; the market's least position is set to exactly 12,838: the step stays partial, he still owes, and the second `cover` is `nothing to cover`.", 12_838));
+    out.push(least_cover("least-cover-whole", "THE LEAST POSITION after a cover step (run 5, the coordinator's 21:00 decision, point 5), the other side of the edge (`least-cover-partial` is the first): the market's least position is one atom over what K3's least amount would leave bob, (12,839 against the 12,838 it would leave), so the step takes his WHOLE debt (S2): his debt shares go, what is left of his collateral is his, and the second `cover` is `nothing to cover`. (Planted: the step leaves a position under the least position.)", 12_839));
+    // Point 5: rule 21 and the floor of the least position.
+    out.push(
+        s2("least-floor", &["21", "P"], "Rule 21 and THE FLOOR of the least position (run 5, the coordinator's 21:00 decision, point 5): `minPosition >= ceil((4 * coverLevelsMax + 5) * 1,000,000 / slack)`, `slack = (maintenanceMarginPpm - 1,000,000) - ceil(speedPpm * 1,000,000 / (1,000,000 - debtLimitPpm)) - ceil(rateCeilingPpm * accrueMax / 31,536,000)`, asked where borrowing is possible. The defaults: slack 55,000 - 50,000 - 571 = 4,429, 37 atoms a cover step, floor 8,355: 8,355 is taken and 8,354 is `bad params`. With 32 levels a step (133 atoms) the floor is 30,030: taken, and 30,029 refused. Where nothing can be borrowed (`debtLimitPpm` 0) a least position of 0 is taken. Where the tie's other lines leave no slack no least is enough: the defaults with `accrueMax` 34,689 (a step of 5,500 beside a band that uses 50,000 of the 55,000) are refused with the largest `minPosition` there is. (Planted: a least under its floor is taken.)", 0)
+            .step("ex", set_params(0, &[("minPosition", 8_355)]))
+            .step("ex", set_params(0, &[("minPosition", 8_354)]))
+            .step("ex", set_params(0, &[("coverLevelsMax", 32), ("minPosition", 30_030)]))
+            .step("ex", set_params(0, &[("coverLevelsMax", 32), ("minPosition", 30_029)]))
+            .step("ex", set_params(0, &[("debtLimitPpm", 0), ("minPosition", 0)]))
+            .step("ex", set_params(0, &[("accrueMax", 34_689), ("minPosition", 4_294_967_295)]))
+            .done(),
+    );
+    // Point 6: the covers an action causes are made before it.
+    let v = long(
+        s2("ahead-borrow", &["K1", "K3", "9m", "M4", "14", "21"], "COVERS BEFORE THE ACTION THAT CAUSES THEM (K1b; run 5, the coordinator's 21:00 decision, point 6). Bob is long at his line; nobody is outside. Carol's margin buy of 200,000,000 base would borrow a fifth of the quote reserve and leave bob outside his line. With no cover step to its name (`coversPerAction` 0 on the market) the take ENDS before its first leg: accepted, `stopped` 2, nothing traded or borrowed. With the default two steps, bob gets his cover step FIRST, at the prices before carol's legs, of the least amount after which her legs leave him inside: 4,558,762 base sold to the pool for 454,373,370 quote (fee 4,559, penalty 4,558, half of it carol's reward), which leaves him 782,077 base; then her legs run (she borrows 20,042,950,254), and dave's `cover` right after is `nothing to cover`. (Planted: the cover is made after her legs. Planted: her legs run although they leave him outside.)", DEBT)
+            .usual()
+            .step("alice", post(1, SELL, 400_000_000, p(801))),
+        "bob",
+        10_000_000,
+        5_000_000,
+    )
+    .then(|v| {
+        let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+        vec![("bob", to_spot(1, 1, n))]
+    });
+    out.push(
+        margins(v, "carol")
+            .step("carol", to_margin(1, 1, 400_000_000))
+            .step("ex", set_params(1, &[("coversPerAction", 0)]))
+            .step("carol", take_m(1, BUY, 200_000_000, ANY_BUY, 0))
+            .step("ex", set_params(1, &[]))
+            .step("carol", take_m(1, BUY, 200_000_000, ANY_BUY, 0))
+            .step("dave", cover(1, 1))
+            .done(),
     );
     out
 }
@@ -1498,6 +1609,7 @@ fn across() -> Vec<(String, Value)> {
     out.extend(rounding2());
     out.extend(lenders());
     out.extend(run5_small());
+    out.extend(run5_least());
     out.push(shares2("shares-2-on-share-token", 3, "shares-2: stage 2 on a market whose base is another market's share token (token 3, market 1's): the same rules, no test of what a token is. Bob buys shares of market 1 in market 2, puts them in his margin account there, borrows quote against them and buys more; he takes collateral back to his line; alice sells into the pool and a day later dave's `cover` makes one step; alice asks to leave market 2 and is paid by the queue; bob pays back by selling shares. `shares-2-on-plain-token` is the same steps on a market whose base is a plain token of the same precision: tests/hand2.rs compares the two step by step (results, refusals, transfers, events). (Planted: a market on a share token refuses borrowing.)"));
     out.push(shares2("shares-2-on-plain-token", 5, "shares-2, the twin of `shares-2-on-share-token`: the same steps on a market whose base is a plain token (5) of the same precision. Every result, refusal, transfer amount and event is the same in both (tests/hand2.rs)."));
     out.push(timeless2("timeless-2-a-second-apart", 1));
@@ -1693,7 +1805,7 @@ fn debts() -> Vec<(String, Value)> {
     );
     out.push(
         margins(
-            long(s2("creation-protect-weakest", &["M4", "9m", "21", "M3"], "M4 (g). Carol takes collateral back to the atom at which she is still inside her line: she is the weakest, and inside. Any new debt raises `SD` and would put her outside. With `protect_weakest` on, bob's borrow is refused `over the margin limit`; with it off (the default) the same borrow is accepted.", DEBT).usual(), "carol", 1_000_000, 2_000_000)
+            long(s2("creation-protect-weakest", &["M4", "9m", "21", "M3"], "M4 (g). Carol takes collateral back to the atom at which she is still inside her line: she is the weakest, and inside. Any new debt raises `SD` and would put her outside. With `protect_weakest` on, bob's borrow is refused `over the margin limit`; with it off (the default) the same borrow is accepted. RUN 5, POINT 6 (K1b): accepted, and carol is covered FIRST, at the state before it, by the least that leaves her inside after bob's legs (`covers` 1 in his answer).", DEBT).usual(), "carol", 1_000_000, 2_000_000)
                 .then(|v| {
                     let n = v.most("carol", 1, 3_000_000, |n| to_spot(1, 1, n));
                     vec![("carol", to_spot(1, 1, n))]
@@ -2077,7 +2189,7 @@ fn covers() -> Vec<(String, Value)> {
         margins(
             long(
                 long(
-                    s2("cover-order-weakest", &["14", "K3", "M1", "M2", "I8"], "Rule 14's order. Carol is long with ample collateral (the oldest debt, never outside). Bob is long and dave short. Dave takes collateral back to his line, to the atom, and in that block alice buys 2,000,000 base: a day on the average has followed the pool up and dave is outside. Bob then takes collateral back to his line (no trade: nobody is covered), and a day later the interest has put him outside too. `cover` with `max` 0 and 9 is `bad number`; in market 9 `no market`. With `max` 3: the weakest owing quote first (bob, not carol who has owed longest), then, bob being inside again, the weakest owing base (dave); the third look finds nobody, and 2 is returned. Then M1 first: carol borrows the price of 20,000,000 base more and bob is outside again; a stranger deposits 100,000,000 quote into his margin row; the cover's look counts it and it repays: he is inside, `nothing to cover`. RUN 5 (K1a and K3): nothing is taken out of a margin row while somebody is outside, so bob takes his collateral back to his line in the block dave does, alice's buy is gone from the script, and two days on it is the INTEREST of one clock step that has put both outside. `cover` with `max` 3 then makes ONE step and returns 1: bob's (quote first), by the least that leaves him inside; that sale moves the pool and the average in dave's favour, and dave is inside again without a step.", DEBT)
+                    s2("cover-order-weakest", &["14", "K3", "M1", "M2", "I8"], "Rule 14's order. Carol is long with ample collateral (the oldest debt, never outside). Bob is long and dave short. Dave takes collateral back to his line, to the atom, and in that block alice buys 2,000,000 base: a day on the average has followed the pool up and dave is outside. Bob then takes collateral back to his line (no trade: nobody is covered), and a day later the interest has put him outside too. `cover` with `max` 0 and 9 is `bad number`; in market 9 `no market`. With `max` 3: the weakest owing quote first (bob, not carol who has owed longest), then, bob being inside again, the weakest owing base (dave); the third look finds nobody, and 2 is returned. Then M1 first: carol borrows the price of 20,000,000 base more and bob is outside again; a stranger deposits 100,000,000 quote into his margin row; the cover's look counts it and it repays: he is inside, `nothing to cover`. RUN 5 (K1a and K3): nothing is taken out of a margin row while somebody is outside, so bob takes his collateral back to his line in the block dave does, alice's buy is gone from the script, and two days on it is the INTEREST of one clock step that has put both outside. `cover` with `max` 3 then makes ONE step and returns 1: bob's (quote first), by the least that leaves him inside; that sale moves the pool and the average in dave's favour, and dave is inside again without a step. RUN 5, POINT 6 (K1b): carol's borrow would put bob outside, so her take covers him FIRST, at the state before it, by the least that leaves him inside after her legs (`covers` 1 in her answer): he is inside when she has borrowed. A day's interest then puts him outside again; the stranger's deposit is in his row when the cover looks (M1 first): it repays (the first transfer of that `cover`) and he is inside; the look goes on to the weakest owing base: the day has put dave outside, and the one step made is his (1 is returned; before point 6 this last `cover` was `nothing to cover`).", DEBT)
                         .usual()
                         .wallet("carol", 2, 100_000_000)
                         .step("alice", post(1, SELL, 100_000_000, p(801))),
@@ -2116,7 +2228,9 @@ fn covers() -> Vec<(String, Value)> {
         .step("alice", cover(1, 3))
         .same()
         .step("carol", take_m(1, BUY, 20_000_000, ANY_BUY, 0))
-        .same()
+        // Run 5 (K1b): carol's take has covered bob before its legs and he is inside; a
+        // day's interest puts him outside again before the stranger's deposit.
+        .wait(86_400)
         .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 100_000_000))
         .same()
         .step("alice", cover(1, 1))
@@ -2383,7 +2497,7 @@ fn lenders() -> Vec<(String, Value)> {
         .step("dave", claim(1))
         .step("bob", to_margin(1, 2, 200_000_000))
         .step("dave", claim(1))
-        .waits_no_default("Run 5: the parameters keep rule 21's tie (a margin of 5,110,000 beside thirty days of interest at 500% in one clock step), and step 10 still breaks no default (I16): the pool's holders left through the exit queue (18s lets a slice take the reserve down to what is lent, I8's `R >= SD`), and the step's interest then puts the debt over the whole reserve at the average. Not decided: what bounds an exit's slice (actions-2.md K1a, the run 5 line on `exitPool`).")
+        .waits_no_default("WAITS FOR THE COORDINATOR. Run 5: the parameters keep rule 21's tie (a margin of 5,110,000 beside thirty days of interest at 500% in one clock step), and step 10 still breaks no default (I16): the pool's holders left through the exit queue (18s lets a slice take the reserve down to what is lent, I8's `R >= SD`), and the step's interest then puts the debt over the whole reserve at the average. Not decided: what bounds an exit's slice (actions-2.md K1a, the run 5 line on `exitPool`).")
         .done(),
     );
     // A position that stands on a lend level: carol owes 9% of the pool's

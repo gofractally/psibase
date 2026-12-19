@@ -96,6 +96,12 @@ faults! {
     CushionNotTied = "tie", "rule 21's tie: accepting a cushion that, at the debt limit, is under 1.1 times the speed limit";
     TieBandOff = "tie", "rule 21's tie: accepting the band off where borrowing is possible";
     TieInterest = "tie", "rule 21's tie: accepting a clock step whose interest at the ceiling is over a tenth of the cushion";
+    LeastUnderFloor = "least", "rule 21: a least position under its floor is taken";
+    LeastOff = "least", "M4: a position may be opened or left under the least position";
+    CoverLeavesDust = "least", "K3: a cover step may leave a position under the least position";
+    CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
+    CausePastBound = "ahead", "K1b: the legs run although they leave somebody outside";
+    NoCoverAhead = "ahead", "K1b: the rule before it: no trial of the legs, no cover before them";
     MarginOtherTerms = "m-open", "a margin row opened on 0x21";
     MarginBeneficiaryTerms = "m-open", "a margin row opened on 0x23";
     HeldByAmountNamed = "m-credit", "held raised by the amount named instead of by reading the row";

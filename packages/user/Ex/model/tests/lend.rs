@@ -55,10 +55,21 @@ struct Tally {
     borrowed: u32,
     closed: u32,
     edge_moves: u32,
+    /// WAITS FOR THE COORDINATOR, finding 1 (the clock): the times the interest of a clock
+    /// step left a position that cannot be covered in full (I16), in an action that trades
+    /// nothing and so has no K1; and the steps the streams then stood so.
+    clock_short: u32,
+    short_steps: u32,
+}
+
+thread_local! {
+    /// The first clock step that left a position short, in the order the seeds ran.
+    static SHORT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// One stream. `Err`: the first step the invariants or the picture refuse.
 fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
+    let mut waits = false;
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(
         Rules { faults, ..ADOPTED },
@@ -276,6 +287,48 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
             Ok((next, out)) => {
                 check_invariants(&w.m, who, &a, &next, &out)
                     .map_err(|e| format!("seed {seed} step {step} ({who} {a:?}): {e}"))?;
+                // Run 5, the 21:00 decisions' THEN: under the rules as they stand "no
+                // default" (I16) and "K6 books nothing" after every step, the seed in the text.
+                if faults == Faults::NONE {
+                    if let Some(l) = out.more.losses.first() {
+                        return Err(format!(
+                            "seed {seed} step {step} ({who} {a:?}): K6 booked a loss: {l:?}"
+                        ));
+                    }
+                    match ex_model::check2::no_default(&next) {
+                        Ok(()) => waits = false,
+                        // ONE CAUSE WAITS FOR THE COORDINATOR and is excused here, counted
+                        // and pinned in `streams_of_lenders`: finding 1, THE CLOCK (the poke
+                        // case of `adv_interest_in_full` in another world). An action that
+                        // trades nothing has no K1, and its clock step's interest, charged
+                        // in full, leaves a position short. It is the clock's when a `poke`
+                        // alone at this time, on the state before, leaves a position short
+                        // too. Any other first cause fails the stream.
+                        Err(e) => {
+                            let said = format!("seed {seed} step {step} ({who} {a:?}): {e}");
+                            let poke = Action::Two(Action2::Poke { market: MK });
+                            let clock = out.more.covers.is_empty()
+                                && !out
+                                    .transfers
+                                    .iter()
+                                    .any(|x| x.data.w == "fill" || x.data.w == "borrow")
+                                && w.m.step(w.now, "kee", &poke).is_ok_and(|(after, _)| {
+                                    ex_model::check2::no_default(&after).is_err()
+                                });
+                            if !waits {
+                                if !clock {
+                                    return Err(said);
+                                }
+                                t.clock_short += 1;
+                                SHORT.with(|f| {
+                                    f.borrow_mut().get_or_insert(said);
+                                });
+                                waits = true;
+                            }
+                            t.short_steps += 1;
+                        }
+                    }
+                }
                 pic.step(&out);
                 pic.agrees(&next)
                     .map_err(|e| format!("seed {seed} step {step} ({who} {a:?}): picture: {e}"))?;
@@ -310,6 +363,10 @@ fn leak(name: &str) -> &'static str {
         .unwrap_or("len1")
 }
 
+/// `streams_of_lenders` at 24 seeds: the clock steps that left a position short, and the
+/// steps the streams stood so. WAITS FOR THE COORDINATOR (finding 1).
+const SHORT_PIN: (u32, u32) = (3, 3);
+
 fn seeds() -> u64 {
     std::env::var("LEND_SEEDS")
         .ok()
@@ -331,8 +388,26 @@ fn streams_of_lenders() {
         all.borrowed += t.borrowed;
         all.closed += t.closed;
         all.edge_moves += t.edge_moves;
+        all.clock_short += t.clock_short;
+        all.short_steps += t.short_steps;
     }
     println!("{} streams of lenders: {all:?}", seeds());
+    // WAITS FOR THE COORDINATOR, finding 1 (the clock). Under the default assertion ("no
+    // default" and "K6 books nothing" after every step) one cause is left in these streams:
+    // the interest of a clock step in an action that trades nothing. The first, pinned.
+    let clock = SHORT.with(|f| f.borrow().clone());
+    println!(
+        "left short by a clock step {} times, {} steps so; first: {clock:?}",
+        all.clock_short, all.short_steps
+    );
+    if seeds() == 24 {
+        let clock = clock.expect("the clock");
+        assert!(
+            clock.starts_with("seed 4 step 231 (kee Two(EndNotice { order: 5 })): I16, no default: ann owes 10757980 of token 1 of market 1 with collateral 13556755"),
+            "{clock}"
+        );
+        assert_eq!((all.clock_short, all.short_steps), SHORT_PIN, "{all:?}");
+    }
     // The streams reached what they are for: a walk through nothing is not a pass.
     assert!(all.placed > 0 && all.borrowed > 0, "{all:?}");
     assert!(

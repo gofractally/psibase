@@ -704,6 +704,14 @@ pub struct Scratch {
     pub(crate) k1_covers: u32,
     /// K3 (run 5): a cover step's amount, set for a trial of `least_cover`.
     pub(crate) cover_target: Option<u64>,
+    /// K1b (run 5): this run is a TRIAL of an action's own legs: no K1, no K1a, no K1b.
+    pub(crate) trial: bool,
+    /// K1b: the action whose legs follow the cover step being worked out.
+    pub(crate) ahead: Option<crate::model::Action>,
+    /// K1b: the action as it was sent.
+    pub(crate) action: Option<crate::model::Action>,
+    /// PLANTED (CoverAfterCause) only: the market whose K1 runs after the legs.
+    pub(crate) after_cause: Option<u32>,
     /// K1a (run 5): a weakest position was not inside after K1: the action's own legs end.
     pub(crate) hold_ends: bool,
     pub(crate) covers: Vec<CoverLeg>,
@@ -1589,6 +1597,10 @@ impl Run {
                 // is only a deposit M1 found.)
                 let own = p.ds[t] > 0;
                 self.m2(&who, mk, &mut p, own)?;
+                // Point 5: his own repayment leaves nothing owed or a position of size.
+                if own {
+                    self.m.sized(mk, &p).map_err(String::from)?;
+                }
             }
             Move::ToSpot | Move::Withdraw => {
                 if p.held[t] < amount {
@@ -1600,6 +1612,8 @@ impl Run {
                 if !self.m.inside_position(mk, &after) {
                     return no("over the margin limit");
                 }
+                // Point 5: what is left is a position of size.
+                self.m.sized(mk, &after).map_err(String::from)?;
                 // K1a (run 5, the coordinator's 21:00 decision, point 2): nothing is taken
                 // out of a margin row while a weakest position is not inside its line.
                 // PLANTED (TakeOutPastBacklog): it is.
@@ -1720,6 +1734,8 @@ impl Run {
             None if !self.m.inside_position(mk, &p) => return no("over the margin limit"),
             None => {}
         }
+        // Point 5: a position that owes after its owner's own take is of size.
+        self.m.sized(mk, &p).map_err(String::from)?;
         self.x2.take = Some(TakeMore {
             borrowed,
             repaid,

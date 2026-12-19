@@ -1827,14 +1827,63 @@ fn the_tie_that_keeps_no_default() {
     }
     .holds());
     // One clock step's interest at the ceiling: 5,000,000 * 34,689 * 10 <= 55,000 * 31,536,000 < 5,000,000 * 34,690 * 10.
+    // (Line (3) by itself: beside the default band line (4) leaves it no slack, below.)
+    let floor_off = Faults::one(Fault::LeastUnderFloor);
     assert!(MarginParams {
         accrue_max: 34_689,
         ..d
     }
-    .holds());
+    .holds_but(floor_off));
     assert!(!MarginParams {
         accrue_max: 34_690,
         ..d
+    }
+    .holds_but(floor_off));
+    // Line (4) (the coordinator's 21:00 decision, point 5), the floor of the least position:
+    // slack 55,000 - 50,000 - 571 = 4,429 ppm; a cover step loses at most 4 * 8 + 5 = 37
+    // atoms to rounding; ceil(37,000,000 / 4,429) = 8,355.
+    assert_eq!(d.rounding_slack_ppm(), 4_429);
+    assert_eq!(d.least_position_floor(), Some(8_355));
+    assert!(MarginParams {
+        min_position: 8_355,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        min_position: 8_354,
+        ..d
+    }
+    .holds());
+    // 32 levels a step: 133 atoms, ceil(133,000,000 / 4,429) = 30,030.
+    let deep = MarginParams {
+        cover_levels_max: 32,
+        ..d
+    };
+    assert_eq!(deep.least_position_floor(), Some(30_030));
+    assert!(!deep.holds());
+    // Where nothing can be borrowed no least is asked.
+    assert_eq!(
+        MarginParams {
+            debt_limit_ppm: 0,
+            ..d
+        }
+        .least_position_floor(),
+        Some(0)
+    );
+    // Lines (2) and (3) at equality together leave no slack: no least is enough.
+    let edge = MarginParams {
+        accrue_max: 34_689,
+        min_position: u32::MAX,
+        ..d
+    };
+    assert_eq!(
+        (edge.rounding_slack_ppm(), edge.least_position_floor()),
+        (0, None)
+    );
+    assert!(!edge.holds());
+    assert!(MarginParams {
+        speed_ppm: 20_000,
+        ..edge
     }
     .holds());
     // Rule 21 (run 5, the tie adopted): a band of 5% beside the default cushion is
@@ -1848,7 +1897,10 @@ fn the_tie_that_keeps_no_default() {
     });
     let mut held = at("notice-run-out", 0, Faults::NONE);
     assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
+    // (Line (4) refuses it as well: a band of 5% leaves no slack; planted off beside it.)
     held.faults = Faults::one(Fault::CushionNotTied);
+    assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
+    held.faults = Faults::one(Fault::CushionNotTied).with(Fault::LeastUnderFloor);
     assert!(held.step(2_000, "ex", &wide).is_ok());
 }
 
@@ -1873,7 +1925,7 @@ fn the_vector_runner_holds_no_default() {
     assert!(vector::write(&file("loss-pot-then-reserve"), Faults::NONE).is_ok());
 }
 
-/// Run 5, a finding that WAITS for a decision (it is not in the coordinator's 21:00 list): rule
+/// WAITS FOR THE COORDINATOR. Run 5, a finding that is not in the coordinator's 21:00 list: rule
 /// 18's slice of the exit queue takes the reserve down to what is lent and no further (I8),
 /// and "no default" asks more: with the reserve at what is lent the step's interest leaves a
 /// position that cannot be covered in full, under parameters that keep rule 21's tie. The

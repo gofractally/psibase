@@ -329,6 +329,26 @@ impl Model {
         self.inside_less(mk, p, 0)
     }
 
+    /// THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position
+    /// that owes `t` is OF SIZE when it owes at least `min_position` atoms of `t` and
+    /// holds at least `min_position` atoms of its collateral. One that owes nothing is.
+    pub fn of_size(&self, mk: u32, p: &Position) -> bool {
+        let least = self.s2.markets[&mk].params.min_position as u64;
+        (0..2)
+            .all(|t| p.ds[t] == 0 || (p.held[1 - t] >= least && self.debt(mk, t, p.ds[t]) >= least))
+    }
+
+    /// M4 (point 5): the refusal of an owner's own action that would open his position,
+    /// or leave it, owing and under the least position.
+    /// PLANTED (LeastOff): never refused.
+    pub fn sized(&self, mk: u32, p: &Position) -> Result<(), &'static str> {
+        if self.of_size(mk, p) || self.faults.has(Fault::LeastOff) {
+            Ok(())
+        } else {
+            Err("position too small")
+        }
+    }
+
     /// M3 with the position's debt counted one atom less: what I8 can say
     /// of a position that is not the weakest. (`debt(t)` rounds up and the
     /// weakest index is kept by shares, so two positions an atom apart may
@@ -715,12 +735,101 @@ impl Run {
             return Ok(false);
         }
         l.k1 = true;
+        if self.x2.trial {
+            // K1b: a trial of the legs alone.
+            self.k2_start(mk, buy);
+            return Ok(true);
+        }
+        let mut ahead = false;
         if !self.f().has(Fault::CoversAfterLegs) {
             l.covers = self.k1(mk, true)?;
+            let (n, hold) = self.k1b(mk)?;
+            l.covers += n;
+            ahead = hold;
         }
         self.k2_start(mk, buy);
         self.hold_after_k1(mk);
+        self.x2.hold_ends |= ahead;
         Ok(true)
+    }
+
+    /// K1b (run 5, the coordinator's 21:00 decision, point 6; r4: "covers before the
+    /// action that causes them"): after K1 and before the first leg, the action's own
+    /// legs are worked out AS A TRIAL on the state as it stands. While the trial leaves a
+    /// weakest position (`weakest(quote)`, then `weakest(base)`; anybody's) not inside
+    /// its line: if the action has cover steps left (`covers_per_action`, K1's steps
+    /// counted), that position gets one cover step NOW, on the state before the legs,
+    /// of the least amount (K3's search) after which the trial of the legs leaves it
+    /// inside (the whole debt if none does); if it has none left, the legs end before
+    /// their first (K1a). Answers the steps made and whether the legs end.
+    /// PLANTED (CoverAfterCause): no step before the legs; K1 runs after them.
+    /// PLANTED (CausePastBound): the legs run although the trial leaves somebody outside.
+    fn k1b(&mut self, mk: u32) -> R<(u32, bool)> {
+        let f = self.f();
+        let Some(action) = self.x2.action.clone() else {
+            return Ok((0, false));
+        };
+        if self.m.s2.markets[&mk].debt.iter().all(|d| d.sd == 0) || f.has(Fault::NoCoverAhead) {
+            return Ok((0, false));
+        }
+        if f.has(Fault::CoverAfterCause) {
+            self.x2.after_cause = Some(mk);
+            return Ok((0, false));
+        }
+        let most = if f.has(Fault::K1Unbounded) {
+            u32::MAX
+        } else {
+            self.par(mk).covers_per_action
+        };
+        let mut n = 0;
+        // PLANTED (K1PassesOwn, the rule before run 4): the sender's own position is passed
+        // over here as it is in K1.
+        let own = f.has(Fault::K1PassesOwn).then(|| self.sender.clone());
+        // PLANTED (CausePastBound): the legs run although they leave somebody outside.
+        // (LegsPastBacklog, K1a's fault, is the same failing seen from K1: where K1 left
+        // somebody outside, the trial leaves them outside too, so it is planted here as well.)
+        let past = f.has(Fault::CausePastBound) || f.has(Fault::LegsPastBacklog);
+        loop {
+            let mut trial = self.m.run(self.time, &self.sender);
+            trial.x2.trial = true;
+            if trial.act(&action).is_err() {
+                // The action will be refused: it causes nothing.
+                return Ok((n, false));
+            }
+            let outside = [1usize, 0].into_iter().find_map(|t| {
+                trial
+                    .m
+                    .s2
+                    .weakest(mk, t, own.as_deref())
+                    .filter(|(_, p)| !trial.m.inside_position(mk, p))
+                    .map(|(who, _)| (who.clone(), t))
+            });
+            let Some((who, t)) = outside else {
+                return Ok((n, false));
+            };
+            if self.x2.k1_covers >= most {
+                return Ok((n, !past));
+            }
+            // M1 first, as K1 does.
+            self.x2.covering = Some((who.clone(), mk));
+            if !self.x2.looked.contains(&(who.clone(), mk)) {
+                self.x2.looked.push((who.clone(), mk));
+            }
+            let p = self.count_of(&who, mk)?;
+            let mut covered = false;
+            if p.ds[t] > 0 {
+                self.x2.ahead = Some(action.clone());
+                covered = self.cover_step(&who, mk, t, p)?;
+                self.x2.ahead = None;
+            }
+            self.x2.covering = None;
+            if !covered {
+                // Nothing of it can be covered (the sender's own row, emptied by M1).
+                return Ok((n, !past));
+            }
+            self.x2.k1_covers += 1;
+            n += 1;
+        }
     }
 
     /// K1a (run 5, the coordinator's 21:00 decision, point 2): whether a
@@ -752,12 +861,19 @@ impl Run {
         let (rx, ry) = (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
         let excess = w(base).mul(w(ry)).cmp(&w(quote).mul(w(rx)));
         if excess.is_ne() {
+            if self.x2.trial {
+                self.k2_start(mk, excess.is_lt());
+                return Ok(());
+            }
+            let mut ahead = false;
             if !self.f().has(Fault::CoversAfterLegs) {
                 self.k1(mk, true)?;
+                ahead = self.k1b(mk)?.1;
             }
             // Too much base: the conversion sells it, into the bids.
             self.k2_start(mk, excess.is_lt());
             self.hold_after_k1(mk);
+            self.x2.hold_ends |= ahead;
         }
         Ok(())
     }
@@ -1117,25 +1233,58 @@ impl Run {
     /// arithmetic of one sale over at most `cover_levels_max` levels and the
     /// pool; a trial writes nothing and reads no row the first did not.
     /// PLANTED (CoverOneShort): `fit(lo)`, the last amount that failed.
-    fn least_cover(&self, who: &str, mk: u32, t: usize, p: &Position, d: u64, least: u64) -> u64 {
-        let ok = |target: u64| {
-            let mut trial = self.m.run(self.time, &self.sender);
-            trial.x2.covering = Some((who.to_string(), mk));
-            trial.x2.cover_target = Some(target);
-            match trial.cover_step(who, mk, t, p.clone()) {
-                Ok(true) => trial
-                    .m
-                    .s2
-                    .positions
-                    .get(&(who.to_string(), mk))
-                    .is_none_or(|after| after.ds[t] == 0 || trial.m.inside_position(mk, after)),
-                _ => false,
+    fn least_cover(
+        &self,
+        who: &str,
+        mk: u32,
+        t: usize,
+        p: &Position,
+        d: u64,
+        least: u64,
+        ahead: Option<crate::model::Action>,
+    ) -> u64 {
+        // (inside or no debt, of size or no debt) after a trial step of `target`.
+        let tried =
+            |target: u64| {
+                let mut trial = self.m.run(self.time, &self.sender);
+                trial.x2.trial = true;
+                trial.x2.covering = Some((who.to_string(), mk));
+                trial.x2.cover_target = Some(target);
+                match trial.cover_step(who, mk, t, p.clone()) {
+                    Ok(true) => {
+                        // K1b: the step is one an action's legs cause: they follow it.
+                        if let Some(action) = &ahead {
+                            if trial.act(action).is_err() {
+                                return (false, true);
+                            }
+                        }
+                        trial.m.s2.positions.get(&(who.to_string(), mk)).map_or(
+                            (true, true),
+                            |after| {
+                                (
+                                    after.ds[t] == 0 || trial.m.inside_position(mk, after),
+                                    trial.m.of_size(mk, after),
+                                )
+                            },
+                        )
+                    }
+                    _ => (false, true),
+                }
+            };
+        let ok = |target: u64| tried(target).0;
+        let fit = |target: u64| if d - target < least { d } else { target };
+        // Point 5: a step that would leave the position owing and under the least
+        // position takes the whole debt. PLANTED (CoverLeavesDust): it does not.
+        let whole = |target: u64| {
+            if target < d && !tried(target).1 && !self.f().has(Fault::CoverLeavesDust) {
+                d
+            } else {
+                target
             }
         };
-        let fit = |target: u64| if d - target < least { d } else { target };
         let (mut lo, mut hi) = (least.min(d), d);
         if ok(fit(lo)) {
-            return fit(lo);
+            return whole(fit(lo));
         }
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
@@ -1148,7 +1297,7 @@ impl Run {
         if self.f().has(Fault::CoverOneShort) {
             return fit(lo);
         }
-        fit(hi)
+        whole(fit(hi))
     }
 
     /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
@@ -1172,7 +1321,8 @@ impl Run {
         if let Some(set) = self.x2.cover_target.take() {
             target = set;
         } else if !f.has(Fault::CoverNotToInside) {
-            target = self.least_cover(who, mk, t, &p, d, least);
+            let ahead = self.x2.ahead.clone();
+            target = self.least_cover(who, mk, t, &p, d, least, ahead);
         }
         // K4.
         let lq0 = clock::lq(m.x, m.y);
@@ -1514,6 +1664,8 @@ impl Run {
             time: self.time,
             seq: self.seq(),
         });
+        // Point 5: what it leaves owing is of size.
+        self.m.sized(mk, &p).map_err(String::from)?;
         self.put_position_of(&who, mk, p);
         let stopped = if s.raised >= target { 0 } else { s.stopped };
         self.x2.take = Some(TakeMore {

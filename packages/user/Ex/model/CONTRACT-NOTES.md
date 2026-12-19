@@ -2424,3 +2424,159 @@ What stands between the tree and that end is exactly the pinned list above: `noD
 on `lend-earn-pool-short`, `World::held = false` in the worlds of `adv_weakest` and
 `adv_interest_in_full`, the dust column of `the_streams_hold_no_default`, and the by-hand
 vectors.
+
+### The 21:00 decisions, part two: the least position (point 5), covers before the action (point 6), no default by default
+
+Points 5 and 6 of the coordinator's 21:00 decisions are rules of the model now, with no
+switch, and "no default" (I16) and "K6 books nothing" are asserted after every step by
+default. The dated lines are in actions-2.md at P, M4 (h), K1 (K1b and what it makes of its
+neighbours), K3, K6 (the THEN), rules 9m, 12, 15 and 21 and the list of texts; in
+service-2.schema (`minPosition`), live-2.md (R-D) and vectors-2.md. The 21:50 and 22:30 lines
+(no thinning; the clock, the slice, and the rest) are NOT built here.
+
+**Point 5, the least position.** A market parameter `min_position` (`minPosition`, u32,
+ATOMS of either token; default 10,000; the 38th field, after `protect_weakest`). A position
+that owes `t` is OF SIZE when `debt(t) >= min_position` and `held[c] >= min_position`. M4 (h):
+the owner's own action may not open a position or leave it under that, unless it closes it
+whole: `position too small` (a margin take, `toSpot`, `withdrawMargin`, `toMargin` of the
+owed token, `payBack`). K3: a cover step whose least amount would leave the position owing
+and not of size takes the whole debt. Rule 21, line (4): the floor,
+
+    min_position >= ceil((4 * cover_levels_max + 5) * 1,000,000 / slack)
+    slack = (maintenance_margin_ppm - 1,000,000)
+          - ceil(speed_ppm * 1,000,000 / (1,000,000 - debt_limit_ppm))
+          - ceil(rate_ceiling_ppm * accrue_max / 31,536,000)
+
+The bound: a cover step makes at most `2 * Lc + 1` legs (`Lc` level legs, a pool leg before
+each and after the last); a leg rounds twice against the position by less than an atom each
+(a sale: proceeds down, fee up; a purchase: cost up, fee up); the repayment rounds twice and
+the debt is counted up: `4 * Lc + 5` atoms a step. Steps: one (the search's test is exact, so
+a step never leaves what it found short; between steps the cushion is spent by the price and
+the interest, which the tie's lines (2) and (3) bound). Against what those two leave of the
+cushion. The defaults: 55,000 - 50,000 - 571 = 4,429 ppm; 37 atoms; floor 8,355. What is
+claimed is the bound of one step; that nothing is booked over sequences is measured below.
+
+**Point 6, K1b.** Where K1 runs before the first leg of a `take`, a `placeLimit` that takes
+or an `enterPool` that trades, and the market has debt: the action's own legs are run as a
+trial on a copy; while the trial leaves a weakest position (quote, then base) not inside,
+that position gets one cover step now, at the state before the action, of the least amount
+after which the trial leaves it inside (K3's search with the legs added to its test), if a
+step of `covers_per_action` is left; if none is left the legs end before their first
+(accepted, `stopped` 2). Work: at most `n + 1` trials of the legs and `n` searches of 66
+trials (`n = covers_per_action`), reading only the rows the action touches and the two
+weakest; no transfer or event more than K1 already allows.
+
+**What it costs: the nine walks** (`adv_no_default_walk`; the borrowers' loss; the longest
+time somebody was outside, while which every take ends; the walker's twelve sales ended):
+
+| walk | before 21:00 | part one | the rules | longest outside, part one / now | sales ended |
+|---|---|---|---|---|---|
+| 1 long owing 10,000,000, 6 s | -38,275 | -38,177 | -38,177 | 0 / 0 s | 0 / 0 |
+| 1 long, 60 s | -196,340 | -144,939 | -144,907 | 60 / 0 s | 0 / 0 |
+| 1 long, 600 s | -1,484,143 | -1,626,680 | -1,626,436 | 0 / 0 s | 0 / 0 |
+| 1 long owing 40,000,000, 6 s | -285,001 | -97,110 | -97,807 | 0 / 0 s | 0 / 0 |
+| 1 long, 60 s | -175,672 | -391,916 | -391,858 | 0 / 0 s | 0 / 0 |
+| 1 long, 600 s | -5,366,573 | -5,476,005 | -5,476,005 | 0 / 0 s | 0 / 0 |
+| 20 longs owing 40,000,000, 6 s | -21,663 | -20,746 | -20,746 | 0 / 0 s | 0 / 0 |
+| 20 longs, 60 s | -108,806 | -31,654 | -31,654 | 360 / 360 s | 8 / 8 |
+| 20 longs, 600 s | -5,845,050 | -103,552 | -103,552 | 2,400 / 2,400 s | 10 / 10 |
+
+The three walks where the decisions cost the borrowers more than the rules before them are
+the third, fifth and sixth (by 142,293, 216,186 and 109,432). Points 5 and 6 move no walk by
+more than 697 (the fourth, against the borrower); the 60 s of the second walk are gone (its
+cover is made before the sale that would have caused it). The longest time nobody could take
+is still 2,400 s, the ninth walk: twenty positions and two steps an action.
+
+**The streams** (flavour 5, seeds 11 to 22, 1,500 steps each; `the_streams_hold_no_default`):
+
+| | before 21:00 | part one | the rules | least position planted off |
+|---|---|---|---|---|
+| takes that borrowed | 332 | 324 | 182 | 323 |
+| cover steps | 1,013 | 411 | 160 | 438 |
+| of them, the whole debt | 59 | 65 | 26 | 61 |
+| K6's losses (the largest) | 40 (497,399) | 18 (148) | 0 | 20 (148) |
+| steps that left a position short | 903 | 30 (dust) | 0 | 30 (dust) |
+| takes ended before their first leg | 0 | 12 | 3 | 9 |
+| `covers come first` | 0 | 79 | 18 | 72 |
+| `position too small` | 0 | 0 | 222 | 0 |
+
+The dust cases are gone. The least position costs these streams 142 of 324 borrows: one
+amount in five that they draw is under 41 atoms, and two of their four markets have a
+reserve of some 49,000 atoms of one token, where 10,000 atoms a side is a fifth of the
+reserve. In a market of coarse atoms the least position all but closes borrowing. (The
+streams' "worked enough" floors for flavour 5 are lowered to what three seeds now give: 45
+borrows, 50 cover steps, 11 `payBack`s; the generator was not taught to draw amounts of
+size.) With K3's tenth steps planted the streams book nothing either, now: 34 takes end
+before their first leg where the least cover ends 3.
+
+**The borrow above the weakest** (`adv_weakest`): ann loses 3,051,005 (part one 3,097,743
+with I16 broken after the step; before 21:00 3,217,774); the attacker, paid the reward of
+the cover his own borrow causes, gains 2,966,052 alone, 399,120 beside an arbitrageur (part
+one: -16,024), 3,051,004 holding the pool's shares. `protect_weakest` on refuses the borrow.
+
+**Fault -> red.**
+
+| fault | red in |
+|---|---|
+| `LeastOff` | `least-position` (2 vectors fail); the streams: 30 steps short and 20 losses come back |
+| `CoverLeavesDust` | `least-cover-whole` |
+| `LeastUnderFloor` | `least-floor`; `the_tie_that_keeps_no_default` (typed: 8,355 / 8,354) |
+| `NoCoverAhead` | `ahead-borrow` (3 vectors fail); "adv-weakest, no cover before the borrow": I16 broken at step 30, ann owes 20,020,000 with 33,113,900 |
+| `CoverAfterCause` | `ahead-borrow` (4 vectors fail); "adv-weakest, the cover made after the borrow": ann loses 3,097,743 where 3,051,005 |
+| `CausePastBound` | `ahead-borrow` (the take with no step left runs) |
+| `LegsPastBacklog` (K1a's; planted in K1b's last sentence too) | `hold-take-ends`; "adv-no-default, the legs go on past a position K1 left outside" |
+
+**Where the two are asserted, and every exception by name.** `ex-vec check` for every vector
+but the four `config.byHand` ones (`band-reserve-lent`, `cover-penalty-capped`,
+`loss-pot-then-reserve`, `loss-reaches-lost`) and `lend-earn-pool-short`; `World` for every
+world under the rules as they stand but `lent_whole` (`by_hand`: the band off past rule 21)
+and `pokes_at_the_line`; every stream of tests/fuzz2.rs (all six flavours), tests/lend.rs and
+tests/k2.rs (`streams_of_takers` and `what_k2a_costs_a_taker` under the rules; their run 4
+comparisons stay as they were), with the seed in the failure. WAITS FOR THE COORDINATOR, the
+same two findings as part one: (1) the clock: `pokes_at_the_line` (`adv_interest_in_full`),
+and three clock steps of `streams_of_lenders` in 24 seeds (the first: seed 4, step 231, a
+keeper's `endNotice`; ann owes 10,757,980 quote with 13,556,755 base; a `poke` alone at that
+time leaves her short too, which is the test the stream applies before it excuses a step);
+(2) the exit queue's slice: `lend-earn-pool-short` (`noDefaultWaits`). K1b closes neither.
+
+**What the text did not decide** (shapes; the first of each is built).
+1. What the least measures: (a) collateral and debt, one parameter; (b) the collateral alone,
+   as the decision's words (a debt of 5 coarse atoms then stays possible); (c) one a side.
+2. A remainder under the least that the owner did not make (a stranger's deposit; a raised
+   parameter): (a) left, and the owner's next move out is refused until he repays or adds;
+   (b) the next cover of it takes all (it does already, when it is outside).
+3. The tie's lines (2) and (3) at equality together ask 100.9% of the cushion: (a) line (4)
+   refuses such parameters (the defaults with `accrue_max` 34,689); (b) (3) is read against
+   what (2) leaves.
+4. Which actions get K1b: (a) those with legs; (b) every action that moves another's line
+   (the 21:50 line, C (i), says so for a notice's end; the 22:30 line, C, says not for the
+   exit's slice).
+5. How "would cause" is found: (a) the whole action as a trial; (b) the borrow alone; (c)
+   the cover after the legs (planted).
+6. Who is paid for a K1b step: (a) the sender, as K1 (the borrower above the weakest is paid
+   for the cover he causes); (b) nobody (the penalty whole to the pot).
+7. K2 and K2a beside K1b: (a) kept; (b) struck: in the six cases of the committed depth
+   K1b alone leaves nothing unpaid (2, 7, 1, 2, 5, 1 trades ended against 10, 10, 1, 9, 10, 1).
+8. Coarse atoms: (a) the least in atoms, whatever the reserve; (b) a least reserve asked at
+   market creation; (c) a least a token.
+9. `covers_per_action`: (a) one count for K1 and K1b; (b) a count of its own for K1b.
+
+**Checks.** `ex-vec check`: 188 vectors, 0 failed. `ex-vec coverage`: 33 rules and 25
+refusal texts looked for, 0 not covered (`position too small` for each of its five actions).
+`ex-vec faults` (200 faults): 187 caught by a vector of their family, 0 still passing, 12
+that name no family, 1 waits (`LossFromOwed`). The suite through the logger ("run 5: least
+collateral, covers before the action, no default by default"): pass, 123 tests, 1 ignored (the long run), 306.5 s on a loaded machine (270.9 s the run before the last addition to tests/k2.rs).
+
+**The long run, for another machine** (about 2 s a seed, so 30 to 40 minutes; every stream
+asserts the two after every step and the first failure carries its seed; 12 seeds here: 182
+borrows, 160 cover steps, nothing short, nothing booked):
+
+    cd packages/user/Ex/model
+    EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture
+
+**Not done.** No typed-figure test of K1b in tests/hand2.rs (its figures are the vector
+`ahead-borrow` and the report `adv_weakest`). The corner of point 5 that is reasoned and not
+closed: a debt under the least that its owner did not make, and a large move against it. The
+measuring aid `EX_DUST` of tests/fuzz2.rs stays (it prints, it asserts nothing).
+

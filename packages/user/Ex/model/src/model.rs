@@ -677,15 +677,23 @@ impl Run {
         Ok(())
     }
 
-    fn act(&mut self, action: &Action) -> R<Answer> {
+    pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
         // 2e (L1): the lend generations as the action found them.
+        if !self.x2.trial {
+            // K1b (run 5): the legs of a taking action are tried before they are made.
+            self.x2.action = Some(action.clone());
+        }
         self.lend_start();
         let answer = match self.before2(action) {
             Some(answer) => answer?,
             None => self.act1(action)?,
         };
+        // PLANTED (CoverAfterCause) only: K1 after the legs.
+        if let Some(mk) = self.x2.after_cause.take() {
+            self.k1(mk, true)?;
+        }
         self.after2(action, &answer)?;
         Ok(answer)
     }

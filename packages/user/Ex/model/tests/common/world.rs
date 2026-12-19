@@ -54,7 +54,11 @@ pub fn before_2100() -> Rules {
         name: "before 21:00   ",
         faults: Faults::one(Fault::CoverNotToInside)
             .with(Fault::LegsPastBacklog)
-            .with(Fault::TakeOutPastBacklog),
+            .with(Fault::TakeOutPastBacklog)
+            // Points 5 and 6 of the same decisions: no least position, no cover ahead.
+            .with(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::NoCoverAhead),
         worst: CoverWorst::Off,
         clock_covers: false,
     }
@@ -70,9 +74,23 @@ pub fn run4() -> Rules {
             .faults
             .with(Fault::CushionNotTied)
             .with(Fault::TieBandOff)
-            .with(Fault::TieInterest),
+            .with(Fault::TieInterest)
+            .with(Fault::LeastUnderFloor),
         worst: CoverWorst::Off,
         clock_covers: false,
+    }
+}
+/// The rules of PART ONE of run 5's 21:00 decisions (points 1 to 4), planted: no least
+/// position (point 5), no cover before the action that causes it (point 6). For the costs of
+/// part two beside part one's.
+pub fn part_one() -> Rules {
+    Rules {
+        name: "21:00 part one ",
+        faults: Faults::one(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::LeastUnderFloor)
+            .with(Fault::NoCoverAhead),
+        ..ADOPTED
     }
 }
 /// A set of run 4's rules with more planted off.
@@ -149,6 +167,8 @@ pub struct World {
     /// says why where it sets this to `false` (a state set by hand past rule 21's tie; a case
     /// that waits for the 21:00 decision's points 5 and 6) and pins what it shows instead.
     pub held: bool,
+    /// What a stream says of itself in a failure of the two (its seed).
+    pub tag: String,
 }
 
 /// `EX_I16=1`: a measuring aid (run 5). Every world that ends having broken "no default" (I16)
@@ -229,6 +249,7 @@ impl World {
             defaults: 0,
             first_default: None,
             held: faults == Faults::NONE && rules.worst == CoverWorst::Off,
+            tag: String::new(),
         };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
@@ -262,7 +283,8 @@ impl World {
         if let Err(t) = ex_model::check2::no_default(&self.m) {
             assert!(
                 !self.held,
-                "step {} at {} ({who} {a:?}): {t}\n{}",
+                "{}step {} at {} ({who} {a:?}): {t}\n{}",
+                self.tag,
                 self.steps,
                 self.now,
                 lines(&self.m)
@@ -272,7 +294,8 @@ impl World {
         }
         assert!(
             !self.held || out.more.losses.is_empty(),
-            "step {} at {} ({who} {a:?}): K6 booked {:?}",
+            "{}step {} at {} ({who} {a:?}): K6 booked {:?}",
+            self.tag,
             self.steps,
             self.now,
             out.more.losses

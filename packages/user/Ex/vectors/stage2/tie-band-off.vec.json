@@ -35,6 +35,7 @@
           "minLendPpm": 1000,
           "positionCapPpm": 0,
           "protectWeakest": false,
+          "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
@@ -83,6 +84,7 @@
           "minLendPpm": 1000,
           "positionCapPpm": 0,
           "protectWeakest": false,
+          "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
@@ -132,6 +134,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -182,6 +185,7 @@
           "minLendPpm": 1000,
           "positionCapPpm": 0,
           "protectWeakest": false,
+          "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
@@ -231,6 +235,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -281,6 +286,7 @@
           "minLendPpm": 1000,
           "positionCapPpm": 0,
           "protectWeakest": false,
+          "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
           "coverStepPpm": 100000,
@@ -313,7 +319,7 @@
         }
       },
       {
-        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "config": {
@@ -338,6 +344,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
