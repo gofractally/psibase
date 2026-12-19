@@ -46,6 +46,13 @@ export class FakePlugin implements ContactsPlugin {
     silent = false;
     /** A watch that is opened is not answered until `push`. */
     late = false;
+    /** For a test: a call's own answer is given only at `release()` (its watches were answered before). */
+    holdCalls = false;
+    private held: (() => void)[] = [];
+    release() {
+        this.holdCalls = false;
+        this.held.splice(0).forEach((release) => release());
+    }
     /** Every watch that was opened, in order: "list 0 20 null", "contact bob", "permissions", "request r1". */
     opened: string[] = [];
     private watches = new Set<{ name: string; say: () => void; fail: (error: string) => void }>();
@@ -230,6 +237,8 @@ export class FakePlugin implements ContactsPlugin {
         };
         const result = answer() as Methods[K]["result"];
         this.changed();
+        // (For a test: the command's own answer comes later than what it changed, which the open watches were told.)
+        if (this.holdCalls) await new Promise<void>((release) => this.held.push(release));
         return result;
     }
 }

@@ -282,6 +282,9 @@ namespace
                                  {Volume{}, Volume{2600}, Volume{(1ull << 53) + 1},
                                   Volume{psio::uint128{1} << 64}, Volume{max128}});
          f.add<Tag>("Tag", {Tag{}, Tag{7}, Tag{max64}});
+         // A transfer's number: every real one is above 2^53, and from
+         // 2038 above 2^63.
+         f.add<Seq>("Seq", {Seq{}, Seq{7}, Seq{0xf000'0000'0000'0007ull}});
       }
 
       // Core records.
@@ -725,6 +728,8 @@ namespace
       CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::own(1), std::optional<Tokens::Terms>{});
       CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::firstFree,
            std::optional{Tokens::Terms::trusteeWithdraws | Tokens::Terms::keepZero});
+      CALL(Tokens, "tokens", setHistory, 1, true);
+      CALL(Tokens, "tokens", cleanLog, 64);
       CALL(Tokens, "tokens", setTokenConf, 1,
            Tokens::TokenSettings::unrecallable | Tokens::TokenSettings::uncancellable);
       CALL(Tokens, "tokens", allowHolder, 1, alice);
