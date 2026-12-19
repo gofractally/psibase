@@ -36,6 +36,7 @@ mod reflect;
 mod refusal;
 mod screen;
 mod signin;
+mod told;
 mod tui;
 mod vaultd;
 mod views;
