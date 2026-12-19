@@ -3686,6 +3686,14 @@ wire `coverTurn` in the clock query and as the fourth field of event 8,
 `clockChanged(market, slow, time, coverTurn)`; event 8 is also sent by a cover step that moves
 the turn. No row and no index more: a cover step already writes the market row.
 
+**Kept (the coordinator's answer, 19 Dec).** `coverTurn` stays the fourth field of event 8, and
+event 8 stays sent by a cover step that moves the turn: the page's picture is built from
+events alone (no read repairs it), and the plugin's preview of an action's covers needs the
+turn exact. EVENT 8 HAS FOUR FIELDS FROM THE FIRST STAGE 2 PACKAGE,
+`clockChanged(market, slow: i64, time: u32, coverTurn: u8)`: nothing of stage 2 is on a chain,
+so no stage 2 package ever declares it with three. The field is on the list for the service
+builder and the page builder (the section of that name, below).
+
 **Who uses it** (`Model::cover_order`, one place): the trade's K1; the clock's K1 (K1c); rule
 14's `cover`; `payBack`'s K1 (passes over the sender's own, as before); the K1 before a taking
 out (`toSpot`, `withdrawMargin`, `cancel`, `cancelAll`); K1b's choice when the trial leaves a
@@ -3818,3 +3826,28 @@ out again.
 `LEND_SEEDS=1000 cargo test --test lend streams_of_lenders -- --nocapture` (24 seeds take
 under 20 s here: about 12 minutes; it prints the tally with `waited`, `left_late`,
 `kept_most`, `presses_most`, `pending`).
+
+### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
+
+No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
+rule); it is here, in the notes both builders read, so that a declared shape is found in one
+place. Each line names where the contract states it; the contract's dated line decides.
+
+1. **Event 8 has four fields from the first stage 2 package:**
+   `clockChanged(market, slow: i64, time: u32, coverTurn: u8)` (the coordinator's answer of
+   19 Dec; service-2.schema at event 8; actions-2.md section 5 and K1).
+   - Service: `coverTurn` is stored on the market's stage 2 row (1 quote at `createMarket`,
+     0 base); every cover step that covered moves it to the token it did not cover. Event 8 is
+     sent when the clock stepped, when a cover step moved the average, AND when a cover step
+     moved the turn. The clock query answers it as `Clock.coverTurn`.
+   - Page: `market.clock.coverTurn` is taken from every event 8, never from a read made to
+     repair the picture (live-2.md, section 3). The plugin's preview of an action's covers
+     starts from it: the weakest position outside of the token whose turn it is, or of the
+     other token if that one has nobody outside; after a step that covered, the other token.
+2. Event 9 has nine fields: `lendChanged(market, side, m, x, generation, SL, SN, gacc, snapA)`
+   (no thinning; actions-2.md section 5, service-2.schema at event 9 and at the level).
+3. Event 18 `coversFirst(account, market, action, token, amount, order)`, `action` 1 to 5,
+   and event 19 `coverShort(market, token, short, time)` are declared; the service builds
+   neither K6 nor K5's cap and never sends event 15 (service-2.schema at events 18, 19).
+4. `MarginParams`: `minPosition` is a field (after `protectWeakest`); `coverStepPpm` is not
+   a field; `coversPerAction` is 1 to 8 (service-2.schema, the three dated lines there).
