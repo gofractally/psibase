@@ -80,10 +80,10 @@ describe("the send's draft", () => {
 
 describe("another app's link", () => {
     const link = (token: string) => handedOver({ pathname: "/", search: `?${new URLSearchParams({ to: "bob@chain-b.example", token, amount: "2" })}` });
-    // The longest label: an account of 10 characters, "+255", the dot, a name of 18.
-    const LONGEST = "abcdefghij+255.abcdefghijklmnopqr";
+    // The longest label: an account of 24 characters, "+255", the dot, a name of 18.
+    const LONGEST = "abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr";
     it("hands the form a token's text whole, up to the longest label a token can have", () => {
-        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
         expect(LONGEST).toHaveLength(MAX_TOKEN_LABEL_LENGTH);
         expect(link(LONGEST)?.token).toBe(LONGEST);
         expect(link(` ${LONGEST} `)?.token).toBe(LONGEST);
@@ -91,7 +91,9 @@ describe("another app's link", () => {
     });
     // THE FAULT: a text cut at 32 characters, which is the label of ANOTHER token of the same issuer.
     it("a token's text longer than any label is NOT CUT to one: the link names no token, and the rest of it still fills the form", () => {
-        for (const long of [`${LONGEST}s`, "x".repeat(40), "abcdefghijklmnopqr.abcdefghijklmnopqr"]) {
+        // One character past the longest; far past it; and an account one character too long before a full name.
+        for (const long of [`${LONGEST}s`, "x".repeat(60), "abcdefghijklmnopqrstuvwxy+255.abcdefghijklmnopqr"]) {
+            expect(long.length, long).toBeGreaterThan(MAX_TOKEN_LABEL_LENGTH);
             expect(link(long), long).toEqual({ to: "bob@chain-b.example", token: "", amount: "2" });
         }
     });

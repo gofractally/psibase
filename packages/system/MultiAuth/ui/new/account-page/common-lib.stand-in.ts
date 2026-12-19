@@ -1,0 +1,16 @@
+// In the place of the network's shared library (`/common/common-lib.js`): only what the account page and the
+// shared account's hooks module take from it.
+import { world } from "./world";
+
+export const account = {
+    ready: Promise.resolve(null as string | null),
+    on: (_event: "change", fn: (who: string | null) => void) => void (world.change = fn),
+    manage: () => {},
+    signIn: () => {},
+};
+export const ownsTab = () => true;
+export const getSupervisor = () => ({
+    functionCall: (call: Parameters<typeof world.functionCall>[0]) => world.functionCall(call),
+    preLoadPlugins: (plugins: Parameters<typeof world.preLoadPlugins>[0]) => world.preLoadPlugins(plugins),
+});
+export const clientPlugin = () => ({ call: async () => undefined, on: () => () => {} });

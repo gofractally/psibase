@@ -33,6 +33,8 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub use psibase_app_keys as keys;
 
+pub mod live;
+
 pub const SERVICE: &str = "key-roots";
 
 /// The most accounts one `roots_of` asks about.
@@ -983,5 +985,21 @@ interface! {
         /// that changed cannot be dismissed. From the directory's own
         /// view only.
         fn dismiss_key(account: String, app: String, now: String) -> bool;
+
+        /// A LIVE QUERY of the directory's own view (the dock, as this
+        /// directory's view) AND NOBODY ELSE: `query` is prepared against
+        /// the schema this plugin publishes ([`live::SCHEMA`]), and it is
+        /// answered again whenever what it selects changes. See
+        /// [`live`] for the two fields. Nothing is read because time
+        /// passed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+
+        /// THE PERSON'S PRESS that makes the view ask again: what the
+        /// open live queries select is read once, now (the directory's
+        /// word on each key that changed, and the account's published
+        /// keys), and they are answered again where it differs. With no
+        /// live query open nothing is read. From the directory's own
+        /// view only.
+        fn refresh();
     }
 }

@@ -1159,6 +1159,9 @@ impl Shell {
             question: self.question.as_ref().map(|(question, _)| question),
             selected: self.selected,
             typed: "",
+            // Nothing sent in the background is told here: Home tells it
+            // (`crate::background`).
+            told: None,
         };
         screen::compose(self.size.0, self.size.1, &chrome, frame)
     }

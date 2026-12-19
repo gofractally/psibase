@@ -25,7 +25,7 @@ if (!/^\d+$/.test(port ?? "")) {
 }
 // The app the visitor is on their way to, and the network's wallet (which
 // is entered as whoever is signed in, without asking).
-export const app = process.env.APP ?? "exchange";
+export const app = process.env.APP ?? "profiles";
 export const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;

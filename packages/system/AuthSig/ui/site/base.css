@@ -18,7 +18,9 @@
 html, body { margin: 0; min-height: 100%; }
 body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; background: var(--bg); color: var(--text); -webkit-text-size-adjust: 100%; }
 body[data-width="narrow"] { font-size: 17px; line-height: 1.3; }
-.frame { height: auto; min-height: 100vh; overflow: visible; }
+/* (The page itself scrolls, not the frame: shared.css, read after this sheet, makes `.frame` a box that scrolls and
+   never does, and nothing inside such a box holds to the window.) */
+body > .frame { height: auto; min-height: 100vh; overflow: visible; }
 .dim { color: var(--dim); }
 .mark { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
 .big { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
@@ -40,7 +42,8 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 body[data-width="narrow"] .prow .lv button { flex: 1; min-height: 44px; font-size: 16px; }
 
 /* On a phone: Apple's sizes. A 49 pt tab bar along the bottom of the frame, 44 pt controls. */
-body[data-width="narrow"] .sa-tabs { position: fixed; }
+/* (`nav.`: shared.css, read after this sheet, places the bar by the page, and it then scrolls away with it.) */
+body[data-width="narrow"] nav.sa-tabs { position: fixed; }
 body[data-width="narrow"] .acct-page { padding-bottom: 84px; }
 body[data-width="narrow"] .go { min-height: 44px; }
 body[data-width="narrow"] .disc > .sum { min-height: 44px; font-size: 15px; }

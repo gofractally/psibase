@@ -501,7 +501,6 @@ Who writes tags today, and what the number is:
 |---|---|---|
 | Tokens, for a transfer that waits | The transfer's own number, below | `core/src/actions.rs` (`arrive`), `service/src/chain.rs` (`sequence`) |
 | The wallet, for a pocket | The code of the pocket's name | `client-plugin/api/src/lib.rs:397` |
-| `Exchange`, for a market's book | The market's number | `packages/user/Exchange/service/src/custody.rs:49` |
 | `Hosts` | A host's account number | `packages/user/Hosts/service/src/lib.rs:675` |
 | `Escrow`, for a deal | The ticket's number, which Escrow counts itself (never 0, never given twice); the buyer's funding address is tagged with the buyer's own 32-bit seed | `packages/user/Escrow/core/src/lib.rs:397` (`take_number`), `:76` |
 
