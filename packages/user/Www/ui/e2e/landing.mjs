@@ -476,7 +476,7 @@ await step("the featured apps lead to the apps", async () => {
     );
     const expected = [
         ["tokens", "Wallet"],
-        ["bitcoin", "Bitcoin"],
+        ["btc", "Bitcoin"],
         ["ethbridge", "Ethereum bridge"],
     ];
     check(apps.length === expected.length, `${apps.length} featured apps`);

@@ -120,6 +120,7 @@ set(UI_PROJECTS
     user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
+    system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
@@ -155,6 +156,15 @@ foreach(UI ${UI_PROJECTS})
     )
     set(${TARGET_NAME}_DEP ${TARGET_NAME} ${OUTPUT_FILEPATH})
 endforeach()
+
+# auth-multi's "New shared account" page (packages/system/MultiAuth/ui/new): a page of the yarn project as the
+# ones above, whose one file is new.html (the site's index is the page of one shared account, ../site).
+add_page_build(AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+set(AuthMultiNew_js_DEP AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html)
 
 # The pages outside the yarn project. Each is built from its own directory
 # alone (--own-sources).

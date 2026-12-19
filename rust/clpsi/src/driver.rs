@@ -1126,8 +1126,9 @@ pub struct Driver {
     /// ([`crate::files`]). The session's: gone with it.
     grants: crate::files::Grants,
     /// Transactions that wait for the user, the passphrase or the tapos.
-    /// Each with the terminal it is asked of (none: nobody's, see
-    /// [`Driver::whose`]).
+    /// Each with the terminal it is asked of: the one whose view asked for
+    /// it ([`Driver::view_that_asked`]; a transaction no view asked for
+    /// never comes here).
     waiting: HashMap<u64, (Option<SeatId>, String, Vec<psibase::Action>, Vec<Evidence>)>,
     /// Since when (on this driver's clock, [`Driver::now`]) a question is
     /// open on ANY terminal and the broker has not been told of the time
@@ -1269,6 +1270,52 @@ impl Driver {
                 .seat_of(root)
                 .filter(|seat| self.terminals.contains_key(seat)),
             None => self.terminals.contains_key(&0).then_some(0),
+        }
+    }
+
+    /// THE VIEW A TRANSACTION IS SIGNED FOR: the terminal whose view's own
+    /// request, still open, is at the root of the chain of requests the
+    /// broker says the transaction belongs to (`HostCall::root`). Or why
+    /// there is none, in a sentence: THEN NOTHING IS SIGNED, asked about or
+    /// not, under a standing permission or with other plugins' word. The
+    /// same rule as the browser host's (`pageThatAsked`, host.ts), and the
+    /// same as `outside` keeps here.
+    ///
+    /// What this host can tell:
+    ///   - `root` 0: the broker found no open request of a view at the
+    ///     root when the plugin submitted. The plugin acted of its own
+    ///     accord (an event, a timer, its login), or the view's request it
+    ///     once served has ended since: the two are not told apart;
+    ///   - a broker process keeps ITS OWN record of which terminal's view
+    ///     made which request ([`Views`]): a `root` that is no longer in it
+    ///     (answered, let go of, its view or terminal gone while the
+    ///     transaction waited, say for the fuel app) is refused, and so is
+    ///     one whose view is of another app than the broker names as the
+    ///     origin;
+    ///   - with a broker of its own the views are the broker's members and
+    ///     `root` is the view's own number: there is no second record, and
+    ///     a `root` that is not 0 is taken on the broker's word.
+    fn view_that_asked(&self, call: &HostCall) -> std::result::Result<SeatId, String> {
+        let none = || "no view asked for this transaction".to_string();
+        if call.root == 0 {
+            return Err(none());
+        }
+        let Some(views) = &self.views else {
+            return self.whose(call.root).ok_or_else(none);
+        };
+        match views.asked_by(call.root) {
+            Some((seat, app)) if self.terminals.contains_key(&seat) => {
+                if app != call.origin {
+                    return Err(format!(
+                        "a view of {app} asked, and the transaction is said to start at {}",
+                        call.origin
+                    ));
+                }
+                Ok(seat)
+            }
+            _ => Err(
+                "the request of a view that this transaction answers is no longer open".to_string(),
+            ),
         }
     }
 
@@ -3249,6 +3296,13 @@ impl Driver {
         evidence: Vec<Evidence>,
         by: Vec<String>,
     ) -> Result<()> {
+        // WHICH VIEW ASKED, before anything else: a transaction that no
+        // view's open request accounts for (one a plugin starts from an
+        // event or a timer) is refused here, whatever it is sent with.
+        // Nothing of it is packed, approved or kept.
+        let seat = self
+            .view_that_asked(&call)
+            .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -3296,9 +3350,7 @@ impl Driver {
                     .join(", ")
             );
             crate::dev_log(&said);
-            let seat = self.whose(call.root);
-            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet)
-            {
+            if self.unattended_of(Some(seat)).is_some() && !self.term(seat).quiet {
                 eprintln!("clpsi: {said}");
             }
         }
@@ -3358,7 +3410,7 @@ impl Driver {
         ));
         // Whose transaction it is: the terminal whose view's request led
         // to it. Its `--yes`, its passphrase, its question; nobody else's.
-        let seat = self.whose(call.root);
+        let seat = Some(seat);
         self.waiting
             .insert(id, (seat, call.app.clone(), packed.clone(), evidence));
         // The signed-in user's own view asked its own app's plugin to act
@@ -3370,10 +3422,8 @@ impl Driver {
         }
         match &self.unattended_of(seat) {
             Some(unattended) if unattended.approve => self.approved(id),
-            Some(_) if seat.is_none() => {
-                self.waiting.remove(&id);
-                return Err(anyhow!("{}", no_terminal("a transaction that crosses apps needs your approval, and nobody is here to be asked")));
-            }
+            // (A terminal that leaves from here on, with the question open
+            // or before it is put: `decide`, `Answer::Gone`.)
             Some(_) => {
                 self.waiting.remove(&id);
                 return Err(anyhow!(
@@ -4031,7 +4081,9 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------
     // Several terminals on one driver (a broker process)
 
+    use crate::events::Head;
     use crate::views::tests::Fake;
+    use psibase_broker::broker::{Asker, Joined};
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, VIEWS};
 
     /// A home in a directory of this test's own, removed with it.
@@ -4277,16 +4329,13 @@ pub(crate) mod tests {
         let (mut driver, plugin, _one, _two, _home) = two_terminals("consumes");
         let mall = a_mall(&mut driver);
         // Terminal 1's request leads to a transaction that crosses apps;
-        // the terminal has left when the plugin submits it.
+        // the terminal has left when the plugin submits it. No view's open
+        // request is behind it any more: the host's refusal of that (see
+        // `a_transaction_no_view_asked_for_…`), and nobody's "no".
         let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, serving, 51);
-        let why = as_error(refusal(&plugin, 51));
-        assert!(
-            why.kind() == kind::NEEDS_USER && why.is_no_terminal(),
-            "{}",
-            why.text()
-        );
+        assert_eq!(refusal(&plugin, 51), NO_VIEW_ASKED);
         // Nothing is kept of it: no transaction waits for a word, a key
         // or a tapos; none is open in the broker; no host call of it is
         // open, so the vault cannot be asked to sign for it; the key and
@@ -4330,14 +4379,14 @@ pub(crate) mod tests {
         );
         driver.answer(2, Answer::Choice(0));
         assert_eq!(plugin.replies(42), [(OK.to_string(), psio::to_pssz(&0u32))]);
-        // A transaction that crosses apps: for a terminal that left it is
-        // nobody's; the same transaction for terminal 2 is put before
-        // the person there (the node is not reached in this test: the
-        // action is shown as what it is).
+        // A transaction that crosses apps: for a terminal that left no
+        // view asks any more; the same transaction for terminal 2 is put
+        // before the person there (the node is not reached in this test:
+        // the action is shown as what it is).
         let gone = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, gone, 51);
-        assert!(as_error(refusal(&plugin, 51)).is_no_terminal());
+        assert_eq!(refusal(&plugin, 51), NO_VIEW_ASKED);
         let here = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 2, 12);
         the_plugin_submits(&mut driver, &plugin, here, 52);
         let end = Instant::now() + Duration::from_secs(60);
@@ -4354,6 +4403,332 @@ pub(crate) mod tests {
         // And that person's own no is theirs: `declined`.
         driver.answer(2, Answer::Dismiss);
         assert_eq!(as_error(refusal(&plugin, 52)).kind(), kind::DECLINED);
+    }
+
+    // -----------------------------------------------------------------
+    // A transaction no view asked for (`Driver::view_that_asked`)
+
+    const NO_VIEW_ASKED: &str = "host: no view asked for this transaction";
+    const NO_LONGER_OPEN: &str =
+        "host: the request of a view that this transaction answers is no longer open";
+
+    /// From here on the driver CAN sign: alice's key is in a vault of this
+    /// test's own and unlocked (an unlocked key is the user's, whichever
+    /// terminal asks, and nobody's transaction finds it open too), and the
+    /// chain's head is known, so a transaction that is approved is signed
+    /// at once. Nothing is pushed: the push is a task, and these tests
+    /// never let one run.
+    fn alice_can_sign(driver: &mut Driver, home: &OwnHome) {
+        driver.vault = VaultClient::of_a_test(&Home(home.0.clone()));
+        driver.vault.generate("alice", "a passphrase").unwrap();
+        driver.vault.unlock("alice", "a passphrase").unwrap();
+        assert!(driver.vault.is_unlocked("alice"));
+        driver.key = Some("alice".to_string());
+        driver.head = Some(Head {
+            block: 7,
+            time: 1_800_000_000,
+            ref_block_suffix: 0,
+            ref_block_index: 0,
+        });
+    }
+
+    /// Whether the plugin's request `number` was SIGNED and handed to be
+    /// pushed, since this was last asked: it got past the key to the tapos
+    /// (`tapos_from_socket`), nothing of it waits, and the plugin has no
+    /// answer yet (a signature that was not made is answered at once, with
+    /// why; the push's answer never comes here).
+    fn was_signed(driver: &mut Driver, plugin: &Fake, number: u64) -> bool {
+        driver.tapos_from_socket.take() == Some(true)
+            && driver.waiting.is_empty()
+            && plugin.replies(number).is_empty()
+    }
+
+    /// That nothing reached a key, and nothing is kept to reach one later.
+    fn nothing_was_signed(driver: &Driver) {
+        assert!(
+            driver.tapos_from_socket.is_none(),
+            "a transaction went to the key and the tapos"
+        );
+        assert!(driver.waiting.is_empty(), "a transaction waits");
+    }
+
+    fn pay() -> Vec<host::Action> {
+        vec![host::Action {
+            method: "pay".to_string(),
+            data: vec![],
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_transaction_no_view_asked_for_is_refused_whole_and_one_a_view_asked_for_is_signed_as_before(
+    ) {
+        let (mut driver, shop, one, _two, home) = two_terminals("unasked");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        // OF ITS OWN ACCORD (an event, a timer, a sleep that ended): under a standing permission the plugin
+        // keeps, which nobody would have been asked about; and plainly, which somebody would have been.
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            60,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        asks_host(&mut driver, &shop, "shop", None, 61, "submit", &(pay(),));
+        for number in [60, 61] {
+            assert_eq!(refusal(&shop, number), NO_VIEW_ASKED);
+        }
+        nothing_was_signed(&driver);
+        // THE SAME, WITH A VIEW'S OPEN REQUEST BEHIND IT, is signed as it was. The app's own view asked its
+        // own plugin for its own action: nobody is asked.
+        let serving = the_view_asks(&mut driver, &shop, &one, 1);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            62,
+            "submit",
+            &(pay(),),
+        );
+        assert!(was_signed(&mut driver, &shop, 62));
+        // Under the standing permission, for another app's view (mall's view asked mall's plugin, which asked
+        // shop's): the transaction of the first refusal above, and now a view asked.
+        let through = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(through),
+            63,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        assert!(was_signed(&mut driver, &shop, 63));
+    }
+
+    #[tokio::test]
+    async fn with_a_broker_of_its_own_yes_given_beforehand_signs_nothing_that_no_view_asked_for() {
+        // `clpsi open --yes`, `clpsi call --yes`: one terminal, 0, whose view is the broker's member.
+        let (mut driver, shop, home) = a_driver("unasked-own", false);
+        driver.broker.set_fuel_app("");
+        alice_can_sign(&mut driver, &home);
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        asks_host(&mut driver, &shop, "shop", None, 60, "submit", &(pay(),));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            61,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        for number in [60, 61] {
+            assert_eq!(refusal(&shop, number), NO_VIEW_ASKED);
+        }
+        nothing_was_signed(&driver);
+        // The view's own request is signed as it was.
+        let serving = the_view_asks(&mut driver, &shop, &view, 0);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            62,
+            "submit",
+            &(pay(),),
+        );
+        assert!(was_signed(&mut driver, &shop, 62));
+    }
+
+    #[tokio::test]
+    async fn a_transaction_that_waited_while_its_terminal_left_is_not_signed_for_nobody() {
+        // A shared transaction that needs no question (shop's plugin said the user allowed its action) waits
+        // for the fuel app's plugin; terminal 1, whose view asked for it, leaves meanwhile. The broker hands
+        // it out with the view's request it was stamped with: this process's own record says that is over.
+        let (mut driver, shop, _one, _two, home) = two_terminals("unasked-left");
+        let mall = a_mall(&mut driver);
+        let fuel = Fake::default();
+        assert!(driver.broker.add_plugin("vserver", Box::new(fuel.clone())));
+        driver.broker.set_fuel_app("vserver");
+        driver.settle();
+        alice_can_sign(&mut driver, &home);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == "checkout")
+            .unwrap()
+            .request;
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            10,
+            "tx_open",
+            &(),
+        );
+        let handle: u64 = answer_of(&mall, 10);
+        let receive = vec![host::Action {
+            method: "receive".to_string(),
+            data: vec![],
+        }];
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            11,
+            "tx_add",
+            &(handle, receive),
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            12,
+            "tx_add_allowed",
+            &(handle, pay(), host::Allowed::Once as u8),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            13,
+            "tx_submit",
+            &(handle,),
+        );
+        // It waits for the fuel app's plugin: nothing is handed out yet.
+        let top_up = fuel
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == psibase_broker::broker::TOP_UP)
+            .expect("the fuel app's plugin is asked")
+            .request;
+        assert!(mall.replies(13).is_empty());
+        driver.detach(1);
+        fuel.will_say(Envelope {
+            instance: fuel.instance(),
+            in_reply_to: Some(top_up),
+            method: OK.to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("vserver", "poke", vec![]);
+        driver.settle();
+        assert_eq!(refusal(&mall, 13), NO_LONGER_OPEN);
+        nothing_was_signed(&driver);
+    }
+
+    /// The broker's number of the one request `seat`'s views have open (a host call's `root`).
+    fn open_request_of(driver: &Driver, seat: SeatId) -> u64 {
+        let views = driver.views.as_ref().expect("a broker process");
+        let open: Vec<u64> = (1..10_000)
+            .filter(|number| views.seat_of(*number) == Some(seat))
+            .collect();
+        assert_eq!(open.len(), 1, "terminal {seat} has one open request");
+        open[0]
+    }
+
+    #[tokio::test]
+    async fn which_view_asked_is_this_hosts_own_finding_on_whatever_the_broker_hands_out() {
+        // `submit` is handed calls here as the broker makes them, and as it does not: the rule is kept on
+        // the fields, not on what today's broker happens to send.
+        let (mut driver, shop, one, _two, home) = two_terminals("unasked-fields");
+        alice_can_sign(&mut driver, &home);
+        let a_submit = |root: u64| HostCall {
+            id: 9_000,
+            from: "shop".to_string(),
+            app: "shop".to_string(),
+            kind: Kind::Plugin,
+            origin: "shop".to_string(),
+            root,
+            asker: Asker::Nobody,
+            method: psibase_broker::broker::SUBMIT.to_string(),
+            body: Vec::new(),
+            notification: false,
+            confirm: false,
+            under: None,
+            joined: Vec::new(),
+            fuel: 0,
+        };
+        let tried = |driver: &mut Driver, call: HostCall| -> String {
+            let actions = vec![TxAction {
+                service: "shop".to_string(),
+                method: "pay".to_string(),
+                data: vec![],
+            }];
+            match driver.submit(call, actions, Vec::new(), Vec::new()) {
+                Ok(()) => "taken".to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        };
+        // NO VIEW'S REQUEST AT THE ROOT, in every shape a transaction is not asked about in, and in the one
+        // it is.
+        let shapes = [
+            (
+                "under a standing permission",
+                HostCall {
+                    under: Some("shop".to_string()),
+                    ..a_submit(0)
+                },
+            ),
+            ("its own app's, nobody asked", a_submit(0)),
+            (
+                "allowed by the plugins that joined",
+                HostCall {
+                    joined: vec![Joined {
+                        service: "mall".to_string(),
+                        how: "once".to_string(),
+                    }],
+                    ..a_submit(0)
+                },
+            ),
+            (
+                "to be confirmed",
+                HostCall {
+                    confirm: true,
+                    ..a_submit(0)
+                },
+            ),
+        ];
+        for (shape, call) in shapes {
+            assert_eq!(tried(&mut driver, call), NO_VIEW_ASKED, "{shape}");
+        }
+        nothing_was_signed(&driver);
+        // A REQUEST OF A VIEW, by this process's own record. One it never made; one of a view of another
+        // app than the transaction is said to start at: refused.
+        the_view_asks(&mut driver, &shop, &one, 1);
+        let root = open_request_of(&driver, 1);
+        assert_eq!(tried(&mut driver, a_submit(root + 1_000)), NO_LONGER_OPEN);
+        assert_eq!(
+            tried(
+                &mut driver,
+                HostCall {
+                    origin: "mall".to_string(),
+                    ..a_submit(root)
+                }
+            ),
+            "host: a view of shop asked, and the transaction is said to start at mall"
+        );
+        nothing_was_signed(&driver);
+        // The view's open request itself: taken, and it goes to the key.
+        assert_eq!(tried(&mut driver, a_submit(root)), "taken");
+        assert_eq!(driver.tapos_from_socket.take(), Some(true));
+        // And no longer once its terminal has left.
+        driver.detach(1);
+        assert_eq!(tried(&mut driver, a_submit(root)), NO_LONGER_OPEN);
+        nothing_was_signed(&driver);
     }
 
     /// The plugin, serving `serving`, has its app's view presented for

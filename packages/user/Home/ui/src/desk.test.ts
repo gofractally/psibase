@@ -488,6 +488,14 @@ describe("the account panel's two ways to an account that is not listed", () => 
     it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
         expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
     });
+    it("the rows that make an account under an auth service come before both, in the order handed in", () => {
+        const make = [
+            { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html" },
+            { way: "make" as const, id: "b", label: "＋ New shared account", app: "two", path: "/new.html" },
+        ];
+        expect(accountWays(true, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+        expect(accountWays(false, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
+    });
     it("a network without the Invite app: logging in, and nothing else", () => {
         expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
     });

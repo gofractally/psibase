@@ -109,6 +109,15 @@ if(ENTER_PAGE_TEST_NODE)
         COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/user/CommonApi/test/enter-page.test.mjs
     )
     set_tests_properties(t-CommonApi-enter-page-test PROPERTIES TIMEOUT 300)
+
+    # What a page's build counts among its sources (packages/if-build-needed.mjs),
+    # on a made-up tree: a page that takes PSIO's TypeScript by path is built
+    # again when the pin of external/psio moves. No build is needed.
+    add_test(
+        NAME page-build-inputs-unit
+        COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/if-build-needed.test.mjs
+    )
+    set_tests_properties(page-build-inputs-unit PROPERTIES TIMEOUT 300)
 endif()
 
 # The tests of tools/schema-docs (the documents of every service's existing
@@ -305,6 +314,20 @@ add_test(
 )
 set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
 
+# "New account" (packages/system/AuthDelegate/ui) and "New shared account" (packages/system/MultiAuth/ui/new):
+# each page's unit tests, the same way.
+add_test(
+    NAME AuthDelegate-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/AuthDelegate/ui
+)
+add_test(
+    NAME MultiAuth-new-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/MultiAuth/ui/new
+)
+set_tests_properties(AuthDelegate-ui-tests MultiAuth-new-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Profile page (packages/user/Profiles/ui): its unit tests, with the project's installed packages (nothing
 # is fetched).
 add_test(
@@ -331,6 +354,15 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
 )
 set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
+
+# Home's page (packages/user/Home/ui): its whole unit-test suite, in the same form. It had no entry, so no
+# gate, train or nightly ran it; it ran by hand only.
+add_test(
+    NAME Home-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Home/ui
+)
+set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
