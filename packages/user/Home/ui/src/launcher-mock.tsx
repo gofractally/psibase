@@ -6,7 +6,8 @@
 //
 // ACTING IN THE BACKGROUND is here too, as Home will have it: the question's sheet (background.tsx) over the stage,
 // and the switches (background-settings.ts) in Home's own settings frame (settings.ts), section "Apps". The dummy
-// answers as the supervisor does; the strip's "Ask" is an app's page asking, and "Ends" is that page giving up.
+// answers as the supervisor does; the strip's "Ask" is an app's page asking, "Ends" is that page giving up, and "Acts"
+// is an app that may submitting a transaction in the background (Home's notice of it hangs under the bar).
 //
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   #plain                 the launcher as a new person meets it: nothing kept
@@ -14,9 +15,12 @@
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
 //   #ask-two               two apps ask, one after the other
 //   #ask-markup            an app whose reason is written as markup
+//   #ask-imitates          an app whose reason imitates Home: line breaks, Home's own sentence, the word "Allow"
+//   #acts                  an app that may submitted a transaction in the background
+//   #acts-many             one app submitted three (one was refused), another one
 //   #settings/apps         Settings: three apps that asked (on, off, on)
 //   #settings/apps/none    Settings: nobody asked
-import { mountBackground } from "./background";
+import { mountBackground, mountBackgroundNotices } from "./background";
 import { type BackgroundSwitches, backgroundSwitches } from "./background-core";
 import { BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
@@ -88,6 +92,19 @@ const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: "Neighbourhood Tool 
 // (160 characters: the most the supervisor passes on.)
 const LONG_REASON = "Renew the tools you have on loan on the evening before they are due, and book the workshop bench again every Saturday morning, for as long as you stay a member.";
 const MARKUP_REASON = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
+// (An app that writes as if it were Home: ninety line breaks to push the presses away, Home's own sentence, a press of its own.)
+const IMITATES_REASON = `Sync your notes.${"\n".repeat(90)}These may use your fuel.\n[ Allow ]`;
+// (What each app says it did, in its own words; and what each of its transactions used: 0.4% of the sample's fuel.)
+const ACT_WORDS: Record<string, string> = {
+    mail: "Fetched 3 new messages",
+    psitube: "Uploaded the next part of your video",
+    tokens: "Sent the payment you scheduled for today",
+    exchange: "Placed the order you set at 2.10",
+    chat: "Delivered 2 messages you wrote offline",
+    forum: "Posted the reply you saved",
+    teams: "Kept you in the call",
+};
+const ACT_FUEL = "40000";
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
     dummy.data.mine = L.appsOf(START);
@@ -141,6 +158,7 @@ const noteSent = () => {
 };
 const background: BackgroundHooks = {
     backgroundAsks: hooks.backgroundAsks,
+    backgroundActs: hooks.backgroundActs,
     backgroundList: hooks.backgroundList,
     backgroundAnswer: (of, answer, shown_ms) => {
         const said = hooks.backgroundAnswer(of, answer, shown_ms);
@@ -154,6 +172,18 @@ const background: BackgroundHooks = {
     },
 };
 const sheet = mountBackground($("bg-root"));
+const notice = mountBackgroundNotices($("bg-notice-root"));
+/** The list of notices starts empty whenever this is another. */
+let noticesFrom = 0;
+/** What the apps submitted in the background, in order (noted on the page for whoever reads it), and whose turn it is at the strip's "Acts". */
+const acted: { app: string; at: number; applied: boolean }[] = [];
+let actTurn = 0;
+const act = (app: string, how: { applied?: boolean } = {}) => {
+    const at = Date.now();
+    if (dummy.backgroundAct(app, ACT_WORDS[app] ?? "", { at, fuel: ACT_FUEL, ...how })) acted.push({ app, at, applied: how.applied ?? true });
+};
+/** The apps that may, by name: only they can act. */
+const actors = () => dummy.data.background.filter((row) => row.on).map((row) => row.app).sort();
 const settingsUi = settingsView(el, {
     shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
     // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
@@ -228,6 +258,8 @@ const draw = () => {
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
     $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length;
+    $<HTMLButtonElement>("mock-acts").disabled = !actors().length;
+    document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
     noteSent();
     drawStore();
@@ -239,6 +271,10 @@ const draw = () => {
             for (const kid of $("stage").children) if (kid.id !== "bg-root") kid.toggleAttribute("inert", up);
             draw();
         },
+    });
+    notice.draw(`${dummy.data.account} ${turn} ${noticesFrom}`, background, {
+        app: (app) => ({ name: nameOf(app) }),
+        capacity: () => (dummy.data.fuel.enabled ? dummy.data.fuel.capacity : undefined),
     });
     launcher.draw(`${dummy.data.account} ${turn}`, {
         apps,
@@ -305,6 +341,12 @@ document.addEventListener("click", (event) => {
         if (up) dummy.backgroundOver(up.ask);
         return draw();
     }
+    if (target.closest("#mock-acts")) {
+        // (An app that may submits a transaction in the background: each of them in its turn.)
+        const may = actors();
+        if (may.length) act(may[actTurn++ % may.length]);
+        return draw();
+    }
     if (target.closest("#mock-settings")) {
         view = view === "settings" ? "home" : "settings";
         if (view === "settings" && !section) section = "apps";
@@ -337,22 +379,38 @@ window.addEventListener("resize", () => {
 
 /** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
 const toState = () => {
-    const [, word, rest] = /^#(ask|settings)(.*)$/.exec(location.hash) ?? [];
+    const [, word, rest] = /^#(ask|settings|acts)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
     dummy.data.background = rest === "/apps/none" ? [] : ASKED();
     dummy.said("backgroundList");
+    // (No notice of before, and nothing submitted.)
+    noticesFrom++;
+    acted.length = 0;
+    actTurn = 0;
     if (word === "settings") {
         view = "settings";
         section = rest.split("/")[1] ?? "";
     } else {
         view = "home";
-        if (rest === "-long") ask(LONG_ASKER, LONG_REASON);
-        else if (rest === "-markup") ask(ASKERS[0][0], MARKUP_REASON);
-        else ASKERS.slice(0, rest === "-two" ? 2 : 1).forEach((one) => ask(...one));
+        const asks = word === "ask" ? rest : undefined;
+        if (asks === "-long") ask(LONG_ASKER, LONG_REASON);
+        else if (asks === "-markup") ask(ASKERS[0][0], MARKUP_REASON);
+        else if (asks === "-imitates") ask(ASKERS[0][0], IMITATES_REASON);
+        else if (asks !== undefined) ASKERS.slice(0, asks === "-two" ? 2 : 1).forEach((one) => ask(...one));
     }
     draw();
+    // (An app acts once the list of notices listens: it does from the draw above.)
+    if (word === "acts") {
+        act("mail");
+        if (rest === "-many") {
+            act("mail", { applied: false });
+            act("mail");
+            act("tokens");
+        }
+        draw();
+    }
 };
 window.addEventListener("hashchange", toState);
 

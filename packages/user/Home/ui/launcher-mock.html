@@ -20,6 +20,8 @@
         <main id="stage">
             <!-- Home's question when an app asks to act in the background: the stage's first child (src/background.tsx). -->
             <div id="bg-root"></div>
+            <!-- Home's notices of what apps submit in the background: under the bar, at the stage's top (src/background.tsx). -->
+            <div id="bg-notice-root"></div>
             <section id="desktop">
                 <div id="tiles"></div>
                 <div id="launcher-root"></div>
@@ -43,6 +45,7 @@
             <button id="mock-net" type="button" aria-pressed="true">Network</button>
             <button id="mock-ask" type="button">Ask</button>
             <button id="mock-over" type="button">Ends</button>
+            <button id="mock-acts" type="button">Acts</button>
             <button id="mock-settings" type="button" aria-pressed="false">Settings</button>
             <span class="grow"></span>
             <button id="mock-reset" type="button">Reset</button>

@@ -13,6 +13,7 @@
 #mock-foot button:disabled { color: var(--sh-dim); border-style: dashed; }
 body[data-width="narrow"] #mock-foot { gap: 6px; }
 body[data-width="narrow"] #mock-foot button { padding: 0 7px; }
+body[data-width="narrow"] #mock-foot b { display: none; }
 #mock-app { height: 100%; overflow: auto; }
 #mock-app .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 8px 0 0 12px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
 #mock-app-body { display: grid; justify-items: center; gap: 14px; padding: 12vh 24px 24px; }
