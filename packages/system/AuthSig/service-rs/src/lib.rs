@@ -290,7 +290,11 @@ pub mod service {
     // of transact::runAs), in which no service is any service and no
     // method any method. A pattern that can match a control action is one
     // (gofractally/psibase#2666).
-    fn is_control_action(action: &ServiceMethod) -> bool {
+    //
+    // (A pattern is put to isAuthSys only. checkAuthSys is asked about an
+    // action that is sent, or, for a login, about no action at all: that
+    // is not a pattern.)
+    fn is_control_pattern(action: &ServiceMethod) -> bool {
         if action.service.value == 0 {
             return true;
         }
@@ -327,6 +331,10 @@ pub mod service {
             return any || action.method == method("setOwner");
         }
         false
+    }
+
+    fn is_control_action(action: &ServiceMethod) -> bool {
+        action.service.value != 0 && action.method.value != 0 && is_control_pattern(action)
     }
 
     fn is_method(action: &ServiceMethod, name: &str) -> bool {
@@ -833,7 +841,7 @@ pub mod service {
         // The sender approved, but through a route that does not say with
         // which key. That is enough for what the active key may do, and
         // for nothing else.
-        if method.as_ref().is_some_and(is_control_action) {
+        if method.as_ref().is_some_and(is_control_pattern) {
             return false;
         }
         let Some(row) = AuthTable::read().get_index_pk().get(&sender) else {

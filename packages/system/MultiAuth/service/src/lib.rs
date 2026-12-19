@@ -169,11 +169,17 @@ pub fn outcome_word(outcome: u8) -> &'static str {
 
 /// Whether an action sent as the account changes who controls it.
 pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
+    service.value != 0 && method.value != 0 && is_control_pattern(service, method)
+}
+
+/// The same for what `isAuthSys` and `isRejectSys` are asked about, which
+/// may be a PATTERN (a consent: the allowedActions of transact::runAs), in
+/// which no service is any service and no method any method. A pattern
+/// that can match a control action is one (gofractally/psibase#2666).
+/// (`checkAuthSys` is asked about an action that is sent, or, for a login,
+/// about no action at all: that is not a pattern.)
+pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
-    // What is asked about may be a PATTERN (a consent: the allowedActions
-    // of transact::runAs), in which no service is any service and no
-    // method any method. A pattern that can match a control action is one
-    // (gofractally/psibase#2666).
     if service.value == 0 {
         return true;
     }
@@ -1341,7 +1347,9 @@ pub mod service {
 
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
-            Some(method) if is_control(method.service, method.method) => set.control as usize,
+            Some(method) if is_control_pattern(method.service, method.method) => {
+                set.control as usize
+            }
             _ => set.needed as usize,
         }
     }
@@ -1360,7 +1368,7 @@ pub mod service {
             // for nothing else (gofractally/psibase#2666). For anything
             // else its members are counted as if it had not.
             if authorizers.contains(&sender)
-                && !matches!(&method, Some(m) if is_control(m.service, m.method))
+                && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
             {
                 return true;
             }
