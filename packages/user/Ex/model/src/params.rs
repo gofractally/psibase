@@ -60,7 +60,6 @@ pub struct MarginParams {
     pub min_position: u32,
     pub penalty_ppm: u32,
     pub cover_reward_ppm: u32,
-    pub cover_step_ppm: u32,
     pub covers_per_action: u32,
     pub cover_max: u32,
     pub cover_levels_max: u32,
@@ -107,7 +106,6 @@ impl Default for MarginParams {
             min_position: 10_000,
             penalty_ppm: 1_000,
             cover_reward_ppm: 500_000,
-            cover_step_ppm: 100_000,
             covers_per_action: 2,
             cover_max: 8,
             cover_levels_max: 8,
@@ -131,7 +129,7 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order; `protectWeakest` as 0 or 1.
-    pub fn fields(&self) -> [Field; 38] {
+    pub fn fields(&self) -> [Field; 37] {
         [
             ("creationMarginPpm", self.creation_margin_ppm as u64),
             ("maintenanceMarginPpm", self.maintenance_margin_ppm as u64),
@@ -156,7 +154,6 @@ impl MarginParams {
             ("minPosition", self.min_position as u64),
             ("penaltyPpm", self.penalty_ppm as u64),
             ("coverRewardPpm", self.cover_reward_ppm as u64),
-            ("coverStepPpm", self.cover_step_ppm as u64),
             ("coversPerAction", self.covers_per_action as u64),
             ("coverMax", self.cover_max as u64),
             ("coverLevelsMax", self.cover_levels_max as u64),
@@ -207,7 +204,6 @@ impl MarginParams {
             }
             "penaltyPpm" => &mut self.penalty_ppm,
             "coverRewardPpm" => &mut self.cover_reward_ppm,
-            "coverStepPpm" => &mut self.cover_step_ppm,
             "coversPerAction" => &mut self.covers_per_action,
             "coverMax" => &mut self.cover_max,
             "coverLevelsMax" => &mut self.cover_levels_max,
@@ -314,7 +310,6 @@ impl MarginParams {
             && p.exit_day >= 1
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
-            && (1..=million).contains(&p.cover_step_ppm)
             // Run 5 (the coordinator's 22:30 decision, G): at least one cover step an action.
             // PLANTED (CoversNone): 0 is taken.
             && ((1..=8).contains(&p.covers_per_action)

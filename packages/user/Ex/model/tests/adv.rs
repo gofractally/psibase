@@ -1897,16 +1897,12 @@ fn walk_as_written(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
 #[test]
 fn adv_walk_residual() {
     type Tweak = (&'static str, fn(&mut MarginParams));
-    let candidates: [Tweak; 6] = [
+    let candidates: [Tweak; 4] = [
         (
             "as written (2 covers an action, steps of 10%, band 2.5%)",
             as_written,
         ),
         ("covers_per_action 8", |p| p.covers_per_action = 8),
-        ("cover_step_ppm 250,000", |p| p.cover_step_ppm = 250_000),
-        ("cover_step_ppm 1,000,000 (whole)", |p| {
-            p.cover_step_ppm = 1_000_000
-        }),
         (
             "band 5% (speed_ppm 50,000, the default before run 4)",
             |p| p.speed_ppm = 50_000,

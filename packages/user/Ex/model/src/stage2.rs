@@ -201,6 +201,11 @@ pub struct State {
     /// only under `Opening`, each market's average as its last clock step
     /// left it.
     pub cover_worst: CoverWorst,
+    /// MODEL ONLY: the part of the debt a cover step took under the rule before run 5's K3
+    /// (the parameter `cover_step_ppm`, STRUCK from `MarginParams` on the coordinator's 22:30
+    /// decision, D: no rule reads it). Read only with `CoverNotToInside` planted; the
+    /// measure `Model::liquidate_all` sets it to the whole.
+    pub old_cover_step_ppm: u32,
     pub opening: BTreeMap<u32, i64>,
 }
 
@@ -294,6 +299,7 @@ impl State {
             borrowed: BTreeMap::new(),
             borrows: 0,
             cover_worst: CoverWorst::Off,
+            old_cover_step_ppm: 100_000,
             opening: BTreeMap::new(),
         }
     }

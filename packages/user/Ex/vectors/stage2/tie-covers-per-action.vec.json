@@ -66,7 +66,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 2,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -125,7 +124,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 0,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -174,7 +172,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 1,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -224,7 +221,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -275,7 +271,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 0,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -324,7 +319,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 8,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -374,7 +368,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 8,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -425,7 +418,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 9,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -474,7 +466,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 0,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -523,7 +514,6 @@
           "minPosition": 10000,
           "penaltyPpm": 1000,
           "coverRewardPpm": 500000,
-          "coverStepPpm": 100000,
           "coversPerAction": 1,
           "coverMax": 8,
           "coverLevelsMax": 8,
@@ -573,7 +563,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -643,7 +632,7 @@
         }
       },
       {
-        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "config": {
@@ -671,7 +660,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 8,
                 "coverMax": 8,
                 "coverLevelsMax": 8,
@@ -692,7 +680,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "market": {
@@ -720,7 +708,6 @@
                 "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
-                "coverStepPpm": 100000,
                 "coversPerAction": 1,
                 "coverMax": 8,
                 "coverLevelsMax": 8,

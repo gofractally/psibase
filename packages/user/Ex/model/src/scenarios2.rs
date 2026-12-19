@@ -472,7 +472,6 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ],
         &[("exitGenerationsMax", 32)],
         &[
-            ("coverStepPpm", 1),
             ("coversPerAction", 8),
             ("coverMax", 32),
             ("coverLevelsMax", 32),
@@ -483,7 +482,6 @@ fn bits_and_params() -> Vec<(String, Value)> {
             ("minPosition", 30_030),
         ],
         &[
-            ("coverStepPpm", 1_000_000),
             ("coversPerAction", 1),
             ("coverMax", 0),
             ("coverLevelsMax", 1),
@@ -525,8 +523,6 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("exitRatePpm", 1_000_001),
         ("exitGenerationsMax", 0),
         ("exitGenerationsMax", 33),
-        ("coverStepPpm", 0),
-        ("coverStepPpm", 1_000_001),
         ("coversPerAction", 0),
         ("coversPerAction", 9),
         ("coverMax", 33),
@@ -2152,7 +2148,7 @@ fn bid_under(v: &V, k: u64) -> Vec<(&'static str, Step)> {
 /// the whole debt.
 fn lent_out(v: V, fee: u32) -> V {
     long(
-        v.defaults(&[("speedPpm", 0), ("coverStepPpm", 1_000_000)])
+        v.defaults(&[("speedPpm", 0)])
             .people()
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, fee))
             .step("alice", post(1, SELL, 400_000_000, p(801))),
@@ -2204,7 +2200,7 @@ fn covers() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        outside(by_hand(s2("cover-penalty-capped", &["K5", "K3", "K4", "14"], "K5's cap: the penalty is `penalty_ppm` of the collateral sold, but never more than is left. A market whose penalty is 30% and whose cover step is the whole debt (`penaltyPpm` 300,000, `coverStepPpm` 1,000,000 in this vector's config; a penalty that large so that one fall of the band's 5% is enough). Bob is outside his line. Dave's `cover` sells what raises the whole debt; three tenths of what was sold is more than the base left, so the penalty is ALL that is left (event 13's `penalty`; event 10: bob holds no base and owes nothing), half of it dave's reward. Nothing is lost (no event 15): the debt was paid. Bob's `toSpot` of one base atom is `insufficient funds`. (Planted: the whole three tenths are asked of bob's margin row, which does not hold them.) RUN 5: K3 takes the least that leaves bob inside; with a penalty of three tenths no amount under the whole debt does (each atom repaid costs more collateral than it is worth), so the step still covers all of it, as `coverStepPpm` once said. K5's cap is reached only by a position that I16 (no default) would not let exist: this vector's parameters are past rule 21's tie, by hand.", DEBT).defaults(&[("penaltyPpm", 300_000), ("coverStepPpm", 1_000_000)])), 5_000_000, 40_000_000, 86_400)
+        outside(by_hand(s2("cover-penalty-capped", &["K5", "K3", "K4", "14"], "K5's cap: the penalty is `penalty_ppm` of the collateral sold, but never more than is left. A market whose penalty is 30% and whose cover step is the whole debt (`penaltyPpm` 300,000 in this vector's config; a penalty that large so that one fall of the band's 5% is enough). Bob is outside his line. Dave's `cover` sells what raises the whole debt; three tenths of what was sold is more than the base left, so the penalty is ALL that is left (event 13's `penalty`; event 10: bob holds no base and owes nothing), half of it dave's reward. Nothing is lost (no event 15): the debt was paid. Bob's `toSpot` of one base atom is `insufficient funds`. (Planted: the whole three tenths are asked of bob's margin row, which does not hold them.) RUN 5: K3 takes the least that leaves bob inside; with a penalty of three tenths no amount under the whole debt does (each atom repaid costs more collateral than it is worth), so the step still covers all of it (the parameter that once said so, `cover_step_ppm`, is struck: D of 22:30). K5's cap is reached only by a position that I16 (no default) would not let exist: this vector's parameters are past rule 21's tie, by hand.", DEBT).defaults(&[("penaltyPpm", 300_000)])), 5_000_000, 40_000_000, 86_400)
             .step("dave", cover(1, 1))
             .step("bob", to_spot(1, 1, 1))
             .done(),
@@ -2517,7 +2513,7 @@ fn covers() -> Vec<(String, Value)> {
             by_hand(s2(
                 "loss-reaches-lost",
                 &["K6", "K3", "K4", "14", "I1'", "9b"],
-                "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0) on a market without a fee. Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and `toLost` in event 15 (run 4, run 5). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off and the cover step whole (`speedPpm` 0, `coverStepPpm` 1,000,000 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last figure (what of THIS loss went to LOST) and the query's `debt.lost`, the total (run 5, the coordinator's (xv): the event no longer carries the total). The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
+                "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0) on a market without a fee. Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and `toLost` in event 15 (run 4, run 5). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off (`speedPpm` 0 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last figure (what of THIS loss went to LOST) and the query's `debt.lost`, the total (run 5, the coordinator's (xv): the event no longer carries the total). The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
                 DEBT,
             )),
             0,

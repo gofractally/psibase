@@ -188,7 +188,7 @@ faults! {
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "hold", "K1 without its limit";
     // Run 5, the coordinator's 21:00 decisions, points 1 and 2 (K3's least cover; K1a).
-    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (`cover_step_ppm`), not the least that leaves the position inside";
+    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (the rule before run 5; its parameter `cover_step_ppm` is struck), not the least that leaves the position inside";
     CoverOneShort = "cover", "K3: the search's last failing amount is taken, not the least that passed (rounded away from inside)";
     LegsPastBacklog = "hold", "K1a: a trade's own legs go on while a weakest position is not inside after K1";
     TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";

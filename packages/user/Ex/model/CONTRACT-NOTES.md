@@ -3547,3 +3547,17 @@ Typed tests re-pinned (tests/hand2.rs): `interest_stops_at_what_the_weakest_can_
 (steps 16 and 18), `the_vector_runner_holds_no_default` (a notice that does not thin no longer
 breaks "no default" in `notice-thins`: the clock's step covers bob; the fault is caught by
 the vector's own steps).
+
+**D. `cover_step_ppm` is struck** from `MarginParams` (37 fields), from `setParams`' argument,
+the params queries and event 16, from service-2.schema and live-2.md (dated lines; old words
+stand). The tenth step of the rule before run 5 is left only behind the planted fault
+`CoverNotToInside` and in the measure `liquidate_all`, as the model-only figure
+`S2::old_cover_step_ppm`. `adv_walk_residual` loses its two candidates that set the field.
+
+For the service builder: do not declare `coverStepPpm`; the order of the other fields does not
+change (`coverRewardPpm`, then `coversPerAction`); `coversPerAction` is from 1 to 8.
+
+Vectors: 121 files change. 118 in that field only (the params objects and the field list of the
+params query); `cover-penalty-capped` and `loss-reaches-lost` in the field and the words of their
+note; `params-bad-each` loses the field's two refused steps and two accepted edges (56 steps to
+54). 83 files do not change.

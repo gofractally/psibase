@@ -1563,7 +1563,10 @@ impl Run {
         let d = self.m.debt(mk, t, p.ds[t]);
         // K3.
         let least = mul_div_ceil([m.x, m.y][t], par.min_debt_ppm as u64, PPM) as u64;
-        let mut target = d.min((mul_div_ceil(d, par.cover_step_ppm as u64, PPM) as u64).max(least));
+        // The amount of the rule before run 5 (a tenth of the debt; its parameter is struck):
+        // read below only with `CoverNotToInside` planted.
+        let old_step = self.m.s2.old_cover_step_ppm as u64;
+        let mut target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
         if d - target < least {
             target = d;
         }
@@ -2017,13 +2020,13 @@ impl Model {
                     continue;
                 }
                 let mut run = self.run(m2.time, crate::ledger::EX);
-                // The measure covers WHOLE debts (`cover_step_ppm` at 1,000,000 below, read
-                // by the rule before run 5's K3), whatever shape is being measured.
+                // The measure covers WHOLE debts (the old step at 1,000,000, read by the rule
+                // before run 5's K3), whatever shape is being measured.
                 run.m.faults = crate::Faults::one(Fault::CoverNotToInside);
                 run.m.s2.cover_worst = CoverWorst::Off;
+                run.m.s2.old_cover_step_ppm = PPM as u32;
                 {
                     let par = &mut run.m.s2.markets.get_mut(&mk).expect("market").params;
-                    par.cover_step_ppm = PPM as u32;
                     par.cover_levels_max = MAX_LEVELS_MOST;
                     par.cover_reward_ppm = 0;
                 }
