@@ -20,6 +20,7 @@
 //     its own): an ask and an answer arrive in messages, so whoever writes to the person decides how many there are.
 //
 // Every value in and out is public: keys, and boxes of keys.
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { failure } from "./failure";
 import type { VaultSaid } from "./seal";
 
@@ -40,7 +41,7 @@ export const KEY_DIRECTORY = "key-roots";
 export const KEY_HELD = "key-held";
 
 const HEX = /^(?:[0-9a-f]{2})*$/;
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 /** Bytes as a plugin's arguments carry them (hex, or a list of numbers), as lowercase hex of exactly one of `sizes` bytes. */
 const hexOf = (value: unknown, sizes: number[]): string | undefined => {
     const hex =
@@ -57,7 +58,7 @@ export const keyAskNames = (method: KeyAskMethod, args: unknown): { other: strin
     const { to, from, app } = (args ?? {}) as Record<string, unknown>;
     const other = method === "key_ask" ? to : from;
     if (typeof other !== "string" || !NAME.test(other)) return "the other account is not named";
-    if (typeof app !== "string" || !NAME.test(app)) return "the app is not named";
+    if (typeof app !== "string" || !appNamePattern.test(app)) return "the app is not named";
     return { other, app };
 };
 

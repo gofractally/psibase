@@ -5,10 +5,10 @@
 //! What the file holds comes from two places:
 //!
 //! * the `frame` entries marked `captured`: frames a node sent (the Rust
-//!   node, 2026-12-09; a C++ psinode 0.29.0 before the block header
-//!   changed). Their `message`, `enveloped`, `frame` and `log` members are the
-//!   input and are never rewritten; everything else of the file is derived
-//!   from them here;
+//!   node, 2026-12-18, under the current account coding; they are frames
+//!   of this crate's stored captures). Their `message`, `enveloped`,
+//!   `frame` and `log` members are the input and are never rewritten;
+//!   everything else of the file is derived from them here;
 //! * the stored cluster capture of this crate (`fixtures/cluster`), for the
 //!   block signature and the irreversibility proof;
 //! * fixed test keys, for the irreversibility proof by one aggregated

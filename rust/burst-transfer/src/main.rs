@@ -120,12 +120,12 @@ async fn lookup_token(api: &url::Url, token_id: u32) -> Result<Option<TokenRecor
     )
 }
 
-fn random_account_name() -> psibase::AccountNumber {
+fn random_account_name() -> psibase::AccountName {
     let bytes: Vec<u8> = (0..7).map(|_| b'a' + (rand::random::<u8>() % 26)).collect();
     std::str::from_utf8(&bytes).unwrap().parse().unwrap()
 }
 
-fn account_names(accounts: &[psibase::AccountNumber]) -> String {
+fn account_names(accounts: &[psibase::AccountName]) -> String {
     accounts
         .iter()
         .map(|account| account.to_string())
@@ -148,7 +148,7 @@ fn build_transaction(
 
 async fn push_setup(
     args: &Args,
-    new_accounts: &[psibase::AccountNumber],
+    new_accounts: &[psibase::AccountName],
     ref_block: &psibase::HeadTapos,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
@@ -156,7 +156,7 @@ async fn push_setup(
     let sender = psibase::services::producers::ROOT;
     let mut actions = Vec::new();
     for account in new_accounts {
-        if let Some(preapprove) = preapprove_action(sender, *account) {
+        if let Some(preapprove) = preapprove_action(sender, account.number()) {
             actions.push(preapprove);
         }
         actions.push(new_account_action(sender, *account));
@@ -179,12 +179,12 @@ async fn push_setup(
     // funder pays it.
     let mut actions = Vec::new();
     for account in new_accounts {
-        actions.push(Tokens::pack_from(*account).accept(args.token_id));
-        actions.push(Tokens::pack_from(*account).setState(args.token_id, STATE_ACCEPT));
+        actions.push(Tokens::pack_from(account.number()).accept(args.token_id));
+        actions.push(Tokens::pack_from(account.number()).setState(args.token_id, STATE_ACCEPT));
         actions.push(Tokens::pack_from(args.funder).transfer(
             args.token_id,
             Address::own(args.funder),
-            Address::own(*account),
+            Address::own(account.number()),
             Quantity::from(args.fund),
             "burst-transfer".into(),
             Vec::new(),
@@ -346,7 +346,7 @@ async fn main() -> Result<(), anyhow::Error> {
                     Ok(()) => {
                         let created_names = account_names(&new_accounts);
                         let added = new_accounts.len();
-                        accounts.extend(new_accounts);
+                        accounts.extend(new_accounts.iter().map(psibase::AccountName::number));
                         println!(
                             "Setup | +{} accounts ({}/{})",
                             added,

@@ -7,6 +7,7 @@
 //     signed-in user.
 //   - Only an account name can be installed, and not the service whose
 //     events announce blocks.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { BLOCK_EVENT_SERVICE } from "./socket";
 
 const STORAGE_KEY = "psibase.live-apps.installed.v1:";
@@ -22,7 +23,7 @@ const MAX_APPS = 32;
  */
 export const isAppName = (name: unknown): name is string =>
     typeof name === "string" &&
-    /^[a-z][a-z0-9-]{0,17}$/.test(name) &&
+    appNamePattern.test(name) &&
     name !== BLOCK_EVENT_SERVICE;
 
 export const installedApps = (user: string): string[] => {
