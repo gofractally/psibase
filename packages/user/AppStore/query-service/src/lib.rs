@@ -273,8 +273,7 @@ mod service {
     /// of them all (`preAddedSet`, of which there is one for each change
     /// of the network's list). 0: there is none. One row is come to: the
     /// newest. Its block is the node's own record of blocks (the newest
-    /// `blockStart` at or before the event), as Exchange reads the block
-    /// of a trade.
+    /// `blockStart` at or before the event).
     fn last_block_of(event: &str, account: Option<AccountNumber>) -> u32 {
         let of = if account.is_some() {
             "WHERE account = ? "

@@ -154,7 +154,6 @@ fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
 #[test]
 fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
     let mut development = PRODUCTION.to_vec();
-    development.push(("exchange", "Exchange"));
     development.push(("union-vote", "Union Vote"));
     let chain = booted("DevDefault");
     assert_eq!(store(&chain), cards(&development));

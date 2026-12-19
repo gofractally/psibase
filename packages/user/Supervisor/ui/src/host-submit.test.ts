@@ -1622,6 +1622,30 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         expect(plain.pushed).toEqual([]);
     });
 
+    it("THE LOG OF WHAT IS SENT is told it is one, with its host's words and the app it is for (`sendingFor`, which the push reads: plugin/plugin-host.ts); a transaction a page asked for is told neither", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        /** What the signer says at the moment each push passes the door. */
+        const saidAtPush = (supervisor: Supervisor) => {
+            const said: unknown[] = [];
+            const check = supervisor.checkOutgoing.bind(supervisor);
+            vi.spyOn(supervisor, "checkOutgoing").mockImplementation((request) => {
+                said.push(supervisor.sendingFor());
+                return check(request);
+            });
+            return said;
+        };
+        const unasked = supervisorWith("alice");
+        const said = saidAtPush(unasked.supervisor);
+        await unasked.supervisor.hostSubmit(HOME, "alice", background());
+        expect(said).toEqual([{ app: "tokens", shell: "home", background: true, words: "burn what expired" }]);
+        // (Over: nothing is being signed, and nothing is said.)
+        expect(unasked.supervisor.sendingFor()).toBeUndefined();
+        const asked = supervisorWith("alice");
+        const plain = saidAtPush(asked.supervisor);
+        await asked.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer")]));
+        expect(plain).toEqual([{ app: "tokens" }]);
+    });
+
     it("is refused from the app's page AT ITS OWN ADDRESS, though the switch is on there: no dock is above that page to tell the person, and nothing is signed", async () => {
         await switches.set("chain-id", "alice", "tokens", true);
         const { supervisor, pushed } = supervisorWith("alice");

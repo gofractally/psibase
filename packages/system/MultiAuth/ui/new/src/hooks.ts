@@ -148,12 +148,12 @@ export type SharedHooks = {
         decline(account: string): Promise<void>;
     };
     /**
-     * "Review": opens the account's own page at what waits in it, in place of this page; there each proposal is
-     * shown as its own service describes it, with what an approver must know, and there it is approved. THIS
-     * PAGE TAKES NO APPROVAL. Rejects, with words for the person, when it was not opened. ABSENT where there is
-     * no such page to open: a notice then has no control.
+     * "Review": opens the page of the proposal `id` of `account` (the account's own page), in place of this page;
+     * there it is said in full what the proposal would do, with what an approver must know, and there it is
+     * approved. THIS PAGE TAKES NO APPROVAL. Rejects, with words for the person, when it was not opened. ABSENT
+     * where there is no such page to open: a notice then has no control.
      */
-    review?: (account: string) => Promise<void>;
+    review?: (account: string, id: number) => Promise<void>;
 };
 
 /**
