@@ -61,7 +61,7 @@ fn the_demo_state_reads_as_the_pages_are_told(chain: psibase::Chain) -> Result<(
     );
     let executed = propose(ALICE, "Mint the membership badge", mint_one(), None);
     assert!(Wrapper::push_from(&chain, BOB).approve(executed).get()?);
-    ok(send(&chain, ACME, executed));
+    ok(send(&chain, BOB, executed));
     let open = propose(ALICE, "Mint a badge for the new office", mint_one(), None);
     let control = propose(CAROL, "Let dave propose", make_dave_a_proposer(), None);
     chain.start_block_after(MicroSeconds::from_ticks(
@@ -130,7 +130,7 @@ fn the_demo_state_reads_as_the_pages_are_told(chain: psibase::Chain) -> Result<(
     // The open change of control goes through like any other, and then
     // dave may propose.
     assert!(Wrapper::push_from(&chain, ALICE).approve(control).get()?);
-    ok(send(&chain, ACME, control));
+    ok(send(&chain, ALICE, control));
     assert_eq!(
         menu(DAVE),
         json!([{"account": "acme", "level": "propose", "waiting": 0}])
