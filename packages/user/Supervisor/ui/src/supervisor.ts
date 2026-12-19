@@ -71,6 +71,7 @@ import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
+import { markSent } from "./host/failure";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -1456,6 +1457,9 @@ export class Supervisor implements AppInterface {
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
+    // `left`: a push of this submit passed the door, in any of its signings: the signed transaction LEFT FOR THE NODE.
+    //         Never reset while the submit lasts (`seen` and `passed` begin again when it is signed again for its
+    //         sequence). A submit that fails after it says so on its failure (`hostSubmit`: host/failure.ts `markSent`).
     private hostTx:
         | {
               /** Why what is about to be pushed is not what was checked; undefined: it is. */
@@ -1466,6 +1470,7 @@ export class Supervisor implements AppInterface {
               passed: number;
               block: number;
               floor: number;
+              left: boolean;
               /** The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal): for the log of what is sent. */
               sentFor: { app: string; shell?: string };
           }
@@ -1598,6 +1603,7 @@ export class Supervisor implements AppInterface {
         address.searchParams.set("wait_for", "block");
         req.uri = address.toString();
         guard.passed++;
+        guard.left = true;
     }
 
     // THE CHECK before a client plugin's transaction is signed here: the one
@@ -1647,6 +1653,9 @@ export class Supervisor implements AppInterface {
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
+            // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
+            background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,
         }, shell);
     }
 
@@ -1769,6 +1778,7 @@ export class Supervisor implements AppInterface {
                     passed: 0,
                     block: 0,
                     floor: 0,
+                    left: false,
                     sentFor: shell !== undefined && shell !== app ? { app, shell } : { app },
                     made: [],
                     why: (signed, made) => {
@@ -2055,8 +2065,13 @@ export class Supervisor implements AppInterface {
                     }
                 }
             } catch (e) {
+                // WHETHER THE SIGNED TRANSACTION LEFT FOR THE NODE before this failure (a push passed the door,
+                // `checkOutgoing`): said on the failure itself (host/failure.ts `markSent`), for the host that asked.
+                // A background transaction that was sent and not applied is told to the person; one that was
+                // refused before it was sent is not (host/host.ts `toldOf`). The failure's text is as it was.
+                const sent = <T>(failed: T): T => (this.hostTx?.left === true ? markSent(failed) : failed);
                 if (e instanceof PromptSignal)
-                    throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
+                    throw sent(new Error("needs-user: this needs a question the supervisor cannot ask from here"));
                 const err = getRecoverableError(e);
                 if (err) {
                     // The chain's refusal crosses to the client plugin as
@@ -2066,9 +2081,9 @@ export class Supervisor implements AppInterface {
                     const failed = new Error(`chain: ${failureWords(err)}`);
                     const refusal = getPushRefusal(err);
                     if (refusal) (failed as Error & { refusal?: Refusal }).refusal = refusal;
-                    throw failed;
+                    throw sent(failed);
                 }
-                throw e;
+                throw sent(e);
             } finally {
                 this.hostTx = undefined;
                 holdPluginClock(undefined);

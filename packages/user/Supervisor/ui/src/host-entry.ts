@@ -36,6 +36,7 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
+import { isDockBackgroundRequest } from "./host/background-dock";
 import { isDockSignedRequest } from "./host/signed-dock";
 import { browserDoors, endSession, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
@@ -237,6 +238,19 @@ const host = createClientPluginHost(
         (await import("./host/outside-store")).idbOutside(indexedDB).set(await chainId, user, app, via, host, allowed),
 };
 
+// THE PERSON'S BACKGROUND SWITCHES, FOR A DEVELOPER AND A TEST (../BACKGROUND-SEND.md): read and turned from
+// HERE, the context of this frame, as the list of outside hosts is above: `backgroundSends.list(user)` and
+// `backgroundSends.set(user, app, on, reason?)` (an app that never asked gets a row, with the reason given or
+// none). A page of an app is of another origin and cannot reach this object; a plugin is a wasm module with no
+// objects; no host call sets a switch. The messages that reach the switches are the dock's top page's
+// (host/background-dock.ts).
+let backgroundSends: Promise<import("./host/background-store").BackgroundStore> | undefined;
+const switches = () => (backgroundSends ??= import("./host/background-store").then((m) => m.idbBackground(indexedDB)));
+(globalThis as { backgroundSends?: unknown }).backgroundSends = {
+    list: async (user: string) => (await switches()).list(await chainId, user),
+    set: async (user: string, app: string, on: boolean, reason?: string) => (await switches()).set(await chainId, user, app, on, reason),
+};
+
 // THE LOG OF WHAT THIS BROWSER SENT, FOR A DEVELOPER AND A TEST (host/signed-rows.ts): read, and an app's leave to
 // read it given or taken back, from HERE, the context of this frame, as the list above is: `signedLog.rows(user)`,
 // `signedLog.readers(user)`, `signedLog.setReader(user, app, allowed)` and `signedLog.forgetReader(user, app)` (as
@@ -274,8 +288,9 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, and its three on who may read the log, host/signed-dock.ts.)
-    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockSignedRequest(event.data)) return;
+    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
+    // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;
