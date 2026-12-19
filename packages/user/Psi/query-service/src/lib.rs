@@ -20,6 +20,8 @@
 //! [`MAX_DAYS`], a list of maturities at most [`MAX_BONDS`], a page of an
 //! account's payments at most [`MAX_ROWS`].
 
+pub mod terms;
+
 /// The header the node puts on a request it hands on from another app's
 /// host, naming that app.
 pub const VIA_HEADER: &str = "X-Psibase-Via";
@@ -423,7 +425,9 @@ mod service {
 
         None.or_else(|| serve_pql(&request, &Query { user }))
             // The terms pages of the tokens this account issues (psi, and each bond).
-            .or_else(|| tokens_terms::serve(&request))
+            .or_else(|| {
+                tokens_terms::answer(&crate::terms::Issuer(tokens_terms::OnChain), &request)
+            })
             // Everything else is a file of the site: the folder `site` of this app's files.
             .or_else(|| serve_site(&request, crate::SITE_FOLDER))
     }

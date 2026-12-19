@@ -1213,6 +1213,69 @@ fn a_reader_who_applies_the_events_holds_what_the_queries_answer(
     Ok(())
 }
 
+/// The terms page of each token psi issues says psi's own words, which
+/// the package carries: of psi, what the service does and the issuer's
+/// summary; of a bond, what a bond is and when this one matures. No file
+/// of psi's site is read for them.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn the_terms_pages_say_what_psi_says_of_psi_and_of_a_bond(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = started(&chain)?;
+    let alice = account!("alice");
+    t.deposit(t.token, alice, 300 * UNIT);
+    t.psi(alice).bid(1, 300 * UNIT).get()?;
+    t.at(t.cal.time_of(0) + 1);
+    t.psi(alice).claim(0, 1).get()?;
+    let bond = t
+        .chain
+        .open::<_, BondTable>()
+        .get_index_pk()
+        .get(&1)
+        .expect("the bond's token")
+        .token;
+    let name = psi_core::bond_name(t.cal.time_of(1), t.cal.period);
+    let date = psi_core::bond_date(&name).unwrap();
+    let page = |path: &str| {
+        let reply = chain.get(PSI, path).unwrap();
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(reply.contentType, "text/html", "{path}");
+        String::from_utf8(reply.body.into()).unwrap()
+    };
+
+    let of_psi = page("/token/psi/terms");
+    for words in [
+        "which runs the psi service",
+        "out of its reserves first",
+        "Every blockchain requires a token for internal accounting",
+        "performance bond posted",
+    ] {
+        assert!(of_psi.contains(words), "{words}: {of_psi}");
+    }
+    assert!(!of_psi.contains("is a bond of psi"), "{of_psi}");
+
+    // By its name and by its number: the same page.
+    for path in [
+        format!("/token/{name}/terms"),
+        format!("/token/{bond}/terms"),
+    ] {
+        let of_bond = page(&path);
+        for words in [
+            format!("{name} is a bond of psi"),
+            format!("{date} (UTC)"),
+            "paid one psi for each bond".to_string(),
+        ] {
+            assert!(of_bond.contains(&words), "{path} {words}: {of_bond}");
+        }
+        assert!(!of_bond.contains("Every blockchain requires"), "{of_bond}");
+        assert!(
+            !of_bond.contains("{name}") && !of_bond.contains("{date}"),
+            "{of_bond}"
+        );
+    }
+    Ok(())
+}
+
 /// The store's `listIfReady` as this package's install script sends it,
 /// sent by psi; the error it failed with, if any. (The store's own crate is
 /// not a dependency of the tests: it would bring the store's, the file

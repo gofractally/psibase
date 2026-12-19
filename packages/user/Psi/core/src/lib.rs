@@ -185,6 +185,32 @@ pub fn bond_name(time: u64, period: u32) -> String {
     name
 }
 
+/// WHEN THE BOND NAMED `name` MATURES, as its name says it
+/// ([`bond_name`]): `2027-12-13` for `b271213`, and with the hour and
+/// minute where the name has them, `2026-12-19 15:30` for `b2612191530`.
+/// None: not the name of a bond. (Words for a person: the terms page of
+/// the bond. Nothing is decided from it.)
+pub fn bond_date(name: &str) -> Option<String> {
+    let digits = name.strip_prefix('b')?;
+    if !(digits.len() == 6 || digits.len() == 10) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let two = |at: usize| digits[at..at + 2].parse::<u32>().ok();
+    let (year, month, day) = (two(0)?, two(2)?, two(4)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut date = format!("20{year:02}-{month:02}-{day:02}");
+    if digits.len() == 10 {
+        let (hour, minute) = (two(6)?, two(8)?);
+        if hour > 23 || minute > 59 {
+            return None;
+        }
+        date.push_str(&format!(" {hour:02}:{minute:02}"));
+    }
+    Some(date)
+}
+
 /// THE SERVICE'S UI EVENTS. Every one carries NEW VALUES, whole: a reader
 /// that holds the row replaces it, a reader that does not drops the
 /// event, and applying one twice changes nothing. All amounts are in the
@@ -299,6 +325,25 @@ mod tests {
         assert_eq!(bond_name(ANCHOR as u64, PERIOD), "b261224");
         assert_eq!(bond_name(Calendar::LUNAR.time_of(12), PERIOD), "b271213");
         assert_eq!(bond_name(ANCHOR as u64, 600), "b2612240128");
+        // And read back, for a person.
+        assert_eq!(bond_date("b271213").as_deref(), Some("2027-12-13"));
+        assert_eq!(
+            bond_date(&bond_name(ANCHOR as u64, 600)).as_deref(),
+            Some("2026-12-24 01:28")
+        );
+        for other in [
+            "psi",
+            "b",
+            "b27121",
+            "b2712130",
+            "b271313",
+            "b271200",
+            "b2712132460",
+            "b27121a",
+            "x271213",
+        ] {
+            assert_eq!(bond_date(other), None, "{other}");
+        }
         assert_eq!(date_of(0), (1970, 1, 1));
         assert_eq!(date_of(951_782_400), (2000, 2, 29));
         // Past what 32 bits of seconds hold.

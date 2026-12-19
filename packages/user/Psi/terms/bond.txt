@@ -1,0 +1,7 @@
+{name} is a bond of psi. It is named for when it matures: {date} (UTC).
+
+psi issues it, and nobody else can. It is issued after a pool of a full moon's auction has closed, to an account that paid psi into that pool and takes its share of the pool's bonds as tokens. A pool divides the bonds it sells among those who paid in, in proportion to what each paid, and takes at most one psi for each bond.
+
+From when it matures, an account that holds the bond at psi can have it retired and is paid one psi for each bond: out of psi's reserves first, and in newly issued psi after. Before then psi pays nothing for it. A bond pays no interest: what its buyer gains is the difference between what was paid for it and one psi.
+
+The settings listed above are what the network enforces: this text describes them and adds no promise of its own.

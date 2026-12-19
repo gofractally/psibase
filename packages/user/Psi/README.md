@@ -16,6 +16,7 @@ face): no view reads the plugin yet.
 | `client-plugin/` | `psi-client-plugin`, interface `client-plugin/api` | `psi`'s `/client/client-plugin.wasm` |
 | `mock/` | the page: A MOCK on sample data | `psi`'s site, until a view of the plugin replaces it |
 | `listing/` | `profile.json` and `appstore/` | `psi`'s site: what the store shows |
+| `terms/` | `psi.txt`, `bond.txt` | the issuer's own text on the terms page of psi and of each bond (`/token/<name>/terms`), given by the query service |
 
 The package carries its site (kept in Files, served by the query service):
 the page, the built plugin from `client-plugin/dist`, and the listing. It
@@ -125,6 +126,22 @@ before. Where the token's whole supply is issued already (Genesis does so
 today), psi can issue none: what it pays then comes out of the reserves or
 fails, so the reserves are given psi first (a transfer to `psi`, then
 `count`).
+
+**Installing where Genesis made psi.** On a chain that the Genesis package
+booted, the account `psi` has one file in `sites`, `/token/terms.txt`: the
+issuer's text Genesis stored for the terms page, which says psi has no
+contract. `psibase install Psi` refuses while it is there (a site in Files
+is not installed over rows of `sites`), so psi removes it first:
+
+```sh
+echo '[{"sender":"psi","service":"sites","method":"remove","data":{"path":"/token/terms.txt"}}]' | psibase push -
+```
+
+The terms pages do not need it: the query service gives the page psi's own
+text from `terms/` (`query-service/src/terms.rs`). Of that text, the four
+paragraphs of About PSI are the issuer's own summary; the two before them,
+and the bond's text, were written with this package from what the service
+does, and the issuer has not read them yet.
 
 A stored table takes a new field only at its end, and only optional
 (`LineTable.carried`): the chain refuses any other change of a row.
