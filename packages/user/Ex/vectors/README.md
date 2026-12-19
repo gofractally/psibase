@@ -6,6 +6,11 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-19: `cancelAll` answers `{ "cancelled": n, "more": bool }` where it answered the count
+  (rule 7b; the model's commit d54388dc04): whether an order of the sender's in the market lies
+  beyond the last one it judged. Five vectors reprint that one answer and nothing else:
+  `cancel-all`, `adv-time-crowd`, `paid-long-mixed`, `timeless-a-second-apart`,
+  `timeless-ten-years-apart`.
 - 2026-12-19: family `proportion-enter`: rule 4c, the entry `enterInProportion` (numbered and
   worded in this tree: `model/CONTRACT-NOTES.md`, "Rule 4c"). One refusal text more, `too much`.
 - 2026-12-19: family `proportion`: rule 4b, the read `inProportion` (numbered and worded in this
@@ -88,7 +93,7 @@ kind, m, x, market, counts) are numbers.
 | `take-limit` | N7: stops at `max_levels`; the rest is not taken; `atLeast` 0, partial, all; `filled too little`; passed-over levels count | counting pool legs as levels |
 | `rest` | rule 6: remainder rests back; not rested when the level limit stopped it; not rested under the minimum; never crosses | resting at the typed limit's nearest grid price |
 | `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order's dust to the pool | paying from another generation's `due` |
-| `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound; a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
+| `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound and answer (`{ cancelled, more }`: 34 orders, then the two left, then `nothing done`); a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
 | `timeless` | T0: the same steps run at block times a second apart and ten years apart give the same results, refusals, transfers, rows and query answers (only `traded.time` and the candles' starts differ); an order rests through any gap; no action changes or pays an order it neither trades with nor names; `OrderInput` has no time | an order removed, skipped or refused because of the block's time |
 | `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, config, the tape by `seq`; a balance is no event of `ex`: the token service says it); a cancel in a closed generation; `enterPool` with a conversion; `open`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order |
 | `history` | actions.md list (17), tokens-contract.md M: every transfer of a trade (a take, a placing that traded with its rest, an entry that converted) carries `data.t`, the `seq` of the action's `traded`; no other transfer carries one. In a market with no fee, a take wholly from a level and in the same second an equal take wholly from the pool: equal in every figure but `t` | a trade's transfers without `t` |

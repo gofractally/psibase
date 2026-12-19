@@ -26,6 +26,9 @@ pub const MINY: u64 = 1 << (GRID_BITS + 1);
 /// B5: the largest fee a market may have.
 pub const MAX_FEE_PPM: u32 = 100_000;
 pub const CANCEL_ALL_MAX: usize = 32;
+/// Rule 7b: how many of the sender's orders of the market `cancelAll` examines (twice what
+/// it may cancel), in the order of their ids. One row more is read to answer `more`.
+pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;
 /// The level limit until it is set (N7, B3) and the most it may be set to.
 pub const DEFAULT_MAX_LEVELS: u32 = 32;
 pub const MAX_MAX_LEVELS: u32 = 1024;

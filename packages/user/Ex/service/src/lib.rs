@@ -177,6 +177,28 @@ pub struct PlaceResult {
     pub returned: u64,
 }
 
+/// What `cancelAll` did (rule 7b). `cancelled`: the orders it cancelled, at
+/// most 32. `more`: an order of the sender's in the market lies beyond the
+/// last one the action judged (calling again reaches it).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CancelAllResult {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 /// What `enterPool` did.
 #[derive(
     Debug,
@@ -650,7 +672,9 @@ pub mod service {
     use crate::chain::OnChain;
     use crate::math;
     use crate::rules::{self, OrderIn, R};
-    use crate::{EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult};
+    use crate::{
+        CancelAllResult, EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+    };
     use psibase::*;
 
     fn done<T>(r: R<T>) -> T {
@@ -799,11 +823,19 @@ pub mod service {
         done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
     }
 
-    /// Rule 7b. The sender's orders of the market, lowest id first, at
-    /// most 32; answers how many.
+    /// Rule 7b. The first 64 of the sender's orders of the market by id are
+    /// examined (the index owner, market, order id: 64 entries and one more,
+    /// no further), and of them at most 32 are cancelled, lowest id first.
+    /// Answers how many, and whether an order of the sender's in the market
+    /// lies beyond the last one judged. `nothing done` only when that is
+    /// false too.
     #[action]
-    fn cancelAll(market: u32) -> u32 {
-        done(rules::cancel_all(&mut OnChain::new(), market))
+    fn cancelAll(market: u32) -> CancelAllResult {
+        let out = done(rules::cancel_all(&mut OnChain::new(), market));
+        CancelAllResult {
+            cancelled: out.cancelled,
+            more: out.more,
+        }
     }
 
     /// Rule 8. Owner only.

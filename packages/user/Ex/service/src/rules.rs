@@ -447,6 +447,15 @@ pub struct Legs {
     pub last_level: Option<Price>,
 }
 
+/// What `cancelAll` did (rule 7b): how many orders it cancelled, and
+/// whether an order of the sender's in the market lies beyond the last one
+/// it judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CancelAllOut {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TakeOut {
     pub base: u64,
@@ -1449,18 +1458,42 @@ impl<'a, W: World> Act<'a, W> {
         self.settle(g)
     }
 
-    /// Rule 7b.
-    pub fn cancel_all(&mut self) -> R<u32> {
-        let mine = self
+    /// Rule 7b. THE BOUND ON WHAT IT READS: the first `CANCEL_ALL_EXAMINED`
+    /// (64) of the sender's orders of the market, in the order of their
+    /// ids, and one row more to say whether an order lies beyond them: one
+    /// seek of the index (owner, market, order id) and at most 65 entries,
+    /// however many orders the sender has. Of the 64 it cancels what may
+    /// leave, in that order, until `CANCEL_ALL_MAX` (32) are cancelled.
+    /// `more`: an order of the sender's in the market lies beyond the last
+    /// one it judged (past the 64, or past the one at which the 32 were
+    /// reached). STAGE 1: every order may leave, so it judges 32 and
+    /// `more` says a 33rd was there.
+    pub fn cancel_all(&mut self) -> R<CancelAllOut> {
+        let mut mine = self
             .w
-            .orders_of(self.sender, self.id(), math::CANCEL_ALL_MAX);
-        for o in &mine {
-            self.remove(o.clone())?;
+            .orders_of(self.sender, self.id(), math::CANCEL_ALL_EXAMINED + 1);
+        // The one row more.
+        let beyond = mine.len() > math::CANCEL_ALL_EXAMINED;
+        mine.truncate(math::CANCEL_ALL_EXAMINED);
+        let mut done = 0usize;
+        // An examined order the limit left unjudged.
+        let mut left = false;
+        for o in mine {
+            if done >= math::CANCEL_ALL_MAX {
+                left = true;
+                break;
+            }
+            self.remove(o)?;
+            done += 1;
         }
-        if mine.is_empty() {
+        let more = beyond || left;
+        if done == 0 && !more {
             return Err(NOTHING);
         }
-        Ok(mine.len() as u32)
+        Ok(CancelAllOut {
+            cancelled: done as u32,
+            more,
+        })
     }
 
     /// Rule 4, after `zero amount`.
@@ -2067,21 +2100,25 @@ pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
 }
 
 /// Rule 7b.
-pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
+pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<CancelAllOut> {
     let mut act = Act::new(w, market)?;
-    let n = act.cancel_all()?;
+    let out = act.cancel_all()?;
     act.done()?;
-    Ok(n)
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A world that only says who sent the action and records transfers.
+    /// A world that only says who sent the action, has one market (1) with
+    /// nobody's orders in it, and records transfers and what was asked of
+    /// the index of an account's orders.
+    #[derive(Default)]
     struct Sender {
         sender: AccountNumber,
         sent: Vec<(Address, Address, u64)>,
+        asked: Vec<(AccountNumber, u32, usize)>,
     }
 
     fn account(name: &str) -> AccountNumber {
@@ -2093,12 +2130,12 @@ mod tests {
         fn ex(&self) -> AccountNumber { account("ex") }
         fn sender(&self) -> AccountNumber { self.sender }
         fn now(&self) -> u32 { 0 }
-        fn config(&mut self) -> ConfigRow { unimplemented!() }
+        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32 } }
         fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
-        fn market(&mut self, _: u32) -> Option<MarketRow> { unimplemented!() }
+        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2 }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
-        fn pool(&mut self, _: u32) -> Option<PoolRow> { unimplemented!() }
+        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
         fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
@@ -2116,7 +2153,7 @@ mod tests {
         fn order(&mut self, _: u64) -> Option<OrderRow> { unimplemented!() }
         fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
-        fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { unimplemented!() }
+        fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> { self.asked.push((owner, market, limit)); Vec::new() }
         fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
         fn accept(&mut self, _: u32) { unimplemented!() }
         fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }
@@ -2137,7 +2174,7 @@ mod tests {
         let (alice, bob) = (account("alice"), account("bob"));
         let mut w = Sender {
             sender: alice,
-            sent: Vec::new(),
+            ..Default::default()
         };
         let to = pool_row(account("ex"), 1);
         assert_eq!(
@@ -2154,5 +2191,21 @@ mod tests {
             Ok(())
         );
         assert_eq!(w.sent, vec![(spot(account("ex"), alice), to, 5)]);
+    }
+
+    /// Rule 7b's bound on what it reads: `cancelAll` asks the index of the
+    /// sender's orders of the market once, for 64 entries and the one more,
+    /// whatever the sender has. (An answer cannot show a read: where every
+    /// order may leave, 32 are cancelled wherever the read stops. So the
+    /// bound is held where the rule asks the world.)
+    #[test]
+    fn cancel_all_asks_the_index_for_sixty_four_of_the_senders_orders_and_one() {
+        let alice = account("alice");
+        let mut w = Sender {
+            sender: alice,
+            ..Default::default()
+        };
+        assert_eq!(cancel_all(&mut w, 1), Err(NOTHING));
+        assert_eq!(w.asked, vec![(alice, 1, 65)]);
     }
 }

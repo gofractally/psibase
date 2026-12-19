@@ -211,6 +211,16 @@ pub struct EnterResult {
     pub levels: u32,
 }
 
+/// Rule 7b's result (run 5, 19 Dec). `cancelled`: the orders it cancelled, at most
+/// `CANCEL_ALL_MAX`. `more`: an order of the sender's in the market lies beyond the last one
+/// the action judged; the orders it judged and left (a lend order that may not leave now)
+/// are not "more": calling again would only meet them again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CancelAllResult {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PlaceResult {
     pub order: u64,
@@ -234,6 +244,9 @@ pub struct TakeResult {
 pub enum Answer {
     None,
     Number(u32),
+    /// Rule 7b: how many it cancelled, and whether more of the sender's orders remain
+    /// beyond those it looked at.
+    CancelAll(CancelAllResult),
     /// An amount of a token (rule 4b).
     Amount(u64),
     Enter(EnterResult),
@@ -771,7 +784,7 @@ impl Run {
             } => self.exit(*market, *shares, *at_least).map(|_| Answer::None),
             Action::PlaceLimit(o) => self.place(o).map(Answer::Place),
             Action::Cancel { order } => self.cancel(*order).map(|_| Answer::None),
-            Action::CancelAll { market } => self.cancel_all(*market).map(Answer::Number),
+            Action::CancelAll { market } => self.cancel_all(*market).map(Answer::CancelAll),
             Action::Claim { order } => self.claim(*order).map(|_| Answer::None),
             Action::Take {
                 market,
@@ -1744,26 +1757,51 @@ impl Run {
     }
 
     // Rule 7b.
-    fn cancel_all(&mut self, mk: u32) -> R<u32> {
+    //
+    // THE BOUND ON WHAT IT READS (run 5, the coordinator's decision of 19 Dec): it examines
+    // the first `CANCEL_ALL_EXAMINED` (64) of the sender's orders of the market, in the
+    // order of their ids, and reads one row more to say whether an order lies beyond them.
+    // (In a service: the index (owner, market, order id); at most 64 rows and one.) Of those
+    // it cancels what may leave, in that order, until `CANCEL_ALL_MAX` (32) are cancelled.
+    // `more`: an order of the sender's in the market lies beyond the last one it judged
+    // (past the 64, or past the one at which the 32 were reached).
+    // STAGE 1: every order may leave, so it judges the first 32 and no further: `cancelled`
+    // is what it was before the answer had two parts, and `more` says a 33rd was there.
+    fn cancel_all(&mut self, mk: u32) -> R<CancelAllResult> {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
         let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
-        let mine: Vec<u64> = self
+        let mut ids: Vec<u64> = self
             .m
             .orders
             .iter()
             .filter(|(_, o)| o.market == mk && o.owner == self.sender)
             .map(|(id, _)| *id)
-            .take(most)
+            .take(CANCEL_ALL_EXAMINED + 1)
             .collect();
-        if mine.is_empty() {
+        // The one row more.
+        let beyond = ids.len() > CANCEL_ALL_EXAMINED;
+        ids.truncate(CANCEL_ALL_EXAMINED);
+        let mut done = 0usize;
+        // An examined order the limit left unjudged.
+        let mut left = false;
+        for id in ids {
+            if done >= most {
+                left = true;
+                break;
+            }
+            self.settle(id, true)?;
+            done += 1;
+        }
+        let more = beyond || left;
+        if done == 0 && !more {
             return no("nothing done");
         }
-        for id in &mine {
-            self.settle(*id, true)?;
-        }
-        Ok(mine.len() as u32)
+        Ok(CancelAllResult {
+            cancelled: done as u32,
+            more,
+        })
     }
 
     // Rule 8.

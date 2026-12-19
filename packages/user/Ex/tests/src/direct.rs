@@ -80,6 +80,46 @@ fn only_an_orders_owner_cancels_or_claims_it(chain: Chain) -> Result<(), Error> 
     Ok(())
 }
 
+/// Rule 7b's answer: how many orders it cancelled, and whether an order of
+/// the sender's in the market lies beyond the last one it judged. With
+/// exactly 32 orders `more` is false, whoever else has an order there; with
+/// 33 the 32 of lowest id go, `more` is true, and the call again takes the
+/// one left. (No vector has exactly 32.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn cancel_all_answers_how_many_and_whether_more_remain(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let bids = |b: &mut Bench, who: AccountNumber, n: u64| -> Vec<u64> {
+        (0..n)
+            .map(|i| {
+                b.post(who, market, 0, 300_000, ratio(700 + i, 8))
+                    .u64("order")
+            })
+            .collect()
+    };
+    let answer = |d: Done| (d.u64("cancelled"), d.result["more"].as_bool());
+    // Exactly 32 of bob's, and one of alice's after them.
+    bids(&mut b, bob, 32);
+    let hers = bids(&mut b, alice, 1)[0];
+    assert_eq!(answer(b.cancel_all(bob, market)), (32, Some(false)));
+    assert!(b.order(hers).is_some());
+    assert_eq!(
+        b.cancel_all(bob, market).refused.as_deref(),
+        Some("nothing done")
+    );
+    // 33.
+    let his = bids(&mut b, bob, 33);
+    assert_eq!(answer(b.cancel_all(bob, market)), (32, Some(true)));
+    assert!(his[..32].iter().all(|id| b.order(*id).is_none()));
+    assert!(b.order(his[32]).is_some());
+    assert_eq!(answer(b.cancel_all(bob, market)), (1, Some(false)));
+    assert!(b.order(his[32]).is_none() && b.order(hers).is_some());
+    b.sound();
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn only_ex_sets_the_level_limit_and_the_margin_actions_are_shut(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, _bob, base, quote) = world(chain);

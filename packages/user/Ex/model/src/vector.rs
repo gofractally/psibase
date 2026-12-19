@@ -331,6 +331,7 @@ fn answer(a: &Answer) -> Value {
     match a {
         Answer::None => Value::Null,
         Answer::Number(n) => json!(n),
+        Answer::CancelAll(c) => json!({ "cancelled": c.cancelled, "more": c.more }),
         Answer::Amount(v) => s(v),
         Answer::Take(t) => {
             json!({ "base": s(t.base), "quote": s(t.quote), "fee": s(t.fee), "levels": t.levels })

@@ -1220,3 +1220,39 @@ fn the_step_check_holds_an_entry_in_proportion_to_rule_4() {
         "4c: the state is not the one enterPool(1000000, 99874938) leaves",
     );
 }
+
+/// Rule 7b's answer (19 Dec): `cancelled`, and `more`: an order of the
+/// sender's in the market lies beyond the last one the action judged. In
+/// stage 1 every order may leave, so it judges 32 and `more` says a 33rd
+/// was there: with exactly 32 it is false, with 33 true, and the call
+/// after the last order is gone is refused. (No vector has exactly 32: the
+/// figures are typed here.)
+#[test]
+fn cancel_all_says_how_many_and_whether_more_remain() {
+    use ex_model::scenarios::{cancel_all, p, post, vec, BUY};
+    for (orders, answers) in [
+        (32, &[(32, false)][..]),
+        (33, &[(32, true), (1, false)][..]),
+        (65, &[(32, true), (32, true), (1, false)][..]),
+    ] {
+        let mut v = vec("typed", &["7b"], "typed").usual();
+        for i in 0..orders {
+            v = v.step("bob", post(1, BUY, 100, p(700 + i)));
+        }
+        for _ in 0..=answers.len() {
+            v = v.step("bob", cancel_all(1));
+        }
+        let (_, v) = v.done();
+        let v = ex_model::vector::write(&v, Faults::NONE).unwrap();
+        let first = 1 + orders as usize;
+        for (i, (cancelled, more)) in answers.iter().enumerate() {
+            assert_eq!(
+                result(&v, first + i),
+                &serde_json::json!({ "cancelled": cancelled, "more": more }),
+                "{orders} orders, call {}",
+                i + 1
+            );
+        }
+        assert_eq!(refused(&v, first + answers.len()), "nothing done");
+    }
+}

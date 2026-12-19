@@ -64,6 +64,27 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
     funds`: the sum is only compared with a balance, never paid as one amount (TS A3; vector
     `rounding-grid-top`). The service answered `overflow` before the vector showed the model's
     reading; the model's is the contract's.
+13. **`cancelAll` answers `CancelAllResult { cancelled: u32, more: bool }` and reads at most 65
+    entries of one index (2026-12-19; the model's change, its commit d54388dc04, accepted by the
+    coordinator: a DECLARED SHAPE of a stage 1 action changed, it answered the count).** It
+    examines the first 64 (`math::CANCEL_ALL_EXAMINED`, twice the cancel limit) of the sender's
+    orders of the market in the order of their ids: one seek of the index (owner, market, order
+    id) and 64 entries and one more (`rules::Act::cancel_all` asks the world for 65;
+    `chain.rs` `orders_of` takes that many of the range), however many orders the sender has.
+    Of the 64 it cancels what may leave, lowest id first, until 32 are cancelled. `more`: an
+    order of the sender's in the market lies beyond the last one it judged (past the 64, or past
+    the one at which the 32 were reached). `nothing done` only when nothing was cancelled and
+    `more` is false. IN STAGE 1 EVERY ORDER MAY LEAVE: it judges 32 and no further, `cancelled`
+    is the count it answered before, and `more` says a 33rd was there. Two parts of the rule
+    therefore have no state in stage 1 and are written as the model has them for stage 2, which
+    reaches both (its vector `lend-leave-bound`): `{ 0, true }` (the `&& !more` of `nothing
+    done`), and a difference between reading 65 entries and reading on (no answer shows a read
+    where 32 leave wherever it stops). The bound is held where the rule asks the world
+    (`rules::tests::cancel_all_asks_the_index_for_sixty_four_of_the_senders_orders_and_one`);
+    the answer by `tests/src/direct.rs`, `cancel_all_answers_how_many_and_whether_more_remain`
+    (exactly 32, and 33), and by the five vectors the model reprinted (`cancel-all`,
+    `adv-time-crowd`, `paid-long-mixed`, `timeless-a-second-apart`, `timeless-ten-years-apart`),
+    taken byte for byte from that commit. No transfer, event or row of any vector moved.
 
 ## Choices of this build for list (8)
 

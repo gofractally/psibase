@@ -1328,12 +1328,24 @@ fn cancel_all(run: &mut Run) {
             let open = w.orders_of("mallory").len();
             match w.act("mallory", Action::CancelAll { market: 1 }) {
                 Ok(out) => {
-                    let Answer::Number(removed) = out.result else {
+                    let Answer::CancelAll(said) = out.result else {
                         unreachable!()
                     };
+                    let removed = said.cancelled;
                     let gone = open - w.orders_of("mallory").len();
                     if removed as usize != open.min(32) || gone != removed as usize {
                         run.fail(&w, format!("cancelAll with {open} open orders answered {removed} and removed {gone}"), Predicate::Whole);
+                    }
+                    // (Every order here is mallory's and of market 1: `more` says a 33rd was there.)
+                    if said.more != (open > 32) {
+                        run.fail(
+                            &w,
+                            format!(
+                                "cancelAll with {open} open orders answered more = {}",
+                                said.more
+                            ),
+                            Predicate::Whole,
+                        );
                     }
                     if out.transfers.len() > 96 || out.events.len() > 67 {
                         run.fail(
