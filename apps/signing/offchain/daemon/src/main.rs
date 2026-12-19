@@ -185,7 +185,34 @@ fn snapshot(c: &Config) -> Result<String> {
 }
 fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
     let body = snapshot(c)?;
-    let s: Value = serde_json::from_str(&body)?;
+    pass(c, &body, secret, journal, &mut |method, data| {
+        submit(c, method, data)
+    })
+}
+/// One look at what the chain asks of this provider (`body`: the signing
+/// service's snapshot), and what is published for it through `publish`.
+///
+/// WHAT KEEPS THIS PROVIDER FROM SIGNING ANOTHER'S ROWS IS THE KEY, not the
+/// name on a row: each key is derived here from this provider's own
+/// secret, a key row whose published key differs is refused, and so is a
+/// request whose key is not the one derived for it. So a row that is
+/// another provider's has nothing signed for it, whatever name it carries
+/// (the tests below). (A key row that says no key was published yet is
+/// answered with this provider's own public key for it; the chain takes
+/// that from the key's provider only.)
+///
+/// WHAT NOTHING HERE KEEPS A NODE FROM: inventing a request under this
+/// provider's OWN key. The daemon believes its node about what was asked
+/// and that it is final; that is why a provider asks a node it trusts
+/// (README, "Security boundary").
+fn pass(
+    c: &Config,
+    body: &str,
+    secret: &Secret,
+    journal: &mut Journal,
+    publish: &mut dyn FnMut(&str, Value) -> Result<()>,
+) -> Result<()> {
+    let s: Value = serde_json::from_str(body)?;
     if s["config"]["deployment"] != c.deployment {
         return Err("Signing deployment identity mismatch".into());
     }
@@ -208,9 +235,11 @@ fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
         let id = u32::try_from(number(k, "id")?)?;
         let public = signing_core::public_key(&secret.seed, id)?;
         if k["public_root"] == "" {
-            submit(c, "publishKey", json!({"key":id,"public_root":public}))?;
+            publish("publishKey", json!({"key":id,"public_root":public}))?;
             println!("Published public key {id}");
         } else if k["public_root"] != public {
+            // THE GUARD for a key: it is this provider's only if it is the
+            // one derived from this provider's secret.
             return Err("Published public key differs from local custody key".into());
         }
     }
@@ -230,7 +259,11 @@ fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
         let path: Vec<u32> = serde_json::from_value(request["path"].clone())?;
         let hash = request["hash"].as_str().ok_or("Missing digest")?;
         let root = signing_core::public_key(&secret.seed, key)?;
-        if signing_core::child_public(&root, &path)? != request["public_key"] {
+        // THE GUARD for a request: it is signed only for the key derived
+        // here, whatever the row says of its provider.
+        if k["public_root"] != root
+            || signing_core::child_public(&root, &path)? != request["public_key"]
+        {
             return Err("Requested public key differs from derived key".into());
         }
         if let Some(old) = journal.requests.get(&id) {
@@ -241,7 +274,7 @@ fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
         journal.requests.insert(id, request.clone());
         store(&c.journal, journal)?;
         let signature = signing_core::sign(&secret.seed, key, &path, hash)?;
-        submit(c, "publishSig", json!({"request":id,"signature":signature}))?;
+        publish("publishSig", json!({"request":id,"signature":signature}))?;
         println!("Published signature for request {id}, key {key}");
     }
     Ok(())
@@ -301,5 +334,158 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const MINE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const ANOTHERS: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+    const PATH: [u32; 2] = [0, 7];
+
+    /// A provider `sigone` with the secret MINE and an empty journal in a
+    /// directory of this test's own.
+    fn provider() -> (Config, Secret, Journal) {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "signing-daemon-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let c = Config {
+            node_url: "unix:/nowhere".into(),
+            host: "signhash.example".into(),
+            chain_url: "http://example/".into(),
+            cli_proxy: None,
+            cli: "/nowhere/psibase".into(),
+            provider: "sigone".into(),
+            key_path: dir.join("signer.key"),
+            auth_key_path: dir.join("account.key"),
+            deployment: "d".into(),
+            journal: dir.join("journal.json"),
+        };
+        let secret = Secret {
+            deployment: "d".into(),
+            seed: MINE.into(),
+        };
+        (c, secret, Journal::default())
+    }
+    /// The service's snapshot for `sigone`: key 1, whose published key is
+    /// derived from `key_seed`, and one final request for a signature of
+    /// DIGEST under the key derived from `request_seed`.
+    fn snapshot_of(key_seed: &str, request_seed: &str) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let root = signing_core::public_key(key_seed, 1).unwrap();
+        let asked =
+            signing_core::child_public(&signing_core::public_key(request_seed, 1).unwrap(), &PATH)
+                .unwrap();
+        json!({
+            "config": {"deployment": "d"},
+            "keys": [{"id": 1, "provider": "sigone", "owner": "btc", "public_root": root, "requested_block": 5}],
+            "requests": [{"id": 9, "key": 1, "provider": "sigone", "path": PATH, "hash": DIGEST,
+                          "public_key": asked, "requested_block": 6, "signature": ""}],
+            "block_num": 12, "commit_num": 10, "now": now,
+        })
+        .to_string()
+    }
+    /// One pass over `body`: how it ended, and what it published.
+    fn passed(body: &str) -> (Result<()>, Vec<(String, Value)>, Journal, Config) {
+        let (c, secret, mut journal) = provider();
+        let mut published = vec![];
+        let ended = pass(
+            &c,
+            body,
+            &secret,
+            &mut journal,
+            &mut |method, data| {
+                published.push((method.to_string(), data));
+                Ok(())
+            },
+        );
+        (ended, published, journal, c)
+    }
+
+    /// The control for the two refusals below: the same snapshot with this
+    /// provider's own keys IS signed, and the signature is that key's.
+    #[test]
+    fn a_request_under_this_providers_own_key_is_signed() {
+        let (ended, published, journal, c) = passed(&snapshot_of(MINE, MINE));
+        ended.unwrap();
+        assert_eq!(published.len(), 1);
+        let (method, data) = &published[0];
+        assert_eq!(method, "publishSig");
+        assert_eq!(data["request"], 9);
+        let public =
+            signing_core::child_public(&signing_core::public_key(MINE, 1).unwrap(), &PATH).unwrap();
+        signing_core::verify(&public, DIGEST, data["signature"].as_str().unwrap()).unwrap();
+        // The journal was written before the signature left.
+        assert!(journal.requests.contains_key(&9) && c.journal.exists());
+    }
+
+    // THE FAULT THESE CATCH: the name on a row is taken for whose it is. A
+    // node that answers wrongly (or a service that writes back the name it
+    // was asked for) hands this provider rows that say `sigone` and are
+    // another provider's. Nothing may be signed for them, nothing
+    // journalled, nothing published. Tried by taking the checks out of
+    // `pass`: without the request's key check the two request tests find
+    // a signature published; without the key row's check its test fails
+    // (the request's check still refuses, with its own words); without
+    // both, all three find a signature published.
+    #[test]
+    fn a_key_row_with_this_providers_name_and_anothers_key_is_refused_and_nothing_is_signed() {
+        let (ended, published, journal, c) = passed(&snapshot_of(ANOTHERS, ANOTHERS));
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "Published public key differs from local custody key"
+        );
+        assert!(published.is_empty(), "published: {published:?}");
+        assert!(journal.requests.is_empty() && !c.journal.exists());
+    }
+    #[test]
+    fn a_request_with_this_providers_name_under_anothers_key_is_refused_and_nothing_is_signed() {
+        // The key row is this provider's own; the request names a key that
+        // was derived from another secret.
+        let (ended, published, journal, c) = passed(&snapshot_of(MINE, ANOTHERS));
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "Requested public key differs from derived key"
+        );
+        assert!(published.is_empty(), "published: {published:?}");
+        assert!(journal.requests.is_empty() && !c.journal.exists());
+    }
+    /// A request is refused on its key even where the pass over the keys
+    /// did not look at its key's row (the row is not final yet).
+    #[test]
+    fn a_request_whose_key_row_is_anothers_and_not_final_is_refused() {
+        let mut s: Value = serde_json::from_str(&snapshot_of(ANOTHERS, MINE)).unwrap();
+        s["keys"][0]["requested_block"] = json!(11);
+        let (ended, published, journal, _) = passed(&s.to_string());
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "Requested public key differs from derived key"
+        );
+        assert!(published.is_empty() && journal.requests.is_empty());
+    }
+    /// What the name on a row still does: a row that says another provider
+    /// stops the pass.
+    #[test]
+    fn a_row_that_names_another_provider_stops_the_pass() {
+        let mut s: Value = serde_json::from_str(&snapshot_of(MINE, MINE)).unwrap();
+        s["requests"][0]["provider"] = json!("sigtwo");
+        let (ended, published, _, _) = passed(&s.to_string());
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "Signing request provider/key mismatch"
+        );
+        assert!(published.is_empty());
     }
 }
