@@ -1048,7 +1048,7 @@ too since this merge.
   no shared vector reaches. THEIR EXPECTATIONS ARE THE MODEL'S, never written by hand: a shared
   vector is copied, its steps changed, and `ex-vec write <file>` (the model's tool, built from this
   tree's `model/`) writes every `expect` and the final queries; `ex-vec check` holds them. An amount
-  that must sit at a line (the most a position can move out) is found by asking the model. Six:
+  that must sit at a line (the most a position can move out) is found by asking the model. Eight:
   - `cancel-all-lend-stays`: 7b with 7L where a lend order stays (K1a's hold and rule C's, event 18
     with `action` 4, accepted with 0 where nothing left, then the leaving as by `cancel`).
   - `cancel-all-lend-one-by-one`: `cancelAll`'s orders one by one, each judged with those before it
@@ -1062,10 +1062,32 @@ too since this merge.
     held while somebody is outside.
   - `notice-earns-nothing-beside-earning`: an order under notice beside one that earns on (in
     the shared vectors a level's orders are all under notice at once, and its `gacc` stands still).
+  - `trial-lend-level-settled`: K1b's trial of legs that take PART of a lend level that earns. The
+    trial settles the level (it writes the level's lend row in the trial), and the position that
+    stands on the level is judged after the trial's legs with the level as the trial left it:
+    inside, so no cover is made ahead and the sale is whole. A trial that does not see the lend rows
+    it wrote itself finds nothing behind the position and covers it ahead.
+  - `cover-twice-into-lend-level`: two cover steps of ONE action into the same lend level. Two
+    positions stand a hair outside their line, on the level; the first step sells into the level and
+    repays with it (`B` and `SD` fall together), the second position is still outside and is covered
+    too: `cover(market, 2)` answers 2. A walk W kept from before the first step answers 1.
+  THE LAST TWO came of two planted faults that no vector caught (the sample of 16 of 2e's list at
+  84436ccb71: LE9, "W is read once in an action", and LW3, "a trial's walk does not see the lend
+  rows the trial wrote"). Neither was a fault of the service; each was a hole in what is played:
+  (LW3) no vector had a trial that both wrote a lend row and then asked W: planted over the whole
+  stage 2 set it stayed green, 139 tests, and is red under `trial-lend-level-settled`; (LE9) W is
+  made stale in two places, where a level's generation is noted and where a lend row is written, and
+  the fault as it stood took out one. Taken out TOGETHER the fault is red under
+  `cancel-all-lend-one-by-one` (LE9); the level's alone was green over the whole stage 2 set and is
+  red under `cover-twice-into-lend-level` (LE9n); THE LEND ROW'S ALONE CANNOT BE SEEN: every write of
+  a lend row's `SL` comes after a note of the same generation with no read of W between, or after the
+  action's last read of W (kept with its reason in the fault list's `EQUIVALENT`, LE9a). The line
+  stays in: it costs nothing, and a fifth place that writes a lend row need not think of it.
   WRITTEN AGAIN at the merge of the model at 4e1d285ec9 (`ex-vec write` of each file, with the tool
   built from the merged model, after `modelOnly` and `config.built` were taken out of them as the
   model took them out of its own): nothing moved but a lend order's kind in the final query,
-  `POST_ONLY` to `LEND`; `ex-vec check` holds the six. When the model changes they are written
+  `POST_ONLY` to `LEND`; `ex-vec check` holds them (the six of then; the two since were written by
+  that tool). When the model changes they are written
   again the same way (`ex-vec write` keeps the steps and writes what the model answers; a step that
   is then refused where the note says it is taken means the scenario has to be made again).
 - NOT MEASURED: any action in a market with lend levels (W, C6, L1, a leaving with its covers).

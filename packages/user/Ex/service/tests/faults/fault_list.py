@@ -313,12 +313,15 @@ FAULTS_2E = [
  ('LE81', "the first lend order of a market: the action's end does nothing of 2e (no event 9, no event 11, LIN stays)", [(LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n', '        self.w.put_lend_gen(l);\n')], 'stage2_lend_earn_settle'),
  # ---- W and M3's depth
  ('LE8', 'W: the shares under notice are not counted', [(LN, '                walked.push((l.rank, l.g, fig::size_of(l.sl, g.r, g.s)));\n', '                walked.push((l.rank, l.g, fig::size_of(l.sl - l.sn, g.r, g.s)));\n')], 'stage2_notice_whole'),
- ('LE9', 'W: the walk is not read again after a lend row changed', [(LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n        self.lend.stale();\n', '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n')], 'stage2_b_cancel_all_lend_one_by_one'),
+ ('LE9', "W is read once in an action: neither a level's change nor a lend row's makes it stale", [
+     (LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n        self.lend.stale();\n', '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n'),
+     (R, '        // W reads the levels: it is read again when it is next asked.\n        self.lend.stale();\n', '        // W reads the levels: it is read again when it is next asked.\n')], 'stage2_b_cancel_all_lend_one_by_one'),
+ ('LE9n', "W: the walk is not read again after a LEVEL changed without its lend row (a cover step's or a leg's take from a lend level): the second cover step of an action judges its position with the level at its old size", [(R, '        // W reads the levels: it is read again when it is next asked.\n        self.lend.stale();\n', '        // W reads the levels: it is read again when it is next asked.\n')], 'stage2_b_cover_twice_into_lend_level'),
  ('LE10', "M3: the depth B behind a position is not counted", [(LN, '        self.reached(line, c, d).1\n', '        self.reached(line, c, d).1.min(0)\n')], 'stage2_line_levels'),
  ('LE11', 'M3: every level of W counts, reached or not', [(LN, '            .filter(|(rank, _, _)| line.reaches(c, d, Price::from_rank(*rank)))\n', '            .filter(|(rank, _, _)| *rank != 0 || line.reaches(c, d, Price::from_rank(*rank)))\n')], 'stage2_line_levels'),
  ('LW1', 'the lend index is read worst first', [(C, '        if best_first == (side == crate::math::BID) {\n            levels.rev().take(limit as usize).collect()\n', '        if best_first != (side == crate::math::BID) {\n            levels.rev().take(limit as usize).collect()\n')], 'stage2_threshold_walk'),
  ('LW2', "the lend index's range read forgets its far bound", [(C, '        let levels = index.range((market, side, 1, lo, 0)..=(market, side, 1, hi, u32::MAX));\n', '        let levels = index.range((market, side, 1, lo, 0)..=(market, side, 1, hi.max(u32::MAX), u32::MAX));\n')], 'stage2_threshold_walk'),
- ('LW3', "a trial's walk does not see the lend rows the trial wrote", [(TR, '            .chain(mine)\n', '            .chain(mine.into_iter().take(0))\n')], 'stage2_cover_before'),
+ ('LW3', "a trial's walk does not see the lend rows the trial wrote", [(TR, '            .chain(mine)\n', '            .chain(mine.into_iter().take(0))\n')], 'stage2_b_trial_lend_level_settled'),
  ('LE56', 'the lend index holds every lend row, lendable or not', [(L, '                (self.sl > 0) as u8,\n', '                (self.sl > 0 || self.n > 0) as u8,\n')], 'stage2_notice_whole'),
  # ---- 6L
  ('LE12', '6L: a lend order rests while LEND is closed', [(LN, '        if self.open & part::LEND == 0 {\n', '        if self.open & part::LEND == 0 && self.open == u32::MAX {\n')], 'stage2_lend_place_refusals'),
@@ -417,6 +420,18 @@ EQUIVALENT = [
   'C1 of an entry and its 4n slice can make a generation live (only `exitPool` does). So after any action of a '
   'block on a market: no generation is live, or `paid_at` is the block\'s time. The half of the rule that CAN '
   'be seen is `qcarry`: fault Q21b.'),
+ ('LE9a', 'W is not read again after a LEND ROW changed (a level\'s change still makes it stale)', [(LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n        self.lend.stale();\n', '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n')], 'WHY NOTHING CAN SHOW IT. The planted line leaves out `stale()` where a lend row is written (`put_lg`), and '
+  'keeps it where a level\'s generation is noted (`note`) and at the action\'s end (`lend_done`). W reads of '
+  'a lend row its `SL` and nothing else. `put_lg` is called in four places: (1) `lent` (6L), after `rest`, '
+  'whose `note` of the same generation made W stale, with no read of W between them; (2) `lend_gone`, after '
+  '`remove` or `claim`, whose `settle` ends in a `note` on each of its paths (written, closed, swept), again '
+  'with no read of W between (the interest is paid between them, and reads none); (3) `give_notice`, which '
+  'changes `SN` and `gacc`, neither of which W reads; (4) `end_notice`, after whose write the action reads W '
+  'no more: its checks (`held`, the covers its leaving causes) come before, and the action\'s end makes W '
+  'stale itself before the debt rows are written. So where the planted line is reached, W is stale already, '
+  'or is as it would be read again, or is not asked again. Planted over the whole stage 2 set at 05b1a3526c: '
+  'green, 139 tests. The half that CAN be seen is `note`\'s: fault LE9n; and both together: LE9. Whoever '
+  'adds a fifth place that writes a lend row\'s `SL`, or a read of W after `end_notice`\'s, reads this again.'),
 ]
 
 # WHAT HAS RUN, AND WHERE.
@@ -446,6 +461,17 @@ EQUIVALENT = [
 # filter is the whole stage 2 set (BW5 BW10 MV12 MV15 IN3 PB6 K5 K6d K8 K11 B11 E7b; B11 was listed as a
 # second B7 until 2e, and a run that named B7 before then planted this one). The whole list is to run
 # on the second machine at the tip.
+# 2026-12-19, THE FAULTS OF 2e (FAULTS_2E). On the first machine, the tree at 84436ccb71 (2e), a SAMPLE of
+# 16, one build and one filtered test each: 14 red (LE54 LE80 LE83 LE22 LE22c LE21e LE45b LE45c LE45e LE30
+# LE21 LE55 LE53 LF1). LE9 and LW3 were NOT CAUGHT, each by a hole in what is played and neither by a fault
+# of the service. LW3: no vector had a trial that wrote a lend row and then asked W; planted over the whole
+# stage 2 set at 05b1a3526c it stayed green (139 tests); it is red under this package's own vector
+# `trial-lend-level-settled` (`covers` 1 where the model says 0). LE9 took out ONE of the two places W is made
+# stale, and that one cannot be seen (EQUIVALENT above, LE9a: green over the whole stage 2 set). LE9 is now
+# both places together (red at 05b1a3526c under `cancel-all-lend-one-by-one`, the audit's I16 and I18), and
+# LE9n the level's alone: green over the whole stage 2 set, red under the own vector
+# `cover-twice-into-lend-level` (`cover(market, 2)` answers 1 where the model says 2). The rest of the list
+# runs on the second machine (one job at 05b1a3526c, which has LE9 and LW3 as they were before this).
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
