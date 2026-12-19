@@ -364,6 +364,10 @@ add_test(
 )
 set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
+# Every other page's unit tests (22 folders): rust/page-unit-tests.cmake.
+set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
+include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
+
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
@@ -445,6 +449,19 @@ include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
     set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+endif()
+
+# The key roots' client plugin with a played host (packages/user/KeyRoots/client-plugin), run natively. It had
+# no entry: the gate ran the service's chain tests (rs-test-KeyRoots) and never the plugin's own.
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME KeyRoots-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/key-roots-tests --target ${RUST_HOST_TRIPLE} -p key-roots-client-plugin
+    )
+    set_tests_properties(KeyRoots-client-tests PROPERTIES TIMEOUT 1800)
+    if(NPROC)
+        set_tests_properties(KeyRoots-client-tests PROPERTIES PROCESSORS ${NPROC})
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
