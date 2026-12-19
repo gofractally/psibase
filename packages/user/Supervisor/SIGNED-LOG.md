@@ -242,7 +242,8 @@ again; it stays in the log.
 
 **Whose rows, and in which spelling.** `signed-missed` is answered for who is signed in, read by
 the frame, never for a role: entering a role is no reason to ask again, and Home does not (it asks
-once for each entry of the account, and again after leaving it and coming back). The notice's
+once for each entry of the account, and again after leaving it and coming back). The notice is
+the person's too, never a role's (below, "Not built"). The notice's
 `account` is the name as Home's own page said it when it connected (its hello), whole: a name too
 long to be spelled in its number comes as its 24 or so characters, not shortened. Home must read
 an account of any length the chain takes there, and by the shared account pattern, not an app's
@@ -332,9 +333,12 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
   whose answer was lost and that lands later would be called "not sent from this browser".
 - A log in the command-line client.
 - A push in a role is filed under the role's account, not the person's.
-- A role's rows "elsewhere" are posted as they are found, to the page entered as the role, and are
-  not in `signed-missed` (that is the signed-in person's): one found for a role while Home was
-  closed is a row in the log and is never listed for Home.
+- NOTHING LISTENS AS A ROLE'S ACCOUNT. Every host, a role's too, listens as the signed-in person
+  (a role's host is the person's with its plugins told the role). So the notice's `account` is
+  always the person's, Home is never posted one for a role, and `signed-missed` has none. What
+  is applied as a role's own account (a shared account's approved send today; a send made
+  directly as the role once that is built) is not marked on its row by the event and is not
+  called "not sent from this browser" in anybody's browser.
 - Rows are plain at rest in the browser.
 - A NAME WITH NO SPELLING IN ITS NUMBER (long names: an account or a method whose name does
   not fit the number is a hash of it) is written in an action as the codec writes such a

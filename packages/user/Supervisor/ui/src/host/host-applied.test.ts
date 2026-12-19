@@ -48,7 +48,7 @@ const applied = (id: string, ...readers: string[]): Body => {
 
 type Fake = { sent: SocketRequest[]; onopen: any; onmessage: any; onclose: any; onerror: any; binaryType: string; send(d: unknown): void; close(): void };
 
-const made = (options: { user?: string; store?: SignedStore | null } = {}) => {
+const made = (options: { user?: string; told?: string; store?: SignedStore | null } = {}) => {
     const store = options.store === null ? undefined : (options.store ?? memorySigned());
     const clock = { now: T0 };
     let timers: { at: number; run: () => void; cleared: boolean }[] = [];
@@ -91,6 +91,7 @@ const made = (options: { user?: string; store?: SignedStore | null } = {}) => {
             },
         },
         ...(store ? { signedStore: store } : {}),
+        ...(options.told ? { told: options.told } : {}),
     } as unknown as HostDeps);
     const says = (type: string, value: object) => {
         const packed = Message.encodeChecked({ type, value } as never) as Uint8Array;
@@ -183,6 +184,20 @@ describe("NOT SENT FROM THIS BROWSER is told to the dock, once, and to nobody el
         await h.pass(LAST_MS + 1);
         expect(carried.of("dock-signed-elsewhere")).toHaveLength(1);
         expect(h.logged).toEqual([]);
+    });
+    it("A HOST WHOSE PLUGINS ARE TOLD A ROLE listens as the person all the same: what was applied as the role's account is no row and no notice, and the notice names the person", async () => {
+        // (SIGNED-LOG.md, "Whose rows": no host listens as a role's account, so the dock is never posted a notice for one.)
+        const h = made({ told: "llc" });
+        const carried = h.page("ex");
+        h.open();
+        h.clock.now = T0 + 1000;
+        const OTHER = "6f".repeat(32);
+        h.emits(11, applied(OTHER, "llc"));
+        h.emits(12, applied(ID, "alice"));
+        await h.pass(LAST_MS + 1);
+        expect(carried.of("dock-signed-elsewhere")).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice", id: ID, block: 12, at: T0 + 1000, name: ID.slice(0, 24) }]);
+        expect((await h.store!.list(CHAIN, "llc")).length).toBe(0);
+        expect((await h.store!.list(CHAIN, "alice")).map((row) => [row.path, row.id])).toEqual([["elsewhere", ID]]);
     });
     it("the dock's own channel will do where it carries no page", async () => {
         const h = made();
