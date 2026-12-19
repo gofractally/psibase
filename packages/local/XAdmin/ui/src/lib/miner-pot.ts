@@ -9,7 +9,7 @@ import { transactions } from "wasm-transpiled";
 
 import { adminGraphql } from "./admin-graphql";
 import { type AsProducer, asProducer } from "./open-signup";
-import { type MinerPot } from "./miner-pot-words";
+import { type MinerPot, POT_ASK } from "./miner-pot-words";
 import { amountUnits } from "./signup-amounts";
 
 /** The mining service's account. */
@@ -21,15 +21,15 @@ export const MINER = "mining";
  * token yet).
  */
 export const readMinerPot = async (): Promise<MinerPot | undefined> => {
-    let answer: { rules?: { token: number; tokenName: string; precision: number; pot: string; holds: string } | null };
+    let answer: { rules?: { token: number; tokenLabel: string; precision: number; pot: string; holds: string } | null };
     try {
-        answer = await adminGraphql("{ rules { token tokenName precision pot holds } }", { service: MINER });
+        answer = await adminGraphql(POT_ASK, { service: MINER });
     } catch {
         return undefined;
     }
     const rules = answer?.rules;
     if (!rules || !rules.token) return undefined;
-    return { token: rules.token, tokenName: rules.tokenName, precision: rules.precision, pot: BigInt(rules.pot), holds: BigInt(rules.holds) };
+    return { token: rules.token, tokenLabel: rules.tokenLabel, precision: rules.precision, pot: BigInt(rules.pot), holds: BigInt(rules.holds) };
 };
 
 /** Pays `amount` (a decimal of the pot's token) from the producer's account to the mining service: one touch. */

@@ -1,7 +1,7 @@
 # An app's page in the dock: what to build against
 
-gofractally/psibase#2444. For the builders of app pages (wallet, bridge,
-exchange). The same page must work in a frame of `home.<network>` and
+gofractally/psibase#2444. For the builders of app pages (wallet,
+bridge). The same page must work in a frame of `home.<network>` and
 at the top of its own host. Everything below is in common-lib
 (`@psibase/common-lib`); an app adds no message code of its own.
 
@@ -636,9 +636,8 @@ const end = dock.every(30_000, refresh);  // in place of setInterval: runs only 
   let it finish.
 
 The dock does not stop anything for you: it cannot reach into your frame.
-Examples: Favor (`ui/src/app.tsx`, its 30 second read), Exchange
-(`ui/src/app.js`, `whenShown`: its reads on news of the chain, and its
-footer's clock), the Wallet's approval page (`Tokens/ui/src/approve/main.ts`).
+Examples: Favor (`ui/src/app.tsx`, its 30 second read), the Wallet's
+approval page (`Tokens/ui/src/approve/main.ts`).
 
 ## Rules that do not change
 

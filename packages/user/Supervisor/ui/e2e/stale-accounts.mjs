@@ -19,8 +19,8 @@ const B = process.argv[4] ?? "bobtester1";
 const A2 = process.argv[5] ?? A.slice(0, -1) + "z";
 const A3 = A.slice(0, -1) + "y";
 // The app the visitor is on their way to. It has to have a page on the
-// chain under test: set APP where "exchange" is not installed.
-const app = process.env.APP ?? "exchange";
+// chain under test: set APP where "profiles" is not installed.
+const app = process.env.APP ?? "profiles";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const shots = process.env.SHOTS ?? "/tmp/pw-signin/shots";

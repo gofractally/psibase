@@ -1,4 +1,5 @@
 import { nodeAnswered } from "../host/acting";
+import { noteAnswered, noteSending } from "../host/signed-log";
 import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
     QualifiedDynCallArgs,
@@ -319,6 +320,9 @@ export class PluginHost implements HostInterface {
                     xhr.setRequestHeader(name, value);
                 }
             }
+            // (A transaction is written down before it leaves, and with what is answered: host/signed-log.ts. Nothing of
+            // the log may stop a push: `?.` is for a supervisor that cannot say whom it signs for.)
+            const sent = isPush(req) ? noteSending(req.body?.val, { path: "plugin", app: this.supervisor.parentOrigination?.app, ...this.supervisor.sendingFor?.() }, req.uri) : undefined;
             xhr.send(
                 req.body && req.body.val.length > 0
                     ? (req.body.val as string)
@@ -330,6 +334,7 @@ export class PluginHost implements HostInterface {
                 raw == null || raw === ""
                     ? undefined
                     : this.binaryStringToBytes(raw);
+            noteAnswered(sent, xhr.status, bytes);
             const decodeText = (b: Uint8Array) => new TextDecoder().decode(b);
 
             if (xhr.status >= 400) {
@@ -566,7 +571,9 @@ export class PluginHost implements HostInterface {
                     const uri = siblingUrl(null, "transact", "/push_transaction?wait_for=block");
                     this.supervisor.checkOutgoing({ uri, body: { tag: "bytes", val: packed } } as unknown as HttpRequest);
                     forgetAnswers();
+                    const sent = noteSending(packed, { path: "pre-approved", app: page }, uri);
                     const answer = got(uri, packed);
+                    noteAnswered(sent, answer.status, answer.text);
                     // BOUND 5: accepted, or refused with the node's words (they name the check that failed, not the service's reason).
                     const why = whyNotAccepted(answer.status, answer.text);
                     if (why !== undefined) throw refusal(REFUSED.node, why);

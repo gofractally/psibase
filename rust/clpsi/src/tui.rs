@@ -159,6 +159,14 @@ pub struct App {
     home_offset: usize,
     /// What an app in the background said last, and which app.
     notice: String,
+    /// WHAT CLPSI TELLS THE PERSON OF TRANSACTIONS APPS SENT IN THE
+    /// BACKGROUND ([`crate::background::Told`]), the oldest first. The
+    /// oldest is on the bars, in clpsi's own colour, UNTIL THE PERSON LETS
+    /// IT GO with the client's own key (F1 or Ctrl-G) or a press on the
+    /// title bar; then the next is. Nothing else lets one go: not an app
+    /// that comes to the front, not a view a plugin has presented, not an
+    /// app's `notice`.
+    told: std::collections::VecDeque<crate::background::Told>,
     /// A view that is in front because its plugin asked for it, for a
     /// decision about its app's data that another app's call needs; and
     /// what was in front before.
@@ -232,6 +240,7 @@ impl App {
             home_due: None,
             home_offset: 0,
             notice: String::new(),
+            told: std::collections::VecDeque::new(),
             presenting: None,
             left: std::collections::HashSet::new(),
             network: network.to_string(),
@@ -549,6 +558,9 @@ impl App {
         driver.settle();
         self.home_waited(driver);
         self.sync_chooser(driver);
+        // An app sent a transaction in the background: what clpsi tells the
+        // person of each, kept for the bars.
+        self.told.extend(driver.terminal(self.seat).acted.drain(..));
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
@@ -796,6 +808,12 @@ impl App {
                 // Out of the presented view, undecided.
                 self.leave_presentation(driver);
                 self.settle(driver);
+                return;
+            }
+            // What clpsi tells of a transaction sent in the background is
+            // on the bars: the key lets that one go, and does nothing else.
+            if home_key && self.told_shown().is_some() {
+                self.told.pop_front();
                 return;
             }
             if home_key {
@@ -1084,6 +1102,12 @@ impl App {
     /// A press on the bar: `clpsi` is the home key; the account opens the
     /// client's sign-in screen (another account, or signing in).
     fn bar_press(&mut self, driver: &mut Driver, x: u16) {
+        // The bar says what an app sent in the background: the press lets
+        // that one go, and does nothing else.
+        if self.told_shown().is_some() {
+            self.told.pop_front();
+            return;
+        }
         let app = self.bar_name();
         let (home, _, account) = screen::bar_regions(&app, &driver.user, &self.network);
         if home.contains(&x) {
@@ -1094,6 +1118,18 @@ impl App {
             driver.terminal(self.seat).sign_in_request = Some(String::new());
             self.settle(driver);
         }
+    }
+
+    /// What clpsi tells of a transaction sent in the background that IS ON
+    /// THE BARS NOW: the oldest there is, unless the sign-in screen is up.
+    /// It waits behind that: the key that would let it go is that screen's,
+    /// and a press on the bar means that screen.
+    /// (It waits behind a question and behind a view presented for another
+    /// app's request too: the screen gives those the bars
+    /// (`screen::told_on_bars`), the keys are theirs before they are the
+    /// client's, and a press on the bar does nothing while they are up.)
+    fn told_shown(&self) -> Option<&crate::background::Told> {
+        self.told.front().filter(|_| self.signin.is_none())
     }
 
     /// What the bar calls what is in front.
@@ -1275,6 +1311,7 @@ impl App {
             block: driver.head.map(|h| h.block),
             hint,
             notice: &self.notice,
+            told: self.told_shown().map(|told| (told, self.told.len() - 1)),
             presenting: self
                 .presenting
                 .as_ref()
@@ -1668,6 +1705,171 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// What clpsi tells of a transaction an app sent in the background is
+    /// on this terminal's bars, the oldest first, until THE PERSON lets it
+    /// go with the client's own key or a press on the title bar. Nothing an
+    /// app does lets it go.
+    #[test]
+    fn what_an_app_sent_in_the_background_stays_on_the_bars_until_the_person_lets_it_go() {
+        use crate::background::{Acted, Told};
+        let (mut driver, _plugin, _home) = a_driver("tui-told", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        // (Not opened for one app by name: the home key leads home here.)
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let bars = |app: &App, driver: &Driver| {
+            let grid = app.grid(driver);
+            let text = grid.to_text();
+            let reserved = crate::screen::is_reserved(grid.at(50, 0).bg)
+                && crate::screen::is_reserved(grid.at(50, 19).bg);
+            let first = text.lines().next().unwrap().to_string();
+            (first, text.lines().last().unwrap().to_string(), reserved)
+        };
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(title.contains("shop") && status.contains("Ctrl-C leaves") && !reserved);
+
+        // The driver has three for this terminal (`Driver::acted`): the screen takes them, once.
+        for (order, outcome) in [
+            (7, Acted::Applied),
+            (8, Acted::NotApplied),
+            (9, Acted::NoAnswer),
+        ] {
+            let words = format!("cancel order {order} at its time");
+            driver
+                .terminal(1)
+                .acted
+                .push_back(Told::of("exchange1", outcome, &words));
+        }
+        app.settle(&mut driver);
+        assert!(driver.term(1).acted.is_empty());
+        let first = |app: &App, driver: &Driver| {
+            let (title, status, reserved) = bars(app, driver);
+            assert!(
+                title.starts_with(
+                    " clpsi  ⚠ exchange1 sent a background transaction. It was applied."
+                ) && title.ends_with(" F1: seen (2 more)"),
+                "{title}"
+            );
+            assert_eq!(status, " ⚠ exchange1 says: cancel order 7 at its time");
+            assert!(reserved, "both bars are in clpsi's colour");
+        };
+        first(&app, &driver);
+
+        // NOTHING AN APP DOES LETS IT GO: not a key that is a view's, not an app's notice, not an app that
+        // comes to the front (as when a plugin has its view presented).
+        let heard = view.got().len();
+        press(&mut app, &mut driver, &["x", "Enter", "Esc"]);
+        assert_eq!(view.got().len(), heard + 3, "the view has its keys");
+        app.notice = "exchange1: nothing was sent".to_string();
+        app.open(&mut driver, "shop").unwrap();
+        first(&app, &driver);
+        assert!(!app.grid(&driver).to_text().contains("nothing was sent"));
+
+        // THE CLIENT'S OWN KEY lets the one that is shown go, and does nothing else: the next is shown, and
+        // shop is still in front.
+        press(&mut app, &mut driver, &["F1"]);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.starts_with(
+                " clpsi  ⚠ exchange1 sent a background transaction. It was not applied."
+            ) && title.ends_with(" F1: seen (1 more)"),
+            "{title}"
+        );
+        assert_eq!(status, " ⚠ exchange1 says: cancel order 8 at its time");
+        assert!(reserved);
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // A press on the title bar does the same (on its `clpsi` too, which is the way home otherwise).
+        app.mouse(&mut driver, "down", 2, 0);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.starts_with(
+                " clpsi  ⚠ exchange1 sent a background transaction. No answer: it may still be applied."
+            ) && title.ends_with(" F1: seen"),
+            "{title}"
+        );
+        assert_eq!(status, " ⚠ exchange1 says: cancel order 9 at its time");
+        assert!(reserved);
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // The last is let go: the bars are the client's as ever...
+        press(&mut app, &mut driver, &["F1"]);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.contains("shop")
+                && !title.contains("background transaction")
+                && status.contains("Ctrl-C leaves")
+                && !reserved,
+            "{title}\n{status}"
+        );
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // ...and the key is the way home again.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(app.front, None);
+    }
+
+    /// While a question is asked the bars are the question's: what is told
+    /// waits behind it, and the key that would let it go is the question's.
+    #[test]
+    fn what_is_told_waits_behind_a_question_and_is_not_let_go_unseen() {
+        use crate::background::{Acted, Told};
+        let (mut driver, plugin, _home) = a_driver("tui-told-question", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let serving = the_view_asks(&mut driver, &plugin, &view, 1);
+        let question = host::Question {
+            title: "Really?".to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            20,
+            "ask",
+            &(question,),
+        );
+        driver.terminal(1).acted.push_back(Told::of(
+            "exchange1",
+            Acted::Applied,
+            "cancel order 7 at its time",
+        ));
+        app.settle(&mut driver);
+        assert!(driver.question(1).is_some());
+        let text = app.grid(&driver).to_text();
+        assert!(
+            text.contains("Really?") && !text.contains("background transaction"),
+            "{text}"
+        );
+        // The home key and a press on the bar are not what lets it go now: it was not shown.
+        press(&mut app, &mut driver, &["F1"]);
+        app.mouse(&mut driver, "down", 40, 0);
+        // The question is answered, and the client's sign-in screen is up: likewise.
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(driver.question(1).is_none());
+        app.signin = Some(crate::signin::SignIn::new("alice", Vec::new(), ""));
+        let text = app.grid(&driver).to_text();
+        assert!(!text.contains("background transaction"), "{text}");
+        app.mouse(&mut driver, "down", 40, 0);
+        // That screen is left: there it is.
+        app.signin = None;
+        let text = app.grid(&driver).to_text();
+        assert!(
+            text.contains("exchange1 sent a background transaction. It was applied.")
+                && text.contains("exchange1 says: cancel order 7 at its time"),
+            "{text}"
+        );
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN
