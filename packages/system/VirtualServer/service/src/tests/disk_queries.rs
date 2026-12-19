@@ -373,7 +373,7 @@ fn bars(chain: &Chain, args: &str) -> Value {
     gql(chain, &format!("query {{ candles({args}) {{ pageInfo {{ hasNextPage }} edges {{ cursor node {{ {BAR} }} }} }} }}"), "")["candles"].clone()
 }
 
-// THE BARS (as the exchange keeps its own): the open bar of each
+// THE BARS: the open bar of each
 // resolution is a row, brought up to date once a block; a bar that has
 // closed is a history event. A read is the open bar and the newest closed
 // ones, at most 100.

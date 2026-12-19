@@ -373,6 +373,12 @@ pub trait Ledger {
     /// ones (`log::record`). `for_issuer`: also list it for the token's
     /// issuer (the token lets its issuer see all and keeps a history).
     fn log(&mut self, seq: Seq, entry: &Entry, for_issuer: bool);
+    /// THE HEAD OF A PAIR'S CHAIN (`a` < `b`, `log::pair`): the number of
+    /// the newest transfer on it. Read only by a transfer that touches a
+    /// row whose terms have `terms::LINKS`, once for each pair.
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq>;
+    /// Writes a pair's head; `None` removes the row.
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>);
     /// `CleanLog`: removes up to `n` entries that are expired as of `now`
     /// (seconds); how many went.
     fn clean_log(&mut self, now: u32, n: u32) -> u32;

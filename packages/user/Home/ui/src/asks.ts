@@ -1,3 +1,4 @@
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // A VISITOR'S HOME ASKS NOTHING OF OTHER APPS.
 //
 // Home's page asks other apps through its own host (its content policy lets it ask nowhere else), and it does so
@@ -17,8 +18,8 @@ export type Who = string | null | undefined;
 /** Whether Home may ask anything of another app: only for an account that is signed in. Not for a visitor, and not before it is known. */
 export const mayAskApps = (who: Who): who is string => typeof who === "string" && who.length > 0;
 
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
-const APP = { test: (name: string) => NAME.test(name) && !name.endsWith("-") };
+const NAME = accountNamePattern;
+const APP = appNamePattern;
 const DOOR = "/proxy/";
 
 /**
@@ -41,5 +42,5 @@ export const whoOf = (answer: unknown): Who => {
     if (typeof answer !== "object" || answer === null) return undefined;
     const said = (answer as { account?: unknown }).account;
     if (said === null || said === "") return null;
-    return typeof said === "string" && APP.test(said) ? said : undefined;
+    return typeof said === "string" && NAME.test(said) ? said : undefined;
 };

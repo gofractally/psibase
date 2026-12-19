@@ -2834,5 +2834,6 @@ mod apps;
 mod compressed;
 mod deploy;
 mod install;
+mod put_stat;
 mod site;
 mod store_listings;

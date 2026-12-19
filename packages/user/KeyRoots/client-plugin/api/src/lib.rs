@@ -33,6 +33,8 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub use psibase_app_keys as keys;
 
+pub mod live;
+
 pub const SERVICE: &str = "key-roots";
 
 /// The most accounts one `roots_of` asks about.
@@ -112,13 +114,7 @@ pub struct AppKeys {
 /// the vault's `accountNumber`); `None` for what is not a name of an
 /// account or an app: only `a-z`, `0-9` and `-`, and no sub-account.
 pub fn number_of(name: &str) -> Option<u64> {
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
+    psibase_names::is_account_name(name).then(|| psibase_names::account_number_from_str(name))
 }
 
 impl Entry {
@@ -989,5 +985,21 @@ interface! {
         /// that changed cannot be dismissed. From the directory's own
         /// view only.
         fn dismiss_key(account: String, app: String, now: String) -> bool;
+
+        /// A LIVE QUERY of the directory's own view (the dock, as this
+        /// directory's view) AND NOBODY ELSE: `query` is prepared against
+        /// the schema this plugin publishes ([`live::SCHEMA`]), and it is
+        /// answered again whenever what it selects changes. See
+        /// [`live`] for the two fields. Nothing is read because time
+        /// passed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+
+        /// THE PERSON'S PRESS that makes the view ask again: what the
+        /// open live queries select is read once, now (the directory's
+        /// word on each key that changed, and the account's published
+        /// keys), and they are answered again where it differs. With no
+        /// live query open nothing is read. From the directory's own
+        /// view only.
+        fn refresh();
     }
 }

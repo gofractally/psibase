@@ -12,7 +12,7 @@ if(wat2wasm_help MATCHES "--enable-annotations")
     set(annotations --enable-annotations)
 endif()
 foreach(fixture policy service memory16-service debug-service index-service index-root-service
-        index-call-service)
+        index-call-service index-sequence-service)
     set(built "${WORK_DIR}/psizam-${fixture}.wasm")
     # The debugging tests look for the service's function names.
     set(names)

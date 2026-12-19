@@ -120,6 +120,7 @@ set(UI_PROJECTS
     user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
+    system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
@@ -156,6 +157,15 @@ foreach(UI ${UI_PROJECTS})
     set(${TARGET_NAME}_DEP ${TARGET_NAME} ${OUTPUT_FILEPATH})
 endforeach()
 
+# auth-multi's "New shared account" page (packages/system/MultiAuth/ui/new): a page of the yarn project as the
+# ones above, whose one file is new.html (the site's index is the page of one shared account, ../site).
+add_page_build(AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+set(AuthMultiNew_js_DEP AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html)
+
 # The pages outside the yarn project. Each is built from its own directory
 # alone (--own-sources).
 set(IF_BUILD_NEEDED ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/if-build-needed.mjs --own-sources)
@@ -166,14 +176,6 @@ add_page_build(Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
     COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
 )
 set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
-
-# The Exchange's page: plain files copied by Node alone (no Yarn, no
-# dependencies); a view of the exchange's client plugin.
-add_page_build(Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
-    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
-    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
-)
-set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
 # PSIO's JavaScript (the pinned external/psio/js), built once for the build
 # directory: what prepares a page's queries (tools/pql-prepare.mjs and the
@@ -193,6 +195,9 @@ set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchan
 find_program(PSIBASE_NPM npm)
 set(PSIO_JS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/external/psio/js)
 set(PSIO_JS_DIR ${CMAKE_CURRENT_BINARY_DIR}/psio-js)
+# The step below runs in this directory: it has to be there before the
+# step's first command (a make build stops at the `cd` otherwise).
+file(MAKE_DIRECTORY ${PSIO_JS_DIR})
 set(PSIO_PQL_PREPARE ${PSIO_JS_DIR}/tools/pql-prepare.mjs)
 set(PSIO_PQL_RUNTIME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/psio-pql-runtime)
 file(GLOB_RECURSE psio-js-inputs LIST_DIRECTORIES false ${PSIO_JS_SOURCE}/src/*.ts ${PSIO_JS_SOURCE}/tools/*.mjs)

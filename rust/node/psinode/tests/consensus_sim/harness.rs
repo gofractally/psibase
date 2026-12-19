@@ -46,7 +46,7 @@ use psinode_net::{
     SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::{DatabaseConfig, OpenMode};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -58,6 +58,11 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 
 pub fn account(name: &str) -> AccountNumber {
+    if let [role @ b'a'..=b'g'] = name.as_bytes() {
+        if let Some(ids) = SCRIPTED_ROLES.get() {
+            return ids[usize::from(*role - b'a')];
+        }
+    }
     name.parse().unwrap()
 }
 
@@ -81,10 +86,16 @@ pub fn mock_transact() -> Vec<u8> {
 }
 
 thread_local! {
+    // SingleNode scripts use a..g as roles in increasing producer-ID order.
+    // Leave real names alone in the network simulations and the fuzzer.
+    static SCRIPTED_ROLES: Cell<Option<[AccountNumber; 7]>> = const { Cell::new(None) };
     /// Who the thread is running (a node's name, or "main").
     static HOST: RefCell<String> = const { RefCell::new(String::new()) };
     /// The last lines logged, for the report of a failure.
     static RECENT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    /// Every line a node logged above info since the simulation started
+    /// (`warned`).
+    static WARNED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 const RECENT_LINES: usize = 300;
@@ -109,6 +120,9 @@ impl log::Log for SimLog {
         if std::env::var_os("SIM_LOG").is_some() {
             eprintln!("{line}");
         }
+        if record.level() <= log::Level::Warn {
+            WARNED.with(|warned| warned.borrow_mut().push(line.clone()));
+        }
         RECENT.with(|recent| {
             let mut recent = recent.borrow_mut();
             if recent.len() == RECENT_LINES {
@@ -129,6 +143,7 @@ fn install_log() {
         _ => log::LevelFilter::Info,
     });
     RECENT.with(|recent| recent.borrow_mut().clear());
+    WARNED.with(|warned| warned.borrow_mut().clear());
 }
 
 fn set_host(name: &str) {
@@ -143,6 +158,22 @@ fn set_host(name: &str) {
 pub fn note(text: impl AsRef<str>) {
     set_host("main");
     log::info!(target: "sim", "{}", text.as_ref());
+}
+
+/// The lines logged above info so far, each as the log has it: the
+/// virtual time, the node in brackets, the target in brackets, the text.
+/// What the live tests ask of a C++ node's log ("logged nothing above
+/// info about a peer, a block or consensus"), for a case here.
+pub fn warned() -> Vec<String> {
+    WARNED.with(|warned| warned.borrow().clone())
+}
+
+/// Those of [`warned`] that contain `text`.
+pub fn warnings(text: &str) -> Vec<String> {
+    warned()
+        .into_iter()
+        .filter(|line| line.contains(text))
+        .collect()
 }
 
 fn recent_log() -> String {
@@ -1830,12 +1861,41 @@ pub struct SingleNode {
     pub sim: Sim,
     pub link: usize,
     client: Option<usize>,
+    _roles: ScriptedRoles,
+}
+
+struct ScriptedRoles;
+
+impl ScriptedRoles {
+    fn enter() -> Self {
+        // Both a..d and b..e are scripted BFT sets. Assign the ranks once,
+        // before creating any blocks. A proof's supplied order (including
+        // deliberate duplicates and inversions) must stay exactly as written.
+        assert!(SCRIPTED_ROLES.get().is_none());
+        let mut ids = ["a", "b", "c", "d", "e", "f", "g"].map(account);
+        ids.sort_unstable();
+        SCRIPTED_ROLES.set(Some(ids));
+        Self
+    }
+}
+
+impl Drop for ScriptedRoles {
+    fn drop(&mut self) {
+        SCRIPTED_ROLES.set(None);
+    }
 }
 
 impl SingleNode {
     pub fn new(producers: &[&str]) -> SingleNode {
+        SingleNode::named("a", producers)
+    }
+
+    /// The same with another name for the node: one that is not among
+    /// `producers` follows the chain it boots.
+    pub fn named(name: &str, producers: &[&str]) -> SingleNode {
+        let roles = ScriptedRoles::enter();
         let mut sim = Sim::new(seed_or(1));
-        sim.add("a");
+        sim.add(name);
         let puppet = sim.add_puppet("main");
         let link = sim.connect_puppet(puppet, 0);
         sim.boot(0, &bft(producers));
@@ -1844,6 +1904,7 @@ impl SingleNode {
             sim,
             link,
             client: None,
+            _roles: roles,
         }
     }
 

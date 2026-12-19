@@ -21,8 +21,8 @@ mod tests {
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         // www itself has a front page; accounts is an account with no site;
-        // contacts and exchange are not on this chain at all.
-        let answer = installed(&chain, &["www", "accounts", "contacts", "exchange"]);
+        // contacts and favor are not on this chain at all.
+        let answer = installed(&chain, &["www", "accounts", "contacts", "favor"]);
         assert_eq!(
             answer,
             json!({ "data": { "a0": true, "a1": false, "a2": false, "a3": false } })
@@ -32,7 +32,7 @@ mod tests {
 
     #[psibase::test_case(packages("Www", "Contacts"))]
     fn an_app_installed_later_is_installed(chain: psibase::Chain) -> Result<(), psibase::Error> {
-        let answer = installed(&chain, &["contacts", "exchange"]);
+        let answer = installed(&chain, &["contacts", "favor"]);
         assert_eq!(answer, json!({ "data": { "a0": true, "a1": false } }));
         Ok(())
     }

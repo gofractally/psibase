@@ -845,8 +845,11 @@
             #landing .cap.app-link:hover { border-color: #8d9bff66; background: #ffffff0d; }
             #landing .cap-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
             #landing .app-link small { display: block; margin-top: 16px; color: var(--dim); font: 12px ui-monospace,SFMono-Regular,monospace; overflow-wrap: anywhere; }
+            /* The featured apps are three: three across, then one column. The shared rule's four and two columns would leave an empty place. */
+            #landing #featured-apps .capabilities { grid-template-columns: repeat(3,minmax(0,1fr)); }
             @media (max-width: 760px) {
               #landing .nav-account { margin-left: auto; }
+              #landing #featured-apps .capabilities { grid-template-columns: 1fr; }
             }
             @media (max-width: 440px) {
               #landing .nav-account { gap: 6px; }
@@ -1114,9 +1117,8 @@
                 <div class="wrap">
                   <div class="section-head reveal"><div><span class="kicker">Featured apps</span><h2 id="apps-title">Already running on Psinet.</h2></div><p>Every one of these is served from the chain. Sign in once and they all know you.</p></div>
                   <div class="capabilities">
-                    <a class="cap app-link reveal" data-app-link="exchange" href="/"><div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4"/></svg></div><h3>Exchange</h3><p>Trade tokens on an order book that lives on chain, charts and all.</p><small>exchange.<span data-root>psinet</span></small></a>
                     <a class="cap app-link reveal" data-app-link="tokens" href="/"><div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3"/><rect x="4" y="8" width="16" height="11" rx="2.5"/><circle cx="16" cy="13.5" r="1.2"/></svg></div><h3>Wallet</h3><p>Hold, send and receive tokens, and issue your own in a minute.</p><small>tokens.<span data-root>psinet</span></small></a>
-                    <a class="cap app-link reveal" data-app-link="bitcoin" href="/"><div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5v14M9 5h4.5a3.2 3.2 0 0 1 0 6.5H9M9 11.5h5.3a3.7 3.7 0 0 1 0 7.5H9M11 3v2M14 3v2M11 19v2M14 19v2"/></svg></div><h3>Bitcoin</h3><p>Your own bitcoin wallet, and a bridge that brings bitcoin onto Psinet and home again.</p><small>bitcoin.<span data-root>psinet</span></small></a>
+                    <a class="cap app-link reveal" data-app-link="btc" href="/"><div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5v14M9 5h4.5a3.2 3.2 0 0 1 0 6.5H9M9 11.5h5.3a3.7 3.7 0 0 1 0 7.5H9M11 3v2M14 3v2M11 19v2M14 19v2"/></svg></div><h3>Bitcoin</h3><p>Your own bitcoin wallet, and a bridge that brings bitcoin onto Psinet and home again.</p><small>btc.<span data-root>psinet</span></small></a>
                     <a class="cap app-link reveal" data-app-link="ethbridge" href="/"><div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 6 12.5 12 16l6-3.5zM6 14.5 12 21l6-6.5-6 3.5z"/></svg></div><h3>Ethereum bridge</h3><p>Move ether and tokens between Ethereum and Psinet.</p><small>ethbridge.<span data-root>psinet</span></small></a>
                   </div>
                 </div>

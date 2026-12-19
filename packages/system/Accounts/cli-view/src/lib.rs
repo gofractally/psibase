@@ -1,20 +1,26 @@
 //! Accounts on a terminal: `accounts`'s `/cli/cli.wasm`.
 //!
 //! The same view as accounts' page (packages/system/Accounts/ui), in the
-//! same steps and words: the tabs it can answer today (Profile, Program;
+//! same steps and words: the tabs it can answer today (Profile, Services;
 //! `model::TABS` says why), replacing the account's program from a
 //! file the person chooses in the terminal's own chooser, the requests of
 //! other apps to replace it, and the apps always trusted to. What is shown
 //! and what each key does is `model` (no terminal in it; tests/screen.rs).
-//! Here: the drawing, and the LIVE answerer of the model's asks, which is
-//! accounts' client plugin.
+//! Here: the drawing, and accounts' client plugin behind the model.
+//!
+//! WHAT IT SHOWS OF THE PERSON'S DECISIONS it reads through TWO LIVE QUERIES
+//! on its own app's plugin (`queries`), kept open for as long as the view
+//! is: each is answered again when what it selects changes, and the view
+//! draws the answer. It reads nothing again itself, and takes no event to
+//! read by. The same flow as the page (ui/src/plugin-live.ts).
 
 pub mod model;
+pub mod queries;
 
-use accounts_client_api::{self as api, events::ApiHandler as EventsHandler};
-use model::{Ask, Heard, Model, ProgramState};
+use accounts_client_api as api;
+use model::{Ask, Heard, Model};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
-use psibase_client_plugin::{self as pcp, host, Page, Remote, Result};
+use psibase_client_plugin::{self as pcp, host, live, Remote, Result};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -24,6 +30,8 @@ use std::cell::RefCell;
 thread_local! {
     static MODEL: RefCell<Model> = RefCell::new(Model::default());
     static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+    /// The two live queries, for as long as the view is open.
+    static WATCHES: RefCell<Vec<live::Watch>> = const { RefCell::new(Vec::new()) };
 }
 
 fn with<R>(f: impl FnOnce(&mut Model) -> R) -> R {
@@ -90,61 +98,66 @@ fn redraw() {
     term::client().hint(hint.to_string());
 }
 
-/// THE LIVE HOOKS: one ask, answered by accounts' client plugin.
-async fn answer(ask: Ask) -> Option<Heard> {
-    let words = |error: pcp::Error| error.text().to_string();
-    Some(match ask {
-        // NOT KNOWN TODAY: whether an account has a program is the `setcode` service's to say, and accounts'
-        // plugin has no read of it. The view says nothing of it until there is one.
-        Ask::Program { .. } => Heard::Program(ProgramState::Unknown),
-        Ask::ChooseProgram => match plugin().choose_program().await {
-            Ok(chosen) => Heard::Chosen(chosen),
-            Err(error) => Heard::Failed(format!("No file was chosen: {}", words(error))),
-        },
-        Ask::ReplaceProgram { account, chosen } => Heard::Replaced(
-            plugin()
-                .replace_program(account, chosen.handle, chosen.code_hash)
-                .await
-                .map(|_| ())
-                .map_err(words),
-        ),
-        Ask::Requests => match plugin().requests(Page::first(100)).await {
-            Ok(rows) => Heard::Requests(rows.edges.into_iter().map(|edge| edge.node).collect()),
-            Err(error) => Heard::Failed(words(error)),
-        },
-        Ask::PendingRequest { id } => match plugin().pending_request(id).await {
-            Ok(asking) => Heard::Presented(asking),
-            Err(error) => Heard::Failed(words(error)),
-        },
-        Ask::AnswerRequest { id, allow, always } => Heard::Answered(
-            plugin()
-                .answer_request(id, allow, always)
-                .await
-                .map_err(words),
-        ),
-        Ask::Trusted => match plugin().trusted(Page::first(100)).await {
-            Ok(rows) => Heard::Trusted(rows.edges.into_iter().map(|edge| edge.node).collect()),
-            Err(error) => Heard::Failed(words(error)),
-        },
-        Ask::Distrust { account, app } => {
-            Heard::Distrusted(plugin().distrust(account, app).await.map_err(words))
-        }
-        Ask::Leave => {
-            term::client().quit();
-            return None;
-        }
-    })
+/// Opens the view's live queries: every answer is put into the model and
+/// drawn. Kept until the view ends.
+fn watch() {
+    let app = host::service();
+    let requests = queries::requests::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let trusted = queries::trusted::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let watches = vec![
+        live::watch(&app, requests, |item| {
+            with(|m| m.requests_item(item.map_err(|e| e.text().to_string())));
+            redraw();
+        }),
+        live::watch(&app, trusted, |item| {
+            with(|m| m.trusted_item(item.map_err(|e| e.text().to_string())));
+            redraw();
+        }),
+    ];
+    WATCHES.with(|w| *w.borrow_mut() = watches);
 }
 
-/// The asks, answered in order, and what the model asks because of each answer.
-async fn run(mut asks: Vec<Ask>) {
-    redraw();
-    while !asks.is_empty() {
-        let ask = asks.remove(0);
-        if let Some(heard) = answer(ask).await {
-            asks.extend(with(|m| m.heard(heard)));
-            redraw();
-        }
+/// Does what the model asks of the plugin, and tells the model what became
+/// of it. Nothing is read here: the live queries say what changed.
+///
+/// NOT KNOWN TODAY: whether an account has a program is the `setcode`
+/// service's to say, and accounts' plugin has no query of it. The view says
+/// nothing of it (`Model::program` stays unknown) until there is one.
+async fn run(asks: Vec<Ask>) {
+    let words = |error: pcp::Error| error.text().to_string();
+    for ask in asks {
+        let heard = match ask {
+            Ask::ChooseProgram => match plugin().choose_program().await {
+                Ok(chosen) => Heard::Chosen(chosen),
+                Err(error) => Heard::Failed(format!("No file was chosen: {}", words(error))),
+            },
+            Ask::ReplaceProgram { account, chosen } => Heard::Replaced(
+                plugin()
+                    .replace_program(account, chosen.handle, chosen.code_hash)
+                    .await
+                    .map(|_| ())
+                    .map_err(words),
+            ),
+            Ask::AnswerRequest { id, allow, always } => Heard::Answered(
+                plugin()
+                    .answer_request(id, allow, always)
+                    .await
+                    .map_err(words),
+            ),
+            Ask::Distrust { account, app } => {
+                Heard::Distrusted(plugin().distrust(account, app).await.map_err(words))
+            }
+            Ask::Leave => {
+                term::client().quit();
+                continue;
+            }
+        };
+        with(|m| m.heard(heard));
+        redraw();
     }
 }
 
@@ -165,25 +178,25 @@ impl ViewHandler for View {
                 }
             }
         });
-        match first {
-            true => {
-                let reads = with(|m| m.signed_in(&host::user()));
-                run(reads).await
-            }
-            false => redraw(),
+        if first {
+            with(|m| m.signed_in(&host::user()));
+            watch();
         }
+        redraw();
         Ok(())
     }
 
     async fn present(&self, _route: String, request: String) -> Result<()> {
-        // The client brought this view to the front for a request.
-        let asks = with(|m| m.present(&request));
-        run(asks).await;
+        // The client brought this view to the front for a request: what it
+        // is, is in the live answer of the requests that wait.
+        with(|m| m.present(&request));
+        redraw();
         Ok(())
     }
 
     async fn key(&self, key: Key) -> Result<()> {
         let asks = with(|m| m.press(key.code.as_str()));
+        redraw();
         run(asks).await;
         Ok(())
     }
@@ -193,25 +206,16 @@ impl ViewHandler for View {
     }
 }
 
-impl EventsHandler for View {
-    async fn requests_changed(&self) -> Result<()> {
-        run(vec![Ask::Requests]).await;
-        Ok(())
-    }
-    async fn trust_changed(&self, _app: String) -> Result<()> {
-        run(vec![Ask::Trusted]).await;
-        Ok(())
-    }
-}
-
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {
         if m.from == pcp::envelope::HOST {
             term::view::api_dispatch(&View, &m.method, &m.body).await
         } else {
-            api::events::api_dispatch(&View, &m.method, &m.body).await
+            // (Nobody else has anything to tell this view: it reads through its live queries.)
+            Ok(Vec::new())
         }
     },
 }

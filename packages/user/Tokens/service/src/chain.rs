@@ -356,6 +356,12 @@ impl Ledger for Chain {
     fn clean_log(&mut self, now: u32, n: u32) -> u32 {
         crate::history::clean(now, n)
     }
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq> {
+        crate::history::pair_head(a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        crate::history::set_pair_head(a, b, head)
+    }
     fn close_day(&mut self, token: Tid, day: u16, totals: &DayTotals, now: u32) {
         let table = table!(self, DayTable);
         table

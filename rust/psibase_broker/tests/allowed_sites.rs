@@ -72,6 +72,18 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "add_for_app",
         2,
     ),
+    // Files, an app's folder in the user's files (`app_write_into`, `app_remove_from`): `putChunks` and
+    // `setAppPath` of the CALLING app's own folder, in the transaction that app's plugin opened.
+    // `Allowed::Standing`: after `calling_app` (the caller is an app's own plugin, by the broker's stamp), the
+    // path was held inside `apps/<that app>/`, and the user's grant to that app (their own, or the network's
+    // default they have not ended) was read from the chain and is there; with none the user is asked in Files'
+    // own page and nothing is added. The chain checks the grant and the quota again in `setAppPath`. These are
+    // the actions `app_write` and `app_remove` already send unasked under the same grant (`submit_under`).
+    (
+        "packages/user/Ipfs/client-plugin/src/apps.rs",
+        "add_under_grant",
+        1,
+    ),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What

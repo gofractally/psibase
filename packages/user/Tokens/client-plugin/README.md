@@ -182,7 +182,8 @@ Commands: `send`,
 `set_token_state`, `accept_token`; the issuer's `create`, `create_with`,
 `create_named`, `set_issuer_name`, `create_proxied`, `allow_holder`,
 `deny_holder`, `forget_holder`, `mint`, `take`, `freeze`, `set_proxies`,
-`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_icon`,
+`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_history`,
+`set_icon`,
 `remove_icon`; on this device `watch`, `allow`, `revoke`. For other apps'
 plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
@@ -473,6 +474,7 @@ them; most are `transfer` between two addresses.
 | `setOrder` | `set_order` (place or withdraw one's standing order: a row's draft `order`); `set_up_escrow` (a trustee opens an escrow before it is funded) | a token's screen, on a row, by the key the screen says (the order); setting an escrow up: the page only | (not yet in `wallet_test.py`) |
 | `transfer` between any two addresses, as the rule allows | `transfer` (a row's draft `between`: withdraw, take back, deposit, add fuel) | a token's screen, on a row, by the key the screen says | (not yet in `wallet_test.py`) |
 | `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`: `setTokenConf(token, the setting's bit: 1, 2 or 4)`; none is ever turned off) | Issuer `f`; `:flag` | C4 |
+| `setHistory` | `set_history` (the record of every transfer of a token whose issuer sees all, on or off); `create_with` and `create_named` turn it on in the creating action (settings 24) | (the page's Issue screen: "Keep a record from now on") | C4 (written, not yet run) |
 | `setIcon`, `removeIcon` | `set_icon` (with the Files app's plugin), `remove_icon` | Issuer `i`, `x` | C4, C5 |
 | `createNamed`, `setName` | `create_named`, `set_issuer_name` | `:create <name> <places> <most>`; (the page's Issue screen) | (not checked for this file) |
 | `accept` | `accept_token`; `accept` of a first payment sends it first, in the same transaction | token details | (not yet in `wallet_test.py`) |

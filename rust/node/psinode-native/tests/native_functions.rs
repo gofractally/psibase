@@ -1182,6 +1182,73 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
     assert_eq!(chain.block().sequence_count.get(), 0);
 }
 
+/// A transaction has a share of a block's sequence numbers
+/// (gofractally/psibase#2655): the call after its 1,024th fails that
+/// transaction alone, the next transaction of the block is answered as
+/// before, and a trial run counts as the real one does. So a block's
+/// 2^24 numbers are not one transaction's to take: that takes
+/// 2^24 / 1,024 = 16,384 transactions in one block.
+#[test]
+fn a_transaction_takes_no_more_than_its_share_of_sequence_numbers() {
+    use psinode_native::native_functions::{MAX_SEQUENCE_COUNT, SEQUENCE_SHARE};
+    assert_eq!(SEQUENCE_SHARE, 1024);
+    assert_eq!((MAX_SEQUENCE_COUNT + 1) / SEQUENCE_SHARE, 16_384);
+    // A service that calls `getSequence` as many times as it is built for.
+    let looping = |times: u32| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "getSequence" (func $getSequence (result i64)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (local $i i32)
+    (local.set $i (i32.const {times}))
+    (loop $l
+      (drop (call $getSequence))
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (br_if $l (local.get $i)))))"#
+        ))
+        .unwrap()
+    };
+    const PAST: &str = "getSequence: this transaction has no more sequence numbers";
+    for (times, mode, expected) in [
+        (SEQUENCE_SHARE, DbMode::transaction(), None),
+        (SEQUENCE_SHARE + 1, DbMode::transaction(), Some(PAST)),
+        (SEQUENCE_SHARE, DbMode::speculative(), None),
+        (SEQUENCE_SHARE + 1, DbMode::speculative(), Some(PAST)),
+    ] {
+        let mut chain = Chain::with("sequence", None, &looping(times))
+            .unwrap_or_else(|e| panic!("genesis: {e}"));
+        chain.set_privileged(true);
+        let bc = chain.block();
+        let run = || -> Option<String> {
+            let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+            let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+            tc.exec_non_trx_action(
+                0,
+                Action {
+                    sender: conf(),
+                    service: conf(),
+                    method: MethodNumber::from("run"),
+                    rawData: Vec::new(),
+                },
+            )
+            .err()
+            .map(|e| e.what())
+        };
+        assert_eq!(run().as_deref(), expected, "{times} calls");
+        // The next transaction of the block has a share of its own: it is
+        // answered or refused as the first was, whatever the first took.
+        let before = bc.sequence_count.get();
+        assert_eq!(run().as_deref(), expected, "{times} calls, again");
+        // (what a run took before it failed is put back by whoever runs
+        // the transaction, `push_transaction`; here the count shows that
+        // no run was answered more than its share)
+        assert!(bc.sequence_count.get() - before <= SEQUENCE_SHARE);
+        assert!(bc.sequence_count.get() <= 2 * SEQUENCE_SHARE);
+    }
+}
+
 /// The time of a block (gofractally/psibase#2580, gofractally/psibase#2581):
 /// later than its parent's, so no two blocks have the same second, which
 /// is what `getSequence` numbers by, and at most 2^32 - 2 seconds since

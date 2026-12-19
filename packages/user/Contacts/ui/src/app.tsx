@@ -1,7 +1,10 @@
 // The Contacts page (../MOCK.md, sections 1 to 4): the list, the empty
 // list, adding, changing and removing, saving the list and bringing it in.
-// Every action is a method of the client plugin; what is shown is read
-// again when the plugin says it changed, never from a command's own return.
+// What is shown is WATCHED (hooks/use-contacts.ts, lib/plugin.ts): the
+// plugin answers again whenever it changes. Every action is a call of the
+// client plugin that answers nothing to draw: what became of it is the
+// watches' next answer, never a command's own return.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -17,7 +20,6 @@ import {
     type Granted,
     type Imported,
     type Outcome,
-    pageOf,
 } from "@/lib/plugin";
 import { saveAs } from "@/lib/save";
 import { countLine, profilesUrl, why } from "@/lib/words";
@@ -48,7 +50,7 @@ type Open =
     | { kind: "apps" };
 
 export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) => {
-    const { user, status, rows, prefix, find, more, failure, changes } = useContacts(plugin);
+    const { user, status, rows, prefix, find, more, failure, notLive } = useContacts(plugin);
     const { mutate: signIn } = useConnectAccount();
     const [open, setOpen] = useState<Open | null>(null);
     const [apps, setApps] = useState<Granted[]>([]);
@@ -86,35 +88,44 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         [close],
     );
 
-    /** A row was pressed: the form is filled from `contact(account)`. */
-    const change = async (account: string) => {
-        try {
-            const contact = await plugin.call("contact", { account });
-            if (contact) setOpen({ kind: "change", contact });
-            setFault(null);
-        } catch (error) {
-            setFault(why(error));
-        }
+    /** A row was pressed: the form is filled from the row as the list's watch said it. */
+    const change = (account: string) => {
+        const contact = rows.contacts.find((row) => row.account === account);
+        if (contact) setOpen({ kind: "change", contact });
+        setFault(null);
     };
 
     // AN ADDRESS THAT NAMES A CONTACT, `/?contact=<account>` (another app's "In contacts" link, opened by the dock):
     // that contact's sheet is opened, once the list is the account's, and the address is the list's again. An
     // account that is not a contact opens nothing: the address tells nobody whether it is one.
+    // (That one contact is watched until it is said once: the sheet is the person's from then on.)
     const named = useRef(new URLSearchParams(window.location.search).get("contact"));
     useEffect(() => {
         const account = named.current;
         if (!account || !user) return;
         named.current = null;
         window.history.replaceState(null, "", window.location.pathname);
-        if (/^[a-z][a-z0-9-]{0,17}$/.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
+        if (!accountNamePattern.test(account)) return;
+        let over = false;
+        const stop = plugin.watchContact(account, (item) => {
+            if (over) return;
+            over = true;
+            if (item.data) setOpen({ kind: "change", contact: item.data });
+            // (Let go of once this answer is taken: the watch is not ended inside its own answer.)
+            queueMicrotask(() => stop());
+        });
+        return () => {
+            over = true;
+            stop();
+        };
     }, [user, plugin]);
 
     const showProfiles = async (on: boolean) => {
         try {
             await plugin.call("show_profiles", { on });
         } catch {
-            // Profiles has not let Contacts read: `status()` says so, and
-            // the plugin's event has the line below the list drawn again.
+            // Profiles has not let Contacts read: the list's watch says so,
+            // in the line below the list.
         }
     };
 
@@ -125,8 +136,8 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         dock.open("profiles", "/");
     };
 
-    // PROFILES' QUESTION IS RAISED FROM THIS PAGE, ONCE EACH TIME THE PAGE IS LOADED. The plugin reads profiles by
-    // itself after it answered a list, and a read it starts by itself cannot bring Profiles' question in front of
+    // PROFILES' QUESTION IS RAISED FROM THIS PAGE, ONCE EACH TIME THE PAGE IS LOADED. The plugin asks Profiles by
+    // itself when it answers a list, and what it starts by itself cannot bring Profiles' question in front of
     // the user (a question is shown only on a call a view made: the host's rule). So when the plugin says Profiles
     // has not let Contacts read, the page asks once, as "Show them" does. Whether a question then comes up is
     // Profiles' to decide: a no is kept there and answers at once, and a question that was put off waits a day.
@@ -159,24 +170,15 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         }
     };
 
-    // The apps that may look up names: read when asked for, and again at
-    // each of the plugin's events.
+    // The apps that may look up names: watched while they are shown.
     const showsApps = open?.kind === "apps";
     useEffect(() => {
         if (!showsApps) return;
-        let stale = false;
-        void plugin
-            .call("permissions", { page: pageOf(100) })
-            .then((got) => {
-                if (!stale) setApps(got.edges.map((edge) => edge.node));
-            })
-            .catch((error) => {
-                if (!stale) setFault(why(error));
-            });
-        return () => {
-            stale = true;
-        };
-    }, [plugin, showsApps, changes]);
+        return plugin.watchPermissions((item) => {
+            if (item.data) setApps(item.data);
+            if (item.error !== undefined) setFault(item.error);
+        });
+    }, [plugin, showsApps]);
 
     const takeBack = async (app: string) => {
         try {
@@ -194,7 +196,10 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
             return <NoContacts onAdd={() => setOpen({ kind: "add" })} onBringIn={() => setOpen({ kind: "bring-in" })} />;
         return (
             <div className="mx-auto w-full max-w-3xl space-y-4 p-4">
-                <p className="text-muted-foreground text-sm" data-testid="count">{countLine(status.contacts)}</p>
+                <p className="text-muted-foreground flex items-center gap-2 text-sm">
+                    <span data-testid="count">{countLine(status.contacts)}</span>
+                    {notLive && <span className="rounded border px-1.5 py-0.5 text-xs" data-testid="not-live">Not live</span>}
+                </p>
                 <div className="flex items-center gap-2">
                     <Input
                         value={prefix}
@@ -226,10 +231,10 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
-                <ContactList contacts={rows.contacts} onOpen={(account) => void change(account)} />
+                <ContactList contacts={rows.contacts} onOpen={change} />
                 {rows.more && (
                     <p className="text-center">
-                        <Button variant="outline" onClick={() => void more()} data-testid="show-more">Show more</Button>
+                        <Button variant="outline" onClick={more} data-testid="show-more">Show more</Button>
                     </p>
                 )}
                 <p className="flex flex-wrap items-center justify-between gap-3 text-sm" data-testid="profiles-line">

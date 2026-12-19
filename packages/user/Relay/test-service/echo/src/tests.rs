@@ -2449,7 +2449,8 @@ fn a_channel_is_named_by_the_other_chains_proven_name(
     refused(
         b.post(
             &first.proofs,
-            vec![with(1, first.event.time, "elevenchars")],
+            // One character more than an account name may have (24).
+            vec![with(1, first.event.time, "abcdefghijklmnopqrstuvwxy")],
         ),
         "that is not a name event",
     );

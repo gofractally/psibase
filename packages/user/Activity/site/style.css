@@ -1,0 +1,413 @@
+/* Activity. Both palettes: the person's choice of appearance answers `prefers-color-scheme` (the network's
+   /common/preferences.js), so the page is written for the device, the ordinary way. No header of its own: in Home
+   the dock's bar is the only bar. Text is in the page's inks; a state is a mark and a word, never a colour alone. */
+:root {
+    --bg: #ffffff;
+    --card: #ffffff;
+    --fg: #0a0a0a;
+    --muted: #6b6b6b;
+    --border: #e5e5e5;
+    --soft: #f5f5f5;
+    --primary: #171717;
+    --pfg: #fafafa;
+    --crit: rgba(220, 38, 38, 0.65);
+    --critbg: rgba(220, 38, 38, 0.07);
+    --ok: #15803d;
+    --no: #b91c1c;
+    color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0a0a0a;
+        --card: #171717;
+        --fg: #fafafa;
+        --muted: #a1a1a1;
+        --border: rgba(255, 255, 255, 0.12);
+        --soft: #262626;
+        --primary: #e5e5e5;
+        --pfg: #171717;
+        --crit: rgba(248, 113, 113, 0.75);
+        --critbg: rgba(248, 113, 113, 0.13);
+        --ok: #4ade80;
+        --no: #f87171;
+    }
+}
+* {
+    box-sizing: border-box;
+}
+html,
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+}
+#app {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 20px 16px calc(28px + env(safe-area-inset-bottom));
+}
+section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+h1 {
+    font-size: 20px;
+    line-height: 1.25;
+    margin: 0;
+    font-weight: 650;
+}
+h2 {
+    font-size: 15px;
+    margin: 6px 0 0;
+    font-weight: 650;
+}
+p {
+    margin: 0;
+}
+a {
+    color: inherit;
+}
+.s,
+.sub {
+    font-size: 12.5px;
+    color: var(--muted);
+}
+.sub b {
+    color: var(--fg);
+    font-weight: 600;
+}
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+}
+.wrap {
+    overflow-wrap: anywhere;
+}
+.head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.hh {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.plus {
+    font-size: 12.5px;
+    color: var(--muted);
+    font-weight: 500;
+}
+
+/* An "i": one sentence and a link. Shown while pointed at, while it has the focus, and after a press. */
+.hasi {
+    position: relative;
+    display: inline-flex;
+}
+.i {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1.5px solid var(--muted);
+    background: none;
+    color: var(--muted);
+    font: italic 600 11px/1 Georgia, "Times New Roman", serif;
+    padding: 0;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+}
+.i:focus-visible,
+.btn:focus-visible,
+.li:focus-visible,
+a:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+}
+.tip {
+    display: none;
+    position: absolute;
+    z-index: 5;
+    top: 26px;
+    left: -12px;
+    width: min(280px, 78vw);
+    background: var(--primary);
+    color: var(--pfg);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.4;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.tip a {
+    text-underline-offset: 2px;
+}
+.hasi:hover .tip,
+.hasi:focus-within .tip,
+.hasi.open .tip {
+    display: block;
+}
+.tile .hasi .tip {
+    left: auto;
+    right: -12px;
+}
+.tile:first-child .hasi .tip,
+.tile:nth-child(2) .hasi .tip {
+    right: auto;
+    left: -12px;
+}
+
+.tiles {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+}
+.tile {
+    border: 1px solid var(--border);
+    background: var(--card);
+    border-radius: 12px;
+    padding: 12px 14px;
+    min-width: 0;
+}
+.tile .l {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--muted);
+}
+.tile .v {
+    font-size: 22px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+}
+.tile .n {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.list {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    overflow: hidden;
+}
+.li {
+    display: grid;
+    grid-template-columns: 76px 1fr auto;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    text-decoration: none;
+    min-height: 44px;
+}
+.li:first-child {
+    border-top: 0;
+}
+a.li:hover {
+    background: var(--soft);
+}
+.li.flat {
+    grid-template-columns: 28px 1fr auto;
+}
+.li .t {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.li .what,
+.li .r {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.li .w {
+    font-weight: 600;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.li .r {
+    align-items: flex-end;
+    text-align: right;
+    max-width: 44vw;
+}
+/* One line each, cut with an ellipsis: a long word from the log must not run under the column beside it. */
+.li .what .s,
+.li .r .s {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+}
+.st {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.mark {
+    font-weight: 800;
+}
+.mark.ok {
+    color: var(--ok);
+}
+.mark.no {
+    color: var(--no);
+}
+.mark.wait {
+    color: var(--muted);
+}
+.chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 999px;
+    padding: 1px 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.chip.bad {
+    border: 1px solid var(--crit);
+    background: var(--critbg);
+}
+
+.foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.btn {
+    font: inherit;
+    font-weight: 600;
+    font-size: 14px;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    cursor: pointer;
+}
+.btn.quiet {
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+}
+.btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+.empty,
+.say {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px 20px;
+    text-align: center;
+    align-items: center;
+    gap: 6px;
+}
+.empty {
+    display: flex;
+    flex-direction: column;
+}
+.empty .w {
+    font-weight: 600;
+}
+.say.quiet {
+    border: 0;
+    color: var(--muted);
+}
+.say h1 {
+    font-size: 17px;
+}
+.say p {
+    color: var(--muted);
+    max-width: 44ch;
+}
+details {
+    font-size: 13px;
+    color: var(--muted);
+}
+summary {
+    cursor: pointer;
+}
+
+.back {
+    font-size: 13.5px;
+    color: var(--muted);
+    text-decoration: none;
+    align-self: flex-start;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+}
+.statline {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+.card {
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 4px 14px;
+}
+.kv {
+    display: grid;
+    grid-template-columns: 130px 1fr;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border);
+}
+.kv:first-child {
+    border-top: 0;
+}
+.kv dt {
+    color: var(--muted);
+    font-size: 13px;
+}
+.kv dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: 13.5px;
+}
+.how p {
+    max-width: 62ch;
+}
+.how h2 {
+    margin-top: 14px;
+    scroll-margin-top: 12px;
+}
+
+@media (max-width: 520px) {
+    .tiles {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .li {
+        grid-template-columns: 44px 1fr auto;
+    }
+    .kv {
+        grid-template-columns: 96px 1fr;
+    }
+    .tile:nth-child(odd) .hasi .tip {
+        right: auto;
+        left: -12px;
+    }
+    .tile:nth-child(even) .hasi .tip {
+        left: auto;
+        right: -12px;
+    }
+}

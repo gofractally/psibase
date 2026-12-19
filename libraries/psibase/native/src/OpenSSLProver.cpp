@@ -124,6 +124,8 @@ int psibase::curveNid(KeyType type)
          return NID_secp256k1;
       case KeyType::secp256r1:
          return NID_X9_62_prime256v1;
+      case KeyType::secp384r1:
+         break;  // not supported here: the throw below
    }
    throw std::runtime_error("Unsupported key type");
 }

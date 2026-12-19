@@ -17,7 +17,8 @@
 //! - No file, no network, no clock, no argument.
 //!
 //! Before a module is given a real seed it is run against the first entry
-//! of the vectors file that was published with it ([`Signer::load`]).
+//! of the vectors the loader was built or installed with
+//! ([`Signer::load`]).
 //!
 //! Where a module comes from is the caller's matter, under one rule of the
 //! design: a key derived from a person's root secret is given only to the
@@ -178,8 +179,8 @@ impl Entry {
 
 impl Signer {
     /// The module in `wasm`, after its form is checked and the first entry
-    /// of `vectors` (the text of the signer-vectors.json published with it)
-    /// has run through it: the module makes that entry's public key from
+    /// of `vectors` (the text of a signer-vectors.json: the vectors the
+    /// loader was built or installed with) has run through it: the module makes that entry's public key from
     /// its type seed and its proof over its transaction id, and, where the
     /// entry has a `secret`, the same two from the secret.
     ///
@@ -459,7 +460,8 @@ pub struct Vector {
     pub proof: Vec<u8>,
 }
 
-/// A signer-vectors.json: what was published with a signer module
+/// A signer-vectors.json: the vectors the loader was built or installed
+/// with, which a signer module is checked against
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vectors {
     /// The verify service the module signs for

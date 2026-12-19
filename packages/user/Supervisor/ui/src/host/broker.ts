@@ -42,6 +42,12 @@ export type HostCall = {
     joined?: { service: string; how: string }[] | null;
     /** `submit` only: how many leading actions the broker itself obtained from the fuel app's plugin. An older broker says none. */
     fuel?: number;
+    /**
+     * `submit` only: for a transaction a plugin sent by `submit_under`, the words it said it is sent under (its
+     * `permission` argument: the plugin's text, and nothing a host decides by; `Broker::permission_of`). None for
+     * every other transaction; an older broker says none.
+     */
+    permission?: string | null;
 };
 
 /** What goes to a page: a reply (`inReplyTo`) or an event. */

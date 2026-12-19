@@ -26,7 +26,7 @@ export type WireAnswer =
     | { kind: "refused"; reason: string }
     | { kind: "ask"; path: string };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 export const MAX_ACTIONS = 16;

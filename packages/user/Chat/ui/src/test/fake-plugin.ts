@@ -4,6 +4,7 @@
 // page asked. It also plays the chain's key row and the plugin's own
 // rules that the page shows the refusals of (only the admin removes; a
 // request has no attachment to give).
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
@@ -437,7 +438,7 @@ export class FakePlugin implements ChatPlugin {
                     if (!filter || this.user.includes(filter) || "notes to self".startsWith(filter)) found.unshift({ account: this.user, nickname: "", name: own?.name ?? "", avatar: own?.avatar ?? "", state: "ready", me: true });
                     // The name that was typed: an account (with or without a chat key), or none.
                     const exact = this.accounts.get(filter);
-                    const nameLike = /^[a-z][a-z0-9-]{0,17}$/.test(filter);
+                    const nameLike = accountNamePattern.test(filter);
                     const stands = this.lookup === "allowed" || (method === "people_in_contacts" && this.contactsAnswer === "allow") ? this.book.has(filter) : false;
                     if (exact && filter !== this.user && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, state: exact.state, me: false });
                     else if (!exact && nameLike && !stands) found.push({ account: filter, nickname: "", name: "", avatar: "", state: "no-account", me: false });

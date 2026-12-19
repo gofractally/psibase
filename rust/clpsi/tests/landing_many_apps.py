@@ -40,7 +40,7 @@ Environment:
   CLPSI_WWW        another directory for www's modules [$CLPSI_APPS/www]
 
 The apps: those of $CLPSI_APPS that have a view, and the test view of
-shop/ three more times under other names (alpha, beta, gamma), none of
+shop/ four more times under other names (alpha, beta, delta, gamma), none of
 which is an account on the chain: at least eleven. The last line counts
 the checks; the exit status is 1 if one failed.
 """
@@ -69,10 +69,10 @@ WWW = os.environ.get('CLPSI_WWW', APPS + '/www')
 ENV = dict(os.environ, CLPSI_PASSPHRASE_STORE='file', CLPSI_NO_BROWSER='1')
 
 DEV = ['--dev', 'www=' + WWW]
-for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'vserver', 'exchange', 'shop', 'future']:
+for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'vserver', 'shop', 'future']:
     if os.path.exists('%s/%s/cli/cli.wasm' % (APPS, app)):
         DEV += ['--dev', '%s=%s/%s' % (app, APPS, app)]
-for app in ['gamma', 'alpha', 'beta']:
+for app in ['gamma', 'alpha', 'delta', 'beta']:
     DEV += ['--dev', '%s=%s/shop' % (app, APPS)]
 
 # The one list: an app's name -> its place, and -> its account.

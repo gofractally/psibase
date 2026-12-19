@@ -118,7 +118,7 @@ A package's service says `site-store = "files"` in its
 `[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the
 folder `site` of the service account's files, and its server ends with
 `serve_site(&request, "site")` (gofractally/psibase#2443; the wallet,
-`tokens`, and `exchange` do). `psibase install`, an upgrade and
+`tokens`, does). `psibase install`, an upgrade and
 `--reinstall`:
 
 0. (where the package is BUILT: `cargo psibase package` compresses each

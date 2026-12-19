@@ -15,8 +15,12 @@ class RejectionChecks(unittest.TestCase):
 
     def test_canonical_method_number(self):
         trace = copy.deepcopy(self.trace)
-        trace['actionTraces'][0]['innerTraces'][0]['inner']['ActionTrace']['action']['method'] = 'setreceiving'
-        assert_rejected(trace, 'expected error', 'favor', 'set_receiving')
+        action = trace['actionTraces'][0]['innerTraces'][0]['inner']['ActionTrace']['action']
+        action['method'] = 'set_receiving'
+        assert_rejected(trace, 'expected error', 'favor', 'Set_Receiving')
+        action['method'] = 'setreceiving'
+        with self.assertRaises(AssertionError):
+            assert_rejected(trace, 'expected error', 'favor', 'set_receiving')
 
     def test_cli_timeout_usage_and_missing_trace_cannot_pass(self):
         for trace in [None, {}, {'error': None}, {'error': 'CLI usage failure'},

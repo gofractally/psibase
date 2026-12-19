@@ -44,14 +44,14 @@ fn check_key_order<T: psio::key::KeyPack>(values: &mut Vec<(u64, T)>) {
 
 #[test]
 fn account_number_pssz_is_the_value_little_endian() {
-    assert_eq!(hex(&psio::to_pssz(&account("alice"))), "00b82a1b83aedf04");
+    assert_eq!(hex(&psio::to_pssz(&account("alice"))), "00000000008f1709");
     assert_eq!(
         hex(&psio::to_pssz(&AccountNumber::default())),
         "0000000000000000"
     );
     assert_eq!(
         hex(&psio::to_pssz(&account("alice").with_subaccount(7.into()))),
-        "07b82a1b83aedf04"
+        "07000000008f1709"
     );
     assert_eq!(
         hex(&psio::to_pssz(&AccountNumber::new(0x0102030405060708))),
@@ -60,11 +60,11 @@ fn account_number_pssz_is_the_value_little_endian() {
     assert_eq!(psio::pssz_size(&account("alice")), 8);
 
     assert_eq!(
-        psio::from_pssz::<AccountNumber>(&unhex("00b82a1b83aedf04")).unwrap(),
+        psio::from_pssz::<AccountNumber>(&unhex("00000000008f1709")).unwrap(),
         account("alice")
     );
-    assert!(psio::validate_pssz::<AccountNumber>(&unhex("00b82a1b83aedf04")).is_ok());
-    for bad in ["", "00b82a1b83aedf", "00b82a1b83aedf0400"] {
+    assert!(psio::validate_pssz::<AccountNumber>(&unhex("00000000008f1709")).is_ok());
+    for bad in ["", "00000000008f17", "00000000008f170900"] {
         assert!(psio::validate_pssz::<AccountNumber>(&unhex(bad)).is_err());
         assert!(psio::from_pssz::<AccountNumber>(&unhex(bad)).is_err());
     }
@@ -77,7 +77,7 @@ fn account_number_pssz_is_the_value_little_endian() {
 
 #[test]
 fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
-    assert_eq!(hex(&psio::to_key(&account("alice"))), "04dfae831b2ab800");
+    assert_eq!(hex(&psio::to_key(&account("alice"))), "09178f0000000000");
     assert_eq!(
         hex(&psio::to_key(&AccountNumber::default())),
         "0000000000000000"
@@ -87,11 +87,11 @@ fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
         "0102030405060708"
     );
     assert_eq!(
-        psio::from_key::<AccountNumber>(&unhex("04dfae831b2ab800")).unwrap(),
+        psio::from_key::<AccountNumber>(&unhex("09178f0000000000")).unwrap(),
         account("alice")
     );
-    assert!(psio::validate_key::<AccountNumber>(&unhex("04dfae831b2ab8")).is_err());
-    assert!(psio::validate_key::<AccountNumber>(&unhex("04dfae831b2ab80000")).is_err());
+    assert!(psio::validate_key::<AccountNumber>(&unhex("09178f00000000")).is_err());
+    assert!(psio::validate_key::<AccountNumber>(&unhex("09178f000000000000")).is_err());
 
     let mut accounts: Vec<(u64, AccountNumber)> = [
         "",
@@ -122,13 +122,13 @@ fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
     // A composite key starts with the account's own key.
     assert_eq!(
         hex(&psio::to_key(&(account("alice"), 7u32))),
-        "04dfae831b2ab80000000007"
+        "09178f000000000000000007"
     );
     assert_eq!(
         hex(&psio::key::key_prefix::<(AccountNumber, u32), _>(&(
             account("alice"),
         ))),
-        "04dfae831b2ab800"
+        "09178f0000000000"
     );
 }
 
@@ -158,6 +158,15 @@ fn account_number_ijson_is_the_name() {
             .0,
         7
     );
+    const LONG: AccountNumber = psibase::account!("abcdefghijklmnopqrstuvwx+255");
+    assert_eq!(LONG.value, 0xec95_e346_6998_3bff);
+    assert_eq!(
+        psio::from_ijson::<AccountNumber>(r#""abcdefghijklmnopqrstuvwx+255""#).unwrap(),
+        LONG
+    );
+    let literal = psio::to_ijson(&LONG);
+    assert_eq!(literal, r##""#ozfpdizuzqoya+255""##);
+    assert_eq!(psio::from_ijson::<AccountNumber>(&literal).unwrap(), LONG);
     // The same text in plain Json.
     assert_eq!(psio::to_json(&account("alice")), r#""alice""#);
 }
@@ -165,12 +174,12 @@ fn account_number_ijson_is_the_name() {
 #[test]
 fn account_number_text_that_is_not_exactly_a_name_is_rejected() {
     for text in [
-        r#""Alice""#,       // upper case
-        r#""-alice""#,      // leading separator
-        r#""alice-""#,      // trailing separator
-        r#""a--b""#,        // doubled separator
-        r#""abcdefghijk""#, // 11 characters
-        r#""al ice""#,      // outside the alphabet
+        r#""Alice""#,                     // upper case
+        r#""-alice""#,                    // leading separator
+        r#""alice-""#,                    // trailing separator
+        r#""a--b""#,                      // doubled separator
+        r#""abcdefghijklmnopqrstuvwxy""#, // 25 characters
+        r#""al ice""#,                    // outside the alphabet
         r#""al_ice""#,
         r#""alice+0""#,   // subaccount 0 is the account itself
         r#""alice+07""#,  // not the canonical subaccount
@@ -241,32 +250,41 @@ fn account_number_schema_is_a_custom_type_over_its_record() {
 
 #[test]
 fn method_number_pssz_is_the_value_little_endian() {
-    assert_eq!(hex(&psio::to_pssz(&method("transfer"))), "41b6aa42ce000000");
+    const TRANSFER: MethodNumber = psibase::method!("transfer");
+    assert_eq!(
+        psio::to_pssz(&method("transfer")),
+        TRANSFER.value.to_le_bytes()
+    );
     assert_eq!(
         hex(&psio::to_pssz(&MethodNumber::default())),
         "0000000000000000"
     );
     assert_eq!(
         hex(&psio::to_pssz(&method("someVeryLongMethodNameThatHashes"))),
-        "65c102ee92116fad"
+        "760b8601df7724aa"
     );
     assert_eq!(psio::pssz_size(&method("transfer")), 8);
-    assert!(psio::validate_pssz::<MethodNumber>(&unhex("41b6aa42ce0000")).is_err());
-    assert!(psio::validate_pssz::<MethodNumber>(&unhex("41b6aa42ce00000000")).is_err());
+    assert!(psio::validate_pssz::<MethodNumber>(&[0; 7]).is_err());
+    assert!(psio::validate_pssz::<MethodNumber>(&[0; 9]).is_err());
     assert_eq!(
-        psio::from_pssz::<MethodNumber>(&unhex("41b6aa42ce000000")).unwrap(),
+        psio::from_pssz::<MethodNumber>(&TRANSFER.value.to_le_bytes()).unwrap(),
         method("transfer")
     );
 }
 
 #[test]
 fn method_number_key_is_the_value_big_endian_and_sorts_like_it() {
-    assert_eq!(hex(&psio::to_key(&method("transfer"))), "000000ce42aab641");
+    const TRANSFER: u64 = psibase::method_raw!("transfer");
+    assert_eq!(psio::to_key(&method("transfer")), TRANSFER.to_be_bytes());
+    assert_eq!(
+        hex(&psio::to_key(&method("someVeryLongMethodNameThatHashes"))),
+        "aa2477df01860b76"
+    );
     assert_eq!(
         hex(&psio::to_key(&MethodNumber::default())),
         "0000000000000000"
     );
-    assert!(psio::validate_key::<MethodNumber>(&unhex("000000ce42aab6")).is_err());
+    assert!(psio::validate_key::<MethodNumber>(&[0; 7]).is_err());
 
     let mut methods: Vec<(u64, MethodNumber)> = [
         "",
@@ -290,7 +308,7 @@ fn method_number_key_is_the_value_big_endian_and_sorts_like_it() {
     // (service, method): the key of a pair is the two keys in order.
     assert_eq!(
         hex(&psio::to_key(&(account("alice"), method("transfer")))),
-        "04dfae831b2ab800000000ce42aab641"
+        format!("09178f0000000000{TRANSFER:016x}")
     );
 }
 
@@ -302,7 +320,7 @@ fn method_number_ijson_is_the_name() {
     // A name that does not compress is written as its hash...
     assert_eq!(
         psio::to_ijson(&method("someVeryLongMethodNameThatHashes")),
-        r##""#nradiemmicaayrpu""##
+        r##""#kujdx34aymc3w""##
     );
     // ...and read from either spelling.
     assert_eq!(
@@ -310,7 +328,7 @@ fn method_number_ijson_is_the_name() {
         method("someVeryLongMethodNameThatHashes")
     );
     assert_eq!(
-        psio::from_ijson::<MethodNumber>(r##""#nradiemmicaayrpu""##).unwrap(),
+        psio::from_ijson::<MethodNumber>(r##""#kujdx34aymc3w""##).unwrap(),
         method("someVeryLongMethodNameThatHashes")
     );
     // An identifier as written in source names the same method.
@@ -330,11 +348,13 @@ fn method_number_text_that_names_no_method_is_rejected() {
         r#""bad name""#, // outside the alphabet
         r#""a-b""#,
         r#""tränsfer""#,
-        r##""#abc""##,              // a hash form is '#' and 16 letters
-        r##""#zzzzzzzzzzzzzzzz""##, // letters outside the hash alphabet
-        r##""#aaaaaaaaaaaaaaab""##, // not the hash form of a hashed name
+        r##""#abc""##,              // a hash form is '#' and 16 hex digits
+        r##""#zzzzzzzzzzzzzzzz""##, // outside the hex alphabet
+        r##""#7fffffffffffffff""##, // hash tag absent
+        r##""#800000000000000A""##, // noncanonical uppercase digit
+        r##""#nradiemmicaayrpu""##, // obsolete literal alphabet
         r##""#""##,
-        r##""#abc#abc#abc#abc#""##, // 17 characters, not letters
+        r##""#abc#abc#abc#abc#""##, // 17 characters with embedded #
         "7",
         "null",
         r#"{"value":7}"#,
@@ -356,53 +376,59 @@ fn method_number_schema_is_a_custom_type() {
     assert_eq!(custom.id, "MethodNumber");
 }
 
-/// `MethodNumber` is numbered by `psio::compress_name`: a name gets its
-/// compressed number only if that number decodes back to it, and its hash
-/// otherwise. The names below are the action names of the tree whose
-/// numbers changed with that rule (the old coders kept a cut-off code).
+/// Test the action, event and JSON paths against the same PSIO implementation.
+/// PSIO's conformance fixtures pin the numeric codes across all four languages.
 #[test]
 fn method_numbers_are_psios() {
     use psio::compress_name::{method_to_number, number_to_method};
-    for (name, number, text) in [
-        ("getSymbolType", 0xd55df3070b8758eb_u64, "#hmlnslheseoypnnp"),
-        ("checkFirstAuth", 0xcd29c38cde224f8e, "#mlytiimpdlodcipd"),
-        ("get_resources", 0xd5137f98107c0181, "#alaedsealcysoanp"),
-        ("cpu_min_unit", 0x13fb233a1d98cbd8, "#lphdlcpauooihyoa"),
-        ("frozenAccounts", 0x27303f52c1c094da, "#uptcedadinyoeosi"),
-        ("regEvIdx", 0x413db64868a8ec0f, "#yedmlulrltrhpoat"),
-        ("removeCallback", 0x978d530fdfe275cb, "#hdnsimypyeonplsc"),
-        ("rowsBySecondary", 0x83a92f4d480665a6, "#runrreltptyicuol"),
-        ("create_request", 0xf997f22d796b5e2b, "#himnhrcspiiysccy"),
-        ("set_paid_occ", 0x15d82d05366fa15c, "#dnauyrronepilpna"),
-    ] {
-        assert_eq!(method(name).value, number, "{name}");
-        assert_eq!(method(name).to_string(), text, "{name}");
-        assert_eq!(method_to_number(name), number, "{name}");
-        assert_eq!(number_to_method(number), text, "{name}");
-        assert_eq!(
-            psio::from_ijson::<MethodNumber>(&format!("\"{name}\"")).unwrap(),
-            method(name)
-        );
+    macro_rules! check_method {
+        ($name:literal) => {{
+            const ID: u64 = psibase::method_raw!($name);
+            const METHOD: MethodNumber = psibase::method!($name);
+            assert_eq!(METHOD, method($name));
+            assert_eq!(ID, METHOD.value);
+            assert_eq!(ID, method_to_number($name));
+            let text = number_to_method(ID);
+            assert_eq!(METHOD.to_string(), text);
+            if METHOD.is_hashed() {
+                // "#" and 13 base32 characters: the number big-endian, the
+                // first character its top 4 bits. Written apart from PSIO's.
+                let own: String = (0..13)
+                    .map(|i| {
+                        b"abcdefghijklmnopqrstuvwxyz234567"[((ID >> (60 - 5 * i)) & 31) as usize]
+                            as char
+                    })
+                    .collect();
+                assert_eq!(text, format!("#{own}"));
+            } else {
+                assert_eq!(text, $name.to_ascii_lowercase());
+            }
+            assert_eq!(text.parse::<MethodNumber>().unwrap(), METHOD);
+            assert_eq!(
+                psio::from_ijson::<MethodNumber>(&format!(r#""{}""#, $name)).unwrap(),
+                METHOD
+            );
+            assert_eq!(
+                psio::from_ijson::<MethodNumber>(&psio::to_ijson(&METHOD)).unwrap(),
+                METHOD
+            );
+        }};
     }
-    for name in [
-        "",
-        "transfer",
-        "setcode",
-        "setCode",
-        "set_code",
-        "a1",
-        "someVeryLongMethodNameThatHashes",
-        "#nradiemmicaayrpu",
-        "bad name",
-        "#abc",
-    ] {
-        assert_eq!(method(name).value, method_to_number(name), "{name}");
-        assert_eq!(
-            method(name).to_string(),
-            number_to_method(method_to_number(name)),
-            "{name}"
-        );
-    }
+    check_method!("getSymbolType");
+    check_method!("checkFirstAuth");
+    check_method!("get_resources");
+    check_method!("cpu_min_unit");
+    check_method!("frozenAccounts");
+    check_method!("regEvIdx");
+    check_method!("removeCallback");
+    check_method!("rowsBySecondary");
+    check_method!("create_request");
+    check_method!("set_paid_occ");
+    check_method!("set_code");
+    check_method!("setCode");
+    check_method!("a1");
+    check_method!("someVeryLongMethodNameThatHashes");
+    check_method!("#kujdx34aymc3w");
 }
 
 // ── The serde forms ─────────────────────────────────────────────────────────

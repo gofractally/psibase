@@ -77,15 +77,15 @@ pub fn is_view(address: &str) -> bool {
 /// Whether `name` can be an app's: the rule by which the broker takes a
 /// name for an app (`valid_app` in rust/psibase_broker, which this says
 /// again for a plugin: keep the two the same). Lowercase letters, digits
-/// and single hyphens, a letter first, no hyphen last, at most 10
-/// characters, not beginning `x-`. It is stricter than the chain's rule
+/// and single hyphens, a letter first, no hyphen last, at most 24
+/// characters (the longest an account's name is), not beginning `x-`. It is stricter than the chain's rule
 /// for an account's name: an account whose name is not of this form has
 /// no client plugin and no view on any host, so nothing a plugin keeps
 /// for it can be used.
 pub fn valid_app(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
-        && bytes.len() <= 10
+        && bytes.len() <= 24
         && bytes[0].is_ascii_lowercase()
         && bytes[bytes.len() - 1] != b'-'
         && !name.contains("--")
@@ -114,8 +114,8 @@ mod tests {
             "a-",
             "1a",
             "a.b",
-            "abcdefghijk",
-            "abcdefghijklmnopqr",
+            "abcdefghijklmnopqrstuvwxy",
+            "#ozfpdizuzqoya",
             "a--b",
             "a+1",
             "x-events",
@@ -131,6 +131,8 @@ mod tests {
             "x",
             "xa-b",
             "abcdefghij",
+            "abcdefghijk",
+            "abcdefghijklmnopqrstuvwx",
             "common-api",
             "a-b-c",
         ] {

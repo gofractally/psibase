@@ -1393,6 +1393,27 @@ impl VaultClient {
             within: Some(std::sync::Arc::new(std::sync::Mutex::new(server))),
         }
     }
+    /// A vault of a test's own on `home`, asked in this thread: the code
+    /// the process runs (`psibase_vault::Vault`, no module file, no
+    /// socket), opened with a first password and holding no key yet. For a
+    /// test elsewhere in clpsi that needs something really signed.
+    #[cfg(test)]
+    pub(crate) fn of_a_test(home: &Home) -> VaultClient {
+        let mut server = Server::new(
+            home.clone(),
+            Module::Native(Box::default()),
+            lock::TEST_COST,
+            Instant::now(),
+        );
+        server
+            .handle(Ask {
+                op: "set_password".into(),
+                text: "a test's own password".into(),
+                ..Ask::default()
+            })
+            .expect("a new vault takes its first password");
+        VaultClient::within(home, server)
+    }
 
     fn connect(&self) -> Result<UnixStream> {
         let path = socket_path(&self.home);
@@ -1754,11 +1775,12 @@ impl VaultClient {
     }
 }
 
-/// Whether a number is an account's: not 0, and the number of the name it reads as.
+/// Whether an app ID could be an account. Every wire ID has diagnostic
+/// text, including arithmetic codes with no name and an empty primary
+/// with a subaccount. Only a tagged hash may lack a primary spelling.
 fn is_account(number: u64) -> bool {
-    number != 0
-        && psibase::AccountNumber::from_exact(&psibase::AccountNumber::new(number).to_string())
-            .is_ok_and(|named| named.value == number)
+    let primary = psibase::AccountNumber::new(number).base();
+    primary.is_hashed() || psibase::is_account_name(&primary.to_string())
 }
 
 #[cfg(test)]
@@ -1766,6 +1788,22 @@ mod tests {
     use psibase_vault::{method, Request, Vault};
     use ring::{aead, pbkdf2, rand::SecureRandom};
     use std::num::NonZeroU32;
+
+    #[test]
+    fn an_app_id_must_have_a_named_or_hashed_primary() {
+        let hashed = psibase::account!("0ff1ciai+255");
+        assert!(hashed.is_hashed());
+        assert!(super::is_account(hashed.value));
+        assert!(super::is_account(psibase::account!("alice+255").value));
+        for raw in [0u64, 1, 255, 256, 0x0917_8f00_0000_0107, (1 << 63) - 1] {
+            let text = psibase::AccountNumber::new(raw).to_string();
+            assert_eq!(
+                psibase::AccountNumber::from_exact(&text).unwrap().value,
+                raw
+            );
+            assert!(!super::is_account(raw), "{text}");
+        }
+    }
 
     /// A key file as clpsi wrote it before the vault was a module of its
     /// own (ring: PBKDF2-HMAC-SHA256, AES-256-GCM, the name authenticated)
@@ -2542,9 +2580,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(said.len(), 1);
-        // AN APP THAT IS NO ACCOUNT is refused, for both uses, before anything is derived: 0, and numbers
-        // that are no name's (a name reads back as another number, or as none).
-        for app in [0u64, u64::MAX, u64::MAX - 0xff, 1 << 63] {
+        // Every tagged hash is a canonical number, including subaccount 255.
+        // This check cannot tell whether the corresponding account exists.
+        for app in [1 << 63, u64::MAX - 0xff, u64::MAX] {
+            assert!(super::is_account(app), "{app}");
+        }
+        // Both operations reject the null account, a subaccount with no
+        // primary, and noncanonical arithmetic codes before deriving keys.
+        for app in [0u64, 1, 255, 256, (1 << 63) - 1] {
             assert!(!super::is_account(app), "{app}");
             let bytes = psio::to_pssz(&Use {
                 app,

@@ -108,6 +108,24 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    /// An account that stood behind a responder when it responded, with its
+    /// authSequence then.
+    #[derive(
+        Debug,
+        Clone,
+        SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Backer {
+        pub account: AccountNumber,
+        pub seq: u64,
+    }
+
     /// A table that contains all of the responses to staged transactions.
     #[table(name = "ResponseTable", index = 3)]
     #[derive(
@@ -132,6 +150,14 @@ pub mod tables {
 
         /// Whether the response is an acceptance or rejection
         pub accepted: bool,
+
+        /// The accounts that stood behind the responder when the response was
+        /// made (those its auth service names as its delegates, and theirs),
+        /// each with its authSequence then. What an account sends may be
+        /// signed with the keys of an account behind it (its owner under
+        /// auth-delg, a member of a shared account), so the response holds
+        /// only while none of them has changed its keys either.
+        pub backers: Vec<Backer>,
     }
     impl Response {
         #[primary_key]
@@ -321,6 +347,15 @@ pub mod impls {
             let table = ResponseTable::new();
             let account = get_sender();
             let seq = Accounts::call().getAccount(account).unwrap().authSequence;
+            let backers = crate::policy::standing_behind(account)
+                .into_iter()
+                .filter_map(|backer| {
+                    Accounts::call().getAccount(backer).map(|row| Backer {
+                        account: backer,
+                        seq: row.authSequence,
+                    })
+                })
+                .collect();
 
             table
                 .put(&Response {
@@ -328,15 +363,21 @@ pub mod impls {
                     account,
                     seq,
                     accepted,
+                    backers,
                 })
                 .unwrap();
         }
         fn is_valid(&self) -> bool {
-            return Accounts::call()
-                .getAccount(self.account)
-                .unwrap()
-                .authSequence
-                == self.seq;
+            let seq_of = |account: AccountNumber| {
+                Accounts::call()
+                    .getAccount(account)
+                    .map(|row| row.authSequence)
+            };
+            seq_of(self.account) == Some(self.seq)
+                && self
+                    .backers
+                    .iter()
+                    .all(|backer| seq_of(backer.account) == Some(backer.seq))
         }
     }
 

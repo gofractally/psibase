@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // WHICH PAGE AN ADDRESS IS. The relay app's page is one document:
 //   /                         the networks
 //   /network/<name or id>     one network
@@ -20,7 +21,7 @@ export const routeOf = (where: { pathname: string; search: string }): Route => {
     // (`/approve.html?request=<id>&user=<account>`: where the host sends a person for another app's request.)
     if (path === ADD || path === APPROVE) {
         const user = asked.get("user") ?? "";
-        return { page: "add", address: (asked.get("address") ?? "").trim().slice(0, 260), request: (asked.get("request") ?? "").slice(0, 100), user: /^[a-z][a-z0-9-]{0,17}$/.test(user) ? user : "" };
+        return { page: "add", address: (asked.get("address") ?? "").trim().slice(0, 260), request: (asked.get("request") ?? "").slice(0, 100), user: accountNamePattern.test(user) ? user : "" };
     }
     const network = /^\/network\/([^/]{1,300})$/.exec(path);
     if (network) {
