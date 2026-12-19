@@ -786,3 +786,26 @@ TESTS (`tests/purse.rs`, `tests/intents.rs`, `tests/seam.rs`; the join's
 `fold.rs` holds the figure to the real token service's row at every step
 of a seeded stream). Twenty-one faults were planted in the implementation
 alone, one at a time, and each went red: `build/runs/h5-purse-faults.log`.
+
+MET ON A NODE (H5, 2026-12-18; `ui/e2e/ex-walk.mjs`, one scratch chain on
+psinode-rs with the package of this change; Playwright's WebKit is not
+Safari).
+
+- THE WALLET ANSWERS THE LIVE READ UNDER THE GRANT GIVEN ONCE ("Let @ex
+  read these"): no other page of the wallet's is shown for it, no passkey,
+  and nothing is asked again after a market, a deposit or a withdrawal.
+- THE NETWORK'S FIRST MARKET, made on the page in Chromium: both wallet
+  figures on the page are the wallet's own after it. Eleven presses (New
+  market, Show wallet, the wallet's Let @ex read these, the two tokens
+  chosen in four, Create, the wallet's Approve twice, Not now to Home's
+  bar), no passkey, one transaction.
+- A NEW MARKET PAID IN FROM THE WALLET, the step that showed the figure of
+  before: the page's figure was the wallet's own, with nothing pressed
+  after the wallet's Approve, in 8 of 8 runs in Chromium and 3 of 3 in
+  Playwright's WebKit (it was there at the walk's first look in most, and
+  0.4 s later at the latest). Four presses (the market's name, New market,
+  Create, the wallet's Approve once), no passkey, one transaction.
+- The walk looks at the Balances rows as they are drawn (`walletFigure`)
+  and presses nothing between the market and the look; at the first
+  market the Balances tab is pressed once to have the rows drawn, which
+  asks the plugin nothing. `STOP=figure` ends a run there.

@@ -59,9 +59,9 @@ The mock has an entry of its own (`src/main-mock.tsx`): it is on no
 network, has no Home, and is handed nowhere. `?markets=none` is a network
 with no market yet, `?show=nowallet` a wallet that has not been shown.
 
-THE WALK ON A NODE (`ui/e2e`; H4, 2026-12-18). One scratch chain on
+THE WALK ON A NODE (`ui/e2e`; H4 and H5, 2026-12-18). One scratch chain on
 psinode-rs, https only, its own certificate authority and data under one
-run folder (`/tmp/ex-walk-h4`), which the keeper removes when it stops.
+run folder (`/tmp/ex-walk-h5`), which the keeper removes when it stops.
 The tools are a built node and its packages, copied (`EX_TOOLS`); the
 walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 
@@ -69,7 +69,7 @@ walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): add from Home's store, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own, a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history, withdraw; the exchange's own address in a tab (signed in, signed out, another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): add from Home's store, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history, withdraw; the exchange's own address in a tab (signed in, signed out, another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
 
 A walk presses what is drawn where it is drawn: it says so where a
 control was outside the window or under something else, and never

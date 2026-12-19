@@ -12,8 +12,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-export const RUN = "/tmp/ex-walk-h4";
-export const HOST = "exh4.lvh.me";
+export const RUN = "/tmp/ex-walk-h5";
+export const HOST = "exh5.lvh.me";
 export const PORT = 8611;
 export const PROXY_PORT = 8612;
 export const ROOT = `${HOST}:${PORT}`;

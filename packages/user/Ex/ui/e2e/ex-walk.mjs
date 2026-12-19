@@ -241,12 +241,15 @@ const ex = (p, page, scope) => {
             await x.type("#amount", amount, "the form: the amount");
             if (worst !== undefined) await x.type("#worst", worst, "the form: the worst price");
         },
-        /** The Balances tab's rows: token id -> { available, wallet } in atoms (wallet null where the page says "—" or does not show the column). */
+        /** The Balances rows AS THEY ARE DRAWN NOW, looked at and nothing pressed: token id, Available, and every cell's words (the fourth: In wallet). */
+        rows: () =>
+            x.scope.locator("#acct tr[data-token]").evaluateAll((rows) =>
+                rows.map((row) => ({ token: Number(row.getAttribute("data-token")), available: row.querySelector("[data-available]")?.textContent ?? "", cells: [...row.querySelectorAll("td")].map((c) => c.textContent.trim()) })),
+            ),
+        /** The Balances tab's rows (the tab is pressed where another is shown). */
         balances: async () => {
             await x.atab("balances");
-            return x.scope.locator("#acct tr[data-token]").evaluateAll((rows) =>
-                rows.map((row) => ({ token: Number(row.getAttribute("data-token")), available: row.querySelector("[data-available]")?.textContent ?? "", cells: [...row.querySelectorAll("td")].map((c) => c.textContent.trim()) })),
-            );
+            return x.rows();
         },
         available: async (token) => {
             const row = (await x.balances()).find((r) => r.token === token);
@@ -548,6 +551,24 @@ try {
         return presses;
     };
     const shareOf = async (x) => Number(((await x.scope.locator("#detailtext").textContent()) ?? "").match(/shares of token (\d+)/)?.[1] ?? 0);
+    /**
+     * WHAT THE PAGE SAYS IS IN THE WALLET ("In wallet", the Balances rows that are drawn) IS THE WALLET'S OWN, WITH NO
+     * PRESS: the rows are looked at until they say `want` ([token, places, atoms] each), and nothing is pressed
+     * meanwhile. The wallet says its figure when it has heard the block, so it is waited for; red where it does not
+     * come (the figure of before stood until the person's next action: met on a node, 2026-12-18).
+     */
+    const walletFigure = async (p, x, want, after) => {
+        const since = Date.now();
+        const is = (rows) => want.every(([token, places, atomsWanted]) => rows.some((r) => r.token === token && atoms(r.cells[3], places) === atomsWanted));
+        const rows = await until("the page's figure of the wallet", async () => {
+            const now = await x.rows();
+            return is(now) ? now : undefined;
+        }, 30000).catch(() => x.rows());
+        const waited = Date.now() - since;
+        const shown = want.map(([token]) => rows.find((r) => r.token === token)?.cells[3] ?? "(no row)");
+        if (!is(rows)) red(p.tag, `THE PAGE'S FIGURE OF THE WALLET IS NOT THE WALLET'S ${after}: the page says "${shown.join('", "')}" in the wallet, ${Math.round(waited / 1000)} s later and nothing pressed; the wallet has ${want.map((w) => w[2]).join(" and ")} atoms`);
+        return `In wallet "${shown.join('", "')}"${is(rows) ? `, the wallet's own, ${waited} ms after, nothing pressed` : " (NOT the wallet's)"}`;
+    };
 
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
     const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
@@ -599,10 +620,12 @@ try {
             const { vector, said } = await figures([["one", exOne]], "after the first market is made");
             check(vector.steps[steps.length - 1].expect.refused === null, `the model refuses the first market: ${vector.steps[steps.length - 1].expect.refused}`);
             check(one.pushes.length - pushes === 1, `${one.pushes.length - pushes} transactions left the page for the one market`);
+            // WHAT IS LEFT IN THE WALLET, of both tokens, on the page with no other press.
+            const left = await walletFigure(one, exOne, [[GOLD, PB, purse.one.gold], [SILVER, PQ, purse.one.silver]], "AFTER THE FIRST MARKET, PAID IN FROM IT");
             kept.market = M1;
             fs.writeFileSync(SETUP, JSON.stringify(kept));
             one.read = true;
-            return `the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, Show wallet, the wallet's Let @ex read these, ${presses - asked.offered > 6 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
+            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, Show wallet, the wallet's Let @ex read these, ${presses - asked.offered > 6 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
         });
     } else note(one.tag, `the network has a market already (run ${kept.runs} on this chain): the page for a network with none, and the first market made from it, were not walked in this run`);
     await step(one, "B2 the page draws the market: its name, its price, its fee, Live", async () => {
@@ -679,7 +702,7 @@ try {
         await exOne.press("#newmk", "the picker: New market");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
         await until("the sheet's tokens", async () => (await exOne.text("#ok")) === "Create" && (await exOne.count("#m-base option")) >= 2);
-        await twoTokens(exOne);
+        let presses = 2 + (await twoTokens(exOne)); // the market's name, New market
         // WHAT THERE IS OF EACH: the wallet's and the exchange's together.
         const has = [await exOne.text("#m-bmax"), await exOne.text("#m-qmax")];
         check(atoms(has[0].split(" ")[0], PB) === purse.one.gold && atoms(has[1].split(" ")[0], PQ) === purse.one.silver + silver("2000"), `the sheet says ${has.join(" and ")}; the wallet has ${purse.one.gold} and ${purse.one.silver} atoms, the exchange 2,000 argent more`);
@@ -689,6 +712,7 @@ try {
         await shot(one, one.page, "b2-new-market");
         await exOne.send("#ok", "the sheet: Create");
         const asked = await sends(one, exOne, "Market created");
+        presses += 1 + asked.length + asked.offered; // Create, the wallet's Approve
         // ONLY WHAT THE EXCHANGE BALANCE LACKS is asked of the wallet: the aurum, all of it. The argent is there.
         check(asked.length === 1 && moved(asked[0], "aurum", PB) === gold("100"), `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"}`);
         purse.one.gold -= gold("100");
@@ -704,22 +728,17 @@ try {
         const { vector, said } = await figures([["one", exOne]], "after the market is made");
         check(vector.steps[steps.length - 1].expect.refused === null, `the model refuses the market: ${vector.steps[steps.length - 1].expect.refused}`);
         check(one.pushes.length - pushes === 1, `${one.pushes.length - pushes} transactions left the page for the one market`);
-        return `the wallet: ${sentence(asked[0])}; market ${M2} (the model's ${MM}), shares are token ${share}, "${await exOne.text("#strip")}"; the model: ${said}; ${tally(one, pushes)}`;
+        return `${presses} PRESSES (the market's name, New market, ${presses - asked.offered > 4 ? "the tokens chosen, " : ""}Create, the wallet's Approve once${asked.offered ? ", and Not now to Home's bar" : ""}; the amounts and the fee typed); the wallet: ${sentence(asked[0])}; market ${M2} (the model's ${MM}), shares are token ${share}, "${await exOne.text("#strip")}"; the model: ${said}; ${tally(one, pushes)}`;
     });
+    // WHAT WAS MET ON A NODE: after a market paid in from the wallet the page kept the wallet's figure of before, until
+    // the person's next action. The figure is the wallet's own live answer now: looked at here, and nothing pressed.
+    await step(one, "B2 what the page says is in the wallet after the market that took 100 aurum from it: the wallet's own, with no press", async () => walletFigure(one, exOne, [[GOLD, PB, purse.one.gold], [SILVER, PQ, purse.one.silver]], "AFTER A MARKET PAID IN FROM IT"));
+    if (stopHere("figure")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
 
     // C: A 64-BIT AMOUNT BEYOND 2^53, as decimal text from the page through the supervisor's check of the plugin's arguments, the wallet, and back.
     await step(one, "C a deposit of 1,000,000,000,000.0001 aurum (more than 2^53 atoms): the page's decimal text is taken, to the atom", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
-        // (The market before took 100 aurum from the wallet: the page's figure of the wallet is the wallet's own, with no other press.)
-        const since = Date.now();
-        const before = await until("the page's figure of the wallet", async () => (await exOne.balances()).find((r) => r.token === GOLD && atoms(r.cells[3], PB) === purse.one.gold), 30000).catch(async () => (await exOne.balances()).find((r) => r.token === GOLD));
-        const waited = Date.now() - since;
-        // (RED, AND THE EXCHANGE'S OWN: its plugin reads the wallet's figure where the wallet says its rows, and the
-        // wallet may say them, of a query opened anew for the new market, before its own tables have the block. The
-        // walk goes on: the deposit that follows is the person's next action, which has the figure read again.)
-        if (!(before && atoms(before.cells[3], PB) === purse.one.gold)) red(one.tag, `THE PAGE'S FIGURE OF THE WALLET IS NOT THE WALLET'S AFTER A MARKET PAID IN FROM IT: the page says ${before?.cells[3]} aurum in the wallet, ${Math.round(waited / 1000)} s after the market took 100 of it; the wallet has ${purse.one.gold} atoms`);
-        else if (waited > 2000) note(one.tag, `the page's figure of the wallet was the wallet's ${waited} ms after the market was made`);
         await exOne.press(`#acct tr[data-token="${GOLD}"] [data-fund="deposit"]`, "Balances: Deposit on aurum");
         await exOne.type("#d-amt", "1000000000000.0001", "the sheet: the amount");
         await exOne.send("#ok", "the sheet: Deposit");
