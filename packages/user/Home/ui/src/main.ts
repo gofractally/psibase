@@ -82,10 +82,11 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { MAX_CLAIMANTS, type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
+import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -3402,9 +3403,9 @@ document.addEventListener("click", (event) => {
             // (After a send that was not sent: the page of the account in use at its own auth service.)
             endAsking(true);
             return showRolePage();
-        case "host-yes":
+        case HOST_YES:
             return answerHost(true);
-        case "host-no":
+        case HOST_NO:
             return answerHost(false);
         case "host-remove": {
             // THE ACCOUNT TAKES BACK AN APP'S WAY TO A HOST: the line leaves the supervisor's list, and the app's next
@@ -3809,8 +3810,8 @@ type Asking = Asked & {
     greeted: boolean;
     timer: number;
     slot: Slot;
-    /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why. Undefined: no role. */
-    role?: { title: string; page?: boolean } | "pending";
+    /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why (approvals.ts `RoleRefusal`: the dock's title, the reason somebody else gave apart from it). Undefined: no role. */
+    role?: (RoleRefusal & { page?: boolean }) | "pending";
     /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
     relay?: Relay;
     shown?: number[];
@@ -3885,8 +3886,10 @@ const drawRoleAsk = () => {
     } else if (layer) {
         // (THE ICON IS THE ASKING SERVICE'S OWN, as the name beside it is.)
         $("ask-mark").replaceChildren(mark(layer.service, appOf(layer.service)?.name ?? layer.service));
-        $("ask-app").textContent = namedApp(layer.service, appOf(layer.service)?.name ?? "");
-        $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, unwound)}`;
+        // (THE DOCK'S OWN SENTENCE says whose page follows, for whom it asks and about what: approvals.ts `layerWords`.)
+        const words = layerWords({ service: layer.service, name: appOf(layer.service)?.name ?? "", forWhom: layer.account === who ? "you" : roles.nameOf(layer.account), asker: { app: mine.askerApp, name: appOf(mine.askerApp)?.name ?? "" }, path: pathWords(who, unwound) });
+        $("ask-app").textContent = words.app;
+        $("ask-why").textContent = words.why;
     } else if (mine.approval) {
         // (THE DOCK'S OWN SHEET: whose send it is, said first.)
         $("ask-app").textContent = mine.approval.sheet.title;
@@ -3912,17 +3915,13 @@ const drawRoleAsk = () => {
     const approval = !refused && !layer ? mine.approval : undefined;
     const list = root.children[1] as HTMLElement;
     list.hidden = !approval;
+    // (THE DOCK'S OWN SENTENCE of what "Approve" does stands over the list, and each action's line is set apart as the app's own naming: approvals.ts `approvalBody`.)
     if (!approval) list.replaceChildren();
-    else if (!list.childElementCount)
-        list.replaceChildren(
-            el(
-                "ol",
-                { id: "ask-approve-list", "aria-label": "What is sent" },
-                ...approval.sheet.actions.map((action) => el("li", {}, el("span", { class: "what" }, action.line), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details)))),
-            ),
-        );
+    else if (!list.childElementCount) list.replaceChildren(...approvalBody(el, approval.sheet));
     const back = !!mine.shown?.length && !mine.busy;
     (root.children[2] as HTMLElement).replaceChildren(
+        // (REFUSED, AND A REASON WAS GIVEN: it is the service's own, under the dock's line of who gave it; the title over it is the dock's.)
+        ...(refused?.said ? [refusalSaid(el, refused.said)] : []),
         el(
             "div",
             { class: "row" },
@@ -3951,9 +3950,9 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         const relay = mine.relay;
         if (!relay) return;
         const still = () => asking === mine && who === person && mine.relay === relay;
-        const refuse = (title: string, page?: boolean) => {
+        const refuse = (refusal: RoleRefusal, page?: boolean) => {
             mine.layer = undefined;
-            mine.role = { title, ...(page ? { page } : {}) };
+            mine.role = { ...refusal, ...(page ? { page } : {}) };
             drawAsking();
         };
         const account = relay.order[relay.at];
@@ -3963,7 +3962,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         const said = await roles.wrap(account, turn, parent, mine.said).catch((e: unknown) => String((e as Error)?.message ?? e));
         delete mine.said;
         if (!still()) return;
-        if (typeof said === "string") return refuse(`Nothing was sent: ${roles.nameOf(account)} could not be asked how it sends (${said.slice(0, 120)})`);
+        if (typeof said === "string") return refuse(notAsked(roles.nameOf(account), said));
         if ("page" in said) {
             // (WHICH SERVICE IS THE ACCOUNT'S OWN could not be asked: that is not "this is not its own", and it is said as it is.)
             const asked = await roles.authServiceOf(account).then(
@@ -3971,12 +3970,12 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 () => undefined,
             );
             if (!still()) return;
-            if (!asked) return refuse(`Nothing was sent: which sign-in service is ${roles.nameOf(account)}'s own could not be asked`);
+            if (!asked) return refuse(refusedPlainly(`Nothing was sent: which sign-in service is ${roles.nameOf(account)}'s own could not be asked`));
             const own = asked.answer;
             // NOT THAT ACCOUNT'S OWN AUTH SERVICE: it is shown nothing, and nothing is sent.
-            if (!mayHandWhole(said.page, own)) return refuse(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`);
+            if (!mayHandWhole(said.page, own)) return refuse(refusedPlainly(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`));
             // (A layer that asks again and again is not gone on with.)
-            if ((mine.asks = (mine.asks ?? 0) + 1) > MAX_LAYER_ASKS) return refuse(`Nothing was sent: ${roles.nameOf(account)} kept asking`);
+            if ((mine.asks = (mine.asks ?? 0) + 1) > MAX_LAYER_ASKS) return refuse(refusedPlainly(`Nothing was sent: ${roles.nameOf(account)} kept asking`));
             mine.layer = { account, service: said.page.service, no: ++layerNo };
             mine.role = "pending";
             drawAsking();
@@ -3984,7 +3983,8 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             if (!frame) return;
             const heard = await roles.openPage(frame, said.page, { account, parent, whole: turn });
             if (!still()) return;
-            if ("refused" in heard) return refuse(heard.refused || `Nothing was sent: ${roles.nameOf(account)} said no`);
+            // (WHAT ITS PAGE GAVE AS ITS REASON is the page's own: never the window's title.)
+            if ("refused" in heard) return refuse(refusedBy(roles.nameOf(account), heard.refused, "page"));
             // WHAT ITS PAGE SAID goes back to its plugin: it is asked again, for its answer.
             mine.said = heard.said;
             mine.pageUp = true;
@@ -3992,10 +3992,10 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         }
         const answer = said.answer;
         const frame = mine.pageUp ? (document.getElementById("ask-layer") as HTMLIFrameElement | null) : null;
-        if ("refused" in answer) return refuse(answer.refused ? `${roles.nameOf(account)}: ${answer.refused}` : `Nothing was sent: ${roles.nameOf(account)} said no`);
+        if ("refused" in answer) return refuse(refusedBy(roles.nameOf(account), answer.refused, "service"));
         if ("parentActions" in answer) {
             const next = relayOn(relay, answer.parentActions);
-            if (!next) return refuse("Nothing was sent: there is nobody further to send it");
+            if (!next) return refuse(refusedPlainly("Nothing was sent: there is nobody further to send it"));
             if (mine.pageUp) (mine.shown ??= []).push(relay.at);
             mine.pageUp = false;
             mine.asks = 0;
@@ -4023,7 +4023,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         if (!keys) {
             // THE VAULT HOLDS TOO FEW: nothing is sent. The layer's own page says why; one that asked on no page has the dock's plain line.
             if (frame) return roles.pageTold(frame, { needed: answer.needed, held: held.length });
-            return refuse(`Nothing was sent: this device cannot sign as ${account === person ? "you" : roles.nameOf(account)}`);
+            return refuse(refusedPlainly(`Nothing was sent: this device cannot sign as ${account === person ? "you" : roles.nameOf(account)}`));
         }
         mine.busy = true;
         drawAsking();
@@ -4051,7 +4051,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 // not shown as a reason. A plain line, and the way to the page of the account in use at its own
                 // service, which says how things stand there. (Kept for whoever debugs.)
                 console.debug(`dock: a send in a role was not sent: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
-                refuse(`It was not sent as ${roles.nameOf(relay.order[0])}`, true);
+                refuse(refusedPlainly(`It was not sent as ${roles.nameOf(relay.order[0])}`), true);
             },
         );
     }
@@ -4108,7 +4108,7 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
         mine.role = "pending";
         mine.relay = relay;
         void runRelay(mine, person);
-    } else mine.role = { title: viewOnly ?? `${roles.nameOf(inUse(person, path))} cannot send this from here` };
+    } else mine.role = refusedPlainly(viewOnly ?? `${roles.nameOf(inUse(person, path))} cannot send this from here`);
     drawAsking();
     draw();
     underAsking(true);
@@ -4319,8 +4319,8 @@ const endAsking = (undecided: boolean) => {
     // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
     // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
     // (A send in a role, `askRole`: the app's call is answered by the dock; the supervisor showed no page for it.)
-    if (was.roleSend) was.roleSend.reply({ refused: typeof was.role === "object" ? was.role.title : "It was not gone on with" });
-    else if (undecided && typeof was.role === "object") carry?.roleAnswer(was, { refused: was.role.title });
+    if (was.roleSend) was.roleSend.reply({ refused: typeof was.role === "object" ? was.role.told : "It was not gone on with" });
+    else if (undecided && typeof was.role === "object") carry?.roleAnswer(was, { refused: was.role.told });
     if (undecided && !was.roleSend) carry?.undecided(was);
     $("ask").removeAttribute("data-own");
     document.getElementById("ask-role")?.remove();
@@ -4472,28 +4472,13 @@ const fillBar = () => {
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
         );
     } else if (hostWanted) {
-        const name = appOf(hostWanted.app)?.name ?? hostWanted.app;
-        bar.replaceChildren(
-            // WHO REGISTERED THE DOMAIN, from the Hosts registry and from nowhere else: the question is not drawn for a
-            // domain no host registered (`askHost`), and it does not call anything "a host" on an app's word.
-            el(
-                "span",
-                { class: "grow" },
-                `Let `,
-                el("b", {}, name),
-                ` keep and read your files at `,
-                el("b", {}, hostWanted.domain),
-                // (A network with no name of its own is "this network": seen on a live chain as "outside network".
-                // A host under the network's own root is asked about like any, and is not said to be outside.)
-                underRoot(hostWanted.domain, here) ? `? Registered as a host by ` : `? It is outside ${brand.name ?? networkName ?? "this network"}. Registered as a host by `,
-                ...hostWanted.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
-                hostWanted.claimants.length > MAX_CLAIMANTS ? ` and ${hostWanted.claimants.length - MAX_CLAIMANTS} more.` : `.`,
-            ),
-            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": `${name} will be able to reach that host from this device and browser. The host sees your network address. You can take this back in Settings.` }),
-            // (Neither takes a press for a moment after the question appears: `answerHost`.)
-            el("button", { class: "press", "data-do": "host-yes", ...(hostHeld() ? { disabled: "" } : {}) }, "Allow"),
-            el("button", { class: "press quiet", "data-do": "host-no", ...(hostHeld() ? { disabled: "" } : {}) }, "Don't allow"),
-        );
+        // THE DOCK'S OWN QUESTION (approvals.ts `hostQuestion`): the app by its account first, as every sentence of the
+        // dock's names one; WHO REGISTERED THE DOMAIN, from the Hosts registry and from nowhere else (the question
+        // is not drawn for a domain no host registered, `askHost`, and it does not call anything "a host" on an
+        // app's word); and WHAT ALLOWING MEANS, in sight (outside.ts `ALLOWING_MEANS`). A network with no name of its
+        // own is "this network"; a host under the network's own root is asked about like any, and is not said to be
+        // outside. Neither answer takes a press for a moment after the question appears (`answerHost`).
+        bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));
     } else if (offer) {
         // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
         const narrow = document.body.dataset.width === "narrow";

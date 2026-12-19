@@ -23,6 +23,9 @@
 //   #settings/apps/none    Settings: nobody asked
 //   #settings/apps/refused Settings: a switch that is pressed cannot be kept: said under its row
 //   #settings/apps/failed  Settings: the apps that asked cannot be listed; "Try again" lists them
+//   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
+//                          to approve, as pictures (approvals-mock.ts)
+import { approvalsState } from "./approvals-mock";
 import { mountBackground, mountBackgroundNotices } from "./background";
 import { type BackgroundSwitches, backgroundSwitches } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
@@ -385,6 +388,8 @@ window.addEventListener("resize", () => {
 
 /** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
 const toState = () => {
+    // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
+    approvalsState(location.hash, el, mark);
     const [, word, rest] = /^#(ask|settings|acts)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
