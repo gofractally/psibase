@@ -230,7 +230,11 @@ and no notice. So Home asks, on `dock`, when it loads, and says when the person 
 | `signed-told` | on `dock`: `{ id, ids }` | `{ id, ok: true }`. `ids`: transaction ids, 64 at the most a call (more, or anything that is not such a list: `not-a-line`). An id with no such row changes nothing |
 
 Home says `signed-told` for what a notice brought and for what `signed-missed` listed alike,
-once its line has been in view. A row that was told keeps when (`told`, ms) and is not listed
+once its line has been in view. Home's rule for "in view" (its code, pull request 2667): the
+line shown in a visible page for 1200 ms, or pressed, or closed by the person; a system
+notification alone does not count. It sends the ids 64 at a time, each call after the answer
+to the one before, and does not send a refused call again in that load. A notice whose `name`
+is missing or malformed Home drops and logs: the two ship together. A row that was told keeps when (`told`, ms) and is not listed
 again; it stays in the log. Refusals are the table's above (`not-the-dock` on any channel but
 `dock`). What was applied while no page at all was open is not found by either (#2719).
 
