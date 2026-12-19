@@ -3,7 +3,7 @@
 //! model, and comparing a vector with what the model gives.
 
 use crate::check::{check_invariants, check_state};
-use crate::fault::Faults;
+use crate::fault::{Fault, Faults};
 use crate::ledger::{flags, terms, Address, Ledger, Token};
 use crate::math::{Pair, Price, Ratio, ASK, BID, BUY};
 use crate::model::*;
@@ -513,6 +513,21 @@ fn side_name(side: u8) -> &'static str {
     }
 }
 
+/// An order's kind as the query answers it: stage 1's schema, `enum OrderKind {
+/// STANDARD POST_ONLY LEND }` (wire 0, 1, 2). A kind that is none of the three is
+/// no order the model made: it is not given a name.
+fn kind_name(kind: u8, f: Faults) -> &'static str {
+    match kind {
+        0 => "STANDARD",
+        1 => "POST_ONLY",
+        // PLANTED (LendKindPostOnly): a lend order is answered `POST_ONLY`, as every
+        // kind but 0 was until 19 Dec.
+        2 if f.has(Fault::LendKindPostOnly) => "POST_ONLY",
+        2 => "LEND",
+        _ => panic!("an order of kind {kind}: there is no such kind"),
+    }
+}
+
 /// The rows of Tokens and the answers of the queries a driver compares at the end.
 pub fn finals(m: &Model) -> Value {
     let rows: Vec<Value> = m
@@ -577,7 +592,7 @@ pub fn finals(m: &Model) -> Value {
             .map(|(id, o)| {
                 let (remaining, claimable) = m.order_figures(*id).unwrap();
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
-                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
+                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": kind_name(o.kind, m.faults), "price": price(o.price), "generation": o.g,
                     "shares": s(o.s), "acc0": s(o.acc0), "taken": s(o.taken), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
             })
             .collect();

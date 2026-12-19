@@ -3,7 +3,7 @@
   "name": "lend-leave-after-covers",
   "rules": ["L2", "7L", "7", "K1", "K3", "M3"],
   "note": "L2 IS READ AFTER THE ACTION'S CLOCK STEP AND K1 (19 Dec, the coordinator's answer on rule C's shapes, (a)): `notice needed` is decided from the state the `cancel` is made in, as `cancelAll` decides it for each order. Dave lends a bid at 99 (order 2) and one at 80 (order 3); bob, erin and frank each stand at their line on the bid at 99; none reaches the one at 80; no notice is given. An hour passes: its interest puts all three outside. Carol's `poke` charges it and the clock's K1 covers two (an action has two cover steps); the third is still outside. In the same block (no clock step, so the action's two steps are its own): dave's `cancel` of the bid at 99 makes K1's cover of the third, and with nobody outside the bid is still NEEDED: `notice needed`, and as a refused action changes nothing the cover does not stand. His `cancel` of the bid at 80 makes the same cover, and with nobody outside the bid at 80 is free: it leaves and is paid, and the cover stands. The bid at 99 is `notice needed` again. Planted (`LeaveReadsFirst`: L2 read before K1, as until 19 Dec): the `cancel` of the bid at 80 is `notice needed` while the third is outside, though the action's own cover would have freed it.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1048,7 +1048,6 @@
     },
     { "time": 91022, "sender": "dave", "action": "cancel", "args": { "order": "2" }, "expect": { "refused": "notice needed" } }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -1135,7 +1134,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4950000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4950000000", "claimable": "0", "open": true }
                 }
               ]
             }

@@ -298,13 +298,13 @@ fn basics() -> Vec<(String, Value)> {
 
 fn book() -> Vec<(String, Value)> {
     let mut out = vec![
-        vec("place-refusals", &["6", "N2", "N3", "N5", "E2"], "Rule 6: every refusal in the order written, post only; then orders that rest. The minimum at 100 is ceil(10^4 / 800) = 13 base atoms.")
+        vec("place-refusals", &["6", "N2", "N3", "N5", "E2"], "Rule 6: every refusal in the order written, post only; then orders that rest. `bad kind` is asked with kind 3, a kind no build has (2 is LEND, stage 2's lend order: a build that has lend orders answers it by rule 6L). The minimum at 100 is ceil(10^4 / 800) = 13 base atoms.")
             .usual()
             .step("bob", post(9, BUY, 1000, p(799)))
             .step("bob", order(9, 1, BUY, 1000, p(799), 1))
             .step("bob", order(1, 1, 2, 1000, p(799), 1))
-            .step("bob", order(1, 0, 2, 1000, p(799), 2))
-            .step("bob", order(1, 0, BUY, 0, p(799), 2))
+            .step("bob", order(1, 0, 2, 1000, p(799), 3))
+            .step("bob", order(1, 0, BUY, 0, p(799), 3))
             .step("bob", order(1, 0, BUY, 0, (0, 8), 1))
             .step("bob", post(1, BUY, 0, p(799)))
             .step("bob", post(1, BUY, 1000, (0, 8)))

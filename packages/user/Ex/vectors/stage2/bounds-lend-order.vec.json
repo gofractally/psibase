@@ -3,7 +3,7 @@
   "name": "bounds-lend-order",
   "rules": ["I13", "7L", "8", "7", "L1"],
   "note": "I13 for a lend order's `claim` and `cancel` (actions-2.md section 6; run 5, the coordinator's (xi)): 7L pays stage 1's transfers and ONE more, the interest. Dave (twice) and carol lend three bids on one level, 98.875, and dave one at 98; bob borrows and the levels come to earn. Alice sells through the first level and into the second: the first is left with 3 quote atoms, too little to buy one base atom, and its generation closes with them; the second is filled in part. A poke moves the earning set on, and an hour passes. Carol's and dave's claims of the two small orders send 2 transfers each (the proceeds, the interest; their part of the 3 atoms is 0). Dave's claim of the LAST order of the closed generation sends 5: the proceeds, what remains (1 atom), stage 1's sweep of the generation, which is two transfers (2 quote atoms of what was offered and 1 base atom of proceeds, both to the pool's pot), and the interest. That is one more than the 4 the coordinator's (xi) counts; it is this corner only (the last order of a closed generation that kept something of what it offered), and the model's checker holds 5 there and 4 everywhere else (section 6, the run 5 line). Dave's cancel of the order on the second level, the last of an OPEN generation, sends 4: what remains, the proceeds, the dust of the proceeds, the interest. (Planted: the interest paid in two transfers: I13 fails.)",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -706,7 +706,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998982482499", "terms": 35 },

@@ -3,7 +3,7 @@
   "name": "notice-leave-waits",
   "rules": ["16", "7L", "7", "W", "K1", "K3", "M3", "I13"],
   "note": "A LEAVING THAT DOES NOT FIT ONE ACTION (run 5, the coordinator's 21:50 decision, C, with E of 22:30). Bob, erin and frank each stand on dave's lend bid at 99 (order 2) with 20,000 base to spare; dave gives notice and the day passes. At the end his `cancel` is the order's leaving, and all three need the order. An action has two cover steps: frank (1,872,929 base for 188,440,870 quote) and erin (1,764,260 for 176,861,511) are covered, each by the least after which it is inside its line without the order, penalty to the pool's fee pot, nobody rewarded; bob has had no step: THE CANCEL IS ACCEPTED WITH NOTHING OF THE ORDER MOVED, the covers stand and event 18 names the order (action 3, order 2). Pressed again in the same block: bob's cover (1,657,546 for 165,595,931), and the order leaves with its interest; nobody is outside. A third press is `no order`. Planted: `LeavePastBound` (the first press takes the order and bob is outside: I18), `LeavesBeforeCovers` (no cover at all: I18 names frank).",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1041,7 +1041,6 @@
     },
     { "time": 87422, "sender": "dave", "action": "cancel", "args": { "order": "2" }, "expect": { "refused": "no order" } }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
@@ -1128,7 +1127,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 640, "x": -3 }, "generation": 2, "shares": "4000000000", "acc0": "0", "taken": "0", "remaining": "4000000000", "claimable": "0", "open": true }
                 }
               ]
             }

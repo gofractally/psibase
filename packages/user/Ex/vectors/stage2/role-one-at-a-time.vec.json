@@ -3,7 +3,7 @@
   "name": "role-one-at-a-time",
   "rules": ["I15", "6L", "9m", "7L", "L2", "15"],
   "note": "I15: in one market an account lends or borrows, never both, and is free to change sides once the order or the debt is gone. Dave lends a bid. His margin take that needs a borrow is `lender cannot borrow` (planted: accepted); a margin take he can pay for from his margin account is accepted (it borrows nothing). He cancels the lend order (nobody owes: it is free), `lendOrders` is 0 (planted: the count is not lowered, and the next step is refused), and now the same take borrows. Owing, his lend order is `borrower cannot lend`. He pays all back and lends again.",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -440,7 +440,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
@@ -504,7 +503,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "198000000", "acc0": "0", "taken": "0", "remaining": "198000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "198000000", "acc0": "0", "taken": "0", "remaining": "198000000", "claimable": "0", "open": true }
                 }
               ]
             }

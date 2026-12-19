@@ -22,9 +22,12 @@ pub mod bit {
     pub const ALL: u32 = 1023;
     /// Never cleared once set.
     pub const KEPT: u32 = MARGIN | BAND | COVER | QUEUE;
-    /// What THIS build of the model contains: 2a, 2b, 2c, 2d, 2f. (BORROW
-    /// opens only with COVER, rule 20: 2c and 2d come to a build together.)
-    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | QUEUE;
+    /// What THIS build of the model contains: 2a, 2b, 2c, 2d, 2e, 2f. (BORROW
+    /// opens only with COVER, rule 20: 2c and 2d come to a build together.
+    /// LEND, 2e, is lending by people, all but rule 17: a build that has lend
+    /// orders says so, and `setOpen(16)` alone is `missing part`, not `not
+    /// built`.)
+    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | LEND | QUEUE;
 }
 
 pub const PPM: u64 = 1_000_000;

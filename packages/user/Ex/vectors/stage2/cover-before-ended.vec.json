@@ -3,7 +3,7 @@
   "name": "cover-before-ended",
   "rules": ["K2", "K1", "9", "9m", "6", "15", "C1"],
   "note": "Run 4 (v): a trade K2 ends BEFORE ITS FIRST LEG is accepted with nothing traded, and K1's covers and the clock step stand. The market of `cover-before-k2`: bob is inside his line only by reaching dave's lendable bid at 99. Alice sells 30,000,000 base: the pool leg runs down to 99 and K2 ends her legs at the bid; the pool now stands at the bid, so the first leg of any further sale is the bid itself. An hour later bob is outside his line. Alice's sale of 30,000,000 with `atLeast` 1 is `filled too little` (her own floor: a refusal, and the cover step K1 made before it is undone with it). The same sale with `atLeast` 0 is ACCEPTED: K1 covers bob one step (`covers` 1; events 13, 3 and 10 of the cover, the reward to her SPOT row); he is inside again and needs the bid, K2 ends her legs before the first (`stopped` 2), nothing is traded, and the clock step stands (event 8, the hour's interest in event 7). In the same block, each accepted with nothing done and nothing sent: her `placeLimit` of 30,000,000 that would take the bid (all of it `returned`, nothing rests); carol's sale from her margin account (rule 9m's steps 3 to 5 have nothing to pay, deliver or test); carol's `payBack` of all she owes (nothing sold). (Planted: each of the four is `nothing done`, and the cover and the clock step go with alice's.)",
-  "config": { "max_levels": 32, "open": 63, "built": 63 },
+  "config": { "max_levels": 32, "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -558,7 +558,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998894332301", "terms": 35 },
@@ -655,7 +654,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4911736896", "claimable": "386495", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4911736896", "claimable": "386495", "open": true }
                 }
               ]
             }

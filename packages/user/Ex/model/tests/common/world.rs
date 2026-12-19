@@ -225,8 +225,6 @@ impl World {
         let mut m = Model::new(ledger);
         m.faults = faults;
         m.s2.cover_worst = rules.worst;
-        // The parts 2c, 2d and what a trade needs of 2e, for this question only.
-        m.s2.built = PARTS;
         m.apply(
             1,
             "lp",

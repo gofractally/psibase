@@ -915,14 +915,26 @@ fn check_invariants_of(m: &Model) -> Result<(), String> {
     ex_model::check::check_state(m)
 }
 
-/// Rule 20, typed: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32);
-/// what this build has is MARGIN | BAND | BORROW | COVER | QUEUE = 47.
+/// Rule 20, typed: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32); LEND (16) needs
+/// BORROW; what this build has is MARGIN | BAND | BORROW | COVER | LEND | QUEUE = 63
+/// (19 Dec: LEND is in it, the build has lend orders; found by the stage 2 service's
+/// builder, whose build answers `setOpen(16)` with `missing part`).
 #[test]
 fn the_parts_this_build_has() {
     let mut m = state("clock-average", 1);
     let open = |bits| Action::Two(ex_model::stage2::Action2::SetOpen { bits });
-    assert_eq!(m.s2.built, 47);
-    assert_eq!(m.step(2000, "ex", &open(16)).unwrap_err(), "not built");
+    assert_eq!(m.s2.built, 63);
+    // LEND is a part the build has: alone, or with MARGIN alone, it lacks BORROW.
+    assert_eq!(m.step(2000, "ex", &open(16)).unwrap_err(), "missing part");
+    assert_eq!(m.step(2000, "ex", &open(17)).unwrap_err(), "missing part");
+    // A part of 2g is not in the build.
+    assert_eq!(m.step(2000, "ex", &open(64)).unwrap_err(), "not built");
+    // The same two on a build WITHOUT lend orders (the bits as they were until 19 Dec,
+    // put by hand): `not built`, and kind 2 is no kind there.
+    let mut old = m.clone();
+    old.s2.built = 47;
+    assert_eq!(old.step(2000, "ex", &open(16)).unwrap_err(), "not built");
+    assert_eq!(old.step(2000, "ex", &open(17)).unwrap_err(), "not built");
     assert_eq!(
         m.step(2000, "ex", &open(3 | 4)).unwrap_err(),
         "missing part"
@@ -1498,6 +1510,54 @@ fn a_notices_end_is_fixed_when_it_is_given() {
     );
     assert_eq!(level_of(&m), (0, 0, vec![]));
     assert!(outside_of(&m).is_empty());
+}
+
+/// The final query `me { orders { kind } }` names an order's kind as stage 1's schema
+/// does, `enum OrderKind { STANDARD POST_ONLY LEND }` (wire 0, 1, 2). Found by the stage 2
+/// service's builder (19 Dec): every kind but 0 was answered `POST_ONLY`, a lend order
+/// too. At the end of `lend-leave-after-covers` alice's ask (order 1, post only) and
+/// dave's lendable bid at 99 (order 2, kind 2) rest.
+#[test]
+fn a_lend_order_is_named_lend() {
+    let name = "lend-leave-after-covers";
+    let v = file(name);
+    let kinds = |faults: Faults| -> Vec<(String, u8, String)> {
+        let m = at(name, v["steps"].as_array().unwrap().len(), faults);
+        let finals = vector::finals(&m);
+        let mut out = vec![];
+        for q in finals["queries"].as_array().unwrap() {
+            let Some(edges) = q["answer"]["me"]["orders"]["edges"].as_array() else {
+                continue;
+            };
+            for e in edges {
+                // (The stage 2 query of the same orders has no `kind`.)
+                let Some(kind) = e["node"]["kind"].as_str() else {
+                    continue;
+                };
+                let id = e["node"]["id"].as_str().unwrap();
+                let order = &m.orders[&id.parse().unwrap()];
+                out.push((id.to_string(), order.kind, kind.to_string()));
+            }
+        }
+        out
+    };
+    assert_eq!(
+        kinds(Faults::NONE),
+        [
+            ("1".to_string(), 1, "POST_ONLY".to_string()),
+            ("2".to_string(), 2, "LEND".to_string())
+        ]
+    );
+    // PLANTED (LendKindPostOnly): the lend order is answered as it was until 19 Dec, and
+    // the vector's final query differs.
+    assert_eq!(
+        kinds(Faults::one(Fault::LendKindPostOnly))[1],
+        ("2".to_string(), 2, "POST_ONLY".to_string())
+    );
+    match vector::check(&v, Faults::one(Fault::LendKindPostOnly)) {
+        Err(vector::Trouble::Differs(t)) => assert!(t.contains("kind"), "{t}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }
 
 /// 19 Dec, the coordinator's answer on rule C's shapes, (a): L2 FOR `cancel` IS READ AFTER

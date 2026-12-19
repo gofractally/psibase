@@ -243,6 +243,7 @@ faults! {
     // Stage 2, run 4: lending by people (2e).
     LendInMargin = "lend-place", "a lend order accepted in margin mode";
     LendTooSmallOff = "lend-place", "6L's least lend order not tested";
+    LendKindPostOnly = "lend-place", "the query `me { orders { kind } }` answers `POST_ONLY` for a lend order (kind 2), as it did until 19 Dec; the schema's name is `LEND`";
     LendCountKept = "role", "the count of lend orders not lowered at a cancel";
     LenderBorrows = "role", "a lender may borrow (9m's `lender cannot borrow` not tested)";
     ThresholdAtPool = "threshold", "the pool's part taken at the pool's price instead of the reference";

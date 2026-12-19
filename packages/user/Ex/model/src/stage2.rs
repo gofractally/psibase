@@ -4,9 +4,9 @@
 //! THIS FILE holds the sub-stages 2a (the margin account and the moves), 2b
 //! (the clock and the band) and 2f (the gradual pool exit), and the places
 //! where 2c and 2d (src/debt.rs: borrowing, the line, covers) come into an
-//! action. 2e (lending by people) is in `lend.rs`, behind the bit LEND of
-//! `built` (a vector asks for it; rule 17 is not built). `params::bit::BUILT` tells
-//! rule 20 what the build has.
+//! action. 2e (lending by people) is in `lend.rs`, behind the bit LEND, which
+//! `built` holds (rule 17 is not built). `params::bit::BUILT` tells rule 20
+//! what the build has.
 //!
 //! Stage 1's code calls in here at a handful of marked places (`*2` in
 //! model.rs); nothing of stage 1 is copied.

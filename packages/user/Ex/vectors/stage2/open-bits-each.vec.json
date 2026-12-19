@@ -2,20 +2,20 @@
   "v": 1,
   "name": "open-bits-each",
   "rules": ["20"],
-  "note": "Rule 20 on a build that has MARGIN (1), BAND (2), BORROW (4), COVER (8) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (LEND 16 and the parts of 2g); each bit it has opens (event 17 says `open`, `built` and `borrowSince`); MARGIN, BAND and QUEUE are never cleared once set (`missing part`); BORROW opens only with BAND, COVER and QUEUE; COVER is never cleared once set; BORROW may be cleared and opened again (`borrowSince` is the time of the last opening); the same bits again are accepted.",
+  "note": "Rule 20 on a build that has MARGIN (1), BAND (2), BORROW (4), COVER (8), LEND (16) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (the parts of 2g: 64, 128, 256, 512; and 1024, which is no part); LEND without BORROW is `missing part` (16 alone, 17: the build has lend orders, so these are not `not built`); each bit it has opens (event 17 says `open`, `built` and `borrowSince`); LEND opens with BORROW and may be cleared (the last two steps); MARGIN, BAND and QUEUE are never cleared once set (`missing part`); BORROW opens only with BAND, COVER and QUEUE; COVER is never cleared once set; BORROW may be cleared and opened again (`borrowSince` is the time of the last opening); the same bits again are accepted.",
   "config": { "max_levels": 32, "open": 0 },
   "tokens": [],
   "accounts": ["bob"],
   "funds": [],
   "steps": [
     { "time": 1000, "sender": "bob", "action": "setOpen", "args": { "bits": 1 }, "expect": { "refused": "not owner" } },
-    { "time": 1001, "sender": "ex", "action": "setOpen", "args": { "bits": 16 }, "expect": { "refused": "not built" } },
+    { "time": 1001, "sender": "ex", "action": "setOpen", "args": { "bits": 16 }, "expect": { "refused": "missing part" } },
     { "time": 1002, "sender": "ex", "action": "setOpen", "args": { "bits": 64 }, "expect": { "refused": "not built" } },
     { "time": 1003, "sender": "ex", "action": "setOpen", "args": { "bits": 128 }, "expect": { "refused": "not built" } },
     { "time": 1004, "sender": "ex", "action": "setOpen", "args": { "bits": 256 }, "expect": { "refused": "not built" } },
     { "time": 1005, "sender": "ex", "action": "setOpen", "args": { "bits": 512 }, "expect": { "refused": "not built" } },
     { "time": 1006, "sender": "ex", "action": "setOpen", "args": { "bits": 1024 }, "expect": { "refused": "not built" } },
-    { "time": 1007, "sender": "ex", "action": "setOpen", "args": { "bits": 17 }, "expect": { "refused": "not built" } },
+    { "time": 1007, "sender": "ex", "action": "setOpen", "args": { "bits": 17 }, "expect": { "refused": "missing part" } },
     { "time": 1008, "sender": "ex", "action": "setOpen", "args": { "bits": 111 }, "expect": { "refused": "not built" } },
     {
       "time": 1009,
@@ -29,7 +29,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 47, 0]
+            "fields": [1, 63, 0]
           }
         ]
       }
@@ -46,7 +46,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [3, 47, 0]
+            "fields": [3, 63, 0]
           }
         ]
       }
@@ -63,7 +63,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [35, 47, 0]
+            "fields": [35, 63, 0]
           }
         ]
       }
@@ -84,7 +84,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [35, 47, 0]
+            "fields": [35, 63, 0]
           }
         ]
       }
@@ -104,7 +104,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [43, 47, 0]
+            "fields": [43, 63, 0]
           }
         ]
       }
@@ -121,7 +121,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [47, 47, 1021]
+            "fields": [47, 63, 1021]
           }
         ]
       }
@@ -138,7 +138,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [43, 47, 1021]
+            "fields": [43, 63, 1021]
           }
         ]
       }
@@ -156,7 +156,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [47, 47, 1024]
+            "fields": [47, 63, 1024]
           }
         ]
       }
@@ -173,7 +173,41 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [47, 47, 1024]
+            "fields": [47, 63, 1024]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1026,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 63 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [63, 63, 1024]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1027,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 47 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [47, 63, 1024]
           }
         ]
       }
@@ -185,7 +219,7 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 47, "built": 47 } }
+          "public": { "config": { "open": 47, "built": 63 } }
         }
       },
       {

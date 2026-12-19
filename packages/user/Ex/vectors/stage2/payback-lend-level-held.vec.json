@@ -3,7 +3,7 @@
   "name": "payback-lend-level-held",
   "rules": ["K2", "15", "K1", "6L", "W", "C4"],
   "note": "K2a, WHERE IT ALONE ENDS A LEG (run 5, a finding on the coordinator's 22:30 decision, F): `payBack`'s sale, which K1a never stops, while a position that waits for its cover is outside. The crowd of `interest-bound` on a build with LEND: one cover step an action, K1 taking turns (the coordinator's decision on K1's order, 19 Dec): the odd thirty-day pokes cover the weakest of five shorts at their line, the even ones carol's long; bob, the last of the five, is not reached before the ninth, and dave's short has collateral to spare. After the sixth poke alice places a lend order, 2,000,000 base at 98.75, three quarters of a percent over the pool. The seventh poke covers gail. Thirty days after it dave pays back all he owes: the turn is quote's and the clock step's one cover is carol's (904,999 base sold), bob is still outside his line, and bob does not count alice's level (it is beyond what his line reaches). Dave's sale buys 904,999 base from the pool, up to the level's price, and ENDS there: `stopped` 2, 904,999 repaid; the level is not touched. He presses again in the same block: the turn is base's, this action's one cover step is bob's, nobody is outside, and the sale goes on to the end of his debt (3,647,642 base more). (Planted, K2a off: the first press takes alice's level while bob is outside. K2's first sentence planted off changes nothing here: it is K2a alone that ends the leg.)",
-  "config": { "max_levels": 32, "open": 63, "built": 63, "params": { "rateFloorPpm": 1000000, "rateInitialPpm": 1000000, "rateCeilingPpm": 1000000, "accrueMax": 2592000, "maintenanceMarginPpm": 1830000, "creationMarginPpm": 1830000, "coversPerAction": 1, "penaltyPpm": 1000 } },
+  "config": { "max_levels": 32, "open": 63, "params": { "rateFloorPpm": 1000000, "rateInitialPpm": 1000000, "rateCeilingPpm": 1000000, "accrueMax": 2592000, "maintenanceMarginPpm": 1830000, "creationMarginPpm": 1830000, "coversPerAction": 1, "penaltyPpm": 1000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -1577,7 +1577,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998998000078", "terms": 35 },
@@ -1643,7 +1642,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 790, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "197500000", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "LEND", "price": { "m": 790, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "197500000", "open": false }
                 }
               ]
             }

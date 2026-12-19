@@ -4376,6 +4376,61 @@ reaches it. (5) Point 4's order shows only where the clock step or a cover refus
 play they never do; it is held on a state by hand.
 
 
+### 19 Dec: three faults in the vectors, found by the service's builder
+
+Found while the stage 2 service played the lend vectors (2e). No rule changed; one commit.
+
+**1. A lend order's kind is `LEND`.** The final query `me { orders { kind } }` was written
+`if kind == 0 { "STANDARD" } else { "POST_ONLY" }`, so a lend order (kind 2) was answered
+`POST_ONLY`. Stage 1's schema is `enum OrderKind { STANDARD POST_ONLY LEND }` (wire 0, 1, 2).
+`vector::kind_name` now names the three; any other kind panics (the model makes no such order).
+Ten vectors have a lend order resting at their end and were reprinted in that field
+(`POST_ONLY` to `LEND`): `cover-before-ended`, `cover-before-k2`, `lend-leave-after-covers`,
+`lend-place-refusals`, `line-levels`, `notice-leave-waits`, `notice-whole`,
+`payback-lend-level-held`, `role-one-at-a-time`, `threshold-walk`.
+
+| planted | seen |
+|---|---|
+| `LendKindPostOnly` (family `lend-place`) | red: `lend-place-refusals` and the nine others, at `final.queries[..].answer.me.orders.edges[..].node.kind`; typed: `a_lend_order_is_named_lend` (tests/hand2.rs: dave's lendable bid at the end of `lend-leave-after-covers` is `LEND`, alice's post-only ask `POST_ONLY`) |
+
+**2. `built` holds LEND.** `params::bit::BUILT` is 63: MARGIN, BAND, BORROW, COVER, LEND,
+QUEUE (it was 47; 2e, lending by people, is built, all but rule 17). What follows:
+- `open-bits-each`: `setOpen(16)` and `setOpen(17)` (steps 1 and 7) are `missing part` (LEND
+  needs BORROW), no longer `not built`. `not built` stays covered there by 64, 128, 256, 512
+  (the parts of 2g), 1024 (no part) and 111. Two steps are added at its end, so no step moved:
+  `setOpen(63)` (LEND opens with BORROW) and `setOpen(47)` (LEND may be cleared).
+- Every stage 2 vector answers `config { open built }` with `built` 63, and event 17
+  (`openChanged(open, built, borrowSince)`) carries 63: 114 files reprint in that figure
+  alone (108 in the final query only; 6 also in event 17's fields: `events-2-every-event`,
+  `m-credit-deposits`, `m-move-refusals`, `m-open-terms`, `open-bits-closed-texts`,
+  `rate-gate`), and `open-bits-each` in that figure beside its changes above. The one stage 2
+  file that did not move is `open-bits-missing-part` (its `config.built` is 1023).
+- The seventeen vectors that place a lend order no longer carry `config.built` 63, nor the
+  `modelOnly` that went with it (`scenarios2::lend_build` is gone): a build that has 2e plays
+  them as any other vector. The ten above and `bounds-lend-order`, `hold-take-out`,
+  `lend-earn-pool-short`, `lend-earn-settle`, `lend-leave-free`, `notice-end-fixed`,
+  `role-filled-lender`. Their steps, events and figures did not move. `config.built` stays
+  for `open-bits-missing-part` alone (1023: the parts no build has yet).
+- The line "LEND needs BORROW" of `set_open` has no planted fault of its own (nor has
+  `not built`): the fault set has room for one more beside rule 17's seven, and this commit's
+  one is the kind's. The typed test `the_parts_this_build_has` holds both answers: 63 as
+  built, and `not built` for 16 and 17 with the bits put back to 47 by hand.
+
+**3. `place-refusals` asks `bad kind` with kind 3.** Stage 1's vector sent kind 2 at steps 4
+(side 2 and kind 2: `bad side`) and 5 (kind 2, amount 0: `bad kind`). Kind 2 is a real kind
+on a build that has lend orders; there, with LEND closed, step 5 answers `zero amount`
+(6L's own `lending not open` is asked after rule 6's checks). Both steps
+now send kind 3, which no build has: the texts are as they were (`bad side`, `bad kind`), and
+step 4 still shows `bad side` going before `bad kind`. `lending not open` (kind 2 while LEND
+is closed) is held by `lend-place-refusals`, step 1. THE INPUT OF A STAGE 1 VECTOR CHANGED
+(two steps' `kind`): the stage 1 service plays it as before (3 is `bad kind` there too).
+
+**The streams.** tests/fuzz2.rs opens 35 or 47 (never LEND) and its `setOpen` draws are
+35, 3, 39 and 1023, none of which changed its answer; an order of kind 2 (one draw in fifty)
+is refused there as before, by another text where its other figures allowed. No pinned
+stream figure moved. tests/common/world.rs no longer puts `built` to 63 by hand.
+
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4436,3 +4491,15 @@ place. Each line names where the contract states it; the contract's dated line d
      do not wait for one (live-2.md, the 19 Dec line).
 8. **The model's planted faults are at 248 of 256** (`Faults([u128; 2])`, `Fault` is a `u8`):
    the next families need a wider set before they are planted.
+9. **`built` holds LEND: 63** (19 Dec, found by the service's builder). `config { open built }`
+   answers 63 and event 17 carries it; `setOpen(16)` and `setOpen(17)` are `missing part`.
+   The vectors that place a lend order have no `config.built` and no `modelOnly` any more:
+   a build that has 2e plays all of them. `open-bits-each` has two more steps at its end
+   (`setOpen(63)`, `setOpen(47)`).
+10. **An order's kind in `me { orders { kind } }`: `STANDARD`, `POST_ONLY`, `LEND`** (stage
+   1's `enum OrderKind`, wire 0, 1, 2). The vectors with a lend order resting at their end
+   say `LEND` (they said `POST_ONLY`). Page: a lend order is told from a post-only order by
+   this field. (The planted faults are at 249 of 256 with `LendKindPostOnly`.)
+11. **Stage 1's `place-refusals`, steps 4 and 5, send kind 3** (they sent 2): `bad side` and
+   `bad kind` as before. Both services play the file as it is; a stop-gap that skipped
+   step 5 can go.

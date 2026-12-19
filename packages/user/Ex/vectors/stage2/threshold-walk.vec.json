@@ -3,7 +3,7 @@
   "name": "threshold-walk",
   "rules": ["C6", "W", "L1", "I11", "C1", "C2"],
   "note": "C6: who earns, and how the earning set follows the threshold. `earnStep` is 1 in this vector's config (the default is 4), so the lag shows. Dave lends six bids, at 99 down to 94. Bob borrows about 1.2% of the pool's quote; his buy pushes the pool to the band's edge, 102.5. THE THRESHOLD is taken at the REFERENCE reserves (the average, still near 100 a second later): the pool's part down to 99 and to 98 is less than the debt, so those two levels earn; with them the pool's part down to 97 covers the debt, so 97 and the three behind it do not. The edge moves ONE level a clock step: 99, then 98, then it rests (event 7's `earnM`, `earnX` and `lendIn`; event 9 for the level that flips, settled first). (Planted: the pool's part taken at the pool's own price, 102.5: the pool alone covers the debt before 99 and nobody earns. Planted: no `earn_step`: the edge is at 98 at once.) An hour later the average has followed the pool to 102.5 and the pool's part alone covers the debt: the edge goes back a level a clock step, 99, then none, and each level is settled as it stops earning (event 9's `gacc`). Carol sells the price back to 100; an hour later the two levels earn again. Bob repays all: nothing is owed, so nobody earns: back a level a clock step.",
-  "config": { "max_levels": 32, "open": 63, "built": 63, "params": { "earnStep": 1 } },
+  "config": { "max_levels": 32, "open": 63, "params": { "earnStep": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -744,7 +744,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
@@ -828,22 +827,22 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "198000000", "acc0": "0", "taken": "0", "remaining": "198000000", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "198000000", "acc0": "0", "taken": "0", "remaining": "198000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 784, "x": -3 }, "generation": 1, "shares": "196000000", "acc0": "0", "taken": "0", "remaining": "196000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 784, "x": -3 }, "generation": 1, "shares": "196000000", "acc0": "0", "taken": "0", "remaining": "196000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 776, "x": -3 }, "generation": 2, "shares": "194000000", "acc0": "0", "taken": "0", "remaining": "194000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 776, "x": -3 }, "generation": 2, "shares": "194000000", "acc0": "0", "taken": "0", "remaining": "194000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 768, "x": -3 }, "generation": 3, "shares": "192000000", "acc0": "0", "taken": "0", "remaining": "192000000", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 768, "x": -3 }, "generation": 3, "shares": "192000000", "acc0": "0", "taken": "0", "remaining": "192000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "5", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 760, "x": -3 }, "generation": 4, "shares": "190000000", "acc0": "0", "taken": "0", "remaining": "190000000", "claimable": "0", "open": true }
+                  "node": { "id": "5", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 760, "x": -3 }, "generation": 4, "shares": "190000000", "acc0": "0", "taken": "0", "remaining": "190000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "6", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 752, "x": -3 }, "generation": 5, "shares": "188000000", "acc0": "0", "taken": "0", "remaining": "188000000", "claimable": "0", "open": true }
+                  "node": { "id": "6", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 752, "x": -3 }, "generation": 5, "shares": "188000000", "acc0": "0", "taken": "0", "remaining": "188000000", "claimable": "0", "open": true }
                 }
               ]
             }
