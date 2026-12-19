@@ -2153,7 +2153,11 @@ Known shortcuts and gaps in the prototype:
   `submit_under`, the user's switch on for the app (`clpsi background`), and a view of the
   app open at a terminal of this run, whose transaction it then is; nobody is asked
   anything for it, and `--yes` does not stand for the switch. What that rule refuses is
-  told `host: no view asked for this transaction: ` and which condition failed.
+  told `host: no view asked for this transaction: ` and which condition failed. What it
+  lets through is TOLD TO THE PERSON at that terminal when the network's answer is known
+  (`driver.rs` `acted`): clpsi's own sentence, and the app's words apart from it; on the
+  screen's bars in clpsi's colour until the person lets it go, or one line on the error
+  stream of a command's run.
   A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
   passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
