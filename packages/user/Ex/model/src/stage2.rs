@@ -46,6 +46,9 @@ pub struct Debt {
     /// `EXITDUE`: what slices have paid and leavers have not claimed.
     pub exit_due: u64,
     pub lost: u64,
+    /// `DUE` (run 5, 19 Dec): what the POOL row owes accounts on their position rows: the
+    /// sum of their `due[t]`.
+    pub due: u64,
 }
 
 /// `qacc` counts atoms per stake unit in steps of 2^-160 (rule 18).
@@ -139,6 +142,11 @@ pub struct Position {
     /// Debt shares.
     pub ds: [u128; 2],
     pub lend_orders: u16,
+    /// DUE FROM THE POOL (run 5, 19 Dec), base and quote: what the POOL row could not pay
+    /// this account in an action whose purpose the payment was not (the interest of its
+    /// lend orders that left; a cover step's excess). Claimed by `claimDue`. It is neither
+    /// collateral nor set against a debt; the row stays while either figure is over 0.
+    pub due: [u64; 2],
 }
 
 /// A person's request to leave a pool.
@@ -411,6 +419,8 @@ pub enum Action2 {
     ClaimExit { market: u32 },
     /// Rule 18c.
     CancelExit { market: u32 },
+    /// Rule 24: what the pool owes the sender on its position row.
+    ClaimDue { market: u32 },
     /// Rule 19.
     Poke { market: u32 },
     /// Rule 20.
@@ -438,6 +448,7 @@ impl Action2 {
             Action2::Credit { .. } => "credit",
             Action2::ClaimExit { .. } => "claimExit",
             Action2::CancelExit { .. } => "cancelExit",
+            Action2::ClaimDue { .. } => "claimDue",
             Action2::Poke { .. } => "poke",
             Action2::SetOpen { .. } => "setOpen",
             Action2::SetParams { .. } => "setParams",
@@ -454,6 +465,7 @@ impl Action2 {
             | Action2::Credit { market }
             | Action2::ClaimExit { market }
             | Action2::CancelExit { market }
+            | Action2::ClaimDue { market }
             | Action2::Poke { market }
             | Action2::Cover { market, .. }
             | Action2::PayBack { market, .. } => Some(*market),
@@ -486,6 +498,8 @@ pub enum Event2 {
         earn: (u16, i8),
         weak: (u64, u128),
         time: u32,
+        /// `DUE` (19 Dec): the last field.
+        due: u64,
     },
     /// 8.
     /// `turn`: K1's turn (`cover_turn`), which a cover step changes.
@@ -502,6 +516,8 @@ pub enum Event2 {
         held: [u64; 2],
         shares: [u128; 2],
         lend_orders: u16,
+        /// Due from the pool, base and quote (19 Dec): the last two fields.
+        due: [u64; 2],
     },
     /// 12.
     QueueChanged {
@@ -706,6 +722,13 @@ pub struct More {
     /// `(market, token, amount)`. It is not carried; no event says it (event 8's figures are
     /// absolute). For the tests' measure of what lenders forgo.
     pub forgone: Vec<(u32, usize, u64)>,
+    /// 19 Dec (C4, the clock step never refuses for a figure that does not fit): the interest of
+    /// a token that a clock step did not charge because a figure it feeds would pass its type,
+    /// `(market, token, amount)`; `forgone` counts it too. The step check fails such a step.
+    pub unfit: Vec<(u32, usize, u64)>,
+    /// 19 Dec (K4): a cover step's excess that did not fit `DUE[t]` or the position's figure
+    /// and stayed in the reserve, `(account, market, token, amount)`. The step check fails it.
+    pub kept: Vec<(String, u32, usize, u64)>,
     /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
     /// and the cover steps it made (section 6 counts them apart from the action's own row).
     pub clock: (usize, usize),
@@ -807,6 +830,8 @@ pub struct Scratch {
     /// action: (market, the token owed, what the collateral would leave unpaid).
     pub(crate) shorts: Vec<(u32, usize, u64)>,
     pub(crate) forgone: Vec<(u32, usize, u64)>,
+    pub(crate) unfit: Vec<(u32, usize, u64)>,
+    pub(crate) kept: Vec<(String, u32, usize, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -1291,21 +1316,61 @@ impl Run {
             let d = &mut m2.debt[t];
             let i = charges[t];
             if i > 0 {
-                if let Some(sd) = d.sd.checked_add(i) {
-                    // PLANTED (EquityCutOff): the pool takes no cut.
-                    let cut = if f.has(Fault::EquityCutOff) {
-                        0
-                    } else {
-                        p.equity_cut_ppm
-                    };
-                    let il = crate::debt::lenders_part(i, cut, d.lin, d.sd);
-                    d.sd = sd;
-                    if il > 0 {
-                        d.a += ((il as u128) << 64) / d.lin as u128;
+                // PLANTED (EquityCutOff): the pool takes no cut.
+                let cut = if f.has(Fault::EquityCutOff) {
+                    0
+                } else {
+                    p.equity_cut_ppm
+                };
+                let il = crate::debt::lenders_part(i, cut, d.lin, d.sd);
+                let per = if il > 0 {
+                    ((il as u128) << 64) / d.lin as u128
+                } else {
+                    0
+                };
+                let pot = if t == 0 { &mut pool.fx } else { &mut pool.fy };
+                // 19 Dec (the coordinator: THE CLOCK STEP NEVER REFUSES FOR A FIGURE THAT DOES
+                // NOT FIT): one token's interest of one clock step is charged WHOLE OR NOT AT
+                // ALL. If any figure it feeds (`SD`, the pot, `OWED`, `A`) would pass its type,
+                // none of it is charged and nothing of it is booked anywhere; the model's
+                // measure `forgone` has the amount and `unfit` names it for the step check.
+                // The other token is judged on its own.
+                let fits = [
+                    d.sd.checked_add(i).is_some(),
+                    pot.checked_add(i - il).is_some(),
+                    d.owed.checked_add(il).is_some(),
+                    d.a.checked_add(per).is_some(),
+                ];
+                if f.has(Fault::ClockFigureUnchecked) {
+                    // PLANTED: only `SD` is asked (the rule before); the other adds refuse.
+                    if fits[0] {
+                        d.sd += i;
+                        d.a = d.a.checked_add(per).ok_or("overflow")?;
+                        d.owed = d.owed.checked_add(il).ok_or("overflow")?;
+                        *pot = add(*pot, i - il)?;
+                    }
+                } else if fits == [true; 4] {
+                    d.sd += i;
+                    d.a += per;
+                    d.owed += il;
+                    *pot += i - il;
+                } else if f.has(Fault::InterestHalfCharged) {
+                    // PLANTED: charged figure by figure, wherever it fits.
+                    if fits[0] {
+                        d.sd += i;
+                    }
+                    if fits[1] {
+                        *pot += i - il;
+                    }
+                    if fits[2] {
                         d.owed += il;
                     }
-                    let pot = if t == 0 { &mut pool.fx } else { &mut pool.fy };
-                    *pot = add(*pot, i - il)?;
+                    if fits[3] {
+                        d.a += per;
+                    }
+                } else {
+                    self.x2.forgone.push((mk, t, i));
+                    self.x2.unfit.push((mk, t, i));
                 }
             }
             // C3: only while BORROW is open.
@@ -1634,11 +1699,74 @@ impl Run {
             s.borrows += 1;
             s.owing.insert(key.clone(), s.borrows);
         }
-        if p == Position::default() {
+        // (19 Dec: a row that holds a due figure stays. PLANTED (DueRowRemoved): it goes.)
+        let empty = if self.m.faults.has(Fault::DueRowRemoved) {
+            Position {
+                due: [0, 0],
+                ..p.clone()
+            } == Position::default()
+        } else {
+            p == Position::default()
+        };
+        let s = &mut self.m.s2;
+        if empty {
             s.positions.remove(&key);
         } else {
             s.positions.insert(key, p);
         }
+    }
+
+    /// RULE 24, `claimDue(market)` (run 5, 19 Dec; the coordinator's "no action fails
+    /// because the POOL row cannot make a payment that is not the action's purpose"): the
+    /// sender is paid what the pool owes it on its position row, POOL -> SPOT (`"due"`),
+    /// WHOLE OR WAIT A TOKEN: a figure the row holds whole is paid, one it does not hold
+    /// waits. `no market`; C1 (the figures and the row are read AFTER the clock step and its
+    /// covers, as every figure an action decides on); nothing due: `nothing to claim`;
+    /// something due and neither token paid: `pool is lent out`. At most 2 transfers. No
+    /// bit of `open` closes it: a payment owed is never closed.
+    /// PLANTED (DueClaimUnasked): the row is not asked; the transfer fails in the ledger.
+    /// PLANTED (DuePaidInPart): what the row holds of a figure is paid.
+    fn claim_due(&mut self, mk: u32) -> R<()> {
+        let Some(m) = self.m.markets.get(&mk).cloned() else {
+            return no("no market");
+        };
+        self.clock_step(mk)?;
+        let f = self.f();
+        let who = self.sender.clone();
+        let mut p = self.position_of(&who, mk);
+        if p.due == [0, 0] {
+            return no("nothing to claim");
+        }
+        let mut paid = false;
+        for (t, token) in [m.base, m.quote].into_iter().enumerate() {
+            let row = self.m.ledger.balance(&Address::pool(mk), token);
+            let pays = if row >= p.due[t] || f.has(Fault::DueClaimUnasked) {
+                p.due[t]
+            } else if f.has(Fault::DuePaidInPart) {
+                row
+            } else {
+                0
+            };
+            if pays == 0 {
+                continue;
+            }
+            p.due[t] -= pays;
+            let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+            d.due = d.due.checked_sub(pays).ok_or("fault: pool due")?;
+            self.send(
+                token,
+                Address::pool(mk),
+                Address::spot(&who),
+                pays,
+                Data::new("due", mk),
+            )?;
+            paid = true;
+        }
+        if !paid {
+            return no("pool is lent out");
+        }
+        self.put_position_of(&who, mk, p);
+        Ok(())
     }
 
     fn put_position(&mut self, mk: u32, p: Position) {
@@ -1686,6 +1814,7 @@ impl Run {
             Action2::Credit { market } => self.credit(*market).map(|_| Answer::None),
             Action2::ClaimExit { market } => self.claim_exit(*market, false).map(|_| Answer::None),
             Action2::CancelExit { market } => self.claim_exit(*market, true).map(|_| Answer::None),
+            Action2::ClaimDue { market } => self.claim_due(*market).map(|_| Answer::None),
             Action2::Poke { market } => {
                 // Rule 19: C1 and nothing else.
                 if !self.m.markets.contains_key(market) {
@@ -1929,6 +2058,17 @@ impl Run {
                 return no(self.lender_text2(mk));
             }
             borrowed = pay - p.held[pays];
+            // 19 Dec (a finding of the audit of what the ledger can refuse): THE BORROW IS
+            // THE TAKE'S MEANS, AND THE POOL ROW HOLDS IT OR THE TAKE IS `pool is lent out`.
+            // The row holds `R - SD` and what the pool owes; M4 (d), read after the legs,
+            // counts what the take's own pool legs pay in, so it is not the row's test.
+            // PLANTED (BorrowRowUnasked): not asked; the transfer fails in the ledger.
+            let token = [self.m.markets[&mk].base, self.m.markets[&mk].quote][pays];
+            if self.m.ledger.balance(&Address::pool(mk), token) < borrowed
+                && !self.f().has(Fault::BorrowRowUnasked)
+            {
+                return no("pool is lent out");
+            }
             self.borrow(mk, pays, &mut p, borrowed)?;
         }
         self.pay_legs(mk, buy, &l, 0)?;
@@ -2513,6 +2653,7 @@ impl Run {
                         d.lin,
                         d.owed,
                         d.earn_edge,
+                        d.due,
                     )
                 };
                 if figures(d) == figures(&b.debt[t]) && weak == was.weak_figures(*mk, t) {
@@ -2540,6 +2681,7 @@ impl Run {
                     earn,
                     weak,
                     time: m2.time,
+                    due: d.due,
                 });
             }
         }
@@ -2646,6 +2788,7 @@ impl Run {
                 held: p.held,
                 shares: p.ds,
                 lend_orders: p.lend_orders,
+                due: p.due,
             });
         }
         // 14.
@@ -2703,6 +2846,8 @@ impl Run {
             looked: std::mem::take(&mut self.x2.looked),
             losses: std::mem::take(&mut self.x2.losses),
             forgone: std::mem::take(&mut self.x2.forgone),
+            unfit: std::mem::take(&mut self.x2.unfit),
+            kept: std::mem::take(&mut self.x2.kept),
             clock: self.x2.clock_k1,
             out: self.x2.out_k1,
             leaver: self.x2.leaver,

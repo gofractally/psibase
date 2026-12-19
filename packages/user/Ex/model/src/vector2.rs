@@ -149,6 +149,7 @@ pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
         "credit" => Action2::Credit { market: market()? },
         "claimExit" => Action2::ClaimExit { market: market()? },
         "cancelExit" => Action2::CancelExit { market: market()? },
+        "claimDue" => Action2::ClaimDue { market: market()? },
         "poke" => Action2::Poke { market: market()? },
         "setOpen" => Action2::SetOpen {
             bits: small(a, "bits")?,
@@ -200,6 +201,7 @@ pub fn action_json(a: &Action2) -> (&'static str, Value) {
         Action2::Credit { market }
         | Action2::ClaimExit { market }
         | Action2::CancelExit { market }
+        | Action2::ClaimDue { market }
         | Action2::Poke { market } => json!({ "market": market }),
         Action2::SetOpen { bits } => json!({ "bits": bits }),
         Action2::SetParams { market, params } => {
@@ -236,6 +238,7 @@ pub fn event2(e: &Event2) -> Value {
             earn,
             weak,
             time,
+            due,
         } => (
             "debtChanged",
             json!([
@@ -253,7 +256,8 @@ pub fn event2(e: &Event2) -> Value {
                 earn.1,
                 s(weak.0),
                 s(weak.1),
-                time
+                time,
+                s(due)
             ]),
         ),
         Event2::ClockChanged {
@@ -268,6 +272,7 @@ pub fn event2(e: &Event2) -> Value {
             held,
             shares,
             lend_orders,
+            due,
         } => (
             "positionChanged",
             json!([
@@ -277,7 +282,9 @@ pub fn event2(e: &Event2) -> Value {
                 s(held[1]),
                 s(shares[0]),
                 s(shares[1]),
-                lend_orders
+                lend_orders,
+                s(due[0]),
+                s(due[1])
             ]),
         ),
         Event2::QueueChanged {
@@ -509,7 +516,7 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
                 let weakest = if weak == (0, 0) { Value::Null } else { json!({ "collateral": s(weak.0), "shares": s(weak.1) }) };
                 // PLANTED (LostUnanswered): the query answers nothing lost.
                 let lost = if m.faults.has(crate::Fault::LostUnanswered) { 0 } else { d.lost };
-                json!({ "token": token, "debt": s(d.sd), "shares": s(d.ds), "ratePpm": d.rate, "stepped": d.stepped, "noticeUntil": d.notice_until, "acc": s(d.a), "lendIn": s(d.lin), "owed": s(d.owed), "lost": s(lost), "earning": earning, "weakest": weakest })
+                json!({ "token": token, "debt": s(d.sd), "shares": s(d.ds), "ratePpm": d.rate, "stepped": d.stepped, "noticeUntil": d.notice_until, "acc": s(d.a), "lendIn": s(d.lin), "owed": s(d.owed), "lost": s(lost), "earning": earning, "weakest": weakest, "due": s(d.due) })
             }).collect();
             queries.push(json!({
                 "query": format!("public {{ market(id: {id}) {{ debt {{ token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning {{ m x }} weakest {{ collateral shares }} }} }} }}"),
@@ -566,8 +573,8 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
     }
     for ((account, market), p) in &st.positions {
         queries.push(json!({
-            "query": format!("me(user: \"{account}\") {{ position(market: {market}) {{ held {{ base quote }} debtShares lendOrders }} }}"),
-            "answer": { "me": { "position": { "held": { "base": s(p.held[0]), "quote": s(p.held[1]) }, "debtShares": [s(p.ds[0]), s(p.ds[1])], "lendOrders": p.lend_orders } } }
+            "query": format!("me(user: \"{account}\") {{ position(market: {market}) {{ held {{ base quote }} debtShares lendOrders due {{ base quote }} }} }}"),
+            "answer": { "me": { "position": { "held": { "base": s(p.held[0]), "quote": s(p.held[1]) }, "debtShares": [s(p.ds[0]), s(p.ds[1])], "lendOrders": p.lend_orders, "due": { "base": s(p.due[0]), "quote": s(p.due[1]) } } } }
         }));
     }
     // The two MARGIN rows of everybody who has one, read from Tokens.
@@ -609,7 +616,7 @@ pub const RULES2: &[&str] = &[
     "P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19",
     "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2",
     "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14", "C6", "W", "L1", "L2",
-    "6L", "7L", "16", "16b", "I11", "I15",
+    "6L", "7L", "16", "16b", "I11", "I15", "24", "I19",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
@@ -688,8 +695,10 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
     ("claim", "pool is lent out"),
-    ("cancel", "pool is lent out"),
-    ("cancelAll", "pool is lent out"),
+    ("take", "pool is lent out"),
+    ("claimDue", "no market"),
+    ("claimDue", "nothing to claim"),
+    ("claimDue", "pool is lent out"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),
     ("giveNotice", "not lendable"),

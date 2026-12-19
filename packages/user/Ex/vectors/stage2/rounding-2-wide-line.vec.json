@@ -165,7 +165,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "1000000000", "0", "0", "0", 0]
+            "fields": ["bob", 1, "1000000000", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -196,7 +196,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "50110608645", "215223425312929873920", 50000, 1000, 0, "0", "0", "0", 0, 0, "1500000000", "215223425312929873920", 1005]
+            "fields": [1, 2, "50110608645", "215223425312929873920", 50000, 1000, 0, "0", "0", "0", 0, 0, "1500000000", "215223425312929873920", 1005, "0"]
           },
           {
             "name": "levelChanged",
@@ -219,7 +219,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "1500000000", "0", "0", "215223425312929873920", 0]
+            "fields": ["bob", 1, "1500000000", "0", "0", "215223425312929873920", 0, "0", "0"]
           }
         ]
       }
@@ -247,11 +247,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "50110608724", "215223425312929873920", 50000, 1000, 0, "0", "0", "0", 0, 0, "540446580", "215223425312929873920", 1006]
+            "fields": [1, 2, "50110608724", "215223425312929873920", 50000, 1000, 0, "0", "0", "0", 0, 0, "540446580", "215223425312929873920", 1006, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "540446580", "0", "0", "215223425312929873920", 0]
+            "fields": ["bob", 1, "540446580", "0", "0", "215223425312929873920", 0, "0", "0"]
           }
         ]
       }
@@ -350,8 +350,8 @@
           "public": {
             "market": {
               "debt": [
-                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "50110608724", "shares": "215223425312929873920", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "540446580", "shares": "215223425312929873920" } }
+                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
+                { "token": 2, "debt": "50110608724", "shares": "215223425312929873920", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "540446580", "shares": "215223425312929873920" }, "due": "0" }
               ]
             }
           }
@@ -374,13 +374,14 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "540446580", "quote": "0" },
               "debtShares": ["0", "215223425312929873920"],
-              "lendOrders": 0
+              "lendOrders": 0,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }

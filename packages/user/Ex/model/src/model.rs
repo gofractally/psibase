@@ -328,6 +328,7 @@ impl Data {
             "cover" => "Margin cover",
             "reward" => "Cover reward",
             "interest" => "Lending interest",
+            "due" => "Owed by the pool",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -766,9 +767,31 @@ impl Run {
             kind::QUEUE => terms::QUEUE,
             _ => terms::OWN,
         };
-        self.m
+        if let Err(text) = self
+            .m
             .ledger
-            .transfer(EX, token, &from, &to, amount, stated)?;
+            .transfer(EX, token, &from, &to, amount, stated)
+        {
+            // 19 Dec (the coordinator's audit of what can stop a cover step): THE LEDGER'S
+            // REFUSAL OF A TRANSFER THAT IS NOT THE SENDER'S OWN PAYMENT IS AN ALARM,
+            // `fault: row`, never a refusal in the ledger's words: no rule lets a row of
+            // `ex` run short, and the streams hold every `fault:` to never fire on honest
+            // input (an emptied POOL row under a cover's excess would have been caught so).
+            // The sender's own payment: a debit of its SPOT row, or of its MARGIN row
+            // outside a cover step; its refusal keeps the ledger's words.
+            // A credit the sender's own SPOT row cannot take (`overflow`: a row a by-hand
+            // state filled to the top of its type) is the sender's own matter as well: it
+            // refuses that sender's action alone, in the word rule 4c's line names.
+            let own = (from.beneficiary == self.sender
+                && (from.is_spot() || (from.is_margin() && self.x2.covering.is_none())))
+                || (text == "overflow" && to.is_spot() && to.beneficiary == self.sender);
+            // PLANTED (RowAlarmOff): the ledger's words, whoever's payment it is.
+            return if own || self.f().has(Fault::RowAlarmOff) {
+                Err(text)
+            } else {
+                no("fault: row")
+            };
+        }
         for a in [&from, &to] {
             if a.kind == kind::PAID {
                 self.paid.insert(a.tag as u32);
@@ -1925,10 +1948,16 @@ impl Run {
         if !self.leave2(id)? {
             return Ok(());
         }
-        let interest = self.interest_due2(id)?;
+        // THE DUE FIGURE (19 Dec): a lender free to leave leaves. The interest is paid whole
+        // when the POOL row holds it, else all of it is owed to the account (`claimDue`).
+        // PLANTED (DueCancelRefused): refused as before.
+        let interest = self.interest_now2(id);
+        if self.f().has(Fault::DueCancelRefused) && !self.row_pays2(id, interest) {
+            return no("pool is lent out");
+        }
         self.settle(id, true)?;
         if !self.f().has(Fault::CancelKeepsInterest) {
-            self.pay_interest2(id, interest)?;
+            self.leave_interest2(id, interest)?;
         }
         Ok(())
     }
@@ -2004,9 +2033,12 @@ impl Run {
                     continue;
                 }
             }
-            let interest = self.interest_due2(id)?;
+            let interest = self.interest_now2(id);
+            if f.has(Fault::DueCancelRefused) && !self.row_pays2(id, interest) {
+                return no("pool is lent out");
+            }
             self.settle(id, true)?;
-            self.pay_interest2(id, interest)?;
+            self.leave_interest2(id, interest)?;
             self.lend_gone2(id);
             done += 1;
         }
@@ -2024,12 +2056,31 @@ impl Run {
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
         // 7L (stage 2): `claim` also pays an order of kind LEND its interest.
-        let interest = self.interest_due2(id)?;
-        if !self.settle(id, false)? && interest == 0 {
+        // THE DUE FIGURE (19 Dec): stage 1's part is made whatever the POOL row holds: the
+        // proceeds are the owner's and are in the PAID row. The interest is paid whole when
+        // the row holds it; else it waits: on the account's figure when the order is
+        // removed, on the order when the order stays. `pool is lent out` only for a claim
+        // that would do nothing else. PLANTED (ClaimRefusedWhole): refused whole, as before.
+        let interest = self.interest_now2(id);
+        let pays = self.row_pays2(id, interest);
+        if !pays && self.f().has(Fault::ClaimRefusedWhole) {
+            return no("pool is lent out");
+        }
+        let did = self.settle(id, false)?;
+        if !did && interest == 0 {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");
         }
-        self.pay_interest2(id, interest)
+        if pays {
+            return self.pay_interest2(id, interest);
+        }
+        if !did {
+            return no("pool is lent out");
+        }
+        if !self.m.orders.contains_key(&id) {
+            self.owe_interest2(id, interest)?;
+        }
+        Ok(())
     }
 
     // Rule 4.

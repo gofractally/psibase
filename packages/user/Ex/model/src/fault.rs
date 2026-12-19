@@ -5,7 +5,7 @@
 macro_rules! faults {
     ($($name:ident = $family:literal, $what:literal;)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-        #[repr(u8)]
+        #[repr(u16)]
         pub enum Fault { $($name),* }
         impl Fault {
             pub const ALL: &'static [Fault] = &[$(Fault::$name),*];
@@ -299,16 +299,39 @@ faults! {
     EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
     ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
+    // THE DUE FIGURE (run 5, 19 Dec): no action fails because the POOL row cannot make a
+    // payment that is not the action's purpose; what the row cannot pay is owed to the
+    // account on its position row and claimed by `claimDue`.
+    DueCancelRefused = "due", "a lend order's `cancel` or `cancelAll` is refused `pool is lent out` while the POOL row is short of the order's interest (the rule before the due figure)";
+    DueInterestDropped = "due", "a leaving lend order's interest that the POOL row cannot pay leaves `OWED` and is written nowhere";
+    DueOwedKept = "due", "a leaving lend order's unpaid interest goes to the account's due figure and `OWED` still counts it";
+    DuePaidInPart = "due", "`claimDue` pays what the POOL row holds of a figure, not the whole of it or none";
+    DueClaimUnasked = "due", "`claimDue` does not ask whether the POOL row holds the figure (the transfer fails in the ledger)";
+    DueRowRemoved = "due", "a position row that holds nothing but a due figure is removed";
+    ExcessUntested = "due", "a cover step sends its excess out of the POOL row without asking whether the row holds it (the rule before: one emptied row stops the market)";
+    ExcessDropped = "due", "a cover step's excess that the POOL row cannot pay is written nowhere";
+    ExcessOwedHeld = "due", "a cover step's excess that is left owed is counted in the position's holding too";
+    ClaimRefusedWhole = "due", "a `claim` that has proceeds to pay or an order to remove is refused whole, `pool is lent out`, while the POOL row is short of the order's interest (the rule before)";
+    BorrowRowUnasked = "due", "a margin take's borrow is sent without asking whether the POOL row holds it: where it does not the take is refused in the ledger's words (the alarm `fault: row`), not `pool is lent out`";
+    RowAlarmOff = "", "the alarm `fault: row` is taken out: the ledger's refusal of a transfer that is not the sender's own payment comes back in the ledger's words, as before 19 Dec (the streams let it pass as a refusal)";
+    ClockFigureUnchecked = "", "C4 asks only whether `SD` takes the interest (the rule before 19 Dec): where the pot, `OWED` or `A` would pass its type the clock step answers `overflow`, and with it every action of the market";
+    InterestHalfCharged = "", "interest that does not fit one of the figures it feeds is charged figure by figure, wherever it fits (the debt charged and the pot not credited)";
+    ExcessFitUnasked = "", "a cover step's owed excess is added to `DUE` and the position's figure unasked: where it does not fit the cover step answers `overflow`";
+    ExcessKeptDropped = "", "an excess that does not fit `DUE` is written nowhere: it does not stay in the reserve it was raised from";
 }
 
-/// A set of planted faults (the enum has more than 128 of them).
+/// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
+/// set: yes"): the enum counts in a `u16` and the set holds `Faults::ROOM` (512) of them;
+/// it held 256 and stood at 254. Nothing else changed: a set is still a `Copy` value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub [u128; 2]);
+pub struct Faults(pub [u128; 4]);
 
 impl Faults {
-    pub const NONE: Faults = Faults([0, 0]);
+    pub const NONE: Faults = Faults([0; 4]);
+    /// How many faults a set can hold.
+    pub const ROOM: usize = 4 * 128;
     fn place(f: Fault) -> (usize, u128) {
-        let i = f as u8 as usize;
+        let i = f as u16 as usize;
         (i / 128, 1u128 << (i % 128))
     }
     pub fn has(self, f: Fault) -> bool {
@@ -329,3 +352,6 @@ impl Faults {
         Faults::NONE.with(f)
     }
 }
+
+// The set has room for every fault (a build fails here before a fault could fall outside it).
+const _: () = assert!(Fault::ALL.len() <= Faults::ROOM);

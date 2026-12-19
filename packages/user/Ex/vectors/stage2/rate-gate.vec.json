@@ -144,11 +144,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", 50000, 19001, 0, "0", "0", "0", 0, 0, "0", "0", 20801]
+            "fields": [1, 1, "0", "0", 50000, 19001, 0, "0", "0", "0", 0, 0, "0", "0", 20801, "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", 50000, 19001, 0, "0", "0", "0", 0, 0, "0", "0", 20801]
+            "fields": [1, 2, "0", "0", 50000, 19001, 0, "0", "0", "0", 0, 0, "0", "0", 20801, "0"]
           }
         ]
       }
@@ -169,11 +169,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", 47500, 22601, 0, "0", "0", "0", 0, 0, "0", "0", 22601]
+            "fields": [1, 1, "0", "0", 47500, 22601, 0, "0", "0", "0", 0, 0, "0", "0", 22601, "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", 47500, 22601, 0, "0", "0", "0", 0, 0, "0", "0", 22601]
+            "fields": [1, 2, "0", "0", 47500, 22601, 0, "0", "0", "0", 0, 0, "0", "0", 22601, "0"]
           }
         ]
       }
@@ -268,11 +268,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [2, 1, "0", "0", 47500, 26202, 0, "0", "0", "0", 0, 0, "0", "0", 26202]
+            "fields": [2, 1, "0", "0", 47500, 26202, 0, "0", "0", "0", 0, 0, "0", "0", 26202, "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [2, 2, "0", "0", 47500, 26202, 0, "0", "0", "0", 0, 0, "0", "0", 26202]
+            "fields": [2, 2, "0", "0", 47500, 26202, 0, "0", "0", "0", 0, 0, "0", "0", 26202, "0"]
           }
         ]
       }
@@ -344,11 +344,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", 50000, 40004, 0, "0", "0", "0", 0, 0, "0", "0", 43603]
+            "fields": [1, 1, "0", "0", 50000, 40004, 0, "0", "0", "0", 0, 0, "0", "0", 43603, "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", 50000, 40004, 0, "0", "0", "0", 0, 0, "0", "0", 43603]
+            "fields": [1, 2, "0", "0", 50000, 40004, 0, "0", "0", "0", 0, 0, "0", "0", 43603, "0"]
           }
         ]
       }
@@ -369,11 +369,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", 47500, 43604, 0, "0", "0", "0", 0, 0, "0", "0", 43604]
+            "fields": [1, 1, "0", "0", 47500, 43604, 0, "0", "0", "0", 0, 0, "0", "0", 43604, "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", 47500, 43604, 0, "0", "0", "0", 0, 0, "0", "0", 43604]
+            "fields": [1, 2, "0", "0", 47500, 43604, 0, "0", "0", "0", 0, 0, "0", "0", 43604, "0"]
           }
         ]
       }
@@ -469,8 +469,8 @@
           "public": {
             "market": {
               "debt": [
-                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 43604, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 43604, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null }
+                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 43604, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
+                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 43604, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" }
               ]
             }
           }
@@ -508,8 +508,8 @@
           "public": {
             "market": {
               "debt": [
-                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 26202, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 26202, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null }
+                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 26202, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
+                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 26202, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" }
               ]
             }
           }

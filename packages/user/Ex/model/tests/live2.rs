@@ -90,7 +90,7 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
         (
             Fault::LostUntold,
             "loss-reaches-lost",
-            "lost: 0 }, read Some(",
+            "lost: 0, due: 0 }, read Some(",
         ),
         // 2e: a level's lend figures are pictured from event 9, an order's from event 11.
         (

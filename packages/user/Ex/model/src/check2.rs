@@ -25,14 +25,15 @@ fn fail<T>(text: String) -> Result<T, String> {
 }
 
 /// I1': what the POOL row of a market holds beside `R + F`, per token:
-/// `- SD + OWED + EXITDUE - LOST`.
+/// `- SD + OWED + EXITDUE + DUE - LOST` (`DUE`: 19 Dec, what the row owes accounts on
+/// their position rows).
 pub fn pool_more(m: &Model, market: u32) -> [i128; 2] {
     let Some(m2) = m.s2.markets.get(&market) else {
         return [0, 0];
     };
     [0, 1].map(|t| {
         let d = &m2.debt[t];
-        d.owed as i128 + d.exit_due as i128 - d.sd as i128 - d.lost as i128
+        d.owed as i128 + d.exit_due as i128 + d.due as i128 - d.sd as i128 - d.lost as i128
     })
 }
 
@@ -733,6 +734,20 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             if unclaimed > d.owed as u128 {
                 return fail(format!("I11: market {id} token {t}: the lend orders may claim {unclaimed} of interest, OWED is {}", d.owed));
             }
+            // I19 (19 Dec, THE DUE FIGURE): `DUE[t]` is the sum of what the market's
+            // positions are due from the pool, to the atom.
+            let due: u128 = s
+                .positions
+                .iter()
+                .filter(|((_, market), _)| market == id)
+                .map(|(_, p)| p.due[t] as u128)
+                .sum();
+            if due != d.due as u128 {
+                return fail(format!(
+                    "I19: market {id} token {t}: DUE is {}, the positions are due {due}",
+                    d.due
+                ));
+            }
             // (I8's first sentence, `R[t] >= SD[t]`, is checked by the step: `check_step`.)
         }
         // I5', the queue's row.
@@ -973,6 +988,8 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
             | Action2::SetParams { .. } => kc,
             Action2::Credit { .. } => 2 + kc,
             Action2::ClaimExit { .. } => 3 + kc,
+            // Rule 24: one payment a token.
+            Action2::ClaimDue { .. } => 2 + kc,
             Action2::CancelExit { .. } => 4 + kc,
             // Section 6, with a look's repayment (M2) beside each step; and K1c's before it.
             Action2::Cover { market, max } => before.s2.markets.get(market).map_or(0, |m2| {
@@ -998,11 +1015,28 @@ pub fn check_step(
         Action::TokensTransfer { .. } | Action::TokensSetReject { .. }
     );
     let margin_mode = matches!(action, Action::Take { mode, .. } if *mode != 0);
+    // 19 Dec (the coordinator): A FIGURE THAT DOES NOT FIT IS A FAILED STEP, like a default
+    // under I16, wherever a step check runs (the streams, the vectors' runner). The engine
+    // goes on (C4: the token's interest of that clock step is not charged; K4: the excess
+    // stays in the reserve); no play at a real supply reaches either, and a stream that did
+    // would stop here and say so.
+    if let Some((mk, t, amount)) = out.more.unfit.first() {
+        return fail(format!(
+            "C4: market {mk} token {t}: {amount} of interest was not charged: a figure it feeds would not fit"
+        ));
+    }
+    if let Some((who, mk, t, amount)) = out.more.kept.first() {
+        return fail(format!(
+            "K4: {who} market {mk} token {t}: an excess of {amount} did not fit what the pool owes and stayed in the reserve"
+        ));
+    }
     let moves = matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. });
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));
     // Rule 15 and I17 (run 5): no action leaves its sender's position weaker untested.
     never_weaker(before, sender, action, after, out)?;
+    // I19's step (19 Dec): what an account is due from the pool moves only by its rules.
+    due_moves(before, sender, action, after, out, named)?;
     // I18 (run 5, C of 21:50): a lend order's leaving leaves nobody outside.
     leaving_leaves_inside(before, after)?;
     // H of 22:30, THE SERVICE'S RULE (a state made by hand, `config.noBooking`): NOTHING IS
@@ -1671,6 +1705,123 @@ pub fn check_step(
             if sd - r > most {
                 return fail(format!(
                     "I8: market {id} token {t}: the reserve {r} is under what is lent, {sd}, by more than it was with the clock step's interest and the covers' rounding ({most})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// I19's step (19 Dec, THE DUE FIGURE), by the transfers and the cover steps alone:
+/// - a figure FALLS only in its owner's `claimDue` of that market, TO NOTHING (whole or
+///   wait), and the owner is paid exactly the fall, POOL -> SPOT (`"due"`); no other
+///   transfer says `"due"`;
+/// - a figure RISES only by (1) what the account's cover steps of this action raised over
+///   the debt and no transfer POOL -> MARGIN paid (the excess is paid whole or owed
+///   whole: a step is one or the other), and (2) for the SENDER of a `cancel`, `cancelAll`
+///   or `claim` that took a lend order of its own off the book, that order's interest.
+fn due_moves(
+    before: &Model,
+    sender: &str,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+    named: Option<u32>,
+) -> Result<(), String> {
+    let claims = match action {
+        Action::Two(Action2::ClaimDue { market }) => Some(*market),
+        _ => None,
+    };
+    let mut paid = [0u64; 2];
+    for t in &out.transfers {
+        if t.data.w != "due" {
+            continue;
+        }
+        let (Some(market), Some(m)) = (claims, claims.and_then(|mk| before.markets.get(&mk)))
+        else {
+            return fail(format!("I19: a payment `due` in {action:?}"));
+        };
+        if t.from != Address::pool(market) || t.to != Address::spot(sender) {
+            return fail(format!("I19: a payment `due` {} -> {}", t.from, t.to));
+        }
+        match [m.base, m.quote].iter().position(|token| *token == t.token) {
+            Some(place) => paid[place] += t.amount,
+            None => return fail(format!("I19: a payment `due` of token {}", t.token)),
+        }
+    }
+    let leaves = matches!(
+        action,
+        Action::Cancel { .. } | Action::CancelAll { .. } | Action::Claim { .. }
+    ) && before.s2.lend_orders.iter().any(|(id, lo)| {
+        lo.owner == sender && Some(lo.key.0) == named && !after.orders.contains_key(id)
+    });
+    let keys: std::collections::BTreeSet<&(String, u32)> = before
+        .s2
+        .positions
+        .keys()
+        .chain(after.s2.positions.keys())
+        .collect();
+    for key in keys {
+        let was = before.s2.positions.get(key).map_or([0, 0], |p| p.due);
+        let is = after.s2.positions.get(key).map_or([0, 0], |p| p.due);
+        let Some(m) = after.markets.get(&key.1) else {
+            continue;
+        };
+        for (t, token) in [m.base, m.quote].into_iter().enumerate() {
+            let own_claim = claims == Some(key.1) && key.0 == sender;
+            // What its cover steps left owed: each step's excess, less what was sent.
+            let steps = out
+                .more
+                .covers
+                .iter()
+                .filter(|c| c.account == key.0 && c.market == key.1 && c.t == t);
+            let mut owed_by_steps = 0u64;
+            let mut sent: u64 = out
+                .transfers
+                .iter()
+                .filter(|x| {
+                    x.data.w == "cover"
+                        && x.token == token
+                        && x.from == Address::pool(key.1)
+                        && x.to == Address::margin(&key.0, key.1)
+                })
+                .map(|x| x.amount)
+                .sum();
+            for c in steps {
+                let excess = c.raised.saturating_sub(c.debt);
+                if sent >= excess {
+                    sent -= excess;
+                } else if sent == 0 {
+                    owed_by_steps += excess;
+                } else {
+                    return fail(format!(
+                        "I19: {} market {} token {t}: a cover step's excess of {excess} was paid in part ({sent})",
+                        key.0, key.1
+                    ));
+                }
+            }
+            if is[t] < was[t] {
+                if !own_claim || is[t] != 0 || paid[t] != was[t] - owed_by_steps.min(was[t]) {
+                    return fail(format!(
+                        "I19: {} market {} token {t}: due from the pool fell {} -> {} (paid {}) in {action:?} of {sender}: it falls only in its owner's `claimDue`, whole",
+                        key.0, key.1, was[t], is[t], paid[t]
+                    ));
+                }
+                continue;
+            }
+            if own_claim && paid[t] != 0 {
+                return fail(format!(
+                    "I19: {sender} was paid {} of token {t} as due and its figure did not fall",
+                    paid[t]
+                ));
+            }
+            let rise = is[t] - was[t];
+            let interest = rise.checked_sub(owed_by_steps);
+            let own_leaving = key.0 == sender && Some(key.1) == named && leaves;
+            if interest.is_none() || (interest != Some(0) && !own_leaving) {
+                return fail(format!(
+                    "I19: {} market {} token {t}: due from the pool rose by {rise} in {action:?} of {sender}; its cover steps left {owed_by_steps} owed",
+                    key.0, key.1
                 ));
             }
         }

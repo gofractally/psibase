@@ -72,6 +72,8 @@ pub struct DebtPic {
     pub weak: (u64, u128),
     /// `LOST[t]`: the read's, and what each event 15 said went to it since (run 5).
     pub lost: u64,
+    /// `DUE[t]` (19 Dec): what the POOL row owes accounts on their position rows.
+    pub due: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -207,6 +209,7 @@ impl Picture2 {
                         earn,
                         weak: s.weak_figures(*id, t),
                         lost: d.lost,
+                        due: d.due,
                     },
                 );
             }
@@ -262,6 +265,7 @@ impl Picture2 {
                     earn,
                     weak,
                     time: _,
+                    due,
                 } => {
                     // Event 7 says nothing of LOST: the picture keeps what event 15 said.
                     let lost = self.debts.get(&(market, token)).map_or(0, |d| d.lost);
@@ -279,6 +283,7 @@ impl Picture2 {
                             earn,
                             weak,
                             lost,
+                            due,
                         },
                     );
                 }
@@ -315,11 +320,13 @@ impl Picture2 {
                     held,
                     shares,
                     lend_orders,
+                    due,
                 } => {
                     let p = Position {
                         held,
                         ds: shares,
                         lend_orders,
+                        due,
                     };
                     if p == Position::default() {
                         self.positions.remove(&(account, market));

@@ -899,7 +899,10 @@ impl Run {
         } else {
             self.x2.ahead.clone()
         };
-        let amount = self.cover_amount(who, mk, t, p, ahead);
+        // (A search that fails: the step itself then says so.)
+        let Ok(amount) = self.cover_amount(who, mk, t, p, ahead) else {
+            return false;
+        };
         let mut trial = self.m.run(self.time, &self.sender);
         trial.x2.trial = true;
         trial.x2.covering = Some((who.to_string(), mk));
@@ -1883,24 +1886,24 @@ impl Run {
         least: u64,
         ahead: Option<crate::model::Action>,
         leaving: Option<u64>,
-    ) -> u64 {
+    ) -> R<u64> {
         // (The leaver's-wait trial only.)
         let gone = self.x2.leaving_shares;
         let to_limit = self.m.s2.leaver == crate::stage2::LeaverTrial::ToLimit;
         // (inside or no debt, of size or no debt) after a trial step of `target`.
         let tried =
-            |target: u64| {
+            |target: u64| -> R<(bool, bool)> {
                 let mut trial = self.m.run(self.time, &self.sender);
                 trial.x2.trial = true;
                 trial.x2.covering = Some((who.to_string(), mk));
                 trial.x2.cover_target = Some(target);
                 trial.x2.to_pot = ahead.is_some();
-                match trial.cover_step(who, mk, t, p.clone()) {
+                Ok(match trial.cover_step(who, mk, t, p.clone()) {
                     Ok(true) => {
                         // K1b: the step is one an action's legs cause: they follow it.
                         if let Some(action) = &ahead {
                             if trial.act(action).is_err() {
-                                return (false, true);
+                                return Ok((false, true));
                             }
                         }
                         trial.m.s2.positions.get(&(who.to_string(), mk)).map_or(
@@ -1926,34 +1929,42 @@ impl Run {
                             },
                         )
                     }
-                    _ => (false, true),
-                }
+                    // (The candidate only: a step that waits.)
+                    Ok(false) => (false, true),
+                    // 19 Dec (the coordinator, with the due figure): A TRIAL THAT FAILS IS
+                    // NOT "not inside". No trial is known to fail (the audit in
+                    // CONTRACT-NOTES.md); one that did would be the action's refusal, in its
+                    // words, not a silent cover of the whole debt.
+                    Err(text) => return Err(text),
+                })
             };
-        let ok = |target: u64| tried(target).0;
+        let ok = |target: u64| tried(target).map(|r| r.0);
         let fit = |target: u64| if d - target < least { d } else { target };
         // Point 5: a step that would leave the position owing and under the least
         // position takes the whole debt. PLANTED (CoverLeavesDust): it does not.
-        let whole = |target: u64| {
-            if target < d && !tried(target).1 && !self.f().has(Fault::CoverLeavesDust) {
-                d
-            } else {
-                target
-            }
+        let whole = |target: u64| -> R<u64> {
+            Ok(
+                if target < d && !tried(target)?.1 && !self.f().has(Fault::CoverLeavesDust) {
+                    d
+                } else {
+                    target
+                },
+            )
         };
         let (mut lo, mut hi) = (least.min(d), d);
-        if ok(fit(lo)) {
+        if ok(fit(lo))? {
             return whole(fit(lo));
         }
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
-            if ok(fit(mid)) {
+            if ok(fit(mid))? {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
         if self.f().has(Fault::CoverOneShort) {
-            return fit(lo);
+            return Ok(fit(lo));
         }
         whole(fit(hi))
     }
@@ -1969,7 +1980,7 @@ impl Run {
         t: usize,
         p: &Position,
         ahead: Option<crate::model::Action>,
-    ) -> u64 {
+    ) -> R<u64> {
         let par = self.par(mk);
         let m = &self.m.markets[&mk];
         let d = self.m.debt(mk, t, p.ds[t]);
@@ -1979,7 +1990,7 @@ impl Run {
         if self.f().has(Fault::CoverNotToInside) {
             let old_step = self.m.s2.old_cover_step_ppm as u64;
             let target = d.min((mul_div_ceil(d, old_step, PPM) as u64).max(least));
-            return if d - target < least { d } else { target };
+            return Ok(if d - target < least { d } else { target });
         }
         // Run 5: the least that leaves it inside (`least_cover`).
         self.least_cover(who, mk, t, p, d, least, ahead, self.x2.leaving)
@@ -1998,7 +2009,7 @@ impl Run {
         // K3: the amount a trial was told to try, or `cover_amount`.
         let target = match self.x2.cover_target.take() {
             Some(set) => set,
-            None => self.cover_amount(who, mk, t, &p, self.x2.ahead.clone()),
+            None => self.cover_amount(who, mk, t, &p, self.x2.ahead.clone())?,
         };
         // K4.
         let lq0 = clock::lq(m.x, m.y);
@@ -2055,7 +2066,56 @@ impl Run {
         let repaid = s.raised.min(d);
         self.repay(mk, t, &mut p.ds[t], repaid, false)?;
         let excess = s.raised - repaid;
-        p.held[t] = add(p.held[t], excess)?;
+        // THE DUE FIGURE (19 Dec, the coordinator's "no action fails because the POOL row
+        // cannot make a payment that is not the action's purpose"): the excess is paid
+        // POOL -> MARGIN as before when the row holds it, as the row stands when that
+        // transfer is made (the levels' payments have entered it); else NONE of it is sent:
+        // it is owed to the covered account (`due[t]`, `DUE`) and is not in `held[t]`.
+        // PLANTED (ExcessUntested): sent without asking, the rule before: a row emptied on
+        // purpose stops every cover step, and with it the market.
+        // PLANTED (ExcessDropped): what the row cannot pay is written nowhere.
+        // PLANTED (ExcessOwedHeld): the owed excess is counted in `held[t]` too.
+        let row_then = self.m.ledger.balance(&Address::pool(mk), tokens[t]) as u128
+            + s.fills
+                .iter()
+                .map(|(_, amount)| *amount as u128)
+                .sum::<u128>();
+        let excess_owed = excess > 0 && row_then < excess as u128 && !f.has(Fault::ExcessUntested);
+        if excess_owed {
+            // 19 Dec (the coordinator's ruling of C4 applied here: never a refusal inside K1):
+            // AN EXCESS THAT DOES NOT FIT `DUE[t]` OR THE POSITION'S FIGURE STAYS IN THE
+            // RESERVE `R[t]` IT WAS RAISED FROM. The step is made, the debt repaid whole,
+            // nothing is owed for it. THE ONE PLACE AN ACCOUNT GOES WITHOUT ATOMS THAT WERE
+            // ITS OWN: under what one atom of its collateral fetches, and only with `DUE` of
+            // the token within one excess of 2^64. `kept` names it for the step check, which
+            // fails such a step.
+            // PLANTED (ExcessFitUnasked): not asked; the add answers `overflow`.
+            // PLANTED (ExcessKeptDropped): it does not stay in the reserve either.
+            let all = self.m.s2.markets[&mk].debt[t].due;
+            let fits = p.due[t].checked_add(excess).is_some() && all.checked_add(excess).is_some();
+            if fits || f.has(Fault::ExcessFitUnasked) {
+                if !f.has(Fault::ExcessDropped) {
+                    p.due[t] = add(p.due[t], excess)?;
+                    let debt = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+                    debt.due = add(debt.due, excess)?;
+                }
+            } else {
+                if !f.has(Fault::ExcessKeptDropped) {
+                    let m = self.mk(mk);
+                    if t == 0 {
+                        m.x = add(m.x, excess)?;
+                    } else {
+                        m.y = add(m.y, excess)?;
+                    }
+                }
+                self.x2.kept.push((who.to_string(), mk, t, excess));
+            }
+            if f.has(Fault::ExcessOwedHeld) {
+                p.held[t] = add(p.held[t], excess)?;
+            }
+        } else {
+            p.held[t] = add(p.held[t], excess)?;
+        }
         p.held[c] -= s.sold + s.fee;
         // K5.
         let uncapped = mul_div_floor(s.sold, par.penalty_ppm as u64, PPM) as u64;
@@ -2122,13 +2182,15 @@ impl Run {
             s.to_pool + s.fee + penalty - reward + dust,
             deal("cover").fee(s.fee),
         )?;
-        self.send(
-            tokens[t],
-            Address::pool(mk),
-            me.clone(),
-            excess,
-            deal("cover"),
-        )?;
+        if !excess_owed {
+            self.send(
+                tokens[t],
+                Address::pool(mk),
+                me.clone(),
+                excess,
+                deal("cover"),
+            )?;
+        }
         let payer = if f.has(Fault::RewardFromPool) {
             Address::pool(mk)
         } else if f.has(Fault::CoverFromSpot) {

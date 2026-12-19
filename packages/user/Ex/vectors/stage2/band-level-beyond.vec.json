@@ -335,7 +335,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["erin", 1, "100000000", "0", "0", "0", 0]
+            "fields": ["erin", 1, "100000000", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -378,7 +378,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["erin", 1, "75027694", "2494109776", "0", "0", 0]
+            "fields": ["erin", 1, "75027694", "2494109776", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -542,13 +542,14 @@
         }
       },
       {
-        "query": "me(user: \"erin\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"erin\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "75027694", "quote": "2494109776" },
               "debtShares": ["0", "0"],
-              "lendOrders": 0
+              "lendOrders": 0,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }
