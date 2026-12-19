@@ -800,8 +800,11 @@ try {
             const paid = await costs(two, paying, { pushes: 1 }, `Pay from ${TWO}`);
             check(same(after, { words: `Sent. Paid from @${TWO}.`, kind: "sent-paid" }), `after "Pay from ${TWO}" the page says ${JSON.stringify(after)}`);
             await sentOn(ready, id);
-            // (Who is invited by now, as the chain says it: kept for the steps after, before anything here is held to it.)
-            invitedToA = (await recordOf(page1, A)).invited;
+            // WHAT THE ACCOUNT'S ACTION WROTE: the three are invited, as the chain says it to ONE. (Kept for the steps
+            // after, before it is held to anything.)
+            const record = await recordOf(page1, A);
+            invitedToA = record.invited;
+            check(same(record.invited.map((invite) => invite.split(":").slice(0, 2).join(":")), sorted(INVITED.map((name) => `${name}:view`))) && same(record.members, before.members), `the record of ${A} after the send: ${JSON.stringify(record)}`);
             // THE SECOND READING, on the same page, which nobody loaded again. BETWEEN THE TWO READINGS TWO'S BROWSER
             // PUSHED TWO TRANSACTIONS AND NO OTHER: the account's own send, refused (nobody is billed for it), and
             // TWO's paid send. So what changed on TWO's disk between them is that one transaction's.
@@ -832,11 +835,9 @@ try {
             await drawn.scrollIntoViewIfNeeded();
             await inView(two.page, drawn, `the line of the paid send in ${TWO}'s list`);
             await shot(two, two.page, "5e2-disk-after");
-            // THE CHAIN: closed as executed, BY TWO; and what the account's action wrote: the three are invited.
+            // THE CHAIN: closed as executed, BY TWO (as in 5d: a person is named where a person sent it and paid).
             const ended = await endOf(page1, id);
             check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
-            const record = await recordOf(page1, A);
-            check(same(record.invited.map((invite) => invite.split(":").slice(0, 2).join(":")), sorted(INVITED.map((name) => `${name}:view`))) && same(record.members, before.members), `the record of ${A} after the send: ${JSON.stringify(record)}`);
             check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
             page2 = await backToNew(two);
             await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
