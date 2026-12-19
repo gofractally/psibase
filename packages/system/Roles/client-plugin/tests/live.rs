@@ -345,7 +345,10 @@ fn a_failed_read_is_the_querys_error_until_an_event_or_refresh_reads_again() {
     assert!(host.items(page).is_empty() && host.ended(page).is_none());
     // `refresh` reads again; while it fails it says so, and the error stands.
     let refused = host.refresh().unwrap_err();
-    assert!(refused.contains("the connection to the node was lost"), "{refused}");
+    assert!(
+        refused.contains("the connection to the node was lost"),
+        "{refused}"
+    );
     assert_eq!(host.reads.len(), 2);
     assert!(host.items(page).is_empty());
     // The node is back: the next `refresh` reads, and the rows are answered.
@@ -370,7 +373,10 @@ fn a_failed_read_is_the_querys_error_until_an_event_or_refresh_reads_again() {
     host.node_has(62, now.clone());
     host.block(62, vec![set("alice", "bobs-club", "auth-multi")]);
     assert_eq!(host.reads.len(), 5);
-    assert_eq!(roles.rows(&host.item(page).answer), Value::Array(now.clone()));
+    assert_eq!(
+        roles.rows(&host.item(page).answer),
+        Value::Array(now.clone())
+    );
     // The registry's own refusal is a failure too, in its own sentence.
     host.node.refusal = Some("not authorized: sign in to be answered about yourself".to_string());
     assert!(host.refresh().is_err());
@@ -402,7 +408,10 @@ fn a_failed_read_is_the_querys_error_until_an_event_or_refresh_reads_again() {
         if block == 63 {
             let item = host.item(page);
             assert_eq!(
-                (roles.rows(&item.answer), roles.failure(&item.answer).as_deref()),
+                (
+                    roles.rows(&item.answer),
+                    roles.failure(&item.answer).as_deref()
+                ),
                 (Value::Null, Some(NOT_A_ROLE))
             );
         } else {
@@ -455,7 +464,10 @@ fn only_the_roles_apps_own_view_may_open_a_query_or_refresh() {
     assert_eq!((host.subscriptions.len(), host.reads.len()), (0, 0));
     // The own view is answered.
     let page = host.watch(&roles);
-    assert_eq!(roles.rows(&host.item(page).answer), Value::Array(three_rows()));
+    assert_eq!(
+        roles.rows(&host.item(page).answer),
+        Value::Array(three_rows())
+    );
     assert!(host.refresh().is_ok());
     // THE ONE-SHOT CALL IS AS IT WAS: one plain query of the registry.
     let said: Vec<Role> = psio::from_pssz(
@@ -466,7 +478,11 @@ fn only_the_roles_apps_own_view_may_open_a_query_or_refresh() {
     .unwrap();
     assert_eq!(
         said.iter()
-            .map(|role| (role.account.as_str(), role.level.as_str(), role.via.as_str()))
+            .map(|role| (
+                role.account.as_str(),
+                role.level.as_str(),
+                role.via.as_str()
+            ))
             .collect::<Vec<_>>(),
         [
             ("larimerllc", "approve", ""),
@@ -536,8 +552,7 @@ fn no_place(host: &mut Host) {
 }
 
 #[test]
-fn when_the_node_sends_no_events_the_answer_says_not_followed_and_nothing_is_read_as_time_passes(
-) {
+fn when_the_node_sends_no_events_the_answer_says_not_followed_and_nothing_is_read_as_time_passes() {
     let mut host = Host::start();
     host.hold_subscriptions = true;
     host.node.rows = three_rows();
@@ -648,7 +663,10 @@ fn nobody_signed_in_is_told_so_and_nothing_is_asked() {
     let page = host.watch(&roles);
     let item = host.item(page);
     assert_eq!(roles.rows(&item.answer), Value::Null);
-    assert_eq!(roles.failure(&item.answer).as_deref(), Some("not-signed-in"));
+    assert_eq!(
+        roles.failure(&item.answer).as_deref(),
+        Some("not-signed-in")
+    );
     assert!(!item.followed);
     let refused = host.refresh().unwrap_err();
     assert!(refused.starts_with("not-signed-in: "), "{refused}");

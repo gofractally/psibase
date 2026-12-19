@@ -637,10 +637,7 @@ fn a_person_named_by_more_accounts_than_the_bound_is_answered_the_first_by_accou
             .collect()
     };
     // The first sixty-four by account number, in that order, and "more".
-    assert_eq!(
-        answered(&chain, BOB),
-        (as_answered(&named[..64]), true)
-    );
+    assert_eq!(answered(&chain, BOB), (as_answered(&named[..64]), true));
 
     // The first of them selects another auth service. Its row is still
     // read, in its place, and left out: sixty-three are answered, and the
@@ -652,10 +649,7 @@ fn a_person_named_by_more_accounts_than_the_bound_is_answered_the_first_by_accou
     accounts::Wrapper::push_from(&chain, first)
         .setAuthServ(DELG)
         .get()?;
-    assert_eq!(
-        answered(&chain, BOB),
-        (as_answered(&named[1..64]), true)
-    );
+    assert_eq!(answered(&chain, BOB), (as_answered(&named[1..64]), true));
 
     // Its row cleared, the read begins at the second: the sixty-fifth is
     // answered, the sixty-sixth is not, and the answer still says "more".
@@ -665,18 +659,12 @@ fn a_person_named_by_more_accounts_than_the_bound_is_answered_the_first_by_accou
             .get()?,
         1
     );
-    assert_eq!(
-        answered(&chain, BOB),
-        (as_answered(&named[1..65]), true)
-    );
+    assert_eq!(answered(&chain, BOB), (as_answered(&named[1..65]), true));
     // Sixty-four rows left: whole, and it does not say "more".
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, named[65], 0)
         .get()?;
-    assert_eq!(
-        answered(&chain, BOB),
-        (as_answered(&named[1..65]), false)
-    );
+    assert_eq!(answered(&chain, BOB), (as_answered(&named[1..65]), false));
     Ok(())
 }
 
@@ -904,9 +892,7 @@ fn who_may_act_as_an_account_is_answered_to_anybody(
         .get()?;
 
     let fields = "user authService level owned more";
-    let actor = |user: &str, auth: &str, level: &str, owned: bool| {
-        serde_json::json!({"user": user, "authService": auth, "level": level, "owned": owned, "more": null})
-    };
+    let actor = |user: &str, auth: &str, level: &str, owned: bool| serde_json::json!({"user": user, "authService": auth, "level": level, "owned": owned, "more": null});
     let erin = serde_json::json!([actor("bob", "auth-any", "propose", false)]);
     let alice = serde_json::json!([actor("dave", "auth-any", "view", false)]);
     let of_shop = serde_json::json!([actor("alice", "auth-delg", "approve", true)]);

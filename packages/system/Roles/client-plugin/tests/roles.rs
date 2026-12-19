@@ -92,12 +92,7 @@ use serde_json::{json, Value};
 /// What the registry answers a person who has a role and owns the service
 /// `ex`, which has two sub-accounts.
 fn owner_of_a_service(cut: bool) -> Vec<Value> {
-    let owned = |name: &str| {
-        with(
-            row(name, "auth-delg", "approve"),
-            json!({"owned": true}),
-        )
-    };
+    let owned = |name: &str| with(row(name, "auth-delg", "approve"), json!({"owned": true}));
     vec![
         row("larimerllc", "auth-multi", "approve"),
         with(owned("ex"), json!({"deeper": true})),
@@ -128,7 +123,12 @@ fn an_answer_with_a_services_sub_accounts_is_read_and_they_are_left_out() {
     assert_eq!(accounts(&roles), [("larimerllc", false), ("ex", false)]);
     let ex = &roles[1];
     assert_eq!(
-        (ex.auth_service.as_str(), ex.level.as_str(), ex.owned, ex.deeper),
+        (
+            ex.auth_service.as_str(),
+            ex.level.as_str(),
+            ex.owned,
+            ex.deeper
+        ),
         ("auth-delg", "approve", true, true)
     );
     // CUT, and the registry said so on a sub-account's row, its last: the
