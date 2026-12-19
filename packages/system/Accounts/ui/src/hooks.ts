@@ -7,6 +7,15 @@
 // Which one a build has is the build's choice (`#hooks`); the page never
 // asks. The terminal view keeps the same contract in Rust (cli-view/src/model.rs).
 //
+// THE FLOW IS ONE WAY. What the page SHOWS it WATCHES: a `watch…` is opened
+// once and hands the page every answer, now and again whenever what it
+// selects changes (a `Live` item). What the person DOES is an INTENT
+// (`answerRequest`, `distrust`, `changeSlot`, `saveAbout`): it resolves when
+// it was taken or rejects with the reason, and answers nothing to draw: what
+// became of it comes as the next item of a watch. THERE IS NO READ: no hook
+// answers what something is now, and the page never asks again because
+// something changed.
+//
 // The records of another app's request are the plugin's own
 // (accounts_client_api), field for field.
 //
@@ -54,19 +63,29 @@ export type Listing = {
  */
 export type ServiceState = { known: false } | { known: true; runs: false } | { known: true; runs: true; since?: number; listing?: Listing };
 
+/**
+ * One answer of a watch. `data`: what it selects, as it is now. `error`: it could not be said, in words for a
+ * person (what was shown before stays). `pending`: it includes what the person did here and the network has not
+ * yet said. `followed`: changes made elsewhere arrive by themselves; false: it is as of when the watch was opened
+ * or the person last did something, and the page says "Not live".
+ */
+export type Live<T> = { pending: boolean; followed: boolean; data?: T; error?: string };
+/** Stops a watch: nothing more is handed over. */
+export type Stop = () => void;
+
 /** Another app asks to update an account's service (the plugin's `Asking`). */
 export type Asking = {
     id: string;
     app: string;
     account: string;
-    code_hash: string;
+    codeHash: string;
     size: number;
     /** "Allow <app> to replace the program of <account>?": the plugin's words, shown as they are. */
     question: string;
     /** "Always trust <app> for this": the plugin's words. */
     always: string;
     /** Seconds. */
-    asked_at: number;
+    askedAt: number;
 };
 
 /** An app that is always trusted for an account (the plugin's `TrustedApp`). */
@@ -160,8 +179,6 @@ export type Outcome = { applied: boolean };
 /** How an address names an account and a tab (`AccountsHooks.home.addressing`). */
 export type Addressing = "path" | "fragment";
 
-export type Changed = "requests" | "trusted" | "services" | "profile" | "slots";
-
 export interface AccountsHooks {
     session(): Session;
     /** Now, and at each change. Returns the stop. */
@@ -172,31 +189,31 @@ export interface AccountsHooks {
     /** The time, in seconds. */
     now(): number;
 
-    /** Who the account is. Parts that cannot be said are absent. */
-    profile(account: string): Promise<Profile>;
-    saveAbout(account: string, about: { displayName: string; bio: string }): Promise<void>;
+    // ---- what the page shows: watched ----
 
+    /** Who the account is. Parts that cannot be said are absent. */
+    watchProfile(account: string, onItem: (item: Live<Profile>) => void): Stop;
     /** Its owner and its manager; null: nothing of them can be said (the page then has no such tab). */
-    slots(account: string): Promise<Slots | null>;
-    /** The auth services the network offers, described for `account` (each one's page and panel are for it). */
-    authServices(account: string): Promise<AuthService[]>;
-    /** The account of that name as a person's card; null: there is none. */
-    person(name: string): Promise<Person | null>;
+    watchSlots(account: string, onItem: (item: Live<Slots | null>) => void): Stop;
+    /** The service it runs, and its package in the App Store. */
+    watchServices(account: string, onItem: (item: Live<ServiceState>) => void): Stop;
+    /** The auth services the network offers, described for `account` (each one's page and panel are for it): watched while the person chooses. */
+    watchAuthServices(account: string, onItem: (item: Live<AuthService[]>) => void): Stop;
+    /** The account of that name as a person's card; null: there is none. Watched while the person is asked to confirm it. */
+    watchPerson(name: string, onItem: (item: Live<Person | null>) => void): Stop;
+    /** The requests of other apps that wait for the signed-in person's decision, oldest first. */
+    watchRequests(onItem: (item: Live<Asking[]>) => void): Stop;
+    /** The apps the signed-in person always trusts. */
+    watchTrusted(onItem: (item: Live<TrustedApp[]>) => void): Stop;
+
+    // ---- what the person does: intents ----
+
+    saveAbout(account: string, about: { displayName: string; bio: string }): Promise<void>;
     /** `to` becomes the owner or the manager of `account`. */
     changeSlot(account: string, slot: Slot, to: Choice): Promise<Outcome>;
-
-    /** The service it runs, and its package in the App Store. */
-    services(account: string): Promise<ServiceState>;
-
-    /** The requests of other apps that wait for the person's decision. */
-    requests(): Promise<Asking[]>;
-    pendingRequest(id: string): Promise<Asking | null>;
     answerRequest(id: string, allow: boolean, always: boolean): Promise<void>;
-    trusted(): Promise<TrustedApp[]>;
     distrust(account: string, app: string): Promise<void>;
 
-    /** What was read may have changed: read it again. Returns the stop. */
-    onChange(handler: (what: Changed) => void): () => void;
     /** Another app's request is to be shown now (its id). Returns the stop. */
     onPresent(handler: (request: string) => void): () => void;
 

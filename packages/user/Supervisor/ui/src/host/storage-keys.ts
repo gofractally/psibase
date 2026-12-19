@@ -23,6 +23,10 @@
 //     [chain id, user, app, via, host] (outside-store.ts): which app,
 //     through which app's plugin, may contact which host outside the
 //     network. The user's own setting. No credential.
+//   - `HOST_BACKGROUND_DB` (IndexedDB): the user's switch "May send in the
+//     background" for each app that asked, by [chain id, user, app]
+//     (background-store.ts; ../../../BACKGROUND-SEND.md). The user's own
+//     setting, kept and removed with the list of outside hosts. No credential.
 //   - `HOST_FLOOR_PREFIX`<chain id>:<user> (localStorage; floor-record.ts):
 //     the block of that user's last transaction through the host and the
 //     time its receipt passed, `{ floor, at }`: two numbers. A host started
@@ -46,6 +50,9 @@ export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
 export const HOST_OUTSIDE_DB = "psibase-client-host-outside";
 export const HOST_OUTSIDE_STORE = "allowed";
+/** Also the name of the BroadcastChannel a change of it is said on (background-store.ts `watch`). */
+export const HOST_BACKGROUND_DB = "psibase-client-host-background";
+export const HOST_BACKGROUND_STORE = "apps";
 /** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
 export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
 
@@ -200,6 +207,55 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
         }
     });
 
+/**
+ * The user's switches "Background transactions" (background-store.ts): one app's, of every user and network, or
+ * all. Whoever watches the switches is told (the channel of the database's name). Never rejects.
+ */
+const removeBackground = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the background switches could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_BACKGROUND_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_BACKGROUND_STORE);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(HOST_BACKGROUND_STORE, "readwrite");
+                const store = tx.objectStore(HOST_BACKGROUND_STORE);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, user, app]
+                        if (Array.isArray(at.key) && at.key[2] === app) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => {
+                    db.close();
+                    try {
+                        const told = new BroadcastChannel(HOST_BACKGROUND_DB);
+                        told.postMessage(0);
+                        told.close();
+                    } catch {
+                        /* nobody can be told here: each use reads the switch itself */
+                    }
+                    resolve();
+                };
+                tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
 /** The localStorage item an earlier form of the host wrote. */
 const removeIdentity = () => {
     try {
@@ -255,8 +311,8 @@ const dropTables = (idb: IDBFactory) =>
  *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`:
  *     records of the host's own running and of who was here.
  *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables, the
- *     standing permissions among them), `outside` (the person's list of
- *     outside hosts: their own setting, not a key), `tables` (the tables' database itself). SIGNING OUT
+ *     standing permissions among them), `outside` (the person's own settings the host keeps, neither a key: their
+ *     list of outside hosts, and their switches "Background transactions"), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
  *     act (the sign-in page's "Erase what this browser kept").
  */
@@ -273,7 +329,9 @@ export type HostKept = {
 const browserKept = (): HostKept => {
     const idb = globalThis.indexedDB;
     const each = (remove: (idb: IDBFactory) => Promise<void>) => () => (idb ? remove(idb) : Promise.resolve());
-    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), tables: each(dropTables) };
+    // (`outside`: the person's two settings, one after the other.)
+    const settings = (idb: IDBFactory) => removeOutside(idb).then(() => removeBackground(idb));
+    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(settings), rows: each(removeRows), tables: each(dropTables) };
 };
 
 /**
@@ -311,4 +369,5 @@ export const clearHostState = async (app?: string, kept: HostKept = browserKept(
     await removeRows(idb, app);
     await removeHabits(idb, app);
     await removeOutside(idb, app);
+    await removeBackground(idb, app);
 };

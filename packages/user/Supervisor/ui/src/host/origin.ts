@@ -34,6 +34,19 @@ export const serviceFromOrigin = (callerOrigin: string, mine: string = window.or
 };
 
 /**
+ * The origin of `app`'s pages on this document's own network: this document's
+ * scheme, the app's name, and the rest of this document's host with its port.
+ * What `serviceFromOrigin` reads back as `app`. Undefined for what is not an
+ * app's name, or where this document's origin is none. (`mine` is given only
+ * by tests.)
+ */
+export const originOfApp = (app: string, mine: string = window.origin): string | undefined => {
+    const me = rootOf(mine);
+    if (!me || !me.root || !/^[a-z][a-z0-9-]{0,17}$/.test(app)) return undefined;
+    return `${me.scheme}//${app}.${me.root}`;
+};
+
+/**
  * Whether `origin` is this network's root or one of its apps, in this
  * document's scheme: the origins a supervisor frame takes messages from.
  */

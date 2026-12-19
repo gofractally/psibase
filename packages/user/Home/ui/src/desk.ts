@@ -670,9 +670,13 @@ export const makeFront = <Id>() => {
  * exists (the sign-in page, in its own words for it) ends the list of accounts to switch to; MAKING a new account
  * (the Invite app's first page) stands under a rule of its own, and is the only one of the two with a "＋". A
  * network without the Invite app has no way to make one here: no rule and no row.
+ *
+ * BEFORE BOTH, right under the accounts to switch to: the rows that make an account under an auth service (`make`:
+ * roles-hooks.ts `makeAccountWays`, handed in), each the service's own page shown in the dock.
  */
-export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string };
-export const accountWays = (inviteListed: boolean): AccountWay[] => [
+export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
+export const accountWays = (inviteListed: boolean, make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [
+    ...make,
     { way: "log-in", label: "Log in to another account" },
     ...(inviteListed ? ([{ way: "rule" }, { way: "create", label: "＋ Create a new account" }] satisfies AccountWay[]) : []),
 ];

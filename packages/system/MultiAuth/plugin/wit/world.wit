@@ -29,6 +29,17 @@ interface api {
     /// `propose(account, [account -> setRecord(account, …)], reason, none)`.
     propose-set-record: func(account: string, members: list<member>, needed: u8, control: u8, public: bool, lifetime: u32, reason: string) -> result<_, error>;
 
+    /// Somebody `account` invites: an account and its level (`view`, `propose` or `approve`).
+    record invite {
+        account: string,
+        level: string,
+    }
+
+    /// The current user proposes that `account` invite people:
+    /// `propose(account, [account -> inviteMembers(account, invites)], reason, none)`.
+    /// Each is a member once they accept; `setRecord` adds no account.
+    propose-invite-members: func(account: string, invites: list<invite>, reason: string) -> result<_, error>;
+
     /// The bytes the ask page hands back to the host as what the person said
     /// (`wrap`'s `said`): the reason and how long the proposal stays open
     /// (seconds; 0: the record's setting), packed by this plugin, which reads them.

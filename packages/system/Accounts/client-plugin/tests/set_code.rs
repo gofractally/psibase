@@ -1,294 +1,15 @@
 //! `set_code` of accounts' client plugin, the front of setcode: the check of
 //! the program on the device, the action it builds, and the person's word
 //! before another app's plugin has it added. No node and no broker: a host
-//! is played here.
+//! is played here (tests/common).
 
-use accounts_client_plugin::__dispatcher as plugin;
+mod common;
+
 use accounts_client_plugin::{api, check_code};
+use common::*;
 use psibase::services::setcode::action_structs::setCode;
-use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
-use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied, PickOptions, Picked, MAX_READ};
-use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::store::Store;
-use psibase_client_plugin::{Connection, Page};
-
-const VIEW: &str = "accounts/view";
-
-/// The smallest core module, and one with a section (a type section: one
-/// function type, no parameters, no results).
-const EMPTY_MODULE: &[u8] = b"\0asm\x01\0\0\0";
-const MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0";
-/// Another program: the same with a custom section "a".
-const OTHER_MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\0\x02\x01a";
-
-/// The host: the persistent tables, and what the plugin asked of it.
-#[derive(Default)]
-struct Host {
-    store: Store,
-    /// `tx_add_allowed` as it came: (handle, actions, how).
-    allowed: Vec<(u64, Vec<Action>, u8)>,
-    /// `submit` as it came.
-    submitted: Vec<Vec<Action>>,
-    /// `present` as it came: (route, request).
-    presented: Vec<(String, String)>,
-    dismissed: Vec<String>,
-    /// Every other request to the host that is not a table's, by method.
-    other: Vec<String>,
-    /// The files of the device by the host's handle: the name and the bytes.
-    files: std::collections::BTreeMap<u64, (String, Vec<u8>)>,
-    /// What the person chooses when next asked (none: nothing).
-    pick: Option<u64>,
-    /// What the plugin asked could be chosen, each time.
-    choosers: Vec<PickOptions>,
-    /// Every read of a file: the handle and the offset.
-    reads: Vec<(u64, u64)>,
-}
-
-impl Host {
-    fn start() -> Host {
-        let mut host = Host::default();
-        host.sign_in("alice");
-        host
-    }
-
-    /// The module as new, for `user`, over the same store.
-    fn sign_in(&mut self, user: &str) {
-        broker::reset();
-        broker::login(plugin, user, "accounts", "c0ffee");
-        self.serve(None);
-    }
-
-    fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
-        let mut reply = None;
-        for _ in 0..200 {
-            let out = broker::sent();
-            if out.is_empty() {
-                return reply;
-            }
-            for envelope in out {
-                if request.is_some() && envelope.in_reply_to == request {
-                    reply = Some(envelope);
-                    continue;
-                }
-                if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
-                    continue;
-                }
-                let (method, body) = match envelope.method.as_str() {
-                    "table_get" => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
-                    }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        (
-                            OK,
-                            psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()),
-                        )
-                    }
-                    "table_apply" => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        (OK, psio::to_pssz(&self.store.apply(&a.writes)))
-                    }
-                    "tx_add_allowed" => {
-                        let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
-                        self.allowed.push((a.handle, a.actions, a.how));
-                        (OK, Vec::new())
-                    }
-                    "submit" => {
-                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submitted.push(a.actions);
-                        (
-                            OK,
-                            psio::to_pssz(&Applied {
-                                id: "abcd".into(),
-                                block: None,
-                            }),
-                        )
-                    }
-                    "pick_files" => {
-                        let a: args::pick_files = psio::from_pssz(&envelope.body).unwrap();
-                        self.choosers.push(a.options);
-                        let picked: Vec<Picked> = self
-                            .pick
-                            .take()
-                            .into_iter()
-                            .map(|handle| Picked {
-                                handle,
-                                name: self.files[&handle].0.clone(),
-                                path: self.files[&handle].0.clone(),
-                                size: self.files[&handle].1.len() as u64,
-                            })
-                            .collect();
-                        (OK, psio::to_pssz(&picked))
-                    }
-                    "read_file" => {
-                        let a: args::read_file = psio::from_pssz(&envelope.body).unwrap();
-                        self.reads.push((a.handle, a.offset));
-                        assert!(a.length <= MAX_READ);
-                        // A handle the person did not choose: refused, as every host refuses it.
-                        match self.files.get(&a.handle) {
-                            None => (ERROR, psio::to_pssz(&"refused: no such file".to_string())),
-                            Some((_, bytes)) => {
-                                let from = (a.offset as usize).min(bytes.len());
-                                let to = (from + a.length as usize).min(bytes.len());
-                                (OK, psio::to_pssz(&bytes[from..to].to_vec()))
-                            }
-                        }
-                    }
-                    "present" => {
-                        let a: args::present = psio::from_pssz(&envelope.body).unwrap();
-                        self.presented.push((a.route, a.request));
-                        (OK, Vec::new())
-                    }
-                    "dismiss" => {
-                        let a: args::dismiss = psio::from_pssz(&envelope.body).unwrap();
-                        self.dismissed.push(a.request);
-                        (OK, Vec::new())
-                    }
-                    other => {
-                        self.other.push(other.to_string());
-                        (OK, Vec::new())
-                    }
-                };
-                broker::reply(plugin, envelope.request, method, body);
-            }
-        }
-        panic!("the plugin never came to rest");
-    }
-
-    /// A request of `from` on a chain of requests that `origin`'s view started.
-    fn call_on(
-        &mut self,
-        origin: &str,
-        from: &str,
-        method: &str,
-        body: Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(100);
-        let request = NEXT.fetch_add(1, Ordering::Relaxed);
-        rt::deliver(
-            Envelope {
-                instance: rt::instance(),
-                request,
-                from: from.to_string(),
-                origin: Some(origin.to_string()),
-                method: method.to_string(),
-                body,
-                ..Envelope::default()
-            },
-            plugin,
-        );
-        let reply = self.serve(Some(request)).expect("an answer");
-        if reply.method == OK {
-            Ok(reply.body)
-        } else {
-            Err(psio::from_pssz::<String>(&reply.body).unwrap())
-        }
-    }
-
-    /// Accounts' own view.
-    fn view(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
-        self.call_on("accounts", VIEW, method, body)
-    }
-
-    /// The plugin of `app`, on `app`'s own page, has `code` set for
-    /// `account` in its transaction 7.
-    fn app_sets(&mut self, app: &str, account: &str, code: &[u8]) -> Result<Vec<u8>, String> {
-        self.call_on(app, app, "set_code", set_code(account, code, Some(7)))
-    }
-
-    fn answer(&mut self, id: &str, allow: bool, always: bool) -> Result<Vec<u8>, String> {
-        self.view(
-            "answer_request",
-            psio::to_pssz(&(id.to_string(), allow, always)),
-        )
-    }
-
-    fn requests(&mut self) -> Vec<api::Asking> {
-        let body = self
-            .view("requests", psio::to_pssz(&(Page::first(50),)))
-            .unwrap();
-        let rows: Connection<api::Asking> = psio::from_pssz(&body).unwrap();
-        rows.edges.into_iter().map(|edge| edge.node).collect()
-    }
-
-    fn trusted(&mut self) -> Vec<(String, String)> {
-        let body = self
-            .view("trusted", psio::to_pssz(&(Page::first(50),)))
-            .unwrap();
-        let rows: Connection<api::TrustedApp> = psio::from_pssz(&body).unwrap();
-        rows.edges
-            .into_iter()
-            .map(|edge| (edge.node.account, edge.node.app))
-            .collect()
-    }
-
-    /// Whether the plugin asked the host for anything that signs or shows (or for anything beside its tables).
-    fn quiet(&self) -> bool {
-        self.allowed.is_empty()
-            && self.submitted.is_empty()
-            && self.presented.is_empty()
-            && self.other.is_empty()
-    }
-
-    /// The device has `bytes` as the file `name`, and the person chooses it
-    /// when next asked; the handle.
-    fn has_file(&mut self, handle: u64, name: &str, bytes: &[u8]) -> u64 {
-        self.files
-            .insert(handle, (name.to_string(), bytes.to_vec()));
-        self.pick = Some(handle);
-        handle
-    }
-
-    /// Accounts' own view has the person choose.
-    fn choose(&mut self) -> Option<api::Chosen> {
-        let body = self.view("choose_program", psio::to_pssz(&())).unwrap();
-        psio::from_pssz(&body).unwrap()
-    }
-
-    fn replace(&mut self, account: &str, handle: u64, code_hash: &str) -> Result<String, String> {
-        self.view(
-            "replace_program",
-            psio::to_pssz(&(account.to_string(), handle, code_hash.to_string())),
-        )
-        .map(|body| psio::from_pssz(&body).unwrap())
-    }
-}
-
-fn set_code(account: &str, code: &[u8], tx: Option<u64>) -> Vec<u8> {
-    psio::to_pssz(&(account.to_string(), code.to_vec(), tx))
-}
-
-/// The id of a `needs-user` failure of accounts.
-fn needed(failure: &str) -> String {
-    let rest = failure
-        .strip_prefix("needs-user: accounts ")
-        .unwrap_or_else(|| panic!("not a needs-user of accounts: {failure}"));
-    rest.split_once(": ").unwrap().0.to_string()
-}
-
-/// `setcode::setCode(account, 0, 0, code)` as the service's own wrapper packs it.
-fn packed(account: &str, code: &[u8]) -> Vec<u8> {
-    psibase::services::setcode::Wrapper::pack()
-        .setCode(
-            AccountNumber::from_exact(account).unwrap(),
-            0,
-            0,
-            code.to_vec().into(),
-        )
-        .rawData
-        .to_vec()
-}
-
-fn the_action(account: &str, code: &[u8]) -> Vec<Action> {
-    vec![Action {
-        method: "setcode.setCode".to_string(),
-        data: packed(account, code),
-    }]
-}
+use psibase_client_plugin::envelope::HOST;
+use psibase_client_plugin::rt::testing as broker;
 
 #[test]
 fn a_program_is_a_core_module_within_the_size_and_the_refusals_are_plain_words() {
@@ -426,19 +147,19 @@ fn an_app_that_is_not_trusted_is_asked_about_and_nothing_is_added() {
     // What accounts' view shows of it.
     let rows = host.requests();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0]["id"], id.as_str());
     assert_eq!(
-        (rows[0].app.as_str(), rows[0].account.as_str()),
-        ("appstore", "alice")
+        (rows[0]["app"].as_str(), rows[0]["account"].as_str()),
+        (Some("appstore"), Some("alice"))
     );
     assert_eq!(
-        rows[0].question,
+        rows[0]["question"],
         "Allow appstore to replace the program of alice?"
     );
-    assert_eq!(rows[0].always, "Always trust appstore for this");
-    assert_eq!(rows[0].size as usize, MODULE.len());
+    assert_eq!(rows[0]["always"], "Always trust appstore for this");
+    assert_eq!(rows[0]["size"], MODULE.len());
     assert_eq!(
-        rows[0].code_hash,
+        rows[0]["codeHash"],
         psibase::sha256(MODULE)
             .as_ref()
             .iter()
@@ -610,18 +331,21 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
             .call_on(origin, from, "answer_request", body())
             .unwrap_err();
         assert!(refused.contains("own view"), "{origin} {from}: {refused}");
+        // Nor does any of them watch the person's decisions, or take a trust back.
         for (method, body) in [
-            ("requests", psio::to_pssz(&(Page::first(5),))),
-            ("trusted", psio::to_pssz(&(Page::first(5),))),
-            ("pending_request", psio::to_pssz(&(id.clone(),))),
+            (
+                "live",
+                psio::to_pssz(&(Prepared::new(REQUESTS).request("{}"),)),
+            ),
             (
                 "distrust",
                 psio::to_pssz(&("alice".to_string(), "appstore".to_string())),
             ),
         ] {
+            let refused = host.call_on(origin, from, method, body).unwrap_err();
             assert!(
-                host.call_on(origin, from, method, body).is_err(),
-                "{method}"
+                refused.contains("own view"),
+                "{method} {origin} {from}: {refused}"
             );
         }
     }
