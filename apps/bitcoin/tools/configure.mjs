@@ -1,7 +1,8 @@
 // Writes .cargo/config.toml, which says where the psibase crates are, and
-// client-plugin/wallet-schema.bin, the schema the wallet's client plugin
-// publishes. Run by ./build.sh before anything is compiled; it changes
-// nothing when the files already say the same.
+// client-plugin/wallet-schema.bin and relay-schema.bin, the schemas the
+// wallet's and the Bitcoin relay's client plugins publish. Run by
+// ./build.sh before anything is compiled; it changes nothing when the
+// files already say the same.
 //
 // The psibase crates are not on crates.io in the version this app needs, so
 // each is taken from a checkout: $PSIBASE_SRC, or the repository this
@@ -55,4 +56,17 @@ const schema = readFileSync(join(source, walletSchema));
 if (!existsSync(schemaCopy) || !readFileSync(schemaCopy).equals(schema)) {
     writeFileSync(schemaCopy, schema);
     console.log(`configure: the wallet's schema from ${source}`);
+}
+// And the schema the Bitcoin relay's client plugin publishes (the app
+// beside this one), which the plugin's query of the relay's newest block
+// is prepared against.
+const relaySchema = join(root, "..", "btc-relay", "client-plugin", "api", "schema.bin");
+if (!existsSync(relaySchema)) {
+    console.error(`configure: ${relaySchema} is not there: the Bitcoin relay's app belongs beside this one.`);
+    process.exit(1);
+}
+const relayCopy = join(root, "client-plugin", "relay-schema.bin");
+if (!existsSync(relayCopy) || !readFileSync(relayCopy).equals(readFileSync(relaySchema))) {
+    writeFileSync(relayCopy, readFileSync(relaySchema));
+    console.log("configure: the relay's schema from ../btc-relay");
 }

@@ -8,7 +8,8 @@
 //! makes; the bridge's UI events are the values the service emits
 //! (`btcbridge::ui::BridgeUi`), packed as a subscriber is sent them; and
 //! the wallet's plugin, which says what the bridge holds for the account,
-//! is played by the test too.
+//! and the relay's plugin, which says the relay's newest block, are played
+//! by the test too.
 
 mod live_host;
 
@@ -371,7 +372,7 @@ fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
 /// relay's figures lost when the terms change; a bridge that was set up
 /// while the page was open staying "not set up".
 #[test]
-fn the_bridges_terms_follow_the_service_and_the_relays_figures_stay_as_read() {
+fn the_bridges_terms_follow_the_service_and_keep_the_relays_figures() {
     start("alice");
     let bridge = Prepared::new(BRIDGE);
     let b = open(7, bridge.request("{}"));
@@ -425,6 +426,67 @@ fn the_bridges_terms_follow_the_service_and_the_relays_figures_stay_as_read() {
     assert_eq!(asked.len(), 1, "{asked:?}");
     let said = bridge.read(&last(b).expect("set up").answer);
     assert_eq!(said["data"]["bridge"]["ready"], json!(true), "{said}");
+}
+
+/// The faults this catches: the relay's newest block standing still on an
+/// open page while Bitcoin goes on (or read again for every block); the
+/// bridge following the relay's events itself; a relay whose plugin fell
+/// silent still believed; no relay watched where there is no bridge.
+#[test]
+fn the_relays_figures_follow_the_relays_own_word_and_are_read_when_it_falls_silent() {
+    start("alice");
+    let bridge = Prepared::new(BRIDGE);
+    let b = open(7, bridge.request("{}"));
+    let subscription = subscription();
+    serve_with(&node);
+    block(subscription, 40, vec![]);
+    let relay_of = |request: u64| {
+        let said = bridge.read(&last(request).expect("an answer").answer);
+        let now = &said["data"]["bridge"];
+        (
+            now["required"].as_u64().unwrap(),
+            now["relayHeight"].as_u64().unwrap(),
+            now["relayTime"].as_u64().unwrap(),
+        )
+    };
+    // As the bridge was read, until the relay says anything.
+    assert_eq!(relay_of(b), (2, 14, 1_700_000_000));
+    // ONE query of the relay's plugin, in its own prepared words; no subscription but the bridge's own.
+    let watches = relay_queries();
+    assert_eq!(watches.len(), 1, "one watch of the relay");
+    assert!(subscriptions().is_empty(), "the plugin follows its own service only");
+    let relay = watches[0].0;
+    // The relay's plugin answers: first as it read, not kept current yet (the bridge's read stands) ...
+    relay_says(relay, 40, false, 15, 1_700_000_600, 2);
+    assert!(items(b).is_empty(), "a relay that is not kept current is not believed over the bridge's read");
+    // ... then kept current: its word is the relay line, block after block, with no read.
+    relay_says(relay, 41, true, 15, 1_700_000_600, 2);
+    assert_eq!(relay_of(b), (2, 15, 1_700_000_600));
+    relay_says(relay, 42, true, 16, 1_700_001_200, 3);
+    assert_eq!(relay_of(b), (3, 16, 1_700_001_200));
+    assert!(queries().is_empty(), "nothing is read for the relay's blocks");
+    // A second view of the bridge shares the one watch.
+    let c = open(8, bridge.request("{}"));
+    assert_eq!(relay_of(c), (3, 16, 1_700_001_200));
+    assert!(relay_queries().is_empty() && queries().is_empty());
+
+    // The relay's plugin ends the query: its word is no longer in force, and the bridge is read.
+    reply(relay, ERROR, psio::to_pssz(&"the relay's plugin stopped".to_string()));
+    let asked = serve_with(&node);
+    assert_eq!(asked.iter().filter(|q| q.contains("bridge {")).count(), 1, "{asked:?}");
+    assert_eq!(relay_of(b), (2, 14, 1_700_000_000));
+    assert!(relay_queries().is_empty(), "nothing retries on a clock");
+    // It is opened again with the next query a view opens.
+    let d = open(9, bridge.request("{}"));
+    serve_with(&node);
+    assert_eq!(relay_queries().len(), 1, "watched again when a view opens a query");
+    items(d);
+
+    // A network with no bridge: nothing of the relay is asked.
+    start("alice");
+    open(7, bridge.request("{}"));
+    serve_with(&|_| Ok(bridge_says(false)));
+    assert!(relay_queries().is_empty());
 }
 
 /// The faults this catches: another app's plugin, or its page, reading

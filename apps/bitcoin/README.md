@@ -156,9 +156,12 @@ What the drawing left open, and what was chosen (each is small to change):
   concerned `Address`, `Credited`, `Request` (a withdrawal's whole row at
   each step: asked for, in a batch, paid, cancelled) and `Signed` (how
   many of the three have signed its batch). An event is folded into what
-  is kept with no read. What the bridge HOLDS for the account is the
-  wallet's to say: the plugin watches the wallet's plugin (`tokens`,
-  `heldBy`) and its word is the figure shown.
+  is kept with no read. Two things on the page are ANOTHER APP'S TO SAY,
+  and the plugin watches that app's plugin for each (a live query of its
+  own, kept open; it follows no events but its own service's): what the
+  bridge HOLDS for the account is the wallet's (`tokens`, `heldBy`), and
+  the relay's newest block and the confirmations needed are the relay's
+  (`btcrelay`, `relay`). Their word is the figure shown.
 
   WHAT THE PAGE DOES is one of three intents: `deposit_address`,
   `withdraw`, `cancel`. The plugin sends the service's own action
@@ -237,12 +240,6 @@ held for the owner, and the service fee to what is held for the treasury.
 - **A step on the vault's own page** (the recovery phrase, bringing a
   wallet in, unlocking) takes the tab to the app's own address and back
   (`site/src/slots.tsx`, gofractally/psibase#2514).
-- **The relay's line is not live.** The newest Bitcoin block, the
-  confirmations needed and whether the relay is stopped are the relay's
-  (`btcrelay`, another app), which says nothing as it happens and has no
-  client plugin: in the bridge's answer they are as of when the bridge was
-  read (the schema says so). They become live when the relay says its own
-  changes and its plugin answers live queries.
 - **An answer never says it is pending** (`pending` is always false): a
   withdrawal asked for appears when its transaction is in a block.
 - **The query service is still a GraphQL text door** (`btc+1`), which the

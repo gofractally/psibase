@@ -58,6 +58,6 @@ path = "apps/bitcoin"
 account = "btc"
 tier = "optional"
 state = "needs work"
-reason = "the wallet and the bridge as one app in the dock; the bridge half is followed live (UI events, a client plugin that keeps it, prepared live queries) but has no terminal view, and the relay's line in it is as of when it was read; see its README"
+reason = "the wallet and the bridge as one app in the dock; the bridge half is followed live (UI events, a client plugin that keeps it, prepared live queries) but has no terminal view; see its README"
 owner = "unassigned"
 needs = ["signing", "btc-relay"]

@@ -43,10 +43,13 @@
 //! word is what `mine.held` says. Otherwise the figure is as of when the
 //! bridge was read, and is read again after an event that moves it.
 //!
-//! WHAT IS NOT LIVE: the Bitcoin relay's figures in `bridge` (`required`,
-//! `relayHeight`, `relayTime`, `relayPaused`). The relay is another app
-//! with no client plugin of its own to ask; they are as of when the
-//! bridge was read.
+//! THE BITCOIN RELAY'S FIGURES in `bridge` (`required`, `relayHeight`,
+//! `relayTime`, `relayPaused`) are another app's, which says them itself:
+//! the plugin keeps ONE live query of the relay's plugin open (`relay`,
+//! anybody's to ask), and while the relay's plugin is kept current its
+//! word is what `bridge` says of the relay. Otherwise they are as of when
+//! the bridge was read. This plugin follows no events but its own
+//! service's.
 //!
 //! Everything is read again when the subscription was lost and made again
 //! (events may have been missed), when another account signed in, and,
@@ -74,6 +77,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_ROWS: usize = 50;
 /// The wallet's app: whose plugin says what this app holds for an account.
 pub const WALLET: &str = "tokens";
+/// The Bitcoin relay's app: whose plugin says the relay's newest block.
+pub const RELAY: &str = "btcrelay";
 
 thread_local! {
     /// Something a live query may select changed.
@@ -95,6 +100,9 @@ thread_local! {
     /// does not make it again.
     static READING: RefCell<BTreeSet<Need>> = const { RefCell::new(BTreeSet::new()) };
     static READ: Signal = Signal::new();
+    /// The relay's word: its plugin's live query, kept open. (Not part
+    /// of what is kept for an account: it is the same for everybody.)
+    static RELAY_WATCH: RefCell<Option<Relay>> = const { RefCell::new(None) };
 }
 
 /// A new client: nothing is kept, followed or on its way. For this
@@ -108,6 +116,7 @@ pub fn reset() {
     EVENT_BLOCK.with(|b| b.set(0));
     LISTENING.with(|l| l.set(false));
     READING.with(|r| r.borrow_mut().clear());
+    RELAY_WATCH.with(|r| *r.borrow_mut() = None);
 }
 
 /// One read of the bridge's query service that a field is answered from.
@@ -154,6 +163,46 @@ struct Wallet {
     ended: bool,
 }
 
+/// What the relay's plugin says of the relay, as `bridge` shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RelaySaid {
+    required: u32,
+    height: u32,
+    time: u32,
+    paused: bool,
+}
+
+/// The relay's word: its plugin's live query, kept open, and what it last
+/// answered.
+struct Relay {
+    /// (Kept: dropped, the query is withdrawn.)
+    _watch: pcp::live::Watch,
+    last: Option<Vec<u8>>,
+    /// None: the relay's plugin has not said, said that the relay is not
+    /// set up, or said nothing usable.
+    said: Option<RelaySaid>,
+    /// The relay's plugin is kept current by its own service's events.
+    followed: bool,
+    /// The relay's plugin ended the query: it is opened again with the
+    /// next query a view opens.
+    ended: bool,
+}
+
+/// The relay's word, where it is in force: its plugin is kept current and
+/// has said the relay's state.
+fn relay_held() -> Option<RelaySaid> {
+    RELAY_WATCH
+        .try_with(|relay| {
+            relay
+                .borrow()
+                .as_ref()
+                .filter(|r| r.followed && !r.ended)
+                .and_then(|r| r.said)
+        })
+        .ok()
+        .flatten()
+}
+
 #[derive(Default)]
 struct Kept {
     /// Who the reads were made for.
@@ -165,6 +214,9 @@ struct Kept {
     /// is the account's own.
     all: u64,
     mine: u64,
+    /// ... and the bridge's own row (the relay's figures in it, when the
+    /// relay's word is no longer in force).
+    bridge: u64,
     wallet: Option<Wallet>,
 }
 
@@ -174,7 +226,8 @@ impl Kept {
         self.all
             + match need {
                 Need::Mine => self.mine,
-                Need::Bridge | Need::Credited(_) => 0,
+                Need::Bridge => self.bridge,
+                Need::Credited(_) => 0,
             }
     }
 
@@ -584,11 +637,13 @@ fn watch_wallet() {
     let Some(token) = token else {
         return;
     };
+    // (One that ended stays ended until a view opens a query anew
+    // ([`serve`]): an end is not answered by asking again at once.)
     let open = KEPT.with(|kept| {
         kept.borrow()
             .wallet
             .as_ref()
-            .is_some_and(|w| w.user == user && w.token == token && !w.ended)
+            .is_some_and(|w| w.user == user && w.token == token)
     });
     if open {
         return;
@@ -608,6 +663,124 @@ fn watch_wallet() {
             _watch: watch,
             last: None,
             held: None,
+            followed: false,
+            ended: false,
+        })
+    });
+}
+
+// -------------------------------------------------- what the relay says
+
+/// The relay's prepared query of its own state, against the schema the
+/// relay's plugin publishes.
+mod relay {
+    psio_pql_macros::pql_query! {
+        pub mod state,
+        schema = "relay-schema.bin",
+        query = "{ relay { ready height time required paused } }",
+    }
+}
+
+/// An answer of the relay's plugin to the query above, as it writes one.
+/// For this crate's tests, which play the relay's plugin.
+#[doc(hidden)]
+pub fn relay_answer(ready: bool, height: u32, time: u32, required: u32, paused: bool) -> Vec<u8> {
+    let data = psio::to_pssz(&relay::state::Data {
+        relay: Some(Some(relay::state::DataRelay {
+            ready,
+            height: height as _,
+            time: time as _,
+            required: required as _,
+            paused,
+        })),
+    });
+    let mut answer = vec![0u8];
+    answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    answer.extend_from_slice(&data);
+    answer.extend_from_slice(&psio::to_pssz(&Vec::<psio::graphql::FieldError>::new()));
+    answer
+}
+
+/// What an answer of the relay's query says. `None`: the relay is not set
+/// up, or the answer says nothing usable.
+fn relay_state(answer: &[u8]) -> Option<RelaySaid> {
+    let Ok(relay::state::Answer::Data {
+        data: Some(relay::state::Data {
+            relay: Some(Some(relay)),
+        }),
+        ..
+    }) = relay::state::read(answer)
+    else {
+        return None;
+    };
+    relay.ready.then_some(RelaySaid {
+        required: relay.required as u32,
+        height: relay.height as u32,
+        time: relay.time as u32,
+        paused: relay.paused,
+    })
+}
+
+/// An answer of the relay's live query, or its end.
+fn relay_said(item: Result<Live>) {
+    let was = relay_held();
+    let _ = RELAY_WATCH.try_with(|watch| {
+        let mut watch = watch.borrow_mut();
+        let Some(relay) = watch.as_mut() else {
+            return;
+        };
+        match item {
+            Ok(item) => {
+                relay.followed = item.followed;
+                if relay.last.as_ref() != Some(&item.answer) {
+                    relay.said = relay_state(&item.answer);
+                    relay.last = Some(item.answer);
+                }
+            }
+            // (Ended: nothing retries on a clock. It is opened again with
+            // the next query a view opens.)
+            Err(_) => {
+                relay.ended = true;
+                relay.said = None;
+            }
+        }
+    });
+    let now = relay_held();
+    if now == was {
+        return;
+    }
+    if now.is_none() {
+        // The relay's word is no longer in force: the bridge is read.
+        kept(|k| k.bridge += 1);
+    }
+    tell();
+}
+
+/// KEEPS THE RELAY'S LIVE ANSWER open (once), where the bridge is set up.
+fn watch_relay() {
+    let ready = KEPT.with(|kept| {
+        matches!(
+            kept.borrow().reads.get(&Need::Bridge),
+            Some(Read {
+                value: Ok(Value::Bridge(bridge)),
+                ..
+            }) if bridge.ready
+        )
+    });
+    // (One that ended stays ended until a view opens a query anew
+    // ([`serve`]): an end is not answered by asking again at once.)
+    if !ready || RELAY_WATCH.with(|relay| relay.borrow().is_some()) {
+        return;
+    }
+    let Ok(request) = (relay::state::Variables {}).request() else {
+        return;
+    };
+    let watch = pcp::live::watch(RELAY, request, relay_said);
+    RELAY_WATCH.with(|relay| {
+        *relay.borrow_mut() = Some(Relay {
+            _watch: watch,
+            last: None,
+            said: None,
             followed: false,
             ended: false,
         })
@@ -673,10 +846,21 @@ impl Root {
     /// again when the bridge is set up or stopped and when its own
     /// account changes a figure (the service says each to everybody; no
     /// read). The relay's figures in it (`required`, `relayHeight`,
-    /// `relayTime`, `relayPaused`) are as of when the bridge was read.
+    /// `relayTime`, `relayPaused`) follow the relay's own word as the
+    /// relay takes each Bitcoin block (its plugin's live answer; no
+    /// read), while the relay's plugin is kept current.
     fn bridge(&self) -> std::result::Result<Option<Bridge>, String> {
         Ok(match self.get(Need::Bridge)? {
-            Some(Value::Bridge(bridge)) => Some(bridge),
+            Some(Value::Bridge(mut bridge)) => {
+                // (The relay's figures are the relay's to say.)
+                if let Some(relay) = relay_held().filter(|_| bridge.ready) {
+                    bridge.required = relay.required;
+                    bridge.relay_height = relay.height;
+                    bridge.relay_time = relay.time;
+                    bridge.relay_paused = relay.paused;
+                }
+                Some(bridge)
+            }
             _ => None,
         })
     }
@@ -791,6 +975,7 @@ pub async fn evaluate(query: &[u8]) -> Result<Live> {
             (answer, root.needs.take())
         };
         watch_wallet();
+        watch_relay();
         if needs.is_empty() {
             return Ok(Live {
                 block: BLOCK.with(Cell::get),
@@ -912,6 +1097,12 @@ pub async fn serve(query: Vec<u8>) -> Result<Live> {
         if k.wallet.as_ref().is_some_and(|w| w.ended) {
             k.wallet = None;
         }
+        RELAY_WATCH.with(|relay| {
+            let mut relay = relay.borrow_mut();
+            if relay.as_ref().is_some_and(|r| r.ended) {
+                *relay = None;
+            }
+        });
         if !followed && !k.reads.is_empty() {
             k.all += 1;
             k.credited.clear();

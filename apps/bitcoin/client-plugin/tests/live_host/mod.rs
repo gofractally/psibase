@@ -1,9 +1,9 @@
 //! The host of the live-query tests: the broker's messages delivered by
 //! hand (`rt::testing`), the live queries a view has open, the node's
 //! answers given by the test (each read with the block it is as of), the
-//! wallet's plugin played by the test, the bridge's UI events as a
-//! subscriber is sent them, and queries prepared against the schema the
-//! plugin publishes.
+//! wallet's and the relay's plugins played by the test, the bridge's UI
+//! events as a subscriber is sent them, and queries prepared against the
+//! schema the plugin publishes.
 #![allow(dead_code)]
 
 use bitcoin_client_plugin::__dispatcher as plugin;
@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 pub const VIEW: &str = "btc/view";
 pub const APP: &str = "btc";
 pub const WALLET: &str = "tokens";
+pub const RELAY: &str = "btcrelay";
 
 thread_local! {
     static OUT: RefCell<Vec<Envelope>> = RefCell::default();
@@ -215,14 +216,46 @@ pub fn withdraw(request: u64) {
     settle();
 }
 
+/// The live queries the plugin opened on the plugin of `app` and nobody
+/// took yet: each request, and the query's bytes. (What it opened on
+/// another app's stays where it is.)
+fn watches(app: &str) -> Vec<(u64, Vec<u8>)> {
+    settle();
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let (taken, rest): (Vec<Envelope>, Vec<Envelope>) =
+            out.drain(..).partition(|e| e.method == "live" && e.to == app);
+        *out = rest;
+        taken
+    })
+    .into_iter()
+    .map(|e| (e.request, psio::from_pssz::<(Vec<u8>,)>(&e.body).unwrap().0))
+    .collect()
+}
+
 /// The live queries the plugin opened on the wallet's plugin and nobody
-/// took yet: each request, and the query's bytes.
+/// took yet.
 pub fn wallet_queries() -> Vec<(u64, Vec<u8>)> {
-    take("live")
-        .into_iter()
-        .filter(|e| e.to == WALLET)
-        .map(|e| (e.request, psio::from_pssz::<(Vec<u8>,)>(&e.body).unwrap().0))
-        .collect()
+    watches(WALLET)
+}
+
+/// The live queries the plugin opened on the relay's plugin and nobody
+/// took yet.
+pub fn relay_queries() -> Vec<(u64, Vec<u8>)> {
+    watches(RELAY)
+}
+
+/// The relay's plugin's next answer to the plugin's query `request`: the
+/// relay's newest block and its confirmations, as of `block`, with the
+/// relay's plugin kept current or not.
+pub fn relay_says(request: u64, block: u32, followed: bool, height: u32, time: u32, required: u32) {
+    let item = Live {
+        block,
+        pending: false,
+        followed,
+        answer: bitcoin_client_plugin::live::relay_answer(true, height, time, required, false),
+    };
+    reply(request, NEXT, psio::to_pssz(&item));
 }
 
 /// The wallet's next answer to the plugin's query `request`: what the

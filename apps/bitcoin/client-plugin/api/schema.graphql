@@ -15,7 +15,9 @@ type Query {
   again when the bridge is set up or stopped and when its own
   account changes a figure (the service says each to everybody; no
   read). The relay's figures in it (`required`, `relayHeight`,
-  `relayTime`, `relayPaused`) are as of when the bridge was read.
+  `relayTime`, `relayPaused`) follow the relay's own word as the
+  relay takes each Bitcoin block (its plugin's live answer; no
+  read), while the relay's plugin is kept current.
   """
   bridge: Bridge
   """
@@ -62,8 +64,9 @@ type Bridge {
   reason: String!
   """
   The confirmations a deposit or a payment needs before it counts.
-  AS OF WHEN THE BRIDGE WAS READ, as the three relay fields below
-  are: the relay is another app, and says nothing as it happens.
+  THE RELAY'S TO SAY, as the three relay fields below are: they
+  follow the relay's own word while its plugin is kept current,
+  and are otherwise as of when the bridge was read.
   """
   required: Int!
   """

@@ -43,8 +43,9 @@ pub struct Bridge {
     /// Why it stopped, in the service's words; empty while it runs.
     pub reason: String,
     /// The confirmations a deposit or a payment needs before it counts.
-    /// AS OF WHEN THE BRIDGE WAS READ, as the three relay fields below
-    /// are: the relay is another app, and says nothing as it happens.
+    /// THE RELAY'S TO SAY, as the three relay fields below are: they
+    /// follow the relay's own word while its plugin is kept current,
+    /// and are otherwise as of when the bridge was read.
     pub required: u32,
     /// The newest Bitcoin block the relay has, and that block's own time
     /// (seconds since 1970).

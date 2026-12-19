@@ -263,7 +263,11 @@ const shows = async (what, read, want, ms = T) => {
         await page.waitForTimeout(250);
     }
 };
-/** The page looks at Bitcoin and at the bridge again: its own Refresh button. */
+/**
+ * The WALLET looks at Bitcoin again: its own Refresh button. NOTHING OF THE BRIDGE IS ASKED BY IT. What the Bridge
+ * part shows of the chain (what is held, a withdrawal's progress, whether a deposit is credited, the relay's newest
+ * block) is the answer of the app's live queries, which follows the chain by itself: the checks of those press nothing.
+ */
 const refresh = async () => {
     await app().getByTestId("tab-bridge").click();
     await app().getByTestId("refresh").click();
@@ -276,13 +280,18 @@ const inProgress = async () => {
     // (Each row as its three parts say it: what, how much, how far. A row's own button is not part of that.)
     return f.locator('[data-testid="in-progress"] li').evaluateAll((rows) => rows.map((li) => [...li.querySelectorAll(":scope > span")].map((part) => part.innerText.replace(/\s+/g, " ").trim()).join(" ")));
 };
-/** Refreshes until the "In progress" list is exactly `want`. */
-const progressIs = async (what, want) => {
+/**
+ * Waits until the "In progress" list is exactly `want`. `look`: the wallet looks at Bitcoin again meanwhile (a
+ * deposit's confirmations are Bitcoin's, which the wallet reads). Without it NOTHING IS PRESSED: the list must follow
+ * the chain by itself.
+ */
+const progressIs = async (what, want, look = true) => {
     const end = Date.now() + T;
     let have;
+    if (!look) await app().getByTestId("tab-bridge").click();
     for (;;) {
-        await refresh();
-        await page.waitForTimeout(1500);
+        if (look) await refresh();
+        await page.waitForTimeout(look ? 1500 : 500);
         have = await inProgress().catch(() => undefined);
         if (JSON.stringify(have) === JSON.stringify(want)) return;
         if (Date.now() > end) throw new Error(`${what}: "In progress" shows ${JSON.stringify(have)}, not ${JSON.stringify(want)}`);
@@ -448,7 +457,8 @@ await step(a, 'In progress follows the deposit: "0 of 2 confirmations" in the me
     confirm(deposit.txid, first.height);
     deposit.block = first.id;
     await progressIs("in a block", ["Deposit 0.01 1 of 2 confirmations"]);
-    // FAULT CAUGHT: the relay line is read once and never again.
+    // FAULT CAUGHT: the relay line is read once and never again (nothing the walk presses reads the relay: the
+    // line follows the relay's own word).
     await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${first.height},`));
     const second = side("mine");
     await progressIs("one block on top", ["Deposit 0.01 2 of 2 confirmations, waiting for its proof here"]);
@@ -462,7 +472,8 @@ await step(a, "once anyone proves the payment, the bridge holds it for this acco
     // FAULT CAUGHT: the deposit address was not this account's (the credit goes to another account and this one
     // still holds 0), or what is held is read for the wrong account, or the bridge is asked about the output with
     // its id's bytes in the wrong order (the row stays "in progress" for ever).
-    await progressIs("credited", []);
+    // (Nothing pressed: the bridge's word that it credited the output takes the row away.)
+    await progressIs("credited", [], false);
     await shows("what the bridge holds", held, `${btcText(credited)} BTC`);
     await shot("06-held");
     return `${btcText(credited)} BTC held`;
@@ -474,17 +485,13 @@ await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is
     await f.getByTestId("move-out-amount").fill("0.002");
     await f.getByTestId("move-out-ask").click();
     await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
-    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"]);
+    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"], false);
     await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} BTC`);
-    // FAULT CAUGHT: Cancel sends another request's number, or the page does not read the bridge again: the line
+    // FAULT CAUGHT: Cancel sends another request's number, or what the chain said of it does not reach the page: the line
     // stays, or what is held stays short.
     await app().getByTestId("cancel-withdrawal").click();
-    await shows("what the bridge holds again", async () => {
-        await refresh();
-        await page.waitForTimeout(1000);
-        return held();
-    }, `${btcText(credited)} BTC`, 90000);
-    await progressIs("cancelled", []);
+    await shows("what the bridge holds again", held, `${btcText(credited)} BTC`, 90000);
+    await progressIs("cancelled", [], false);
 });
 
 let payout;
@@ -506,7 +513,7 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     // refuses and the screen says "The bridge did not take it".
     await shows("what was done", () => text(f.getByTestId("move-out-done")), (have) => have.startsWith(`Asked the bridge to pay 0.005 bitcoin to ${to}, with at most 0.0001 in network fees.`), 90000);
     payout = { to };
-    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"]);
+    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"], false);
     // Less 500,000 + 10,000 + 100.
     await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} BTC`);
 });
@@ -515,11 +522,11 @@ await step(a, 'the withdrawal in progress names its batch and its signatures: "b
     const { batch } = side("batch");
     // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
     // signing REQUESTS, which is 2 as soon as they are asked for).
-    await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`]);
+    await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
     payout.raw = side("gather").raw;
-    await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`]);
+    await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`], false);
     await shot("08-withdraw-signed");
 });
 
@@ -532,8 +539,8 @@ await step(a, "when the signed transaction is confirmed and proven, nothing is i
     txs.push(esploraTx(tx, confirmedAt(first.height), coinAt));
     side("mine");
     side("complete", payout.raw, first.id);
-    await progressIs("settled", []);
-    // FAULT CAUGHT: what is held is not read again after the bridge settled (it would still say what it said).
+    await progressIs("settled", [], false);
+    // FAULT CAUGHT: what is held does not follow the bridge settling (it would still say what it said).
     const now = await shows("what the bridge holds", held, (have) => {
         const m = /^0\.(\d+) BTC$/.exec(have);
         const sats = m ? Number(m[1].padEnd(8, "0")) : 0;
