@@ -125,7 +125,18 @@ namespace SystemService
 
       bool created = to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
+      {
+         // No ring of owners (an account may have named `name` its owner
+         // before it existed).
+         for (auto next = std::optional{owner}; next;)
+         {
+            if (*next == name)
+               abortMessage("circular ownership");
+            auto record = table.getIndex<0>().get(*next);
+            next        = record ? std::optional{record->owner} : std::nullopt;
+         }
          table.put(AuthDelegateRecord{.account = name, .owner = owner});
+      }
       return created;
    }
 

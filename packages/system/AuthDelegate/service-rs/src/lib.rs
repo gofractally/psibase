@@ -181,6 +181,15 @@ pub mod service {
         }
         let created = accounts::Wrapper::call().newAccount(name, get_service(), mode);
         if created {
+            // No ring of owners (an account may have named `name` its
+            // owner before it existed).
+            let mut next = Some(owner);
+            while let Some(account) = next {
+                if account == name {
+                    abort_message("circular ownership");
+                }
+                next = table.get_index_pk().get(&account).map(|record| record.owner);
+            }
             table
                 .put(&AuthDelegateRecord {
                     account: name,
