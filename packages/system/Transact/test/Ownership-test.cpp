@@ -309,3 +309,67 @@ TEST_CASE("ownership: the account's row is as it was", "[ownership]")
    CHECK(raw(c.alice).size() == 1 + 8 + 8 + 8 + 4);
    CHECK(raw(c.alice) == before);
 }
+
+// ---- Found reading 5cdfc99bc9 as an attacker (PR 2695). By reading: the
+// two cases below are compiled and NOT run. Each check marked RED is
+// expected to fail at 5cdfc99bc9. What "should" happen in them is the
+// reader's expectation: nobody has ruled on it.
+
+// An offer has no end of its own: only accept, decline, withdraw and a
+// later offer remove it. So whoever could send offerOwner as the account
+// ONCE (a key that was replaced since, a manager that was replaced since)
+// leaves an offer its receiver takes later; and the ownership is the
+// account, for good: the owner replaces the manager and the manager never
+// changes the owner. (What a staged acceptance does when the keys that
+// gave it are replaced, gofractally/psibase#2671: it ends; staged-tx keeps
+// the account's authSequence with the response.)
+TEST_CASE("ownership: an offer the account made ends when its manager is replaced", "[ownership]")
+{
+   Chain c;
+   // alice's manager of the day offers her ownership to carol...
+   REQUIRE(c.as(c.alice).offerOwner(c.alice, c.carol).succeeded());
+   // ...and is replaced: her auth service is set anew (a change of her
+   // keys under one auth service raises the same sequence).
+   const auto sequence = c.row(c.alice).authSequence;
+   REQUIRE(c.as(c.alice).setAuthServ(AuthAny::service).succeeded());
+   REQUIRE(c.row(c.alice).authSequence == sequence + 1);
+
+   // The offer of the manager that is gone is not taken.
+   CHECK(!c.as(c.carol).acceptOwner(c.alice).succeeded());  // RED
+   CHECK(!c.ownerOf(c.alice));                              // RED
+}
+
+// accounts::freeze stops an account from sending. It does not stop an
+// ownership on its way: acceptOwner looks at the offer and at nothing
+// else. The offer cannot be taken back either (whoever made it sends
+// nothing now), and when the account is unfrozen its saved manager is put
+// back under an owner that was not there before.
+TEST_CASE("ownership: an offer is not taken while its account or its giver is frozen",
+          "[ownership]")
+{
+   Chain c;
+   auto  freeze = [&](AccountNumber account)
+   {
+      c.t.startBlock();
+      REQUIRE(c.t.from(Accounts::service)
+                  .to<Accounts>()
+                  .freeze(std::vector{account}, std::optional<std::string>{})
+                  .succeeded());
+   };
+
+   SECTION("the account, with no owner, made the offer and was frozen")
+   {
+      REQUIRE(c.as(c.alice).offerOwner(c.alice, c.carol).succeeded());
+      freeze(c.alice);
+      CHECK(!c.as(c.carol).acceptOwner(c.alice).succeeded());  // RED
+      CHECK(!c.ownerOf(c.alice));                              // RED
+   }
+   SECTION("the owner made the offer and was frozen")
+   {
+      c.bobOwnsAlice();
+      REQUIRE(c.as(c.bob).offerOwner(c.alice, c.carol).succeeded());
+      freeze(c.bob);
+      CHECK(!c.as(c.carol).acceptOwner(c.alice).succeeded());  // RED
+      CHECK(c.ownerOf(c.alice) == c.bob);                      // RED
+   }
+}
