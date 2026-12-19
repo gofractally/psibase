@@ -5164,49 +5164,50 @@ wallet's own page. Another app asks through the methods meant for it, and the pe
 | `cancel_token` | `OwnView` | the wallet's own view |  | `callers.rs:135` |
 | `sweep` | `OwnView` | the wallet's own view |  | `callers.rs:136` |
 | `set_flag` | `OwnView` | the wallet's own view |  | `callers.rs:137` |
-| `set_icon` | `OwnView` | the wallet's own view |  | `callers.rs:138` |
-| `remove_icon` | `OwnView` | the wallet's own view |  | `callers.rs:139` |
-| `sub_accounts` | `OwnView` | the wallet's own view |  | `callers.rs:141` |
-| `sub_accounts_of` | `OwnView` | the wallet's own view |  | `callers.rs:142` |
-| `create_sub_account` | `OwnView` | the wallet's own view |  | `callers.rs:143` |
-| `sub_deposit` | `OwnView` | the wallet's own view |  | `callers.rs:144` |
-| `sub_withdraw` | `OwnView` | the wallet's own view |  | `callers.rs:145` |
-| `sub_move` | `OwnView` | the wallet's own view |  | `callers.rs:146` |
-| `set_offer` | `OwnView` | the wallet's own view |  | `callers.rs:147` |
-| `transfer` | `OwnView` | the wallet's own view |  | `callers.rs:148` |
-| `set_order` | `OwnView` | the wallet's own view |  | `callers.rs:149` |
-| `set_up_escrow` | `OwnView` | the wallet's own view |  | `callers.rs:150` |
-| `custody` | `OwnView` | the wallet's own view |  | `callers.rs:151` |
-| `watch` | `OwnView` | the wallet's own view |  | `callers.rs:153` |
-| `allow` | `OwnView` | the wallet's own view |  | `callers.rs:154` |
-| `revoke` | `OwnView` | the wallet's own view |  | `callers.rs:155` |
-| `payment_permissions` | `OwnView` | the wallet's own view |  | `callers.rs:156` |
-| `revoke_payment` | `OwnView` | the wallet's own view |  | `callers.rs:157` |
-| `decisions` | `OwnView` | the wallet's own view |  | `callers.rs:158` |
-| `request` | `OwnView` | the wallet's own view |  | `callers.rs:159` |
-| `decide` | `OwnView` | the wallet's own view |  | `callers.rs:160` |
-| `decide_standing` | `OwnView` | the wallet's own view |  | `callers.rs:161` |
-| `cancel_request` | `OtherApp` | another app's plugin, for its own page | only the app that made the request | `callers.rs:163` |
-| `readers` | `OwnView` | the wallet's own view |  | `callers.rs:164` |
-| `forget_reader` | `OwnView` | the wallet's own view |  | `callers.rs:165` |
-| `request_read` | `OtherApp` | another app's plugin, for its own page | the person is asked | `callers.rs:168` |
-| `acceptance` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:169` |
-| `acceptances` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:170` |
-| `balances_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:171` |
-| `issued_by_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:172` |
-| `balance_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:173` |
-| `sources_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:174` |
-| `pay` | `OtherApp` | another app's plugin, for its own page | the expected user (`standing::may_ask`) | `callers.rs:176` |
-| `my_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:177` |
-| `give_up` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:178` |
-| `request_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:179` |
-| `request_payment` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:181` |
-| `to_units` | `Anyone` | anyone |  | `callers.rs:182` |
-| `to_decimal` | `Anyone` | anyone |  | `callers.rs:183` |
-| `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:184` |
-| `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:187` |
-| `first_fuel` | `OwnData` | another app's plugin, about that app's own account | the plugin of `vserver` only | `callers.rs:191` |
-| `held_by_app` | `OwnData` | another app's plugin, about that app's own account |  | `callers.rs:194` |
+| `set_history` | `OwnView` | the wallet's own view |  | `callers.rs:138` |
+| `set_icon` | `OwnView` | the wallet's own view |  | `callers.rs:139` |
+| `remove_icon` | `OwnView` | the wallet's own view |  | `callers.rs:140` |
+| `sub_accounts` | `OwnView` | the wallet's own view |  | `callers.rs:142` |
+| `sub_accounts_of` | `OwnView` | the wallet's own view |  | `callers.rs:143` |
+| `create_sub_account` | `OwnView` | the wallet's own view |  | `callers.rs:144` |
+| `sub_deposit` | `OwnView` | the wallet's own view |  | `callers.rs:145` |
+| `sub_withdraw` | `OwnView` | the wallet's own view |  | `callers.rs:146` |
+| `sub_move` | `OwnView` | the wallet's own view |  | `callers.rs:147` |
+| `set_offer` | `OwnView` | the wallet's own view |  | `callers.rs:148` |
+| `transfer` | `OwnView` | the wallet's own view |  | `callers.rs:149` |
+| `set_order` | `OwnView` | the wallet's own view |  | `callers.rs:150` |
+| `set_up_escrow` | `OwnView` | the wallet's own view |  | `callers.rs:151` |
+| `custody` | `OwnView` | the wallet's own view |  | `callers.rs:152` |
+| `watch` | `OwnView` | the wallet's own view |  | `callers.rs:154` |
+| `allow` | `OwnView` | the wallet's own view |  | `callers.rs:155` |
+| `revoke` | `OwnView` | the wallet's own view |  | `callers.rs:156` |
+| `payment_permissions` | `OwnView` | the wallet's own view |  | `callers.rs:157` |
+| `revoke_payment` | `OwnView` | the wallet's own view |  | `callers.rs:158` |
+| `decisions` | `OwnView` | the wallet's own view |  | `callers.rs:159` |
+| `request` | `OwnView` | the wallet's own view |  | `callers.rs:160` |
+| `decide` | `OwnView` | the wallet's own view |  | `callers.rs:161` |
+| `decide_standing` | `OwnView` | the wallet's own view |  | `callers.rs:162` |
+| `cancel_request` | `OtherApp` | another app's plugin, for its own page | only the app that made the request | `callers.rs:164` |
+| `readers` | `OwnView` | the wallet's own view |  | `callers.rs:165` |
+| `forget_reader` | `OwnView` | the wallet's own view |  | `callers.rs:166` |
+| `request_read` | `OtherApp` | another app's plugin, for its own page | the person is asked | `callers.rs:169` |
+| `acceptance` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:170` |
+| `acceptances` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:171` |
+| `balances_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:172` |
+| `issued_by_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:173` |
+| `balance_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:174` |
+| `sources_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:175` |
+| `pay` | `OtherApp` | another app's plugin, for its own page | the expected user (`standing::may_ask`) | `callers.rs:177` |
+| `my_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:178` |
+| `give_up` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:179` |
+| `request_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:180` |
+| `request_payment` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:182` |
+| `to_units` | `Anyone` | anyone |  | `callers.rs:183` |
+| `to_decimal` | `Anyone` | anyone |  | `callers.rs:184` |
+| `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:185` |
+| `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:188` |
+| `first_fuel` | `OwnData` | another app's plugin, about that app's own account | the plugin of `vserver` only | `callers.rs:192` |
+| `held_by_app` | `OwnData` | another app's plugin, about that app's own account |  | `callers.rs:195` |
 
 Notes to the table.
 
@@ -5771,20 +5772,26 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2257`;
 
 ##### `token_history` (plugin method)
 
-`token_history(token: u32, page: Page) -> Connection<Activity>`
+`token_history(token: u32, page: Page) -> TokenHistory`
 
-A token's whole history, for its issuer.
+A token's whole history, for its issuer: `TokenHistory { kept: bool, rows: Connection<Activity> }`.
 
 It is answered only for the issuer of a token that was created to let its issuer see all; the
-service refuses anyone else.
+service refuses anyone else. A token keeps the record of its transfers only while its issuer has
+it on (settings bit 8; `TokenInfo.keeps_history`). While it keeps none the answer is `kept` false
+with no rows, which is a state of the token and no failure, and the node is not asked. The
+service's refusal that the token keeps no history (the record was turned off after the plugin
+last heard of the token) is answered the same way.
 
 - Arguments: `token` the number of the token whose whole history is listed; `page` with `first` and
   `after`.
 - Caller: the wallet's own view. Class `OwnView` (`callers.rs:96`).
-- On chain: nothing; one query of the node.
+- On chain: nothing; one query of the node where the token keeps the record, none where it does
+  not.
 - Emits: nothing.
-- Refused when: not the own view; as `history`; the service's refusal.
-- See also: `holders`.
+- Refused when: not the own view; as `history`; any other refusal of the service, in the
+  service's words.
+- See also: `holders`, `set_history`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2262`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:2274`
@@ -6291,7 +6298,7 @@ holds for somebody, or releases it.
 - Arguments: `token` the number of the token moved; `from` the address the funds leave; `to` the
   address they go to;
   `amount` how much; `memo` may be empty.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:148`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:149`).
 - On chain: `transfer(token, from, to, amount, memo, data empty, flags 0, terms 0)`.
 - Emits: the command events; then the block's events.
 - Refused when: not the own view; not signed in; the memo rule; an address that is no address
@@ -6332,8 +6339,9 @@ That right is given when the token is created or never, and is never taken off.
 
 - Arguments: `precision`, `max_issued` as `create`; `issuer_sees_all` the right.
 - Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:123`).
-- On chain: with the right, `createWith(precision, max_issued, settings 16, may_proxy 0)`; without
-  it, `create(precision, max_issued)`.
+- On chain: with the right, `createWith(precision, max_issued, settings 24, may_proxy 0)`: the
+  right (16) and the record of the token's transfers kept from the start (8), in the one action;
+  without it, `create(precision, max_issued)`.
 - Emits: as `create`.
 - Refused when: not the own view; not signed in; more than 8 places: `A token may have at most 8
   decimal places`; the amount rule for `max_issued`.
@@ -6363,7 +6371,8 @@ capitals typed are read as small letters. It makes the name's 64-bit code itself
   `issuer_sees_all` says.
 - Caller: the wallet's own view (`OwnView`, `callers.rs:124`), signed in.
 - On chain: `createNamed(precision, max_issued, settings, may_proxy, name)`, with
-  `settings` 16 where the issuer sees all, else 0.
+  `settings` 24 where the issuer sees all (the right, 16, and the record of the token's
+  transfers kept from the start, 8), else 0.
 - Emits: as `create`. The receipt says "<label> created with <n> decimals, at most <amount>".
 - Refused when: not the own view; not signed in; a name of another form: `A token's name is 1 to
   18 letters, digits and hyphens, starting with a letter, with no two hyphens together.`; a name
@@ -6656,6 +6665,29 @@ sent.
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2553`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:4094`
 
+##### `set_history` (plugin method)
+
+`set_history(token: u32, on: bool) -> Receipt`
+
+Turns the record of every transfer of a token, kept for its issuer, on or off.
+
+Only a token created to let its issuer see all can keep it. A token created with that right by
+this plugin keeps it from the start. While it is on, every transfer of the token is also listed
+for its issuer (`token_history`), at one more row of 23 bytes for each, paid by the transaction
+that makes the transfer and not by the issuer. The list has the transfers made while it was on,
+never the ones before; turning it off removes none, and the list is read only while it is on.
+
+- Arguments: `token` the number of a token the user issues; `on` true to keep the record from now
+  on, false to stop.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:138`), signed in.
+- On chain: `setHistory(token, on)`.
+- Emits: the command events; then `token_changed` and `issued_changed`, when the block's
+  `TokenFlagsSet` has come. The receipt says "<label> keeps a record of every transfer of it from
+  now on" or "<label> keeps no record of its transfers any more".
+- Refused when: not the own view; not signed in; the token rule; the service's refusals (`only a
+  token created to let its issuer see all keeps a history for its issuer`).
+- See also: `token_history`, `create_with`, `create_named`.
+
 ##### `set_icon` (plugin method)
 
 `set_icon(token: u32, image: Vec<u8>, mime: String) -> Receipt`
@@ -6686,7 +6718,7 @@ page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id t
 - Arguments: `token` the number of a token the user issues, which gets the icon; `image` the image's
   bytes, at most 32 KiB and not empty (in JSON
   the bytes are hex digits); `mime` one of `image/png`, `image/jpeg`, `image/webp`.
-- Caller: the wallet's own view (`OwnView`, `callers.rs:138`), signed in.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:139`), signed in.
 - On chain: the Files app's write; then `setIcon(token, handle)`.
 - Emits: the command events; then `token_changed` (`icon`). The receipt says "Icon set for
   <label> (<n> bytes)".
@@ -6711,7 +6743,7 @@ Once `removeIcon` is applied, the image is taken out of the user's files too
 another file there is left alone.
 
 - Arguments: `token` the number of a token the user issues, whose icon is taken away.
-- Caller: the wallet's own view (`OwnView`, `callers.rs:139`), signed in.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:140`), signed in.
 - On chain: `removeIcon(token)`.
 - Emits: the command events; then `token_changed`.
 - Refused when: not the own view; not signed in; the token rule.
@@ -6736,7 +6768,7 @@ than the wallet, is listed by its number (`named` false). The service has no lis
 have a next page.
 
 - Arguments: `page` as `held_for_me`.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:141`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:142`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view; not signed in; as `balances`.
@@ -6757,7 +6789,7 @@ a page at a time. A page is as long as asked while there are rows.
 
 - Arguments: `token` the number of the token whose sub-accounts of the user are listed; `page` with
   `first` and `after`.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:142`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:143`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; the page is not forward: ``a token's sub-accounts are read
@@ -6781,7 +6813,7 @@ neither takes a deposit from anybody else.
 - Arguments: `token` the number of the token the sub-account holds; `name` the name, 1 to 18
   small letters, digits and hyphens, a letter first, no two hyphens together (what is typed is
   trimmed and lower-cased, so "Savings" is the sub-account "savings"); `amount` the first amount; `keep_when_empty` true for type 16, false for type 17.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:143`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:144`).
 - On chain: `setOffer(token, kind, terms)` with kind 16 and terms 35 (1 + 2 + 32), or kind 17 and
   terms 3 (1 + 2); then `transfer(token, {user, user, 0}, {user, user, kind, tag}, amount, memo
   empty, data empty, 0, 0)`.
@@ -6810,7 +6842,7 @@ what this device recorded when it made it (one emptied, and so gone from the cha
 
 - Arguments: `token` the number of the token moved from the user's balance into the sub-account;
   `name` the sub-account's name; `amount` how much.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:144`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:145`).
 - On chain: `transfer(token, {user, user, 0}, {user, user, kind, tag}, amount, memo empty, data
   empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `escrow_changed`.
@@ -6830,7 +6862,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2630`;
 Moves an amount from a sub-account back into the user's balance.
 
 - Arguments: as `sub_deposit`.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:145`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:146`).
 - On chain: `transfer(token, {user, user, kind, tag}, {user, user, 0}, amount, memo empty, data
   empty, 0, 0)`.
 - Emits: as `sub_deposit`.
@@ -6849,7 +6881,7 @@ Moves an amount from one of the user's sub-accounts to another.
 - Arguments: `token` the number of the token moved between two of the user's sub-accounts; `from`
   the name of the one; `to` the name of the other; `amount`
   how much.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:146`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:147`).
 - On chain: `transfer(token, {user, user, kind, tag}, {user, user, kind2, tag2}, amount, memo
   empty, data empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `escrow_changed`.
@@ -6874,7 +6906,7 @@ stays when empty, 64 funds leave only as the whole amount.
 - Arguments: `token` the number of the token the user offers to hold for others; `kind` the type, 16
   or more; `terms` the bits, or none to withdraw
   the offer.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:147`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:148`).
 - On chain: `setOffer(token, kind, terms)`.
 - Emits: the command events.
 - Refused when: not the own view; not signed in; a type below 16: `a type of your own is 16 or
@@ -6897,7 +6929,7 @@ moves nothing.
 - Arguments: `token` the number of the token the address is in; `address` an address the user is the
   trustee or the beneficiary
   of; `on` true to place, false to withdraw.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:149`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:150`).
 - On chain: `setOrder(token, address, on, terms none)`.
 - Emits: the command events; then the block's events for the address.
 - Refused when: not the own view; not signed in; an address that is no address; the token rule.
@@ -6923,7 +6955,7 @@ its terms keep it at zero.
   or more; `tag` the tag, a number, 0 for none; `terms` who may withdraw, whether strangers may deposit,
   whether it is kept at zero, whether it leaves only whole; `order` true to keep the user's
   standing order on it.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:150`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:151`).
 - On chain: `setOrder(token, {user, beneficiary, kind, tag}, true, terms)`; and where `order` is
   false, `setOrder(token, the same address, false, terms none)` after it.
 - Emits: the command events; then `escrow_changed` for the token's rows the user holds.
@@ -6953,7 +6985,7 @@ where it exists, and otherwise the custodian's offer.
 
 - Arguments: `token` the number of the token that would be deposited; `custodian` the custodian's
   account; `kind` its type, 16 or more.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:151`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:152`).
 - On chain: nothing; one read at the node of three keys (the offer, the escrow, the token).
 - Emits: nothing.
 - Refused when: not the own view; not signed in; a type below 16: `Query failed: <kind> is not a
@@ -7049,7 +7081,7 @@ The choice is kept on this device. No transaction.
 
 - Arguments: `token` the number of a token to show (or stop showing) though the user holds none;
   `on` true to watch, false to stop.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:153`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:154`).
 - On chain: nothing.
 - Emits: where the plugin holds the wallet, its tables are written out again: `token_changed` for
   a token that came into them, then `synced`.
@@ -7074,7 +7106,7 @@ permission is the plugin's own row: nobody else keeps a note of it, and the host
 - Arguments: `app` the app's account name; `token` the number of the token the app may take payment
   in; `each` the most one payment may be,
   more than zero; `total` the most in any `days` days, at least `each`; `days` 1 to 366.
-- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:154`).
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:155`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not the own view; not signed in; the account rule; `app` is the wallet: `An app
@@ -7100,7 +7132,7 @@ was the plugin's own row, so nobody else has anything to forget.
 
 - Arguments: `app` the account name of the app whose permission is taken back; `token` the number of
   the token that permission was for.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:155`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:156`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not the own view.
@@ -7123,7 +7155,7 @@ payment request.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:156`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:157`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -7140,7 +7172,7 @@ Takes back a permission given on a payment request.
 
 - Arguments: `app` the account name of the app whose permission is taken back; `token` the number of
   the token that permission was for; `to` the destination the permission is for.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:157`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:158`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not the own view; `to` is not an address: the account rule.
@@ -7161,7 +7193,7 @@ app has not heard yet. A request found past its time is written down as `expired
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:158`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:159`).
 - On chain: nothing.
 - Emits: `decisions_changed` where a request was found expired.
 - Refused when: not the own view.
@@ -7186,7 +7218,7 @@ destination.
 
 - Arguments: `id` the request's id (32 hex digits).
 - Caller: the wallet's own view only: the sender must be a view and the origin the wallet. Class
-  `OwnView` (`callers.rs:159`).
+  `OwnView` (`callers.rs:160`).
 - On chain: nothing.
 - Emits: `decisions_changed` where the request was found expired.
 - Refused when: any other caller, whatever the id: `a decision is given in the wallet's own view`.
@@ -7215,7 +7247,7 @@ request is decided at most once. The answer is where the user goes back: a path 
 app's own origin, or empty where the host returns by itself.
 
 - Arguments: `id` the request's id; `allow` true to approve, false to decline.
-- Caller: as `request`. Class `OwnView` (`callers.rs:160`).
+- Caller: as `request`. Class `OwnView` (`callers.rs:161`).
 - On chain: nothing. The action is added later, when the asking app asks again.
 - Emits: `decisions_changed`; `permission_changed` where a permission is given.
 - Refused when: as `request`; decided already: `decided: that request was decided already`; for a
@@ -7239,7 +7271,7 @@ asked, and a permission is given to the asking app for that token to that destin
 are refused decide nothing: the request still waits.
 
 - Arguments: `id` the request's id; `each`, `total`, `days` the limits, as `allow`.
-- Caller: as `request`. Class `OwnView` (`callers.rs:161`).
+- Caller: as `request`. Class `OwnView` (`callers.rs:162`).
 - On chain: nothing.
 - Emits: `permission_changed`, `decisions_changed`.
 - Refused when: as `decide`; a payment request that a plugin sent for another app's view:
@@ -7267,7 +7299,7 @@ rows are listed.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:164`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:165`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -7285,7 +7317,7 @@ Forgets the user's answer about an app reading their balances.
 The app reads nothing more. If it asks again, the user is asked again.
 
 - Arguments: `app` the account name of the app whose grant to read balances is taken back.
-- Caller: the wallet's own view. Class `OwnView` (`callers.rs:165`).
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:166`).
 - On chain: nothing.
 - Emits: `decisions_changed`.
 - Refused when: not the own view.
@@ -7318,7 +7350,7 @@ forward, and the host delivers the call again when the user has decided.
 
 - Arguments: none. Who asks is the host's stamp.
 - Caller: another app's plugin, signed in, and only the app the user is in (not a plugin that app
-  called on the way). Class `OtherApp` (`callers.rs:168`).
+  called on the way). Class `OtherApp` (`callers.rs:169`).
 - On chain: nothing.
 - Emits: `decisions_changed` when the request is recorded.
 - Refused when: not another app's plugin; not signed in; the caller is not the app the user is in:
@@ -7342,7 +7374,7 @@ Whether the user has accepted a token, for an app with the read grant.
 issuer recorded for the user is not said.
 
 - Arguments: `token` the number of the token asked about: has the signed-in user accepted it.
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:169`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:170`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not another app's plugin; not signed in; no grant: a failure of the kind
@@ -7366,7 +7398,7 @@ has not accepted are left out, so a page may be shorter than asked.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows).
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:170`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:171`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`. Waits for the first answer.
@@ -7387,7 +7419,7 @@ hold for the user is not in them.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the wallet's tables (the user's first hundred lines).
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:171`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:172`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`. Waits for the first answer.
@@ -7405,7 +7437,7 @@ The tokens the user created, for an app with the read grant.
 For a page that offers a choice among the user's tokens instead of a number to type.
 
 - Arguments: `page` as `issued_tokens`.
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:172`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:173`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`.
@@ -7425,7 +7457,7 @@ the token is there; otherwise one read of the node by the record's key. Where th
 record of the token the answer is 0.
 
 - Arguments: `token` the number of the token whose balance of the signed-in user is asked.
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:173`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:174`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `acceptance`; the token rule.
@@ -7447,7 +7479,7 @@ holds for the user under a type below 16. What another app holds for the user is
 `from` of a row is what the app names in `request_payment`.
 
 - Arguments: `token` the number of the token the user might pay with.
-- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:174`).
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:175`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `acceptance`; the token rule.
@@ -7473,7 +7505,7 @@ part. The host submits it without asking the user. The receipt has no `text`.
   payment in the permission's list; `expected_user` the account the app's page showed when the
   payment was asked for.
 - Caller: another app's plugin, signed in; the caller must be the app the user is in, and the
-  signed-in account must be `expected_user`. Class `OtherApp` (`callers.rs:176`).
+  signed-in account must be `expected_user`. Class `OtherApp` (`callers.rs:177`).
 - On chain: `transfer(token, {user, user, 0}, {app, app, 0}, amount, memo, data empty, 0, 0)`.
 - Emits: `permission_changed(app, token)` when the payment is counted; the command events.
 - Refused when: not another app's plugin; not signed in; not the app the user is in, or another
@@ -7498,7 +7530,7 @@ The calling app's own permission for a token, if it has one.
 It is the permission `pay` takes under, with its limits, what was taken and what is left now.
 
 - Arguments: `token` the number of the token the calling app's permission is for.
-- Caller: another app's plugin. Class `OtherApp` (`callers.rs:177`).
+- Caller: another app's plugin. Class `OtherApp` (`callers.rs:178`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not another app's plugin; and, where the app has a permission recorded for a
@@ -7518,7 +7550,7 @@ Removed are the permission `pay` takes under and those the app has for a destina
 token.
 
 - Arguments: `token` the number of the token the calling app gives its permission up for.
-- Caller: another app's plugin. Class `OtherApp` (`callers.rs:178`).
+- Caller: another app's plugin. Class `OtherApp` (`callers.rs:179`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not another app's plugin.
@@ -7543,7 +7575,7 @@ until this instance of the plugin ends or the user takes a permission of it back
 - Arguments: `token` the number of the token the calling app asks to be paid in; `each`, `total`,
   `days` the proposed limits, as `allow`.
 - Caller: another app's plugin, signed in, and only the app the user is in. Class `OtherApp`
-  (`callers.rs:179`).
+  (`callers.rs:180`).
 - On chain: nothing.
 - Emits: `decisions_changed` when the request is recorded and when its answer is heard.
 - Refused when: not another app's plugin; not signed in; not the app the user is in: `A payment is
@@ -7580,7 +7612,7 @@ the caller submits its transaction.
   limits for doing the like in future without asking, or none; `back` where the user returns after
   deciding: a path on the asking app's own origin that begins with one `/`, at most 512
   characters, or empty.
-- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:181`).
+- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:182`).
 - On chain: the wallet adds `transfer(token, from, to, amount, memo, data empty, 0, 0)` to `tx`.
 - Emits: `decisions_changed` when a request is recorded, used up or found run out;
   `permission_changed` when a payment is counted under a permission.
@@ -7621,7 +7653,7 @@ request only). Until the user has decided, the call fails with the kind `needs-u
 - Arguments: `tx` the handle of the caller's transaction; `token` the number of the token the user
   is asked to accept; `back` as
   `request_payment`.
-- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:184`).
+- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:185`).
 - On chain: the wallet adds `accept(token)` to `tx`.
 - Emits: `decisions_changed` when the request is recorded or used up.
 - Refused when: not another app's plugin; not signed in; the token rule; `back` (as
@@ -7644,7 +7676,7 @@ The app that asked withdraws its own request that still waits.
 The request's state becomes `overtaken`; it can no longer be allowed.
 
 - Arguments: `id` the request's id.
-- Caller: the plugin of the app that asked; signed in. Class `OtherApp` (`callers.rs:163`).
+- Caller: the plugin of the app that asked; signed in. Class `OtherApp` (`callers.rs:164`).
 - On chain: nothing.
 - Emits: `decisions_changed`.
 - Refused when: not another app's plugin; not signed in; not that app's request, or no such
@@ -7670,7 +7702,7 @@ the smallest unit, as digits; "0" means nothing was added. Nobody is asked.
 
 - Arguments: `tx` the handle of the caller's transaction; `token` the token fuel is bought with;
   `at_most_units` the most to add, in the smallest unit, as digits; `memo` may be empty.
-- Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:187`).
+- Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:188`).
 - On chain: the wallet adds `transfer(token, {user, user, 0}, {vserver, user, fuel kind}, units,
   memo, data empty, 0, 0)` to `tx`. The fuel kind is the resource service's own (`virtual_server::KIND_FUEL`, a `Kind`).
 - Emits: nothing.
@@ -7698,7 +7730,7 @@ its plugin is answered whichever page began the chain of calls, with no grant: t
 with the calling app as the trustee.
 
 - Arguments: `token` the token fuel is bought with.
-- Caller: the plugin of the app `vserver` only; signed in. Class `OwnData` (`callers.rs:191`).
+- Caller: the plugin of the app `vserver` only; signed in. Class `OwnData` (`callers.rs:192`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not another app's plugin; another app: `an account's first fuel is told to the
@@ -7727,7 +7759,7 @@ app's holdings, or about the person's own balance: those are read under the pers
 - Arguments: `token` the one token asked about (there is no token 0, and nothing is answered for
   it); `page` forward only: `first` rows after `after` (the `end_cursor` of the page before).
 - Caller: another app's plugin, about its own account's rows, with no grant and no question, and
-  whichever page began the chain of calls; signed in. Class `OwnData` (`callers.rs:194`).
+  whichever page began the chain of calls; signed in. Class `OwnData` (`callers.rs:195`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not another app's plugin: `the wallet's `held_by_app` tells an app's plugin what
@@ -7749,7 +7781,7 @@ An amount of a token in the token's smallest unit.
 Zero is an amount here.
 
 - Arguments: `token` the number of the token whose precision is applied; `amount` decimal text.
-- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:182`).
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:183`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the token rule; not an amount: the amount rule's sentences (not `Enter more than
@@ -7766,7 +7798,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2943`;
 A count of a token's smallest unit as decimal text with the token's places.
 
 - Arguments: `token` the number of the token whose precision is applied; `units` the count.
-- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:183`).
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:184`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the token rule.
@@ -8844,6 +8876,7 @@ Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`
 | `approves_holders` | bool | The issuer chooses who may accept the token |
 | `open_to_all` | bool | The issuer can never choose who holds the token |
 | `issuer_sees_all` | bool | The issuer may read every balance and transfer of the token |
+| `keeps_history` | bool | The token keeps a record of every transfer of it for its issuer (`set_history`); only with `issuer_sees_all` |
 | `uncancellable` | bool | The issuer gave up cancelling the issuance |
 | `proxies` | u8 | Bits (`proxy`): the action groups sent to the issuer's service now |
 | `may_proxy` | u8 | Bits (`proxy`): the action groups the issuer may still send there |
