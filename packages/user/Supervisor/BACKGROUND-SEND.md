@@ -4,6 +4,14 @@ The owner's ruling: "The user can authorize an app to do background transactions
 default; the exchange can ask." The first use: the exchange sends an order's cancel at its
 expiry, or a stop when its price is reached, with nobody pressing at that moment.
 
+His second ruling, on the question: "Home has no way to verify what that text is
+approving ... so it really is as simple as, 'App would like to submit transactions in the
+background for the following purposes: ...', These tasks may consume your fuel, and you
+will receive notifications when it takes actions. You may change this setting at anytime
+in Home / Settings." So the question is THE HOST'S OWN SENTENCES, with the app's text set
+apart as the app's; the setting is called **Background transactions** wherever a person
+reads it; and **every transaction sent in the background is told to the person**.
+
 The first two sections are the CONTRACT. The rest is where it lives, what Home's builder
 and the terminal host's owner need, and what is not built.
 
@@ -25,13 +33,22 @@ tx.submit_under(words)                        // Transaction::submit_under(permi
 A host that does not have them answers "no such method" (`is_unknown_method`): a plugin
 written for a newer host can tell.
 
-- **`background()`**: whether the person's switch is ON for the asking plugin's own app,
-  for who is signed in, on this device. Nobody is asked. False where it is off, was never
-  asked, nobody is signed in, or a role is in use. It has a request's time.
+- **`background()`**: whether the person's switch ("Background transactions") is ON for
+  the asking plugin's own app, for who is signed in, on this device. Nobody is asked. False
+  where it is off, was never asked, nobody is signed in, or a role is in use. It has a
+  request's time. It answers the switch only: what is then sent is still held to every
+  condition of the rule below.
 - **`background_ask(reason)`**: the app asks the person, ONCE. `reason` is plain words of
   one line, 1 to 160 characters, no control character and none that turns the direction of
   text; it is shown as text, never as markup; one that is not so is refused whole, never
   cut. The call has no time limit of its own (it waits for the person).
+  - **The question is the host's own.** No host can check `reason` against what the plugin
+    sends later, so `reason` never words what is approved. The host says, in its own fixed
+    sentences: "<App> would like to submit transactions in the background for the
+    following purposes:", then `reason`, SET APART AS WHAT THE APP SAYS, then "These may
+    use your fuel.", "You will be notified each time it acts." and where the setting is
+    changed. An app writes its purposes ("Cancel your orders when they expire"), not a
+    question.
   - Taken only inside a call the app's OWN page made of its own plugin, while that call is
     open. From an event, a timer, a wake, or another app's request: refused in words, and
     nobody is asked.
@@ -60,6 +77,9 @@ written for a newer host can tell.
 - **`submit_under(words)`**, sent by a plugin of its own accord, is what goes in the
   background. `words` say what the transaction is, for a person's eyes and for a log: plain
   words of one line, 1 to 120 characters. Nothing is decided by them; they must be there.
+  **They are what the person is told** when it has been sent ("Every background
+  transaction is told", below): exactly as given, as the app's own. An app writes them for
+  somebody who reads them later with nothing else beside them.
   **It buys no fuel.** It runs on the fuel the account has; where a refill would be needed
   it is refused, and the plugin is told: `host: no page asked for this transaction: it
   needs fuel: a refill is not bought in the background`. The app says so at the person's
@@ -96,10 +116,17 @@ On what the host knows itself:
 6. No role is in use (the host's plugins are not told an account other than the person's).
 7. **Step one: a page of the app is open in this host right now.** Not the dock's own
    channel to the app's plugin, and not the terminal page. The transaction is signed
-   through that page, as that page's own would be.
+   through such a page, as that page's own would be (which one: condition 14).
 8. **The switch is ON** for (this network, the account signed in now, the app), read at
    that moment from the host's own record. Not found is off. Another account's switch is
    not this account's.
+14. **The person can be told of it** (numbered last because it was added last). Telling is
+    a condition of sending: where the host has no place to tell the person, the
+    transaction is not signed and not sent. In the browser that place is Home: the
+    transaction is signed only through **a page of the app that Home carries**, whose
+    channel Home's top page opened, and Home's top page is told on that channel. Condition
+    7 did not imply this: a page of the app at its own address is "a page of the app", and
+    has no Home above it. With the app open at its own address only, it is refused.
 
 On the bytes about to be signed (the check, made again wherever a key is reached):
 
@@ -130,6 +157,37 @@ The person's "yes" is THE HOST'S OWN RECORD, the switch. It is not the plugin's 
 no page behind it is exactly what the person was asked about, so the answer is kept where
 no plugin and no page of an app can write, and it is read each time.
 
+### Every background transaction is told
+
+Every transaction a host signs and sends in the background is told to the person, ONCE,
+when the network's answer is known: **the app, the time, the fuel it used, whether it was
+applied or refused, and the words of `submit_under`**.
+
+- **Applied:** told, as applied.
+- **Signed and sent, and not applied:** told, as not applied. That is one the network
+  refused, and one whose answer never came. "Sent" is the word of the place that sends:
+  the key store's side marks a failure `sent` when a push of that transaction passed its
+  door before it failed (the node refused it, could not be reached, or its answer could
+  not be read). The text of a failure does not say it: a plugin that fails while the
+  transaction is still being made is reported as `chain: ...` too, and nothing left.
+- **Refused before it was signed** (any condition above, here or where the key is
+  reached): NOT told. Nothing was done.
+- **A transaction a page asked for is never told**: the person is there and pressed.
+- **How "the answer never came" is bounded, with no timer:** the push waits for its block
+  (`wait_for=block`). The node answers when the block is published, at once when the
+  trial fails, and ends the wait itself when it cannot keep it; a connection that ends,
+  ends it. If whoever was signing goes away meanwhile (the tab's frame, for a host its
+  tabs share), the host is told so by the browser and the transaction ends as
+  `unknown-outcome`: told as not applied, since no answer will come.
+- **`fuel`** is only what the network's answer states. No answer to a push states what
+  was billed today, so no figure is given (see "Not built"). Nothing is estimated.
+- **The words** are exactly the `submit_under` words. The host adds nothing to them and
+  takes nothing away; whoever shows them shows them as the app's own.
+- **Who is told:** the person, where the host shows them things. In the browser: Home's
+  top page and no other window ("For Home", below).
+
+### The sentences
+
 The browser's sentences, after `host: no page asked for this transaction: ` (the text is
 as written here; `<app>`, `<origin>` and `<user>` are the names):
 
@@ -143,11 +201,12 @@ as written here; `<app>`, `<origin>` and `<user>` are the names):
 | 5 | the words it is sent under: no words (or: more than 120 characters; or: not plain text (one line, no control characters)) |
 | 6 | nothing is sent in the background while a role is in use |
 | 7 | no page of <app> is open |
-| 8 | "May send in the background" is not switched on for <app> as <user> on this device |
+| 8 | "Background transactions" is not switched on for <app> as <user> on this device |
 | 10 | an action of another service is not sent in the background for <app> |
 | 11 | an action of <app> is sent from its own page with the person there, never in the background |
 | 12 | a publication rides a transaction the person is making, never one sent in the background |
 | 13 | it needs fuel: a refill is not bought in the background |
+| 14 | no page of <app> is open in Home, where the person is told of each transaction sent in the background |
 
 A transaction whose page's call has CLOSED since (`root` not 0) is not this case: it is
 refused as before.
@@ -155,19 +214,34 @@ refused as before.
 ## Where it is, in the browser
 
 - `ui/src/host/host.ts`: `submit` (`inBackground`, `switchedOn`), `background`,
-  `backgroundAsk`, `backgroundAnswered`, `wakeAt`. Conditions 1 to 8, and 13.
+  `backgroundAsk`, `backgroundAnswered`, `wakeAt`. Conditions 1 to 8, 13 and 14
+  (`dockedPage`: the page it is signed through is one Home carries). The telling:
+  `toldOf` (once, when what was handed on to be signed settles) and `acted` (the message).
 - `ui/src/host/consent.ts`, branch BACKGROUND of `checkHostTransaction`: conditions 1 to 3
-  again and 8 to 13, on the packed transaction. It is made three times, as every branch is:
-  by the host, by the `/host.html` frame that signs (`frame.ts`; it also holds 6 and 7),
-  and by the key store's side (`supervisor.ts`, `checkHostSubmit`). Each reads the switch
-  itself. The mark that says "no page asked" (`background: { words }`) is the host's; a
-  transaction without the mark and with `under == app` is refused as it always was.
+  again and 8 to 14, on the packed transaction and on what the caller says of the page
+  (14: `shell` is Home's, and not its terminal page). It is made three times, as every
+  branch is: by the host, by the `/host.html` frame that signs (`frame.ts`; it also holds
+  6 and 7, and of 14 what only it knows: the WINDOW that opened the page's channel is
+  Home's top page, this frame's parent at the top), and by the key store's side
+  (`supervisor.ts`, `checkHostSubmit`). Each reads the switch itself. The mark that says
+  "no page asked" (`background: { words }`) is the host's; a transaction without the mark
+  and with `under == app` is refused as it always was.
+- **Whether it was sent:** `supervisor.ts` `checkOutgoing` notes that a push of the
+  submit passed the door (`hostTx.left`), and `hostSubmit` marks what it then fails with
+  (`ui/src/host/failure.ts` `markSent`, `wasSent`: the member `sent: true` on the error).
+  The frame hands the failure on as it is; across the shared worker's port it is the
+  member `sent` of the message `submitted` (`remote.ts`). The host reads it in
+  `background.ts` `leftThisBrowser`.
+- **Who hears it:** `frame.ts` `tellActed` posts `dock-background-acted` only where
+  `background-dock.ts` `hearsActed` says so (the test the dock's four actions are taken
+  by, `isDockTop`, and Home entered now as the account the host runs as).
 - `rust/psibase_broker`: `Broker::permission_of(call)` hands the host the words of a
   `submit_under`, by the call, while that call is open (`wasm.rs`: the `permission` member
   of a `submit` host call). Nothing in the broker decides by them.
 - What a page is: the frame says so when it opens the channel (`Channel.page`): the app's
   page at its own address, or a page of the app that Home carries. Never `dock`,
-  `dock/<app>` or the terminal page.
+  `dock/<app>` or the terminal page. A page that Home carries is one whose channel a page
+  of Home's origin opened for the app (`Channel.shell` is Home's).
 
 ## Where the switch is kept
 
@@ -184,16 +258,17 @@ refused as before.
   reads the row itself, so a frame that was not told still decides by the row.
 - **Safari:** storage of the framed supervisor is per top-level site (#2376). The switch
   is written and read under Home, where the app's page runs. A page of the app at its own
-  address does not see it there: not found is off.
+  address does not see it there: not found is off (and nothing is sent in the background
+  from there in any browser: condition 14).
 - **clpsi:** not built. A file beside `outside.json`
   (`<home>/<chain id>/<user>/background.json`, 0600) with the same rows is the natural
   place.
 
-## For Home (its sheet and its settings are not built)
+## For Home (its sheet, its settings and its notices are built on Home's own branch)
 
 Home's top page talks to the `/host.html` frame it holds, in the envelope of its `call`,
 as for the outside hosts (`ui/src/host/background-dock.ts`; the frame answers ONLY the
-dock's top page).
+dock's top page, and tells only it).
 
 **The question.** When an app's page in Home has its plugin call `background_ask` and the
 app was never asked, the host sends on THAT PAGE's channel:
@@ -203,8 +278,11 @@ app was never asked, the host sends on THAT PAGE's channel:
 { kind: "dock-background-over", session, ask }                // it is over (the call ended): take it down
 ```
 
-`reason` is plain text of at most 160 characters: show it as text. Home answers with the
-first action below, on the same channel.
+`reason` is plain text of at most 160 characters: show it as text, AS THE APP'S OWN, under
+Home's own sentences (the calls, above: "<App> would like to submit transactions in the
+background for the following purposes:" ... ). The supervisor sends no sentence of its
+own for the sheet: the words of the question are Home's. Home answers with the first
+action below, on the same channel.
 
 | action | Home sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
 |---|---|---|
@@ -229,10 +307,49 @@ A refusal is `{ id, ok: false, why }` and nothing changed:
 An answer to a question that is over changes nothing (and is answered `ok`: which question
 is up is the host's to know).
 
-**Until Home's sheet is there**, Home drops `dock-background-ask` (it does not know the
-kind): a never-asked `background_ask` from a page in Home waits out its page's call and
-fails with "the call this was asked in ended before the person answered", and nothing is
-kept. The switch can be set as below.
+**Told: an app sent a transaction in the background.** Once for each one, when the
+network's answer is known, the frame posts to Home's top window, at Home's origin:
+
+```ts
+{
+  type: "CLIENT_PLUGIN_MESSAGE",       // the envelope every message of a channel comes in
+  channel: "<the channel's name>",     // see "which channel"
+  payload: {
+    kind: "dock-background-acted",
+    session: number,   // the host's, as in `dock-background-ask`
+    app: string,       // the app whose plugin sent it: the broker's stamp, an account name
+    at: number,        // when the answer was known: ms since 1970, this device's clock
+    fuel: string,      // what the network's answer says it was billed: a whole number of the
+                       // fuel token's smallest unit, in digits. "": the answer does not say.
+                       // TODAY ALWAYS "" (see "Not built")
+    applied: boolean,  // true: applied. false: sent, and refused by the network or never answered
+    words: string,     // the app's words to `submit_under`, exactly: plain text, one line,
+                       // 1 to 120 characters. THE APP'S OWN: show as text, as what the app says
+  },
+}
+```
+
+- **Which channel:** the channel of the app's page it was signed through (a page Home
+  carries: Home opened that channel). If that page closed before the answer, another
+  channel Home's top page has to the same host: a page of the same app, else any channel
+  Home opened for a page or a plugin, else Home's own. So Home takes the kind ON WHICHEVER
+  OF ITS CHANNELS IT ARRIVES and reads the app from `app`, never from the channel.
+- **Who may hear it** is checked by the frame at that moment, as for the four actions: the
+  window is this frame's parent AND that parent is the top window AND its origin is
+  `home.<network>` in this frame's scheme and port; and Home is entered, now, as the
+  account the transaction was sent as (read by the frame from its origin's records). An
+  app's page (in a frame of Home or at its own address), a page of Home's origin that is
+  not the top window, and a Home switched to another account since, are posted nothing.
+- **Never told:** a transaction a page asked for; one refused before it was signed.
+- Nothing is kept for a Home that is not open: if Home's page closed between the sending
+  and the answer, the message has nobody to go to (the host's log says so). See "Not
+  built".
+
+**Until Home's side is there**, Home drops `dock-background-ask` and
+`dock-background-acted` (it does not know the kinds): a never-asked `background_ask` from
+a page in Home waits out its page's call and fails with "the call this was asked in ended
+before the person answered", and nothing is kept; and a transaction that is sent is told
+to a Home that shows nothing. The switch can be set as below.
 
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see
@@ -276,7 +393,21 @@ rule.
 
 ## Not built
 
-- Home's sheet for the question, and Home's settings with the switches.
+- Home's sheet for the question, Home's settings with the switches, and Home's notice of
+  each transaction: built on Home's own branch against this section, not here. Until they
+  land, what this host posts is dropped by Home.
+- **The fuel a background transaction used.** The node's answer to a push (`PushReply`:
+  level, outcome, id, block, trace, error) states no billed amount, and the host reads
+  nothing else for it. `fuel` is "" in every notice; nothing is estimated. It needs the
+  node to state it in the reply (or an event of the fuel service that names the
+  transaction).
+- **A client log of signed transactions** (Home's Activity). There is none on this branch.
+  When there is, a background transaction's entry says it was sent in the background and
+  under which words, and a notice that found no Home open is read from it.
+- **That Home showed it.** The frame posts the notice; Home does not acknowledge it.
+- An app's page under Home that holds its own supervisor frame (not a page Home carries
+  on its own channel): it is a page at its own address to this rule, and refused by
+  condition 14.
 - **Step two:** Home starting the plugins of the switched-on apps at sign-in, so that an
   app sends with no page of it open. It comes after a fuel budget for each app (#2531);
   until then condition 7 holds, and a wake ends with the app's last page.
@@ -288,19 +419,28 @@ rule.
 ## Tests
 
 `ui/src/host/`: `background-store.test.ts` (the rows; sign-out, erase, another account),
-`consent-background.test.ts` (the check's branch), `host-background.test.ts` (the host:
-the send rule, `background`, `background_ask`, `wake_at`), `background-dock.test.ts` (the
-four actions), `remote-background.test.ts` and `frame-background.test.ts` (the shared
-worker's wire and the frame), `host-submit.test.ts` (the key store's side), and
-`live-wasm.test.ts` (the three calls and a background transaction through the real
-`supervisor.wasm` and a real plugin). `rust/psibase_client_plugin/tests/background.rs`
-(the plugin's side of the calls), `rust/psibase_broker` (`permission_of`).
+`consent-background.test.ts` (the check's branch, with condition 14),
+`host-background.test.ts` (the host: the send rule, `background`, `background_ask`,
+`wake_at`; and the telling: once and not before the answer, never for a page's own, not
+when refused before signing, `applied: false` when it was sent and not applied, the words
+unchanged, which channel), `background-dock.test.ts` (the four actions; who may hear),
+`remote-background.test.ts` and `frame-background.test.ts` (the shared worker's wire and
+the frame: the `sent` mark across the port, condition 14 at the frame, and that only
+Home's top page, entered as that account, is posted the notice), `host-submit.test.ts`
+(the key store's side: condition 14, and which failures say the transaction had left),
+and `live-wasm.test.ts` (the three calls, a background transaction and its notice through
+the real `supervisor.wasm` and a real plugin).
+`rust/psibase_client_plugin/tests/background.rs` (the plugin's side of the calls),
+`rust/psibase_broker` (`permission_of`).
 
 NOT tested: a browser (real windows, IndexedDB, BroadcastChannel; the store runs on an
 in-memory IndexedDB in the tests), Safari, Home's side, a node.
 
 ## Open
 
+- Whether Home should acknowledge a notice, so that a host can keep one that was not shown
+  (with the client log, above).
+- Whether the node's reply to a push should state the fuel billed (for `fuel`).
 - Whether the question should hold the page's call open for as long as the sheet is up
   (built: it ends with the call, after a request's two minutes).
 - The switch across several devices (the supervisor's shared bucket, when device sync is
