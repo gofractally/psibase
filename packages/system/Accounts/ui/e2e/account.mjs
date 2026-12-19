@@ -405,10 +405,21 @@ await step('8. Services, "Apps you always trust": says that no app is trusted', 
     const list = await until("the list of trusted apps", async () => {
         const said = await tab.evaluate(() => {
             const box = document.querySelector('[data-testid="trusted"]');
-            return box ? { head: box.querySelector("h2")?.textContent ?? "", empty: box.querySelector('[data-testid="trusted-empty"]')?.textContent ?? "", rows: box.querySelectorAll('[data-testid="trusted-row"]').length } : undefined;
+            return box
+                ? {
+                      head: box.querySelector("h2")?.textContent ?? "",
+                      empty: box.querySelector('[data-testid="trusted-empty"]')?.textContent ?? "",
+                      rows: box.querySelectorAll('[data-testid="trusted-row"]').length,
+                      notLive: document.querySelectorAll('[data-testid="not-live"]').length,
+                      failed: document.querySelector('[data-testid="live-error"]')?.textContent ?? "",
+                  }
+                : undefined;
         });
-        return said;
+        // (The list is what the plugin's live query says: until it has answered, the page says neither a row nor "none".)
+        return said && (said.empty || said.rows || said.failed) ? said : undefined;
     }, 15000);
+    check(list.failed === "", `the list could not be read: "${list.failed}"`);
+    check(list.notLive === 0, "the list is marked as not kept current");
     check(list.head === "Apps you always trust", `the list is headed "${list.head}"`);
     check(list.rows === 0, `a new account has ${list.rows} trusted app(s)`);
     check(list.empty === "No app is trusted.", `the list says "${list.empty}"`);

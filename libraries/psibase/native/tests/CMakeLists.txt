@@ -73,6 +73,14 @@ target_link_directories(SecretsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(SecretsTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME SecrestsTests COMMAND SecretsTests)
 
+# The vault of a C++ test node (psibase/TestVault.hpp) against the vectors
+# and the sentences of the Rust node's vault (rust/node/psinode-vault).
+add_executable(TestVaultTests TestVaultTests.cpp)
+target_link_directories(TestVaultTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(TestVaultTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME TestVaultTests COMMAND TestVaultTests)
+set_tests_properties(TestVaultTests PROPERTIES TIMEOUT 60)
+
 add_executable(UsageMeterTests UsageMeterTests.cpp)
 target_link_directories(UsageMeterTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UsageMeterTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)

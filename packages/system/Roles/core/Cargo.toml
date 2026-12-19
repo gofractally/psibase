@@ -1,0 +1,15 @@
+[package]
+name = "roles-core"
+description = "Roles: the registry's UI events. Declarations only"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+psibase.workspace = true
+psibase-system-workspace-hack.workspace = true

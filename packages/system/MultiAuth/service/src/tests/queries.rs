@@ -284,7 +284,8 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
         json!({
             "account": "board", "status": "ok", "definedBy": null, "approvalsNeeded": 2,
             "approvers": 2, "public": false, "controlNeeded": 2, "lifetime": DEFAULT_LIFETIME,
-            "changes": 1, "yourLevel": "view", "membersHidden": false,
+            // (set with its first key, four accepted, set as it is: `role_over`)
+            "changes": 6, "yourLevel": "view", "membersHidden": false,
             "members": [
                 {"account": "alice", "keyService": null, "key": null, "level": "approve", "label": ""},
                 {"account": "erin", "keyService": null, "key": null, "level": "approve", "label": ""},

@@ -55,7 +55,7 @@ owner = "unassigned"
 
 [bitcoin]
 path = "apps/bitcoin"
-account = "bitcoin"
+account = "btc"
 tier = "optional"
 state = "needs work"
 reason = "the wallet and the bridge as one app in the dock; the bridge half has no terminal view and is not followed live (it is read again when the wallet looks at Bitcoin); see its README"
