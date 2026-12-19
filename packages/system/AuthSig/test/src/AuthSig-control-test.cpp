@@ -8,6 +8,8 @@
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
+#include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
@@ -1327,6 +1329,433 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
       REQUIRE(f.push(f.as.pause(), f.owner).succeeded());
       CHECK(f.push({byOther.execute(id, txid)}, {}).failed(""));
    }
+}
+
+// An account owned through auth-delg by an account under auth-sig: that is
+// how a package and an app make their service accounts. The control rule is
+// the owning account's: what alice's active key may not do as alice, it may
+// not do as an account alice owns, by whichever road
+// (gofractally/psibase#2666).
+TEST_CASE("auth-sig: the active key cannot change the auth service of an account it owns "
+          "through auth-delg")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>        asApp{app, Accounts::service};
+   transactor<StagedTxService> staged{f.alice, StagedTxService::service};
+   auto authOfApp = [&]
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(app).returnVal(); };
+   auto leave = asApp.setAuthServ(AuthAny::service);
+
+   SECTION("sent as the owned account: the owner key, not the active key")
+   {
+      CHECK(f.push(leave, f.active).failed(denied));
+      CHECK(authOfApp() == AuthDelegate::service);
+      CHECK(f.push(leave, f.owner).succeeded());
+      CHECK(authOfApp() == AuthAny::service);
+   }
+   // (Issue 2666, the staged road: the check below fails at d0cc2ccd7c.
+   // staged-tx asks auth-delg, which finds alice among the accepters;
+   // auth-sig is not asked whether alice's acceptance is enough for this
+   // action.)
+   SECTION("staged by the owning account with the active key: not run")
+   {
+      f.t.startBlock();
+      auto proposed = f.t.from(f.alice)
+                          .with({f.active.pair()})
+                          .to<StagedTxService>()
+                          .propose(std::vector<Action>{leave}, true);
+      // Staged, perhaps, but never executed
+      CHECK(authOfApp() == AuthDelegate::service);
+      if (proposed.succeeded() && authOfApp() == AuthDelegate::service)
+      {
+         // Accepting it again and asking for it to run change nothing.
+         auto id   = proposed.returnVal();
+         auto txid = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+         (void)f.push(staged.accept(id, txid), f.active);
+         (void)f.push(staged.execute(id, txid), f.active);
+         CHECK(authOfApp() == AuthDelegate::service);
+      }
+   }
+   // An acceptance does not say which key gave it: the owner key stages
+   // no control action of the owned account either. (It is sent as the
+   // account with the owner key, the first section, or by auth-delg::actAs.)
+   SECTION("staged by the owning account with the owner key: not run either")
+   {
+      f.t.startBlock();
+      auto proposed = f.t.from(f.alice)
+                          .with({f.owner.pair()})
+                          .to<StagedTxService>()
+                          .propose(std::vector<Action>{leave}, true);
+      CHECK(proposed.succeeded());
+      CHECK(authOfApp() == AuthDelegate::service);
+   }
+   SECTION("an ordinary action of the owned account, staged with the active key, runs")
+   {
+      REQUIRE(f.push(staged.propose(std::vector<Action>{f.nop(app)}, true), f.active).succeeded());
+   }
+}
+
+// An account that is owned through auth-delg accepts a staged transaction
+// itself (what it sends is its owner's: here alice's keys sign for it). Its
+// acceptance is its owner's acceptance: it counts for the accounts that
+// name it, for what alice's active key may do and for nothing else
+// (gofractally/psibase#2666).
+TEST_CASE("auth-sig: an acceptance by an account owned through auth-delg is its owner's")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   auto    sub = AccountNumber{"ownedsub"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(sub, app, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>        asSub{sub, Accounts::service};
+   // Sent as app, signed with a key of alice's
+   auto propose = [&](Action action, const Key& key)
+   {
+      f.t.startBlock();
+      return f.t.from(app)
+          .with({key.pair()})
+          .to<StagedTxService>()
+          .propose(std::vector<Action>{std::move(action)}, true);
+   };
+   auto authOfSub = [&]
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(sub).returnVal(); };
+   auto staged = [&](std::uint32_t id)
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+
+   SECTION("an ordinary action of an account it owns runs on its acceptance")
+   {
+      auto proposed = propose(f.nop(sub), f.active);
+      REQUIRE(proposed.succeeded());
+      // Run and gone
+      CHECK(!staged(proposed.returnVal()));
+   }
+   SECTION("a control action of an account it owns does not")
+   {
+      for (const Key* key : {&f.active, &f.owner})
+      {
+         auto proposed = propose(asSub.setAuthServ(AuthAny::service), *key);
+         CHECK(authOfSub() == AuthDelegate::service);
+         if (proposed.succeeded())
+            CHECK(staged(proposed.returnVal()));
+      }
+   }
+}
+
+// What an account does as an OWNER (gofractally/psibase#2593), of itself or of
+// an account whose ownership it holds, is its owner key's: handing an
+// ownership on, and replacing the manager of an account it owns.
+TEST_CASE("auth-sig: the active key does not act as the owner of an account")
+{
+   Fixture f;
+   auto    app = f.t.addAccount(AccountNumber{"ownedapp"});
+   transactor<Accounts>        asAlice{f.alice, Accounts::service};
+   transactor<Accounts>        asApp{app, Accounts::service};
+   transactor<StagedTxService> staged{f.alice, StagedTxService::service};
+   auto ownerOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getOwner(account).returnVal(); };
+   auto managerOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(account).returnVal(); };
+
+   // app names alice its owner; taking an ownership is an everyday act.
+   REQUIRE(f.unsignedPush(asApp.offerOwner(app, f.alice)).succeeded());
+   REQUIRE(f.push(asAlice.acceptOwner(app), f.active).succeeded());
+   REQUIRE(ownerOf(app) == f.alice);
+
+   SECTION("the manager of an account she owns")
+   {
+      auto replace = asAlice.setManagerOf(app, AuthNone::service);
+      CHECK(f.push(replace, f.active).failed(denied));
+      CHECK(managerOf(app) == AuthAny::service);
+      CHECK(f.push(replace, f.owner).succeeded());
+      CHECK(managerOf(app) == AuthNone::service);
+   }
+   SECTION("the ownership of an account she owns")
+   {
+      auto offer = asAlice.offerOwner(app, f.other);
+      CHECK(f.push(offer, f.active).failed(denied));
+      CHECK(!f.t.from(f.other).to<Accounts>().getOwnerOffer(app).returnVal());
+      CHECK(f.push(offer, f.owner).succeeded());
+   }
+   SECTION("her own ownership")
+   {
+      auto offer = asAlice.offerOwner(f.alice, f.other);
+      CHECK(f.push(offer, f.active).failed(denied));
+      CHECK(!f.t.from(f.other).to<Accounts>().getOwnerOffer(f.alice).returnVal());
+      CHECK(f.push(offer, f.owner).succeeded());
+   }
+   SECTION("staged: an acceptance does not say which key gave it")
+   {
+      for (const Key* key : {&f.active, &f.owner})
+      {
+         auto proposed = f.push(
+             staged.propose(std::vector<Action>{asAlice.setManagerOf(app, AuthNone::service)}, true),
+             *key);
+         CHECK(managerOf(app) == AuthAny::service);
+      }
+   }
+}
+
+// A response to a staged transaction counts only while the responder's
+// authSequence is what it was when the response was given
+// (gofractally/psibase#2671): a key that is replaced takes the acceptances
+// it gave with it. Each case stages two ordinary actions, one of alice and
+// one of bob; alice accepts with her active key; a key of hers is replaced;
+// bob accepts. The transaction must not run on alice's old acceptance.
+TEST_CASE("auth-sig: an acceptance of a staged transaction ends when a key of the account "
+          "is replaced")
+{
+   Fixture       f;
+   Key           bobOwner, bobActive, k1, k2;
+   AccountNumber bob{"bobbobbob"};
+   f.create(bob, bobOwner, bobActive);
+   transactor<StagedTxService> asAlice{f.alice, StagedTxService::service};
+   transactor<StagedTxService> asBob{bob, StagedTxService::service};
+   transactor<AuthService>     bobs{bob, AuthService::service};
+
+   f.t.startBlock();
+   auto id = f.t.from(f.other)
+                 .to<StagedTxService>()
+                 .propose(std::vector<Action>{f.nop(f.alice), f.nop(bob)}, true)
+                 .returnVal();
+   auto txid   = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+   auto staged = [&]
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+   auto sequenceOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getAccount(account).returnVal()->authSequence; };
+
+   REQUIRE(f.push(asAlice.accept(id, txid), f.active).succeeded());
+   REQUIRE(staged());
+   const auto before = sequenceOf(f.alice);
+   // What alice signs with after the change, where that is another key
+   const Key* aliceNow = &f.active;
+
+   SECTION("the active key is replaced")
+   {
+      REQUIRE(f.push(f.as.setActive(k1.spec()), f.owner).succeeded());
+      aliceNow = &k1;
+   }
+   SECTION("the owner key is changed and the recovery partner confirms")
+   {
+      REQUIRE(f.push(f.as.requestOwnerChange(k1.spec(), k2.spec()), f.owner).succeeded());
+      REQUIRE(f.unsignedPush(f.byPartner.confirm(f.alice)).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the account is frozen and the recovery partner gives it new keys")
+   {
+      REQUIRE(f.push(f.as.freeze(), f.owner).succeeded());
+      REQUIRE(f.unsignedPush(f.byPartner.unfreezeWith(f.alice, k1.spec(), k2.spec())).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the account is frozen and the recovery partner takes a proposed recovery")
+   {
+      REQUIRE(f.push(f.as.freeze(), f.owner).succeeded());
+      auto proposed = f.push(f.as.proposeRecovery(k1.spec(), k2.spec()), f.owner);
+      REQUIRE(proposed.succeeded());
+      auto request = f.status().recoveryRequests.back().id;
+      REQUIRE(f.unsignedPush(f.byPartner.unfreeze(f.alice, request)).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the owner key is changed and the change takes effect by time")
+   {
+      REQUIRE(f.push(f.as.requestOwnerChange(k1.spec(), k2.spec()), f.owner).succeeded());
+      // The acceptance ended with the request: the owner key decided the
+      // change then, and no action runs when it takes effect.
+      CHECK(sequenceOf(f.alice) > before);
+      f.advance(day + 600);
+      REQUIRE(f.status().state == AccountState::normal);
+      REQUIRE(f.status().active.key == k2.pub);
+      aliceNow = &k2;
+   }
+   CHECK(sequenceOf(f.alice) > before);
+
+   // bob's acceptance is the last one missing, if alice's still counted.
+   REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+   const bool held = staged();
+   CHECK(held);
+
+   // An acceptance given after the change counts: with it the transaction
+   // runs.
+   if (held)
+   {
+      REQUIRE(f.push(asAlice.accept(id, txid), *aliceNow).succeeded());
+      CHECK(!staged());
+   }
+}
+
+// ---- Found reading 776fab923c as an attacker (PR 2694). By reading: the
+// two cases below are compiled and NOT run. Each check marked RED is
+// expected to fail at 776fab923c.
+
+// The rule of gofractally/psibase#2671 through an owned account. What an
+// account owned through auth-delg sends is signed with its OWNER's keys,
+// and since #2666 its acceptance is its owner's acceptance
+// (AuthDelegate.cpp, isAuthSys: the owner's service is asked for the
+// owner alone). staged-tx keeps a response with the authSequence of the
+// account that gave it, which a key change of its owner does not raise.
+// So the acceptance outlives the key that gave it: alice replaces her
+// active key, and what that key accepted as the owned account still runs.
+TEST_CASE("auth-sig: an acceptance by an account owned through auth-delg ends when a key of "
+          "its owner is replaced")
+{
+   Fixture       f;
+   Key           bobOwner, bobActive, k1;
+   AccountNumber bob{"bobbobbob"};
+   auto          app = AccountNumber{"ownedapp"};
+   auto          sub = AccountNumber{"ownedsub"};
+   f.create(bob, bobOwner, bobActive);
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(sub, app, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<StagedTxService> asApp{app, StagedTxService::service};
+   transactor<StagedTxService> asBob{bob, StagedTxService::service};
+
+   // Two ordinary actions are staged: `carried`, which app's acceptance
+   // carries, and one of bob's. app accepts, signed with alice's active
+   // key; alice replaces that key; bob accepts.
+   auto heldAfterTheKeyIsReplaced = [&](Action carried)
+   {
+      f.t.startBlock();
+      auto id     = f.t.from(f.other)
+                        .to<StagedTxService>()
+                        .propose(std::vector<Action>{std::move(carried), f.nop(bob)}, true)
+                        .returnVal();
+      auto txid   = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+      auto staged = [&]
+      { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+
+      REQUIRE(f.push(asApp.accept(id, txid), f.active).succeeded());
+      REQUIRE(staged());
+      REQUIRE(f.push(f.as.setActive(k1.spec()), f.owner).succeeded());
+      // bob's acceptance is the last one missing, if app's still counted.
+      REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+      return staged();
+   };
+
+   // (New with #2666's fix: at d0cc2ccd7c an owned account's acceptance
+   // carried no action of its own.)
+   SECTION("for an action of its own")
+   {
+      CHECK(heldAfterTheKeyIsReplaced(f.nop(app)));  // RED
+   }
+   // (Older than the fix: expected to fail at d0cc2ccd7c too.)
+   SECTION("for an action of an account it owns")
+   {
+      CHECK(heldAfterTheKeyIsReplaced(f.nop(sub)));  // RED
+   }
+}
+
+// The same through a chain of owners: sub is owned by app, app by alice.
+// What sub sends is signed with alice's keys, two owners up.
+TEST_CASE("auth-sig: an acceptance by an account owned through a chain of owners ends when a "
+          "key at the end of the chain is replaced")
+{
+   Fixture       f;
+   Key           bobOwner, bobActive, k1;
+   AccountNumber bob{"bobbobbob"};
+   auto          app = AccountNumber{"ownedapp"};
+   auto          sub = AccountNumber{"ownedsub"};
+   f.create(bob, bobOwner, bobActive);
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(sub, app, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<StagedTxService> asSub{sub, StagedTxService::service};
+   transactor<StagedTxService> asBob{bob, StagedTxService::service};
+
+   f.t.startBlock();
+   auto id = f.t.from(f.other)
+                 .to<StagedTxService>()
+                 .propose(std::vector<Action>{f.nop(sub), f.nop(bob)}, true)
+                 .returnVal();
+   auto txid   = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+   auto staged = [&]
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+
+   REQUIRE(f.push(asSub.accept(id, txid), f.active).succeeded());
+   REQUIRE(staged());
+   SECTION("the key is replaced: the acceptance is gone")
+   {
+      REQUIRE(f.push(f.as.setActive(k1.spec()), f.owner).succeeded());
+      REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+      CHECK(staged());
+      // Given again with the new key, it counts.
+      REQUIRE(f.push(asSub.accept(id, txid), k1).succeeded());
+      CHECK(!staged());
+   }
+   SECTION("no key is replaced: it counts")
+   {
+      REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+      CHECK(!staged());
+   }
+}
+
+// auth-delg::setOwner hands an owned account to another owner: it changes
+// who controls the account as accounts::setAuthServ does, and is on
+// neither list of control actions (auth-sig's isControlAction, auth-multi's
+// is_control). PR 2694 names it as seen and not changed. It is an open
+// road today: the owner's ACTIVE key gives the account away, in one
+// action sent as the account, or staged.
+TEST_CASE("auth-sig: the active key cannot give away an account it owns through auth-delg")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<AuthDelegate> asApp{app, AuthDelegate::service};
+   auto ownerOfApp = [&] { return f.t.from(f.other).to<AuthDelegate>().getOwner(app).returnVal(); };
+   auto give       = asApp.setOwner(f.other);
+
+   SECTION("sent as the owned account")
+   {
+      CHECK(f.push(give, f.active).failed(denied));  // RED
+      CHECK(ownerOfApp() == f.alice);                // RED
+   }
+   SECTION("staged by the owning account with the active key")
+   {
+      f.t.startBlock();
+      (void)f.t.from(f.alice)
+          .with({f.active.pair()})
+          .to<StagedTxService>()
+          .propose(std::vector<Action>{give}, true);
+      CHECK(ownerOfApp() == f.alice);  // RED
+   }
+}
+
+// (The same rule for the keys of an account that auth-sig holds but that
+// does not use it: nothing is counted for it and nothing aborts.)
+TEST_CASE("auth-sig: setting the keys of an account that does not use the service changes no "
+          "sequence")
+{
+   Fixture f;
+   Key     k1, k2;
+   transactor<AuthService> asOther{f.other, AuthService::service};
+   auto before =
+       f.t.from(f.other).to<Accounts>().getAccount(f.other).returnVal()->authSequence;
+   REQUIRE(f.unsignedPush(asOther.setKeys(k1.spec(), k2.spec())).succeeded());
+   CHECK(f.t.from(f.other).to<Accounts>().getAccount(f.other).returnVal()->authSequence ==
+         before);
 }
 
 // The sign-in page builds owner-key transactions itself: it has the query

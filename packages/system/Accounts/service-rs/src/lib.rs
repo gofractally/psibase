@@ -71,6 +71,58 @@ pub mod tables {
             self.account
         }
     }
+
+    /// The owner of an account, where one is set (gofractally/psibase#2593):
+    /// the account that holds its ownership
+    #[table(name = "OwnershipTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Ownership {
+        pub account: AccountNumber,
+        pub holder: AccountNumber,
+    }
+    impl Ownership {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
+
+    /// An ownership on offer: it moves only when `to` accepts it
+    #[table(name = "OwnerOfferTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OwnerOffer {
+        pub account: AccountNumber,
+        pub to: AccountNumber,
+        /// Who made the offer (the owner, or the account itself where it
+        /// had none), and its authSequence then: the offer is void once
+        /// that has changed.
+        pub giver: AccountNumber,
+        pub giverSequence: u64,
+    }
+    impl OwnerOffer {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -267,6 +319,191 @@ pub mod service {
     #[action]
     fn setAuthServ(authService: AccountNumber) {
         assign_auth(get_sender(), authService);
+    }
+
+    // UI events (the bits and rows of Accounts.hpp: OwnerOffered, OwnerSet)
+    const OWNER_OFFERED: u64 = 1 << 2;
+    const OWNER_SET: u64 = 1 << 3;
+
+    // The rows of the two events: three accounts each (OwnerOffered:
+    // account, holder, to; OwnerSet: account, previous, holder)
+    #[derive(psio::PsszPack, psio::PsszUnpack)]
+    struct OwnerEvent {
+        account: AccountNumber,
+        other: AccountNumber,
+        third: AccountNumber,
+    }
+
+    fn tell(event: u64, audience: [AccountNumber; 3]) {
+        let mut readers: Vec<AccountNumber> = Vec::new();
+        for account in audience {
+            if !readers.contains(&account) {
+                readers.push(account);
+            }
+        }
+        let row = OwnerEvent {
+            account: audience[0],
+            other: audience[1],
+            third: audience[2],
+        };
+        psibase::emit_ui_event(event, &readers, &psio::to_pssz(&row));
+    }
+
+    // Who may offer the ownership of `account`, and take an offer back: its
+    // holder, or the account itself while it has no owner.
+    fn owner_or_self(account: AccountNumber) -> AccountNumber {
+        OwnershipTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map_or(account, |row| row.holder)
+    }
+
+    fn only_the_owner(account: AccountNumber) -> ! {
+        abort_message(&format!("only the owner of {} changes its owner", account))
+    }
+
+    fn not_on_offer_to(account: AccountNumber, to: AccountNumber) -> ! {
+        abort_message(&format!(
+            "the ownership of {} is not on offer to {}",
+            account, to
+        ))
+    }
+
+    #[action]
+    fn offerOwner(account: AccountNumber, to: AccountNumber) {
+        if AccountTable::read().get_index_pk().get(&account).is_none() {
+            does_not_exist(account);
+        }
+        let holder = owner_or_self(account);
+        if get_sender() != holder {
+            only_the_owner(account);
+        }
+        if AccountTable::read().get_index_pk().get(&to).is_none() {
+            does_not_exist(to);
+        }
+        if to == holder {
+            abort_message(&format!("{} is the owner of {} already", to, account));
+        }
+        let giver_sequence = AccountTable::read()
+            .get_index_pk()
+            .get(&holder)
+            .unwrap()
+            .authSequence;
+        OwnerOfferTable::read_write()
+            .put(&OwnerOffer {
+                account,
+                to,
+                giver: holder,
+                giverSequence: giver_sequence,
+            })
+            .unwrap();
+        tell(OWNER_OFFERED, [account, holder, to]);
+    }
+
+    #[action]
+    fn acceptOwner(account: AccountNumber) {
+        let offers = OwnerOfferTable::read_write();
+        let Some(offer) = offers.get_index_pk().get(&account) else {
+            not_on_offer_to(account, get_sender())
+        };
+        if offer.to != get_sender() {
+            not_on_offer_to(account, get_sender());
+        }
+        let owners = OwnershipTable::read_write();
+        let previous = owner_or_self(account);
+        // An ownership does not move while the account, or whoever gave
+        // the offer, is frozen: nobody could take the offer back, and the
+        // account's manager would come back under an owner that was not
+        // there.
+        for name in [account, offer.giver] {
+            if FrozenTable::read().get_index_pk().get(&name).is_some() {
+                abort_message(&format!("account {} is frozen", name));
+            }
+        }
+        // The offer is its giver's of the day it was made.
+        let giver_sequence = AccountTable::read()
+            .get_index_pk()
+            .get(&offer.giver)
+            .map(|row| row.authSequence);
+        if offer.giver != previous || giver_sequence != Some(offer.giverSequence) {
+            abort_message(&format!(
+                "the offer of the ownership of {} is void: the authorization of {} changed after it was made",
+                account, offer.giver
+            ));
+        }
+        if offer.to == account {
+            // Given back to the account: it has no owner
+            if let Some(row) = owners.get_index_pk().get(&account) {
+                owners.remove(&row);
+            }
+        } else {
+            owners
+                .put(&Ownership {
+                    account,
+                    holder: offer.to,
+                })
+                .unwrap();
+        }
+        offers.remove(&offer);
+        tell(OWNER_SET, [account, previous, offer.to]);
+    }
+
+    #[action]
+    fn declineOwner(account: AccountNumber) {
+        let offers = OwnerOfferTable::read_write();
+        let Some(offer) = offers.get_index_pk().get(&account) else {
+            not_on_offer_to(account, get_sender())
+        };
+        if offer.to != get_sender() {
+            not_on_offer_to(account, get_sender());
+        }
+        offers.remove(&offer);
+    }
+
+    #[action]
+    fn withdrawOffer(account: AccountNumber) {
+        if get_sender() != owner_or_self(account) {
+            only_the_owner(account);
+        }
+        let offers = OwnerOfferTable::read_write();
+        let Some(offer) = offers.get_index_pk().get(&account) else {
+            abort_message(&format!("the ownership of {} is not on offer", account))
+        };
+        offers.remove(&offer);
+    }
+
+    #[action]
+    fn setManagerOf(account: AccountNumber, authService: AccountNumber) {
+        let holds = OwnershipTable::read()
+            .get_index_pk()
+            .get(&account)
+            .is_some_and(|row| row.holder == get_sender());
+        if !holds {
+            abort_message(&format!(
+                "only the owner of {} replaces its manager",
+                account
+            ));
+        }
+        if FrozenTable::read().get_index_pk().get(&account).is_some() {
+            abort_message(&format!("account {} is frozen", account));
+        }
+        assign_auth(account, authService);
+    }
+
+    #[action]
+    fn getOwner(account: AccountNumber) -> Option<AccountNumber> {
+        OwnershipTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.holder)
+    }
+
+    #[action]
+    fn getOwnerOffer(account: AccountNumber) -> Option<AccountNumber> {
+        OwnerOfferTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.to)
     }
 
     #[action]

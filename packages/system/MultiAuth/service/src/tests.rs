@@ -323,6 +323,57 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     Ok(())
 }
 
+// FAULT: what a shared account does as the OWNER of an account
+// (gofractally/psibase#2593), replacing that account's manager or handing
+// its ownership on, is counted at `needed`: fewer members than the record
+// asks for a change of control decide who controls the owned account.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn acting_as_an_owner_needs_the_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, b) = (key(61), key(62));
+    keyed_account(&chain, ALICE, &a);
+    keyed_account(&chain, BOB, &b);
+    open_account(&chain, ASKER);
+    let team = account!("holderteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB]), 1, 2, false);
+    // An account on auth-any names the team its owner; the team takes it
+    // with one member's key (taking an ownership is an everyday act).
+    let app = account!("teamowned");
+    open_account(&chain, app);
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(app).offerOwner(app, team)],
+        &[],
+    ));
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(team).acceptOwner(app)],
+        &[&a],
+    ));
+    let manager_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let replace = || accounts::Wrapper::pack_from(team).setManagerOf(app, account!("auth-none"));
+    let offer = || accounts::Wrapper::pack_from(team).offerOwner(app, ALICE);
+
+    refused(push(&chain, vec![replace()], &[&a]), &no_authority(team));
+    refused(push(&chain, vec![offer()], &[&a]), &no_authority(team));
+    assert_eq!(manager_of_app(), account!("auth-any"));
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getOwnerOffer(app).get()?,
+        None
+    );
+
+    ok(push(&chain, vec![offer()], &[&a, &b]));
+    ok(push(&chain, vec![replace()], &[&a, &b]));
+    assert_eq!(manager_of_app(), account!("auth-none"));
+    Ok(())
+}
+
 // FAULT: approvers are counted as accounts (or as members) without
 // regard to the claim that satisfied them, so one key that two members
 // share is two approvals: on the direct path, between a key member and
@@ -1240,6 +1291,283 @@ pub fn owned_account(chain: &Chain, name: AccountNumber, owner: AccountNumber) {
         ],
         &[],
     ));
+}
+
+// FAULT: a shared account that owns another through auth-delg is asked
+// about the owned account's action with no action named, and counts it at
+// `needed`: one member changes the owned account's auth service, which
+// the team's record says takes `control` approvals
+// (gofractally/psibase#2666).
+// (Issue 2666, the delegate graph: the line marked RED fails at
+// d0cc2ccd7c.)
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, c, _d] = four_keyed(&chain);
+    let team = account!("ownsteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("teamsapp");
+    owned_account(&chain, app, team);
+    let auth_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let leave = || accounts::Wrapper::pack_from(app).setAuthServ(account!("auth-any"));
+
+    // Sent as the owned account, with one member's key: refused.
+    refused(push(&chain, vec![leave()], &[&a]), &no_authority(app));
+    // Run as the owned account by one member (alice's own runAs is her
+    // key's to send): the team does not stand behind it. RED at
+    // d0cc2ccd7c.
+    refused(
+        push(
+            &chain,
+            vec![transact::Wrapper::pack_from(ALICE).runAs(leave(), Vec::new())],
+            &[&a],
+        ),
+        "runAs: caller is not authorized",
+    );
+    assert_eq!(auth_of_app(), auth_delegate::SERVICE);
+    // A routine action of the owned account is one member's to run.
+    ok(push(
+        &chain,
+        vec![transact::Wrapper::pack_from(ALICE).runAs(mint(app, 701), Vec::new())],
+        &[&a],
+    ));
+    assert_eq!(issuer_of(&chain, 701), Some(app));
+    // With the control approvals, sent as the owned account: done.
+    ok(push(&chain, vec![leave()], &[&a, &b, &c]));
+    assert_eq!(auth_of_app(), account!("auth-any"));
+    Ok(())
+}
+
+// FAULT: a shared account that accepted a staged transaction (with the
+// `needed` approvals: accepting is a routine action) stands for the
+// accounts it owns whatever the action staged: one member changes an owned
+// account's auth service by staging it. Or the opposite fault: its
+// acceptance counts for nothing, and a team stages no routine action of
+// an account it owns (gofractally/psibase#2666).
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_teams_acceptance_of_a_staged_transaction_is_worth_what_needed_may_do(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    let team = account!("stageteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("stagedapp");
+    owned_account(&chain, app, team);
+    let auth_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let stage = |action: Action| {
+        push(
+            &chain,
+            vec![staged_tx::Wrapper::pack_from(team).propose(vec![action], true)],
+            &[&a],
+        )
+    };
+
+    // A routine action of the owned account, staged by the team with one
+    // member's key: run.
+    ok(stage(mint(app, 702)));
+    assert_eq!(issuer_of(&chain, 702), Some(app));
+    // A change of the owned account's auth service, the same way: staged,
+    // perhaps, but not run.
+    let _ = stage(accounts::Wrapper::pack_from(app).setAuthServ(account!("auth-any")));
+    assert_eq!(auth_of_app(), auth_delegate::SERVICE);
+    Ok(())
+}
+
+// FAULT: a consent (the `allowedActions` of transact::runAs) is put to
+// the account's auth service as a pattern, and a pattern with no method
+// named, or no service, is read as an ordinary action. One member, whose
+// key is enough for `needed`, consents for the team to "any action of
+// accounts" for a service, and the service then changes the team's auth
+// service with nobody asked (gofractally/psibase#2666).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_consent_that_can_cover_a_control_action_needs_the_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::transact::ServiceMethod;
+    let [a, b, c, _d] = four_keyed(&chain);
+    let team = account!("consteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let auth_of_team = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(team)
+            .get()
+            .unwrap()
+    };
+    let any_of = |service: AccountNumber| ServiceMethod {
+        service,
+        method: MethodNumber::new(0),
+    };
+    // alice runs, as the team, a service that sends `action` as the team,
+    // and consents for the team to `allowed`.
+    let relayed = |action: Action, allowed: ServiceMethod, keys: &[&SigningKey]| {
+        push(
+            &chain,
+            vec![transact::Wrapper::pack_from(ALICE).runAs(
+                t_definer::Wrapper::pack_from(team).sendAs(action),
+                vec![allowed],
+            )],
+            keys,
+        )
+    };
+    let leave = || accounts::Wrapper::pack_from(team).setAuthServ(account!("auth-any"));
+
+    // One member: no consent to any action of accounts, nor to any action
+    // of any service.
+    for allowed in [any_of(accounts::SERVICE), any_of(AccountNumber::new(0))] {
+        refused(
+            relayed(leave(), allowed, &[&a]),
+            "runAs: caller is not authorized",
+        );
+        assert_eq!(auth_of_team(), Wrapper::SERVICE);
+    }
+    // One member consents to any action of a service that has no control
+    // action, as before.
+    ok(relayed(mint(team, 703), any_of(nft::SERVICE), &[&a]));
+    assert_eq!(issuer_of(&chain, 703), Some(team));
+    let _ = (b, c);
+    Ok(())
+}
+
+// FAULT: an acceptance of a staged transaction by an account a team owns
+// (given with one member's key) outlives that member's key: the response
+// is kept with the owned account's auth sequence alone, which a key change
+// of a member of its owner does not raise (gofractally/psibase#2671
+// through auth-delg and auth-multi).
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn an_acceptance_by_a_teams_account_ends_when_a_members_key_is_replaced(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    open_account(&chain, ERIN);
+    let team = account!("keysteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("keysapp");
+    owned_account(&chain, app, team);
+
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(app, 704), mint(ERIN, 705)], true)
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    // The owned account accepts, signed with alice's key.
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(app).accept(id, txid.clone())],
+        &[&a],
+    ));
+    // alice replaces her key.
+    let next = key(77);
+    let spec = || auth_sig::KeySpec::of(public(&next).into());
+    ok(push(
+        &chain,
+        vec![auth_sig::Wrapper::pack_from(ALICE).setActive(spec())],
+        &[&a],
+    ));
+    // erin's acceptance is the last one missing, if the owned account's
+    // still counted.
+    chain.start_block();
+    staged_tx::Wrapper::push_from(&chain, ERIN)
+        .accept(id, txid)
+        .get()?;
+    assert_eq!(issuer_of(&chain, 704), None);
+    Ok(())
+}
+
+// FAULT: a shared account that accepted a staged transaction itself (one
+// member's key is enough to accept) hides its members' acceptances: the
+// account is among the authorizers, its own word is not enough for a
+// control action, and the members who accepted are not counted
+// (gofractally/psibase#2666).
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_teams_own_acceptance_does_not_hide_its_members(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    for name in [ALICE, BOB, CAROL, ASKER] {
+        open_account(&chain, name);
+    }
+    // Three members that are accounts, and a key that is a fourth: the
+    // key signs for the team itself.
+    let k = key(81);
+    let team = account!("hideteam");
+    let mut members = approvers(&[ALICE, BOB, CAROL]);
+    members.push(key_member(&k, "a key"));
+    role_with(&chain, team, members, 1, 3, false);
+    let auth_of_team = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(team)
+            .get()
+            .unwrap()
+    };
+
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(
+            vec![accounts::Wrapper::pack_from(team).setAuthServ(account!("auth-any"))],
+            true,
+        )
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    // The team accepts, signed with the key (one approval is enough to
+    // accept), then each member that is an account does.
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(team).accept(id, txid.clone())],
+        &[&k],
+    ));
+    for accepter in [ALICE, BOB] {
+        chain.start_block();
+        staged_tx::Wrapper::push_from(&chain, accepter)
+            .accept(id, txid.clone())
+            .get()?;
+        assert_eq!(auth_of_team(), Wrapper::SERVICE);
+    }
+    chain.start_block();
+    staged_tx::Wrapper::push_from(&chain, CAROL)
+        .accept(id, txid)
+        .get()?;
+    assert_eq!(auth_of_team(), account!("auth-any"));
+    Ok(())
 }
 
 // FAULT: a member that is an account under this service or auth-delg

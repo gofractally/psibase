@@ -51,6 +51,73 @@ namespace SystemService
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
    PSIO_REFLECT_TYPENAME(AccountTable)
 
+   /// THE OWNER OF AN ACCOUNT, where one is set (gofractally/psibase#2593).
+   ///
+   /// An account has one auth service, its MANAGER ([Account::authService]),
+   /// and the manager does everything as the account. One thing it cannot
+   /// do where an owner is set: change the owner. The owner is whoever
+   /// HOLDS the account's ownership, another account, and acts as ITSELF,
+   /// with its own account's authority: it may hand the ownership on
+   /// ([Accounts::offerOwner]) and replace the account's manager
+   /// ([Accounts::setManagerOf]). It does not act as the account: having
+   /// replaced the manager with a service it controls, it acts through it.
+   ///
+   /// A row only for an account that has an owner; an account with none is
+   /// its manager's in full, and its manager may name its first owner.
+   struct Ownership
+   {
+      psibase::AccountNumber account;
+      /// The account that holds the ownership
+      psibase::AccountNumber holder;
+   };
+   PSIO_REFLECT(Ownership, account, holder)
+   using OwnershipTable = psibase::Table<Ownership, &Ownership::account>;
+   PSIO_REFLECT_TYPENAME(OwnershipTable)
+
+   /// An ownership on offer: it moves only when `to` accepts it
+   /// ([Accounts::acceptOwner]). One offer per account; a new one replaces
+   /// the one that stood.
+   ///
+   /// An offer is kept with its giver (the owner, or the account itself
+   /// where it had none) and the giver's authSequence when it was made. It
+   /// is void once that has changed (the giver's keys or its auth service
+   /// were replaced, it was frozen), as a response to a staged transaction
+   /// is: whoever could send as the giver once leaves nothing to be taken
+   /// later.
+   struct OwnerOffer
+   {
+      psibase::AccountNumber account;
+      psibase::AccountNumber to;
+      psibase::AccountNumber giver;
+      std::uint64_t          giverSequence = 0;
+   };
+   PSIO_REFLECT(OwnerOffer, account, to, giver, giverSequence)
+   using OwnerOfferTable = psibase::Table<OwnerOffer, &OwnerOffer::account>;
+   PSIO_REFLECT_TYPENAME(OwnerOfferTable)
+
+   /// UI event: the ownership of `account` was offered by `holder` to `to`.
+   /// Sent to the three of them.
+   struct OwnerOffered
+   {
+      static constexpr std::uint64_t eventBit = std::uint64_t{1} << 2;
+      psibase::AccountNumber         account;
+      psibase::AccountNumber         holder;
+      psibase::AccountNumber         to;
+   };
+   PSIO_REFLECT(OwnerOffered, account, holder, to)
+
+   /// UI event: `holder` now holds the ownership of `account`, which
+   /// `previous` held. Where `holder` is the account itself it has no owner
+   /// any more. Sent to the three of them.
+   struct OwnerSet
+   {
+      static constexpr std::uint64_t eventBit = std::uint64_t{1} << 3;
+      psibase::AccountNumber         account;
+      psibase::AccountNumber         previous;
+      psibase::AccountNumber         holder;
+   };
+   PSIO_REFLECT(OwnerSet, account, previous, holder)
+
    /// What a sequenced transaction is refused with when its sequence is not
    /// above its account's last (gofractally/psibase#2512)
    inline std::string txSequenceUsed(psibase::AccountNumber account,
@@ -121,7 +188,11 @@ namespace SystemService
       /// AccountNumber 0 is reserved for the null account
       static constexpr psibase::AccountNumber nullAccount = psibase::AccountNumber(0);
 
-      using Tables = psibase::ServiceTables<AccountsStatusTable, AccountTable, FrozenTable>;
+      using Tables = psibase::ServiceTables<AccountsStatusTable,
+                                            AccountTable,
+                                            FrozenTable,
+                                            OwnershipTable,
+                                            OwnerOfferTable>;
 
       /// Only called once during chain initialization
       ///
@@ -149,6 +220,48 @@ namespace SystemService
 
       /// Used to update the auth service used by an account
       void setAuthServ(psibase::AccountNumber authService);
+
+      /// Offers the ownership of `account` to `to`. Nothing changes until
+      /// `to` accepts ([acceptOwner]).
+      ///
+      /// The sender must be the account's owner: the account that holds its
+      /// ownership or, where it has no owner, the account itself (its
+      /// manager names its first owner). Where an owner is set the account
+      /// itself is refused: this is the one thing a manager cannot do.
+      ///
+      /// Offering it to the account itself is how an owner gives the
+      /// ownership up: when the account accepts, it has no owner.
+      void offerOwner(psibase::AccountNumber account, psibase::AccountNumber to);
+
+      /// Takes the ownership of `account` that was offered to the sender.
+      /// The sender holds it from now on (or, if the sender is the account
+      /// itself, the account has no owner).
+      void acceptOwner(psibase::AccountNumber account);
+
+      /// Turns down the ownership of `account` that was offered to the sender.
+      void declineOwner(psibase::AccountNumber account);
+
+      /// Takes back the offer of the ownership of `account`. The sender
+      /// must be who may offer it ([offerOwner]).
+      void withdrawOffer(psibase::AccountNumber account);
+
+      /// Replaces the manager (the auth service) of `account`. The sender
+      /// must hold the account's ownership. This is how an owner takes an
+      /// account back from a manager that is lost or hostile; whatever
+      /// else an owner wants done as the account, it does through the
+      /// manager it sets.
+      ///
+      /// `authService` must accept the account, as for [setAuthServ], and
+      /// the account's `authSequence` is raised. Refused for a frozen
+      /// account.
+      void setManagerOf(psibase::AccountNumber account, psibase::AccountNumber authService);
+
+      /// The account that holds the ownership of `account`; none if it has
+      /// no owner. (An account that does not exist has none.)
+      std::optional<psibase::AccountNumber> getOwner(psibase::AccountNumber account);
+
+      /// The account the ownership of `account` is on offer to, if any
+      std::optional<psibase::AccountNumber> getOwnerOffer(psibase::AccountNumber account);
 
       /// Returns data about an account from the accounts table
       std::optional<Account> getAccount(psibase::AccountNumber name);
@@ -206,6 +319,13 @@ namespace SystemService
                 method(preapproveAcc, name),
                 method(newAccount, name, authService, mode),
                 method(setAuthServ, authService),
+                method(offerOwner, account, to),
+                method(acceptOwner, account),
+                method(declineOwner, account),
+                method(withdrawOffer, account),
+                method(setManagerOf, account, authService),
+                method(getOwner, account),
+                method(getOwnerOffer, account),
                 method(getAccount, name),
                 method(getAuthOf, account),
                 method(useTxSeq, account, sequence),

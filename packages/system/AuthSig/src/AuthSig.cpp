@@ -110,20 +110,46 @@ namespace SystemService
          // The actions that change who controls the account, or could be used
          // to reach one that does. Only the owner key authorizes them (pause,
          // freeze and proposeRecovery also accept a replaced owner key).
-         bool isControlAction(const ServiceMethod& action)
+         //
+         // What is asked about may be a PATTERN (a consent: the
+         // allowedActions of transact::runAs), in which no service is any
+         // service and no method any method. A pattern that can match a
+         // control action is one (gofractally/psibase#2666).
+         //
+         // (A pattern is put to isAuthSys only. checkAuthSys is asked about
+         // an action that is sent, or, for a login, about no action at
+         // all: that is not a pattern.)
+         bool isControlPattern(const ServiceMethod& action)
          {
+            if (action.service == AccountNumber{})
+               return true;
+            const bool any = action.method == MethodNumber{};
             if (action.service == AuthSig::service)
-               return action.method == setActiveMethod ||
+               return any || action.method == setActiveMethod ||
                       action.method == requestOwnerChangeMethod ||
                       action.method == requestPartnerChangeMethod ||
                       action.method == requestDelaysMethod || action.method == setKeysMethod ||
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
             if (action.service == Accounts::service)
-               return action.method == MethodNumber{"setAuthServ"};
+               // (offerOwner, setManagerOf: what an account does as the
+               // OWNER, of itself or of another account, gofractally/psibase#2593)
+               return any || action.method == MethodNumber{"setAuthServ"} ||
+                      action.method == MethodNumber{"offerOwner"} ||
+                      action.method == MethodNumber{"setManagerOf"};
             if (action.service == Transact::service)
-               return action.method == MethodNumber{"runAs"};
+               return any || action.method == MethodNumber{"runAs"};
+            // Who owns an account under auth-delg: sent as an account this
+            // one owns, it is put to this account.
+            if (action.service == AccountNumber{"auth-delg"})
+               return any || action.method == MethodNumber{"setOwner"};
             return false;
+         }
+
+         bool isControlAction(const ServiceMethod& action)
+         {
+            return action.service != AccountNumber{} && action.method != MethodNumber{} &&
+                   isControlPattern(action);
          }
 
          bool isMethod(const ServiceMethod& action, MethodNumber method)
@@ -193,13 +219,37 @@ namespace SystemService
             TimePointSec       now;
          };
 
+         // A KEY OF THE ACCOUNT WAS REPLACED, or will be without another
+         // action (gofractally/psibase#2671): what was approved with the
+         // account's authority before does not carry over. Services that
+         // remember approvals (staged-tx) count one only while the
+         // account's authSequence is what it was. Accounts acts on this only
+         // for an account whose auth service this is; for any other it does
+         // nothing, and the change of the keys goes on.
+         void keysChanged(AccountNumber account)
+         {
+            to<Accounts>().incAuthSeq(account);
+         }
+         bool sameKeys(const AuthRecord& a, const AuthRecord& b)
+         {
+            return a.owner == b.owner && a.active == b.active;
+         }
+
          Loaded load(AccountNumber account, const char* missing = "account has no keys")
          {
             auto table = AuthSig{}.open<AuthSig::AuthTable>(KvMode::readWrite);
             auto row   = table.getIndex<0>().get(account);
             check(row.has_value(), missing);
-            auto now = currentTime();
-            return Loaded{std::move(table), effective(std::move(*row), now), now};
+            auto now    = currentTime();
+            auto record = effective(*row, now);
+            // An owner key change took effect by time, and this is the
+            // first action to see it: it is written here, and counted.
+            if (!sameKeys(*row, record))
+            {
+               table.put(record);
+               keysChanged(account);
+            }
+            return Loaded{std::move(table), std::move(record), now};
          }
 
          // The sender's record and the key the transaction was signed with
@@ -245,9 +295,14 @@ namespace SystemService
             requireOwner(own);
             requireNormal(own.record);
             change.requested   = own.now;
+            bool newKeys       = change.kind == ChangeKind::ownerKeys;
             own.record.pending = std::move(change);
             beginPause(own.record, own.now);
             own.table.put(own.record);
+            // The owner key decided the change now, and no action runs
+            // when it takes effect: what was approved before ends here.
+            if (newKeys)
+               keysChanged(own.record.account);
          }
 
          void install(Loaded& account, AuthKey owner, AuthKey active)
@@ -262,6 +317,7 @@ namespace SystemService
             r.stateUntil.reset();
             account.table.put(r);
             eraseRecoveryRequests(r.account);
+            keysChanged(r.account);
          }
       }  // namespace
 
@@ -355,6 +411,7 @@ namespace SystemService
          requireNormal(own.record);
          own.record.active = resolve(std::move(active));
          own.table.put(own.record);
+         keysChanged(own.record.account);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
@@ -472,9 +529,12 @@ namespace SystemService
          requirePartner(a.record);
          check(a.record.state == AccountState::paused && a.record.pending.has_value(),
                "account has no pending change");
+         const auto before = a.record;
          applyPending(a.record, a.now, true);
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         if (!sameKeys(before, a.record))
+            keysChanged(account);
       }
 
       void AuthSig::reject(psibase::AccountNumber account)
@@ -557,7 +617,7 @@ namespace SystemService
          // The sender approved, but through a route that does not say with
          // which key. That is enough for what the active key may do, and for
          // nothing else.
-         if (method && isControlAction(*method))
+         if (method && isControlPattern(*method))
             return false;
          auto row = open<AuthTable>(KvMode::read).getIndex<0>().get(sender);
          if (!row)
