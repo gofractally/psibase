@@ -845,8 +845,11 @@
             #landing .cap.app-link:hover { border-color: #8d9bff66; background: #ffffff0d; }
             #landing .cap-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
             #landing .app-link small { display: block; margin-top: 16px; color: var(--dim); font: 12px ui-monospace,SFMono-Regular,monospace; overflow-wrap: anywhere; }
+            /* The featured apps are three: three across, then one column. The shared rule's four and two columns would leave an empty place. */
+            #landing #featured-apps .capabilities { grid-template-columns: repeat(3,minmax(0,1fr)); }
             @media (max-width: 760px) {
               #landing .nav-account { margin-left: auto; }
+              #landing #featured-apps .capabilities { grid-template-columns: 1fr; }
             }
             @media (max-width: 440px) {
               #landing .nav-account { gap: 6px; }
