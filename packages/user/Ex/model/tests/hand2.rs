@@ -1271,3 +1271,48 @@ fn a_lend_orders_claim_and_cancel_keep_their_bound() {
         other => panic!("{other:?}"),
     }
 }
+
+/// W as written for a notice that has run out and that nobody has ended
+/// (run 5: the coordinator's (xii), which made it count as nothing, was
+/// withdrawn). Vector `notice-run-out`: two lend orders of 25,000,000 base
+/// at 99 on one level, 2,475,000,000 quote each. The first notice was
+/// given at 1013 and ended at 87,413.
+#[test]
+fn a_notice_that_ran_out_counts_negative_until_it_is_ended() {
+    assert_eq!(25_000_000u64 * 99, 2_475_000_000);
+    assert_eq!(1_013 + 86_400 + 3_600, 91_013);
+    let counted = |steps: usize, faults: Faults| -> Vec<u64> {
+        at("notice-run-out", steps, faults)
+            .walk_w(1, 1)
+            .iter()
+            .map(|level| level.2)
+            .collect()
+    };
+    // At 91,012 (the poke), 3,599 s past its end, with the second order
+    // under no notice: the level's noticed part is clamped at 0 and the
+    // second order counts whole. Planted (no clamp): it loses
+    // ceil(2,475,000,000 * 3,599 / 86,400) = 103,096,355.
+    assert_eq!((2_475_000_000u64 * 3_599).div_ceil(86_400), 103_096_355);
+    assert_eq!(counted(16, Faults::NONE), [2_475_000_000]);
+    assert_eq!(
+        counted(16, Faults::one(Fault::NoticeNotClamped)),
+        [2_475_000_000 - 103_096_355]
+    );
+    // At 91,013 the second notice is given: `E - now * SN` is
+    // 2,475,000,000 * (-3,600 + 86,400): 82,800 of 86,400 of ONE order.
+    assert_eq!(2_475_000_000u64 * 82_800 / 86_400, 2_371_875_000);
+    assert_eq!(counted(18, Faults::NONE), [2_371_875_000]);
+    assert_eq!(
+        counted(18, Faults::one(Fault::RunOutCountsNothing)),
+        [2_475_000_000],
+        "planted: the formula not applied"
+    );
+    // In the same block anybody ends the notice that ran out: the notice
+    // just given counts whole again.
+    assert_eq!(counted(23, Faults::NONE), [2_475_000_000]);
+    assert_eq!(
+        counted(23, Faults::one(Fault::EndNoticeKeepsWeight)),
+        [2_371_875_000],
+        "planted: ending does not mend"
+    );
+}

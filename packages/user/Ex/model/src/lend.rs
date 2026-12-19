@@ -612,6 +612,7 @@ impl Run {
                 rec.ifix = (rec.ifix as u128 + fixed).min(u64::MAX as u128) as u64;
                 rec.sl = 0;
                 rec.notice_ends = 0;
+                let keeps = self.f().has(Fault::EndNoticeKeepsWeight);
                 let lg = self
                     .m
                     .s2
@@ -621,8 +622,11 @@ impl Run {
                 if lg.sl > 0 {
                     // (A generation that closed has left the index already.)
                     lg.sl -= lo.sl;
-                    lg.sn -= lo.sl;
-                    lg.e = lg.e.sub(w(lo.sl).mul(w(lo.notice_ends)));
+                    // PLANTED (EndNoticeKeepsWeight): the level's `SN` and `E` keep it.
+                    if !keeps {
+                        lg.sn -= lo.sl;
+                        lg.e = lg.e.sub(w(lo.sl).mul(w(lo.notice_ends)));
+                    }
                 }
                 let mut p = self.position_of(&lo.owner, lo.key.0);
                 p.lend_orders = p.lend_orders.saturating_sub(1);

@@ -219,18 +219,20 @@ impl Model {
                 .gens
                 .get(g)
                 .filter(|gen| gen.open && gen.s > 0)?;
-            // W: `(SL - SN) + clamp(floor((E - now * SN) / notice_secs), 0, SN)`.
+            // W: `(SL - SN) + clamp(floor((E - now * SN) / notice_secs), 0, SN)`,
+            // read from the level's stored `SN` and `E` (what a service has on
+            // the walk). A notice that has RUN OUT and that nobody has ended
+            // therefore counts NEGATIVE against the other noticed orders of
+            // its level, never below 0 for the level's noticed part, until
+            // anybody ends it (16b). Run 5: the coordinator's (xii), which
+            // made it count as nothing, was WITHDRAWN (actions-2.md K2, the
+            // 19:00 line): the exact rule needs the level's orders by time.
             let (now, secs) = (m2.time, m2.params.notice_secs.max(1));
-            // Run 5 (the coordinator's (xii)): a notice that has RUN OUT and
-            // that nobody has ended counts as nothing: it is left out of `SN`
-            // and `E` here, so it takes nothing from the other noticed orders
-            // of its level. (The model reads the level's orders for it; what
-            // a service keeps so that it need not is NOT DECIDED: actions-2.md
-            // at W, the run 5 line.)
-            // PLANTED (RunOutCountsAgainst): W as it was written before run 5.
             let (mut sn, mut e) = (lg.sn, lg.e);
             let unclamped = self.faults.has(Fault::NoticeNotClamped);
-            if !self.faults.has(Fault::RunOutCountsAgainst) && !unclamped {
+            // PLANTED (RunOutCountsNothing): the withdrawn rule: a notice that ran out is
+            // left out of `SN` and `E` (read from the level's orders, as no service can).
+            if self.faults.has(Fault::RunOutCountsNothing) {
                 for lo in self.s2.lend_orders.values().filter(|lo| {
                     lo.key == *key
                         && lo.g == *g
@@ -256,8 +258,8 @@ impl Model {
             };
             let mut counted = lg.sl - lg.sn.min(lg.sl) + left;
             if unclamped && e < spent {
-                // PLANTED (NoticeNotClamped): neither run 5's rule nor W's clamp at 0: what
-                // the level's notices are past their end is taken from the rest of the level.
+                // PLANTED (NoticeNotClamped): no clamp at 0: what the level's notices are
+                // past their end is taken from the orders of the level that gave no notice.
                 let under = spent
                     .sub(e)
                     .div_ceil(w(secs))

@@ -1,8 +1,8 @@
 {
   "v": 1,
   "name": "notice-run-out",
-  "rules": ["W", "16", "L2", "M3", "I11"],
-  "note": "W with run 5's rule (the coordinator's (xii)): a notice that has run out and nobody has ended counts as NOTHING, and takes nothing from the other orders of its level. Dave has TWO equal lend orders on the bid at 99; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. Bob takes collateral back to 1,000 atoms inside his line (found by asking the model): the line counts the second order whole and the first as nothing, not as less than nothing (planted: the level's noticed part not clamped at 0: the run-out notice takes an hour's worth, 3,600 of 86,400 of an order, from the order beside it, and this step is `over the margin limit`). Dave gives notice for the second order (bob needs it: accepted). A notice just given counts whole, so in the same block bob's line is where it was: 1,001 atoms more are `over the margin limit`, 1,000 are accepted. (Planted: W as written before run 5, `E - now * SN` over both noticed orders of the level: the run-out order counts as minus an hour, 82,800 of 86,400 of ONE order are counted, bob is outside his line and the 1,000 atoms are refused.) Alice ends the notice that ran out: the level's `SN` and `E` lose it and nothing of bob's line moves: one atom more is still `over the margin limit`.",
+  "rules": ["W", "16", "16b", "L2", "M3", "I11"],
+  "note": "W as written, for a notice that has run out and nobody has ended. (Run 5: the coordinator's (xii), which made such a notice count as nothing, was WITHDRAWN; the level's noticed part is read from its stored `SN` and `E`.) Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. (1) THE LEVEL'S NOTICED PART IS NEVER BELOW 0: the order whose notice ran out counts as nothing and the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: the run-out notice takes an hour's worth from the order that gave none, and this step is `over the margin limit`). (2) THE NEGATIVE COUNT: dave gives notice for the second order (bob needs it: accepted). `E - now * SN` now sums minus an hour of the first order and a whole day of the second: 82,800 of 86,400 of ONE order are counted, 2,371,875,000 quote where 2,475,000,000 are committed. Bob is outside his line and nobody has traded: one atom more is `over the margin limit` (planted: the formula not applied, the run-out notice counts as nothing: accepted). He adds 50,000 base; 37,402 may leave again and not an atom more: the run-out notice costs his position 13,598 base atoms of collateral. (3) ENDING IT MENDS IT: alice, anybody, ends the notice that ran out (16b): the level's `SN` and `E` lose it, the second order counts whole, and bob may take back the 13,598, to the atom (planted: `endNotice` leaves the order in the level's `SN` and `E`: refused).",
   "config": { "max_levels": 32, "open": 63, "built": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -594,26 +594,50 @@
         ]
       }
     },
-    { "time": 91013, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1001" }, "expect": { "refused": "over the margin limit" } },
+    { "time": 91013, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "over the margin limit" } },
     {
       "time": 91013,
       "sender": "bob",
-      "action": "toSpot",
-      "args": { "market": 1, "token": 1, "amount": "1000" },
+      "action": "toMargin",
+      "args": { "market": 1, "token": 1, "amount": "50000" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "1000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.bob.17.1", "amount": "50000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "4950000000", "21228", 792, -3, "6122208", "2152318156961771398", 91013]
+            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "4950000000", "21228", 792, -3, "6173208", "2152318156961771398", 91013]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "6122208", "0", "0", "2152318156961771398", 0]
+            "fields": ["bob", 1, "6173208", "0", "0", "2152318156961771398", 0]
+          }
+        ]
+      }
+    },
+    { "time": 91013, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "37403" }, "expect": { "refused": "over the margin limit" } },
+    {
+      "time": 91013,
+      "sender": "bob",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 1, "amount": "37402" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "37402", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "4950000000", "21228", 792, -3, "6135806", "2152318156961771398", 91013]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "6135806", "0", "0", "2152318156961771398", 0]
           }
         ]
       }
@@ -630,7 +654,7 @@
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "2475000000", "21228", 792, -3, "6122208", "2152318156961771398", 91013]
+            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "2475000000", "21228", 792, -3, "6135806", "2152318156961771398", 91013]
           },
           {
             "name": "lendChanged",
@@ -647,7 +671,30 @@
         ]
       }
     },
-    { "time": 91013, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "over the margin limit" } }
+    { "time": 91013, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "13599" }, "expect": { "refused": "over the margin limit" } },
+    {
+      "time": 91013,
+      "sender": "bob",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 1, "amount": "13598" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "13598", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "9521402296", "40893877401240760198", 159249, 91000, 177413, "79108582463977", "2475000000", "21228", 792, -3, "6122208", "2152318156961771398", 91013]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "6122208", "0", "0", "2152318156961771398", 0]
+          }
+        ]
+      }
+    }
   ],
   "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {

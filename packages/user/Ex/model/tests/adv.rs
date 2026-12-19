@@ -1776,6 +1776,220 @@ fn the_reserve_against_what_is_lent() {
 }
 
 // ---------------------------------------------------------------------------
+// adv-notice-left: a notice that has run out and that nobody ends (W as written; run 5,
+// the coordinator's (xii) withdrawn). What it costs the positions that stand on the level,
+// and what it costs the lender who leaves it.
+
+/// One run, measured from the block of the SECOND lender's notice.
+#[derive(Debug, Clone, PartialEq)]
+struct Left {
+    /// The level's counted size just after the second notice, and that order's whole size.
+    counted: u64,
+    whole: u64,
+    /// The hour after the second notice in which ann's position is first covered.
+    first: Option<u32>,
+    /// Cover steps in the day of the second notice, both positions.
+    steps: u32,
+    /// What ann is worth less than at the second notice, 0, 6, 12 and 24 hours after it.
+    ann: [i128; 4],
+    /// What the first lender's order earned from the end of its notice to the second notice.
+    earned: u64,
+}
+
+/// Ann and bea each owe 6,000,000 quote and stand, with 1% to spare, on ONE lendable bid
+/// level just under the price: two orders of 10,000,000 quote, len1's and len2's. Len1
+/// gives notice; the borrowers add collateral for the day. A day later the notice has run
+/// out. It is ended at once by a keeper (`ended_at_once`), or nobody ends it. `left`
+/// seconds later the borrowers stand on len2's order again with 1% to spare, and len2
+/// gives notice. From there a keeper pokes and covers every hour for the day of that notice.
+fn notice_left(rules: Rules, left: u32, ended_at_once: bool) -> Left {
+    let mut w = market(rules, 20_000_000);
+    w.quick = true;
+    for who in ["ann", "bea"] {
+        w.long(who, 36_000_000, 6_000_000);
+    }
+    w.ok("mm", Action::CancelAll { market: MK });
+    let a = w.lend_bid("len1", 1014, 10_000_000);
+    let b = w.lend_bid("len2", 1014, 10_000_000);
+    for who in ["ann", "bea"] {
+        w.withdraw_to_the_line(who, 10_000);
+    }
+    w.ok("len1", Action::Two(Action2::GiveNotice { order: a }));
+    for who in ["ann", "bea"] {
+        w.ok(
+            who,
+            Action::ToMargin {
+                market: MK,
+                token: BASE,
+                amount: 4_000_000,
+            },
+        );
+    }
+    let hourly = |w: &mut World, hours: u32| {
+        for _ in 0..hours {
+            w.wait(HOUR);
+            poke(w);
+            w.cover_all("kee");
+        }
+    };
+    hourly(&mut w, 24);
+    let ends = w.m.s2.lend_orders[&a].notice_ends;
+    assert!(ends != 0 && ends <= w.now, "len1's notice has run out");
+    // What a claim of len1's order would pay in interest now (asked of a copy: a claim
+    // settles the generation first, the query answers it as last settled).
+    let interest = |w: &World| {
+        w.m.step(w.now, "len1", &Action::Claim { order: a })
+            .map_or(0, |(_, out)| {
+                out.transfers
+                    .iter()
+                    .filter(|t| t.data.w == "interest")
+                    .map(|t| t.amount)
+                    .sum::<u64>()
+            })
+    };
+    let earned_then = interest(&w);
+    let end_a = Action::Two(Action2::EndNotice { order: a });
+    if ended_at_once {
+        w.ok("kee", end_a.clone());
+    } else {
+        // Nothing holds len1's funds but len1: the order is free to leave (L2), un-ended.
+        assert!(w.m.free_order(a), "an order whose notice ran out may leave");
+    }
+    hourly(&mut w, left / HOUR);
+    for who in ["ann", "bea"] {
+        w.withdraw_to_the_line(who, 10_000);
+    }
+    let size = |m: &ex_model::Model| m.walk_w(MK, 1).iter().map(|x| x.2).sum::<u64>();
+    let whole = w.m.order_figures(b).expect("len2's order").0;
+    // THE PROMISE (the level's noticed part is never under 0): beside a notice that ran out,
+    // however long ago, an order that gave no notice counts whole.
+    assert_eq!(
+        size(&w.m),
+        whole,
+        "an order that gave no notice counts whole"
+    );
+    let earned = interest(&w) - earned_then;
+    let start = w.worth("ann");
+    w.ok("len2", Action::Two(Action2::GiveNotice { order: b }));
+    let counted = size(&w.m);
+    // THE PROMISE (anybody mends it with one action): with the notice that ran out ended,
+    // the notice just given counts whole. Asked of a copy where it was left.
+    let mended = if ended_at_once {
+        counted
+    } else {
+        size(&w.m.step(w.now, "kee", &end_a).expect("anybody ends it").0)
+    };
+    assert_eq!(mended, whole, "ended, the notice just given counts whole");
+    let mut r = Left {
+        counted,
+        whole,
+        first: None,
+        steps: 0,
+        ann: [0; 4],
+        earned,
+    };
+    for h in 0..=24u32 {
+        let held = w.position("ann").0;
+        r.steps += w.cover_all("kee");
+        if r.first.is_none() && w.position("ann").0 < held {
+            r.first = Some(h);
+        }
+        if let Some(i) = [0, 6, 12, 24].iter().position(|at| *at == h) {
+            r.ann[i] = start - w.worth("ann");
+        }
+        if h < 24 {
+            w.wait(HOUR);
+            poke(&mut w);
+        }
+    }
+    r
+}
+
+/// (how long the notice was left, ended at once, left un-ended), run 5.
+const NOTICE_LEFT: [(u32, Left, Left); 3] = [
+    (
+        HOUR,
+        Left {
+            counted: 10_000_000,
+            whole: 10_000_000,
+            first: Some(2),
+            steps: 14,
+            ann: [0, 11_820, 23_546, 38_022],
+            earned: 0,
+        },
+        Left {
+            counted: 9_583_333,
+            whole: 10_000_000,
+            first: Some(1),
+            steps: 14,
+            ann: [0, 22_732, 35_987, 37_478],
+            earned: 80,
+        },
+    ),
+    (
+        DAY,
+        Left {
+            counted: 10_000_000,
+            whole: 10_000_000,
+            first: Some(2),
+            steps: 14,
+            ann: [0, 12_154, 24_242, 39_586],
+            earned: 0,
+        },
+        Left {
+            counted: 0,
+            whole: 10_000_000,
+            first: Some(0),
+            steps: 14,
+            ann: [34_846, 35_373, 36_078, 38_291],
+            earned: 2_360,
+        },
+    ),
+    (
+        10 * DAY,
+        Left {
+            counted: 10_000_000,
+            whole: 10_000_000,
+            first: Some(2),
+            steps: 14,
+            ann: [0, 31_979, 59_941, 98_928],
+            earned: 0,
+        },
+        Left {
+            counted: 0,
+            whole: 10_000_000,
+            first: Some(0),
+            steps: 14,
+            ann: [32_976, 44_563, 56_188, 81_856],
+            earned: 262_065,
+        },
+    ),
+];
+
+#[test]
+fn adv_notice_left() {
+    // 10,000,000 * 23 / 24: an hour past its end, the first notice takes an hour's worth
+    // (3,600 of 86,400) from the second, which was given this block.
+    assert_eq!(10_000_000u64 * 82_800 / 86_400, 9_583_333);
+    for (left, ended, un) in NOTICE_LEFT {
+        let (e, u) = (
+            notice_left(ADOPTED, left, true),
+            notice_left(ADOPTED, left, false),
+        );
+        println!("adv-notice-left: a notice that ran out, for {} h before the level's other lender gives notice. Ended at once: the second notice counts {} of {}; ann's position is first covered {:?} h after it; she is worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps in the day. LEFT UN-ENDED: it counts {}; first covered {:?} h after it; worth less by {:?}; {} cover steps. The lender who left it earned {} more interest on his 10,000,000 than had it been ended, and could cancel at any time.", left / HOUR, e.counted, e.whole, e.first, e.ann, e.steps, u.counted, u.first, u.ann, u.steps, u.earned);
+        assert_eq!((&e, &u), (&ended, &un), "left for {left} s");
+        // What is measured, as relations: left un-ended the position is covered no later, and
+        // from a day on the second notice counts nothing from its first second.
+        assert!(u.first <= e.first);
+        assert_eq!(e.earned, 0, "ended, the order earns no more");
+        if left >= DAY {
+            assert_eq!((u.counted, u.first), (0, Some(0)));
+        }
+    }
+    println!("adv-notice-left: gains: the lender who leaves his notice un-ended (his order stays in `SL` and earns; he may cancel when he likes) and whoever covers. Loses: the positions that stand on the level, their warning: after a day the next notice of the level counts nothing at once. By the end of that notice's day both runs have covered about as much. Avoidable: yes, by anybody, with one `endNotice`; the borrower is the one with a reason to send it.");
+}
+
+// ---------------------------------------------------------------------------
 // No vanity.
 
 fn red(name: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
@@ -1846,6 +2060,23 @@ fn each_promise_fails_with_its_fault() {
     });
     // Run 4's candidate: the floor of a block's covers does not hold under the contract (the
     // switch off), nor under the shape whose edge moves with the average the cover carries.
+    // Run 5: W as written, a notice that ran out and nobody ended.
+    red("adv-notice-left, the formula not applied", || {
+        assert_eq!(
+            notice_left(planted(Fault::RunOutCountsNothing), HOUR, false),
+            NOTICE_LEFT[0].2
+        )
+    });
+    red("adv-notice-left, no clamp at 0", || {
+        drop(notice_left(planted(Fault::NoticeNotClamped), DAY, false))
+    });
+    red("adv-notice-left, ending does not mend", || {
+        drop(notice_left(
+            planted(Fault::EndNoticeKeepsWeight),
+            HOUR,
+            false,
+        ))
+    });
     red("cover-worst, the switch off", || {
         cover_legs_keep_the_opening_edge(ADOPTED)
     });

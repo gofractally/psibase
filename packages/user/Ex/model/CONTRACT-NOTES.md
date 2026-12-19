@@ -1806,7 +1806,8 @@ market whose K1 looks at the position. The three shapes are at M2. What it is in
 interest on (`floor(floor(DS / SD) * SD / DS) = 0`), among several borrowers one atom
 sometimes lowers `SD` by one. The whole debt is never refused.
 
-**(xii) A run-out notice counts as nothing.** `debt.rs` `walk_w` leaves out of `SN` and `E`
+**(xii) A run-out notice counts as nothing. WITHDRAWN by the coordinator the same day (the
+next section); this paragraph is what was built first.** `debt.rs` `walk_w` leaves out of `SN` and `E`
 every order of the level whose notice has run out (`notice_ends != 0`, `now >= notice_ends`)
 before the level's noticed part is worked out; the stored `SN`, `E` and event 9 are
 unchanged. The model reads the level's orders for it. A SERVICE CANNOT (not on the walk, and
@@ -1840,8 +1841,7 @@ is not an absolute value.
 | planted | red in |
 |---|---|
 | `RepayForNothing` (the repayment that lowers nothing is accepted) | vectors `repay-too-little`, `rounding-2-one-atom` |
-| `RunOutCountsAgainst` (W as written before run 5) | vector `notice-run-out` (bob's 1,000 atoms are refused) |
-| `NoticeNotClamped` (no clamp at 0: a run-out notice takes from an order that gave none) | vector `notice-run-out` (the step before the second notice is refused) |
+| the notice faults | the next section (the rule was withdrawn and the faults follow it) |
 | `FilledLenderNotTold` (one text for both cases) | vector `role-filled-lender` |
 | `LenderBorrows` (run 4's) | vectors `role-filled-lender`, `role-one-at-a-time` |
 | `InterestInTwo` (the interest in two transfers) | vector `bounds-lend-order` and 4 more; `hand2::a_lend_orders_claim_and_cancel_keep_their_bound`: I13 names "at most 5" at the closed generation's last order and "at most 4" at an open generation's |
@@ -1850,3 +1850,66 @@ is not an absolute value.
 After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec coverage` 0 not covered
 (rule 17 and 2g not looked for yet); `ex-vec faults` 165 caught, 0 still passing, 10 with no
 family, 1 waits (`LossFromOwed`); suite (logged) 107 tests pass, 123.1 s.
+
+### (xii) withdrawn: W as written, and what a notice left un-ended costs
+
+The coordinator withdrew (xii) (actions-2.md K2, the 19:00 line): the exact rule needs a
+time-ordered index inside a level or a changed level row, both hard to undo. `walk_w` reads
+the level's stored `SN` and `E` again: `(SL - SN) + clamp(floor((E - now * SN) /
+notice_secs), 0, SN)`. A notice that ran out counts NEGATIVE against the other noticed
+orders of its level, the noticed part is never under 0, and anybody's `endNotice` (16b)
+mends it. The exact rule is kept as a planted fault.
+
+Vector `notice-run-out` (rewritten), the figures by hand in
+`hand2::a_notice_that_ran_out_counts_negative_until_it_is_ended`:
+
+| at | the level counts | why |
+|---|---|---|
+| 91,012: the first notice ran out 3,599 s ago, the second order gave none | 2,475,000,000 (the second order whole) | the noticed part is clamped at 0 |
+| 91,013: the second order gives notice | 2,371,875,000 = 82,800 / 86,400 of one order | `E - now * SN` = one order * (-3,600 + 86,400) |
+| 91,013: anybody ends the first notice | 2,475,000,000 | the level's `SN`, `E` lose it |
+
+For bob, who stood 1,000 atoms inside his line: outside it at the second notice, 13,598 base
+atoms more collateral needed, and exactly those free again when the notice is ended.
+
+**The cost, measured** (`adv::adv_notice_left`, pinned in `NOTICE_LEFT`). Two lenders of
+10,000,000 quote on one bid level; ann and bea owe 6,000,000 each and stand on it with 1% to
+spare. The first lender's notice runs out. It is ended at once, or left. Then the second
+lender gives notice and a keeper pokes and covers every hour for that notice's day. Worth is
+counted at the price outside.
+
+| the first notice was left | the second notice counts, of 10,000,000 | ann first covered, hours after it | ann worth less at 0 / 6 / 12 / 24 h | the first lender earned meanwhile |
+|---|---|---|---|---|
+| ended at once (1 h case) | 10,000,000 | 2 | 0 / 11,820 / 23,546 / 38,022 | 0 |
+| 1 hour | 9,583,333 | 1 | 0 / 22,732 / 35,987 / 37,478 | 80 |
+| ended at once (1 day case) | 10,000,000 | 2 | 0 / 12,154 / 24,242 / 39,586 | 0 |
+| 1 day | 0 | 0 | 34,846 / 35,373 / 36,078 / 38,291 | 2,360 |
+| ended at once (10 day case) | 10,000,000 | 2 | 0 / 31,979 / 59,941 / 98,928 | 0 |
+| 10 days | 0 | 0 | 32,976 / 44,563 / 56,188 / 81,856 | 262,065 |
+
+14 cover steps in every run. Read plainly:
+
+- The position loses its WARNING, not more money in the end: after a day un-ended, the next
+  notice of the level counts nothing from its first second, and what a day's thinning would
+  have taken step by step is covered in one block. By the end of the day both runs have
+  covered about as much.
+- A borrower who would have acted within the first hours (added collateral, paid back) loses
+  what the early covers cost: 34,846 at once in the 1 day case against 0.
+- THE LENDER WHO LEAVES IT LOSES NOTHING AND IS PAID: his order stays in `SL`, earns, and is
+  free to `cancel` at any time without `endNotice` (L2's third case). The coordinator's
+  reason for the withdrawal says the owner must end it to be paid; the rules as written do
+  not make that true. The shapes are at W. Not decided.
+- Who mends it: anybody, with one `endNotice`. The borrower on the level has the reason to;
+  a keeper who lives on cover rewards has a reason not to.
+
+| planted | red in |
+|---|---|
+| `RunOutCountsNothing` (the withdrawn rule: the formula not applied) | vector `notice-run-out` (bob's atom is accepted); `hand2` (2,475,000,000 where 2,371,875,000 is typed); `adv` (the pinned row of "1 hour") |
+| `NoticeNotClamped` (no clamp at 0) | vector `notice-run-out` (the step before the second notice is refused); `hand2` (103,096,355 less); `adv` ("an order that gave no notice counts whole") |
+| `EndNoticeKeepsWeight` (`endNotice` leaves the order in `SN` and `E`) | vectors `notice-run-out`, `notice-thins`; `hand2` (2,371,875,000 after the end); `adv` ("ended, the notice just given counts whole") |
+
+Section 6's row for a lend order's `claim` and `cancel` is decided by the same 19:00 line as
+the checker has it: 4, and 5 for the last order of a closed generation that kept something.
+
+After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec faults` 166 caught, 0 still
+passing, 10 with no family, 1 waits (`LossFromOwed`); suite (logged) 109 tests pass, 120.0 s.

@@ -2345,11 +2345,11 @@ fn run5_small() -> Vec<(String, Value)> {
             .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
             .done(),
     );
-    // (xii)
+    // (xii), withdrawn: W as written.
     out.push(
         long(
             long(
-                lend_build(s2("notice-run-out", &["W", "16", "L2", "M3", "I11"], "W with run 5's rule (the coordinator's (xii)): a notice that has run out and nobody has ended counts as NOTHING, and takes nothing from the other orders of its level. Dave has TWO equal lend orders on the bid at 99; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. Bob takes collateral back to 1,000 atoms inside his line (found by asking the model): the line counts the second order whole and the first as nothing, not as less than nothing (planted: the level's noticed part not clamped at 0: the run-out notice takes an hour's worth, 3,600 of 86,400 of an order, from the order beside it, and this step is `over the margin limit`). Dave gives notice for the second order (bob needs it: accepted). A notice just given counts whole, so in the same block bob's line is where it was: 1,001 atoms more are `over the margin limit`, 1,000 are accepted. (Planted: W as written before run 5, `E - now * SN` over both noticed orders of the level: the run-out order counts as minus an hour, 82,800 of 86,400 of ONE order are counted, bob is outside his line and the 1,000 atoms are refused.) Alice ends the notice that ran out: the level's `SN` and `E` lose it and nothing of bob's line moves: one atom more is still `over the margin limit`.", LENDS))
+                lend_build(s2("notice-run-out", &["W", "16", "16b", "L2", "M3", "I11"], "W as written, for a notice that has run out and nobody has ended. (Run 5: the coordinator's (xii), which made such a notice count as nothing, was WITHDRAWN; the level's noticed part is read from its stored `SN` and `E`.) Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. (1) THE LEVEL'S NOTICED PART IS NEVER BELOW 0: the order whose notice ran out counts as nothing and the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: the run-out notice takes an hour's worth from the order that gave none, and this step is `over the margin limit`). (2) THE NEGATIVE COUNT: dave gives notice for the second order (bob needs it: accepted). `E - now * SN` now sums minus an hour of the first order and a whole day of the second: 82,800 of 86,400 of ONE order are counted, 2,371,875,000 quote where 2,475,000,000 are committed. Bob is outside his line and nobody has traded: one atom more is `over the margin limit` (planted: the formula not applied, the run-out notice counts as nothing: accepted). He adds 50,000 base; 37,402 may leave again and not an atom more: the run-out notice costs his position 13,598 base atoms of collateral. (3) ENDING IT MENDS IT: alice, anybody, ends the notice that ran out (16b): the level's `SN` and `E` lose it, the second order counts whole, and bob may take back the 13,598, to the atom (planted: `endNotice` leaves the order in the level's `SN` and `E`: refused).", LENDS))
                     .usual()
                     .step("alice", post(1, SELL, 100_000_000, p(801)))
                     .step("dave", lend(1, BUY, 25_000_000, p(792)))
@@ -2372,12 +2372,17 @@ fn run5_small() -> Vec<(String, Value)> {
         .step("carol", poke(1))
         .then(|v| {
             let n = v.most("bob", 1_001, 3_000_000, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n - 1_000)), ("dave", give_notice(3))]
+            vec![("bob", to_spot(1, 1, n - 1_000)), ("dave", give_notice(3)), ("bob", to_spot(1, 1, 1)), ("bob", to_margin(1, 1, 50_000))]
         })
         .same()
         .then(|v| {
-            let n = v.most("bob", 1, 3_000_000, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2)), ("bob", to_spot(1, 1, 1))]
+            let n = v.most("bob", 1, 50_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("bob", 1, 50_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
         })
         .done(),
     );
