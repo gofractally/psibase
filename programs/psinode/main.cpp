@@ -2810,32 +2810,19 @@ void run(const std::string&                        db_path,
          if (!verifiedKeyType(key.service))
             return callback("Not implemented for native signing: " + key.service.str());
          // A TEST NODE's key is the one in its vault (TestVault.hpp,
-         // node.block-signing): asked to make a key, with no key given and
-         // no device named, it answers that key's claim. No other key is
-         // made and none goes to the config file, as on the Rust node
-         // (test_vault.py). (The fault: a test node that answers a key it
-         // does not sign its blocks with.)
+         // node.block-signing): asked to make a key of that key's kind,
+         // with no key given and no device named, it answers that key's
+         // claim. No other key of the kind is made and none goes to the
+         // config file, as on the Rust node (test_vault.py). (The fault: a
+         // test node that answers a key it does not sign its blocks with.)
+         // A key of another kind (verify-k1) is not the vault's: it is
+         // made as on any node.
          if (test_vault && !key.rawData && (!key.device || key.device->empty()))
          {
-            return boost::asio::post(
-                chainContext,
-                [test_vault, callback = std::move(callback), key = std::move(key)]() mutable
-                {
-                   try
-                   {
-                      std::vector<Claim> claim;
-                      psibase::TestVaultProver{test_vault}.get(claim);
-                      check(!claim.empty(), "the node's vault is locked");
-                      check(claim[0].service == key.service, "a test node's key is of " +
-                                                                 claim[0].service.str() + ", not " +
-                                                                 key.service.str());
-                      callback([result = std::move(claim)]() mutable { return jsonBody(result); });
-                   }
-                   catch (std::exception& e)
-                   {
-                      callback(e.what());
-                   }
-                });
+            std::vector<Claim> claim;
+            psibase::TestVaultProver{test_vault}.get(claim);
+            if (!claim.empty() && claim[0].service == key.service)
+               return callback([result = std::move(claim)]() mutable { return jsonBody(result); });
          }
          boost::asio::post(
              chainContext,
