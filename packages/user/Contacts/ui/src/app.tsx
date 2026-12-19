@@ -4,6 +4,7 @@
 // plugin answers again whenever it changes. Every action is a call of the
 // client plugin that answers nothing to draw: what became of it is the
 // watches' next answer, never a command's own return.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -104,7 +105,7 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         if (!account || !user) return;
         named.current = null;
         window.history.replaceState(null, "", window.location.pathname);
-        if (!/^[a-z][a-z0-9-]{0,17}$/.test(account)) return;
+        if (!accountNamePattern.test(account)) return;
         let over = false;
         const stop = plugin.watchContact(account, (item) => {
             if (over) return;

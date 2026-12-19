@@ -64,7 +64,7 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
 /// What an account name may be: checked before it is put into a query.
 pub fn is_account(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 18
+        && name.len() <= 24
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

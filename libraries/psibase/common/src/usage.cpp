@@ -151,7 +151,10 @@ namespace psibase
          case UsageKind::host:
          {
             AccountNumber account{std::string_view{id}};
-            return account.value != 0 && account.str() == id;
+            // An untagged ID with no spelling can round-trip as its # text for
+            // diagnostics, but cannot be registered as an account.
+            return account.value != 0 && (!id.starts_with('#') || account.isHashed()) &&
+                   account.str() == id;
          }
          case UsageKind::peer:
             return id == "unix" || id == "loopback" || id == "unknown" || isAddressId(id);

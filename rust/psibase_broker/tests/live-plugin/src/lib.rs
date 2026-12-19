@@ -43,7 +43,30 @@ interface! {
         /// Answered when there are `count` of them (it waits for the thing
         /// itself, so a test waits on no clock).
         fn sent(count: u32) -> Vec<String>;
+        /// What the host calls each account of `numbers`, in the order
+        /// given: the host's `account_names`, asked as a plugin asks it.
+        fn named(numbers: Vec<u64>) -> Vec<String>;
+        /// The account the host finds under `spelling` (its `account_of`),
+        /// the signed-in user's own number, and whether the two are one.
+        fn account(spelling: String) -> Account;
     }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
+pub struct Account {
+    pub number: Option<u64>,
+    pub me: u64,
+    pub mine: bool,
 }
 
 #[derive(
@@ -141,6 +164,18 @@ impl ApiHandler for Board {
             }
             next.await;
         }
+    }
+    async fn named(&self, numbers: Vec<u64>) -> Result<Vec<String>> {
+        pcp::host::account_names(numbers.into_iter().map(pcp::AccountNumber::new).collect()).await
+    }
+    async fn account(&self, spelling: String) -> Result<Account> {
+        let found = pcp::host::account_of(&spelling).await?;
+        let me = pcp::rt::user_number();
+        Ok(Account {
+            number: found.map(|number| number.value),
+            me: me.value,
+            mine: found == Some(me),
+        })
     }
 }
 

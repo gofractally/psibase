@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // "Don't ask again for <app>": the apps whose account is switched without
 // the switching page's question (switch.ts, gofractally/psibase#2390).
 //
@@ -9,7 +10,7 @@
 // Both pages are top-level pages of the supervisor's, so this is the
 // supervisor's own storage in every browser; no frame reads it.
 const KEY = "psibase.switch.fast.v1";
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 
 const load = (): Record<string, true> => {
     try {

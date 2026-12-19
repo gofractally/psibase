@@ -1,0 +1,121 @@
+service,current,proposed,rationale,source
+Accounts,preapproveAcc,preapproveAccountCreation,Approval applies to account creation for the current transaction.,packages/system/Accounts/include/services/system/Accounts.hpp:206
+Accounts,setAuthServ,setAuthService,Spell out the service and match the getter.,packages/system/Accounts/include/services/system/Accounts.hpp:208
+Accounts,getAuthOf,getAuthService,Identify the account that supplies the authorization service.,packages/system/Accounts/include/services/system/Accounts.hpp:210
+Accounts,useTxSeq,consumeTransactionSequence,Accepting a sequence advances the replay protection counter.,packages/system/Accounts/include/services/system/Accounts.hpp:211
+Accounts,incAuthSeq,incrementAuthSequence,Name the sequence that changes when authorization rules change.,packages/system/Accounts/include/services/system/Accounts.hpp:213
+RAccounts,accountsByPre,accountsByPrefix,Name the filter on this paginated query.,packages/system/Accounts/src/RAccounts.cpp:89
+AuthDyn,set_mgmt,set_account_manager,Name the account role being assigned.,packages/system/AuthDyn/service/src/lib.rs:102
+AuthRecover,recover,setRecoveryKey,Installing a temporary key is one step in recovery.,packages/system/AuthRecover/service/src/lib.rs:227
+AuthSig,requestDelays,requestDelayChange,Propose new pause and freeze durations alongside other pending changes.,packages/system/AuthSig/include/services/system/AuthSig.hpp:462
+AuthSig,confirm,confirmPendingChange,Identify what the recovery partner approves.,packages/system/AuthSig/include/services/system/AuthSig.hpp:466
+AuthSig,reject,rejectPendingChange,Distinguish rejecting a pending change from rejecting recovery.,packages/system/AuthSig/include/services/system/AuthSig.hpp:467
+AuthSig,unfreezeWith,unfreezeWithKeys,Describe what the partner supplies to unfreeze the account.,packages/system/AuthSig/include/services/system/AuthSig.hpp:471
+RAuthSig,accWithKey,accountsByActiveKey,This query lists accounts by active key alongside accountsByPartner.,packages/system/AuthSig/src/RAuthSig.cpp:151
+Credentials,get_active,get_active_credential_id,Identify the optional ID in the current transaction.,packages/system/Credentials/service/src/lib.rs:170
+HttpServer,sendProds,sendToProducers,Name the recipients of the multicast.,packages/system/HttpServer/include/services/system/HttpServer.hpp:222
+Producers,regCandidate,registerCandidate,Use the same verb as other registration actions.,packages/system/Producers/include/services/system/Producers.hpp:275
+Producers,unregCand,unregisterCandidate,Pair with registerCandidate.,packages/system/Producers/include/services/system/Producers.hpp:276
+Producers,regFinality,registerFinalityKey,Distinguish the producer's key from the consensus service.,packages/system/Producers/include/services/system/Producers.hpp:277
+Producers,setFinality,setFinalityService,Identify the optional service selected by consensus.,packages/system/Producers/include/services/system/Producers.hpp:278
+Producers,setMaxProds,setMaxProducers,Align with getProducers and other setMax methods.,packages/system/Producers/include/services/system/Producers.hpp:281
+Producers,getMaxProds,getMaxProducers,Distinguish the configured maximum from the current set.,packages/system/Producers/include/services/system/Producers.hpp:282
+Producers,antiThreshold,getRejectionThreshold,Explain which threshold the rejecters must meet.,packages/system/Producers/include/services/system/Producers.hpp:284
+RProducers,maxProds,maxProducers,Keep the query consistent with the configured maximum.,packages/system/Producers/src/RProducers.cpp:87
+SetCode,setCodeStaged,installStagedCode,Distinguish deploying the uploaded code from staging it.,packages/system/SetCode/include/services/system/SetCode.hpp:239
+SetCode,verifySeq,getVerifierSequence,This reads a version counter for verifier changes.,packages/system/SetCode/include/services/system/SetCode.hpp:241
+StagedTx,get_staged_tx,get_staged_transaction,Spell out which transaction is fetched by ID.,packages/system/StagedTx/service/src/lib.rs:250
+RTransact,recv,receivePeerTransaction,Distinguish peer traffic from a local submission.,packages/system/Transact/include/services/system/RTransact.hpp:683
+RTransact,onTrx,onTransactionResult,Cover both successful and expired transaction callbacks.,packages/system/Transact/include/services/system/RTransact.hpp:687
+RTransact,onSpecTrx,onSpeculativeTransaction,Match the transaction callback and spell out the execution mode.,packages/system/Transact/include/services/system/RTransact.hpp:690
+RTransact,newAnonToken,createAnonymousToken,Name the signed-out browser credential.,packages/system/Transact/include/services/system/RTransact.hpp:700
+AuthInterface,getDlgsSys,getDelegatesSys,Return the accounts consulted when checking authorization.,packages/system/Transact/include/services/system/Transact.hpp:122
+AuthInterface,isAuthSys,isAuthorizedSys,Make the result of the shared authorization predicate explicit.,packages/system/Transact/include/services/system/Transact.hpp:123
+AuthInterface,isRejectSys,isRejectedSys,Use the same predicate form for sufficient rejection votes.,packages/system/Transact/include/services/system/Transact.hpp:124
+Transact,execTrx,executeTransaction,Expand both contractions for the execution entry point.,packages/system/Transact/include/services/system/Transact.hpp:571
+Transact,setSnapTime,setSnapshotInterval,The argument sets the number of seconds between snapshots.,packages/system/Transact/include/services/system/Transact.hpp:572
+Transact,regEvIdx,registerEventIndex,Name the service being registered.,packages/system/Transact/include/services/system/Transact.hpp:580
+Transact,checkFirstAuth,checkFirstActionAuth,Specify which action's sender is checked.,packages/system/Transact/include/services/system/Transact.hpp:583
+Transact,resMonitoring,setResourceMonitoring,The boolean enables or disables monitoring.,packages/system/Transact/include/services/system/Transact.hpp:584
+Transact,isResMonitoring,isResourceMonitoringEnabled,Pair the status query with its setter.,packages/system/Transact/include/services/system/Transact.hpp:585
+VerifyBls,verifyAgg,verifyAggregateSignature,Identify the signature over the common hash.,packages/system/VerifyBls/include/services/system/VerifyBls.hpp:94
+VerifyBls,verifyPop,verifyProofOfPossession,Spell out the account-bound proof checked for a key.,packages/system/VerifyBls/include/services/system/VerifyBls.hpp:95
+VirtualServer,refresh_res,refresh_resource_credit,Apply escrow to credit and refresh the CPU limit.,packages/system/VirtualServer/service/src/lib.rs:541
+VirtualServer,del_res_sub,close_reserve,Return funds and close the named billing reserve.,packages/system/VirtualServer/service/src/lib.rs:556
+VirtualServer,reg_res_provider,register_resource_provider,Pair with the action that removes the registration.,packages/system/VirtualServer/service/src/lib.rs:588
+VirtualServer,unreg_res_provider,unregister_resource_provider,Identify the resource provider registration in full.,packages/system/VirtualServer/service/src/lib.rs:594
+VirtualServer,bill_to_sub,bill_to_reserve,Select a named reserve as the payer of this transaction.,packages/system/VirtualServer/service/src/lib.rs:604
+VirtualServer,conf_buffer,configure_resource_buffer,Identify the resource buffer managed by client tools.,packages/system/VirtualServer/service/src/lib.rs:633
+VirtualServer,std_buffer_cost,get_default_buffer_cost,Report the cost of the default capacity.,packages/system/VirtualServer/service/src/lib.rs:639
+VirtualServer,net_thresholds,set_bandwidth_thresholds,Distinguish writing idle and congestion thresholds from querying them.,packages/system/VirtualServer/service/src/lib.rs:656
+VirtualServer,net_rates,set_bandwidth_price_rates,Set the price doubling and halving rates for bandwidth.,packages/system/VirtualServer/service/src/lib.rs:670
+VirtualServer,net_blocks_avg,set_bandwidth_window,Set the block count over which usage is averaged.,packages/system/VirtualServer/service/src/lib.rs:679
+VirtualServer,net_min_unit,set_bandwidth_billing_unit,Set how many bits form one billable unit.,packages/system/VirtualServer/service/src/lib.rs:689
+VirtualServer,get_net_cost,get_bandwidth_cost,Name the resource priced by byte count.,packages/system/VirtualServer/service/src/lib.rs:697
+VirtualServer,cpu_thresholds,set_cpu_thresholds,Mark the threshold update as a write.,packages/system/VirtualServer/service/src/lib.rs:728
+VirtualServer,cpu_rates,set_cpu_price_rates,Distinguish price changes from CPU throughput.,packages/system/VirtualServer/service/src/lib.rs:742
+VirtualServer,cpu_blocks_avg,set_cpu_window,Pair with the bandwidth averaging window.,packages/system/VirtualServer/service/src/lib.rs:751
+VirtualServer,cpu_min_unit,set_cpu_billing_unit,Set how many nanoseconds form one billable unit.,packages/system/VirtualServer/service/src/lib.rs:761
+VirtualServer,disk_ref_quote,quote_disk_refund,Identify the payout for returning reserved disk.,packages/system/VirtualServer/service/src/lib.rs:823
+VirtualServer,finishTx,settleTransactionUsage,Settle the storage and resource charges for a completed transaction.,packages/system/VirtualServer/service/src/lib.rs:958
+VirtualServer,sysStored,recordSystemStorage,Distinguish unbilled system storage from account charges.,packages/system/VirtualServer/service/src/lib.rs:972
+VirtualServer,can_push_tx,can_fit_transaction,This checks remaining block capacity.,packages/system/VirtualServer/service/src/lib.rs:998
+VirtualServer,setBillableAcc,setBillableAccount,Specify which account pays for this transaction.,packages/system/VirtualServer/service/src/lib.rs:1186
+XHttp,websocket,openWebSocket,Start a connection and return the socket handle.,packages/local/XHttp/include/services/local/XHttp.hpp:218
+XPeers,onP2P,onPeerConnectReply,Handle the reply to a peer connection request.,packages/local/XPeers/include/services/local/XPeers.hpp:141
+XPeers,errP2P,onPeerConnectError,Pair the connection callback with its failure case.,packages/local/XPeers/include/services/local/XPeers.hpp:144
+XPeers,recvP2P,onPeerMessage,Identify a callback for messages from connected peers.,packages/local/XPeers/include/services/local/XPeers.hpp:145
+XPeers,closeP2P,onPeerDisconnect,A close notification removes a peer from the connection table.,packages/local/XPeers/include/services/local/XPeers.hpp:146
+XTimer,runOne,runNextDueTimer,Dispatch the next timer only if it has expired.,packages/local/XTimer/include/services/local/XTimer.hpp:56
+Chat,handOver,transferRoomOwnership,Transfer the creator role to another room administrator.,packages/user/Chat/service/src/lib.rs:756
+Chat,ack,acknowledgeMessages,A recipient can acknowledge several messages in one call.,packages/user/Chat/service/src/lib.rs:1059
+DiffAdjust,get_diff,get_difficulty,Distinguish the difficulty value from a numerical difference.,packages/user/DiffAdjust/service/src/lib.rs:397
+DiffAdjust,set_floor,set_minimum_difficulty,Name the lower bound being changed.,packages/user/DiffAdjust/service/src/lib.rs:451
+DiffAdjust,set_ppm,set_adjustment_rates,Specify what the increase and decrease values in ppm control.,packages/user/DiffAdjust/service/src/lib.rs:464
+RDynLd,depsFor,dependenciesFor,Spell out the dependency query.,packages/user/DynLd/src/RDynLd.cpp:19
+Evaluations,group_key,set_group_key,This writes a key during deliberation.,packages/user/Evaluations/service/src/lib.rs:156
+Evaluations,get_sched,get_schedule,Identify the schedule returned for an evaluation.,packages/user/Evaluations/service/src/lib.rs:343
+Evaluations,get_grp_users,get_group_users,Distinguish group membership from the full user list.,packages/user/Evaluations/service/src/lib.rs:375
+Exchange,offer,listToken,Enable trading deposits for a token.,packages/user/Exchange/service/src/lib.rs:556
+Exchange,collect,collectDeferredPayment,Recover a previously deferred payout.,packages/user/Exchange/service/src/lib.rs:568
+Exchange,create,createMarket,Name the market created with two tokens and initial liquidity.,packages/user/Exchange/service/src/lib.rs:1610
+Exchange,trade,placeMarketOrder,Distinguish immediate execution with a minimum output from a resting order.,packages/user/Exchange/service/src/lib.rs:1623
+Exchange,limit,placeLimitOrder,Name the order created at a specified price.,packages/user/Exchange/service/src/lib.rs:1635
+Exchange,cancel,cancelLimitOrder,Distinguish cancelling at a limit price from cancelling a stop.,packages/user/Exchange/service/src/lib.rs:1641
+Exchange,settle,settleLimitOrder,Collect proceeds at the specified side and price.,packages/user/Exchange/service/src/lib.rs:1647
+Exchange,unlend,redeemLendingShares,Describe what the lender gives up to withdraw funds.,packages/user/Exchange/service/src/lib.rs:1659
+Exchange,claim,claimLiquidationSurplus,Identify the borrower's share of the surplus after liquidation.,packages/user/Exchange/service/src/lib.rs:1677
+Exchange,addliq,addLiquidity,Pair the share purchase with its withdrawal action.,packages/user/Exchange/service/src/lib.rs:1689
+Exchange,remliq,removeLiquidity,Spell out liquidity for the reverse operation.,packages/user/Exchange/service/src/lib.rs:1695
+Exchange,renew,renewCreditTerm,Extend the market credit term when its outstanding debt is zero.,packages/user/Exchange/service/src/lib.rs:1701
+Exchange,stop,placeStopOrder,Mirror the limit order verb for an order with a trigger.,packages/user/Exchange/service/src/lib.rs:1707
+Exchange,cancelstop,cancelStopOrder,Specify which type of order is cancelled.,packages/user/Exchange/service/src/lib.rs:1713
+Exchange,claimstop,claimStopProceeds,Distinguish claiming a stop payout from loan surplus.,packages/user/Exchange/service/src/lib.rs:1719
+Exchange,process,processMarketEvents,Cover due loans and stops as well as book maintenance.,packages/user/Exchange/service/src/lib.rs:1725
+Favor,set_line,set_credit_line,Identify the credit limit and fee policy for a peer.,packages/user/Favor/service/src/lib.rs:346
+Favor,create_request,create_payment_request,Specify which kind of request the payee creates.,packages/user/Favor/service/src/lib.rs:401
+Favor,revoke_request,revoke_payment_request,Pair with the action that creates the payment request.,packages/user/Favor/service/src/lib.rs:440
+Favor,invite_favor,record_invite_favor,Name the record made after account creation.,packages/user/Favor/service/src/lib.rs:583
+Forum,setMeta,setCommunityMetadata,Identify the community name and presentation fields being updated.,packages/user/Forum/service/src/lib.rs:164
+Hosts,askProduce,applyForProducer,Start the candidacy on which producers vote.,packages/user/Hosts/service/src/lib.rs:1218
+Hosts,withdraw,withdrawCandidacy,Distinguish withdrawing an application from withdrawing a deposit.,packages/user/Hosts/service/src/lib.rs:1239
+Hosts,acceptNom,acceptNomination,Spell out the host's acceptance of a nomination.,packages/user/Hosts/service/src/lib.rs:1280
+Hosts,setCap,setMonthlyCap,State the period covered by the host's spending cap.,packages/user/Hosts/service/src/lib.rs:1469
+Hosts,giveNotice,giveWithdrawalNotice,Start the notice period for the existing deposit.,packages/user/Hosts/service/src/lib.rs:1506
+Hosts,takeBack,withdrawReleasedDeposit,Withdraw the unspent portion after the notice period.,packages/user/Hosts/service/src/lib.rs:1563
+InviteHooks,onInvAccept,onInviteAccepted,Identify a callback after acceptance by the invitee.,packages/user/Invite/include/services/user/Invite.hpp:32
+Invite,getInvCost,getMinimumInviteCost,Name the minimum cost based on how many accounts the invite can create.,packages/user/Invite/include/services/user/Invite.hpp:235
+Invite,delInvite,deleteInvite,Use the full verb for removing an invite and refunding its remainder.,packages/user/Invite/include/services/user/Invite.hpp:243
+Invite,getExpDate,getExpirationDate,Identify the date on which the invite expires.,packages/user/Invite/include/services/user/Invite.hpp:249
+Ipfs,mkNode,createNode,Spell out the action that builds a node from child content hashes.,packages/user/Ipfs/service/src/lib.rs:479
+Ipfs,unhold,releaseUploads,Release references to unused uploads.,packages/user/Ipfs/service/src/lib.rs:504
+Nft,getCredRecord,getCreditRecord,Match the CreditRecord return type and avoid confusion with credentials.,packages/user/Nft/service/src/lib.rs:652
+Symbol,delLength,removeSaleLength,Remove the sale configuration for a symbol length.,packages/user/Symbol/service/src/lib.rs:764
+Symbol,buyFor,buySymbolForToken,Identify what is purchased and which token receives it.,packages/user/Symbol/service/src/lib.rs:759
+Tokens,createWith,createWithSettings,Clarify what is supplied beyond basic creation.,packages/user/Tokens/service/src/lib.rs:318
+Tokens,giveUpProxy,renounceProxyRights,Signal that the issuer permanently gives up selected rights.,packages/user/Tokens/service/src/lib.rs:538
+Tokens,freeze,setAddressFrozen,Name the address and make clear that false unfreezes it.,packages/user/Tokens/service/src/lib.rs:615
+Tokens,setOffer,setEscrowOffer,Identify the type of terms offered by the trustee.,packages/user/Tokens/service/src/lib.rs:680
+Tokens,setTokenConf,setTokenFlag,The issuer sets or clears a single indexed flag.,packages/user/Tokens/service/src/lib.rs:696
+Tokens,getNamed,getTokenIdByName,Specify that the result is an ID for a name under an issuer.,packages/user/Tokens/service/src/lib.rs:772
+Tokens,readAs,readEscrowAs,Identify the address data read on behalf of the caller.,packages/user/Tokens/service/src/lib.rs:829

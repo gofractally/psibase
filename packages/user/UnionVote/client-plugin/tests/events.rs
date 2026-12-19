@@ -17,7 +17,7 @@ const NAME: &str = "roles_members_changed";
 const MEMBERS_CHANGED: u8 = 6;
 /// The data of tradeunion's member change as the service emits it (the
 /// same literal is in the service's chain test).
-const TRADEUNION_CHANGED: &str = "0800BD1E40FAB5AC0D";
+const TRADEUNION_CHANGED: &str = "0800000AD58C17D71F";
 
 fn n(text: &str) -> u64 {
     let number = psibase_names::account_number_from_str(text);

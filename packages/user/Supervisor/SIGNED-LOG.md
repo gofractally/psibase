@@ -20,7 +20,7 @@ surprises").
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 | the chain's event | on a row, `applied: { block, at }`: `transact` said the transaction was applied as the account in that block; `at` is when this browser heard it |
 | a row "elsewhere" | `path: "elsewhere"`: a transaction applied as the account that this browser did not send. Its id, the block, when it was heard. No bytes, no app, no action: the event names none |
-| a mark | store `sent`, at `[chain, "#" + account, id]`: where the row with that id is. It is how the event finds its row |
+| a mark | store `sent`, at `[chain, ":" + account, id]`: where the row with that id is. It is how the event finds its row. (No text of an account has a `:` in it.) |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
 browser kept" removes it; clearing one app's host state removes that app's line.
@@ -269,6 +269,11 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
 - A log in the command-line client.
 - A push in a role is filed under the role's account, not the person's.
 - Rows are plain at rest in the browser.
+- A NAME WITH NO SPELLING IN ITS NUMBER (long names: an account or a method whose name does
+  not fit the number is a hash of it) is written in a row as the codec writes such a number,
+  `#` and 13 characters. The row's own `account` and `app` are spelled, since the host knows
+  them; an action's sender, service and method are read from the bytes, and the log does not
+  ask Accounts for a spelling.
 - Fuel per transaction in a row (a row is additive: it has room).
 
 ## Tests

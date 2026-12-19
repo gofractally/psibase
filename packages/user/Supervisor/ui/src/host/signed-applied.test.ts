@@ -140,19 +140,22 @@ describe("`applied` is read from the node's bytes", () => {
         expect(appliedOf(new Uint8Array(0))).toBeUndefined();
     });
     it("FROM A NODE: the bytes a node sent to the event connection of the account that sent a transfer", () => {
-        // A scratch chain of this branch's build, 19 Dec 2026: a new account sent 1.5 psi, the node answered the
-        // push with this id in block 630, and this is the one history event its connection was handed in that block.
-        // (Another account's connection, the one paid, was handed none.) Nothing here made these bytes.
+        // A scratch chain of head with long names (train/10, 0e403fc8e2: that head's own node and packages, this
+        // branch's Supervisor over them), 19 Dec 2026: a new account sent 1.5 psi, the node answered the push with
+        // this id in block 144, and this is the one history event its connection was handed in that block. (Another
+        // account's connection, the one paid, was handed none.) Nothing here made these bytes. (A node from before
+        // long names writes the event's name and the accounts as other numbers: its bytes are not read by this code.)
         const FROM_A_NODE = hex(
-            "1200008c95ac26bcac0d020000000000000212001d000211800000002400000024000000" +
-                "509738c72a65b03203480b6fd9dc486a0cdb3e8376ac8b1636a679260d5e2f3e" +
-                "05000000050000000000c422a403bfeb04",
+            "1200000000b8f5f1d21f0200000000000002120000000000d12aa6012400000024000000" +
+                "153206678ec0b6ce227a96aecf34601800a86921113291e303ff1155bdbf9a30" +
+                "050000000500000000000024b7df89260c",
         );
-        const SENT = "509738c72a65b03203480b6fd9dc486a0cdb3e8376ac8b1636a679260d5e2f3e";
-        const SENDER = 354587018038264832n; // The sender's number, as the page's `accountNumber` gave it for its name.
+        const SENT = "153206678ec0b6ce227a96aecf34601800a86921113291e303ff1155bdbf9a30";
+        const SENDER = 875538771513442304n; // The sender's number, as the page's `accountNumber` gave it for its name ("apaareia1").
         expect(appliedOf(FROM_A_NODE)).toEqual({ id: SENT, readers: [SENDER] });
         // And this file's own `event` makes the same bytes for the same id and reader: the tests below are of the node's event.
         expect(Array.from(event(SENT, [SENDER]))).toEqual(Array.from(FROM_A_NODE));
+        expect(accountNumber("apaareia1")).toBe(SENDER);
     });
     it("the listener is for transact's history event of that bit, and no other", () => {
         const { reader } = host(memorySigned(), clock());
@@ -442,7 +445,7 @@ describe("IT WAS THIS BROWSER'S AFTER ALL: the page that sent it writes it down 
             expect(await store.get(CHAIN, "alice", 1500, "ff66")).toMatchObject({ applied: seen, answer: { status: 200 } });
             if (keys)
                 expect(keys()).toEqual([
-                    [CHAIN, "#alice", tx.id],
+                    [CHAIN, ":alice", tx.id],
                     [CHAIN, "alice", 1500, "ff66"],
                 ]);
         });

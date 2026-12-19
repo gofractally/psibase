@@ -171,6 +171,25 @@ pub mod service {
     #[action]
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
         let _entered = enter();
+        create_account(name, None, owner, mode)
+    }
+
+    #[action]
+    fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
+        let _entered = enter();
+        let id = AccountNumber::from_exact(&name).unwrap_or_default();
+        if !is_account_name(&name) || !id.is_hashed() {
+            abort_message("expected a hashed account name");
+        }
+        create_account(id, Some(name), owner, mode)
+    }
+
+    fn create_account(
+        name: AccountNumber,
+        spelling: Option<String>,
+        owner: AccountNumber,
+        mode: NewAccountMode,
+    ) -> bool {
         let table = AuthDelegateTable::read_write();
         if matches!(mode, NewAccountMode::MatchExisting) {
             if let Some(record) = table.get_index_pk().get(&name) {
@@ -182,7 +201,10 @@ pub mod service {
         if !accounts::Wrapper::call().exists(owner) {
             abort_message("owner account does not exist");
         }
-        let created = accounts::Wrapper::call().newAccount(name, get_service(), mode);
+        let created = match spelling {
+            Some(text) => accounts::Wrapper::call().newNamed(text, get_service(), mode),
+            None => accounts::Wrapper::call().newAccount(name, get_service(), mode),
+        };
         if created {
             // No ring of owners (an account may have named `name` its
             // owner before it existed).

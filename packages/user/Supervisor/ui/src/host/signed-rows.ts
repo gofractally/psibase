@@ -21,8 +21,9 @@
 // when it was heard, and nothing else, for nothing else is known of it.
 // The same event is written on a row this browser did send (`applied`).
 // A ROW IS FOUND BY ITS TRANSACTION'S ID through a mark kept in the same
-// store, under [chain id, "#" + account, id] (no account's name begins
-// with "#", so no reading of an account's rows meets one): the mark says
+// store, under [chain id, ":" + account, id] (no text of an account has
+// a ":" in it, neither a name nor the "#" form of a number with no
+// spelling, so no reading of an account's rows meets one): the mark says
 // the row's time and name.
 // It is the person's own record. It is kept when they sign out and read only
 // for who is signed in; "Erase what this browser kept" and a change of the
@@ -210,7 +211,7 @@ export type SawApplied = "known" | "elsewhere" | "inserted" | "missing";
 
 /** Where a row is, as the mark of its transaction's id says it. */
 type Mark = { at: number; name: string };
-const markOf = (chain: string, account: string, id: string) => [chain, `#${account}`, id];
+const markOf = (chain: string, account: string, id: string) => [chain, `:${account}`, id];
 
 /**
  * AN APP THAT ASKED TO READ THE PERSON'S ROWS, as the dock's settings show it. A line is [chain, account, app]:

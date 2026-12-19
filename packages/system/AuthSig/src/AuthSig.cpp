@@ -366,6 +366,25 @@ namespace SystemService
                                KeySpec                               active,
                                std::optional<psibase::AccountNumber> partner)
       {
+         createAccount(name, std::nullopt, std::move(owner), std::move(active), partner);
+      }
+
+      void AuthSig::newNamed(std::string                           name,
+                             KeySpec                               owner,
+                             KeySpec                               active,
+                             std::optional<psibase::AccountNumber> partner)
+      {
+         auto id = AccountNumber{name};
+         check(isAccountName(name) && id.isHashed(), "expected a hashed account name");
+         createAccount(id, std::move(name), std::move(owner), std::move(active), partner);
+      }
+
+      void AuthSig::createAccount(psibase::AccountNumber                name,
+                                  std::optional<std::string>             spelling,
+                                  KeySpec                               owner,
+                                  KeySpec                               active,
+                                  std::optional<psibase::AccountNumber> partner)
+      {
          // The partner is who the caller names: the rules of requestPartnerChange.
          if (partner)
          {
@@ -380,7 +399,10 @@ namespace SystemService
              .partner = partner,
          });
          // Aborts, and with it the record above, if the account exists.
-         to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);
+         if (spelling)
+            to<Accounts>().newNamed(*spelling, AuthSig::service, NewAccountMode::requireNew);
+         else
+            to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);
          eraseRecoveryRequests(name);
       }
 

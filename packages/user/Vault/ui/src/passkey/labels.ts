@@ -86,13 +86,14 @@ export interface PasskeyLabel {
 // that is free has at most an abandoned passkey) and never when taking an
 // account over: `fresh` gives that passkey a user id of its own, so the one
 // that may still open the account is left alone.
+// A WebAuthn user ID can hold 64 bytes: 24 + "@" + 32 + "/" + 6.
 const CHAIN_PART = 32;
-const USER_ID = new RegExp(`^([a-z][a-z0-9-]{0,17})@([0-9a-f]{${CHAIN_PART}})(/[0-9a-f]{8})?$`);
+const USER_ID = new RegExp(`^((?=.{1,24}@)[a-z0-9]+(?:-[a-z0-9]+)*)@([0-9a-f]{${CHAIN_PART}})(/[A-Za-z0-9_-]{6})?$`);
 
 export const userIdFor = (account: string, chainIdHex: string, fresh = false): Uint8Array =>
     new TextEncoder().encode(
         `${account}@${chainIdHex.slice(0, CHAIN_PART)}` +
-            (fresh ? "/" + Array.from(randomBytes(4), (b) => b.toString(16).padStart(2, "0")).join("") : ""),
+            (fresh ? "/" + toB64Url(randomBytes(4)) : ""),
     );
 
 /**
