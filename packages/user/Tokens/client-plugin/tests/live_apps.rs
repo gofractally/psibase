@@ -347,6 +347,98 @@ fn the_persons_balances_are_an_apps_only_under_the_read_grant_and_a_query_asks_n
     }
 }
 
+/// alice pays 2.5 psi into what the shop holds for her.
+fn deposited() -> Event {
+    let (alice, shop) = (account("alice"), account("shop"));
+    Event::Transferred {
+        token: 1,
+        seq: next_seq(),
+        from: Addr::own(alice),
+        from_terms: 0,
+        to: Addr::tagged(shop, alice, 16, 5),
+        to_terms: terms::DEFAULT,
+        amount: 25000,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: alice,
+    }
+}
+
+/// The person's balance of a token the wallet's tables do not hold is
+/// read of the node: the token's details, then her one record of it.
+///
+/// The fault this catches: see `live_host::one_block_behind`, of the
+/// second of those reads (the first is answered as of the event's block,
+/// the balance from the block before).
+#[test]
+fn a_users_balance_answered_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    grant_reads("shop");
+    let balances =
+        Prepared::new("query($tokens: [Int!]!) { userBalances(tokens: $tokens) { units text } }");
+    let page = open_as(7, "shop", "shop", balances.request(r#"{"tokens":[9]}"#));
+    let gold = token_json(9, "carol", "gold", 2);
+    let token = format!(r#""token":{gold}"#);
+    let holds = |amount: u64| format!(r#""address":{{"amount":"{amount}","token":{gold}}}"#);
+    let (details, record) = (
+        "token(tokenId: 9)",
+        r#"address(tokenId: 9, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#,
+    );
+    one_block_behind(
+        subscription,
+        page,
+        |answer| balances.read(answer)["data"]["userBalances"].clone(),
+        &[(details, &token), (record, &holds(500))],
+        serde_json::json!([{ "units": 500, "text": "5.00" }]),
+        deposited(),
+        &[(details, &token, 42), (record, &holds(600), 41)],
+        &[(details, &token), (record, &holds(750))],
+        serde_json::json!([{ "units": 750, "text": "7.50" }]),
+    );
+}
+
+/// WHICH TOKENS THE PERSON ACCEPTED OR REJECTED is of the wallet's own
+/// tables, which the service's events keep: it is of the event's block
+/// when the event is taken, and the node is asked nothing for it, so a
+/// node that answers reads a block behind cannot make it older.
+///
+/// The fault this catches: the list made of a read of the node (which a
+/// node a block behind answers from before the change), or the app told
+/// the change only after something was read.
+#[test]
+fn the_accepted_tokens_change_with_the_event_itself_and_nothing_is_read_of_the_node() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    grant_reads("shop");
+    let accepted =
+        Prepared::new("{ acceptances(first: 100) { edges { node { tokenId state } } } }");
+    let page = open_as(7, "shop", "shop", accepted.request("{}"));
+    let shown =
+        |answer: &[u8]| accepted.read(answer)["data"]["acceptances"]["edges"][0]["node"].clone();
+    assert_eq!(
+        shown(&last(page).answer),
+        serde_json::json!({ "tokenId": 1, "state": "accepted" })
+    );
+    // alice sets psi to be refused, in block 42.
+    let refused = Event::StateSet {
+        account: account("alice"),
+        token: 1,
+        state: tokens_core::State::Reject,
+    };
+    block(subscription, 42, vec![refused]);
+    assert_eq!(
+        shown(&item(page).answer),
+        serde_json::json!({ "tokenId": 1, "state": "rejected" })
+    );
+    assert_eq!(reads(), vec![], "nothing is read of the node for it");
+    assert!(queries().is_empty(), "nor asked plainly");
+}
+
 /// The fault this catches: a field of the wallet's own view (the person's
 /// lists, history, settings) answered to another app's plugin because it
 /// may now open a live query.
