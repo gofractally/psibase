@@ -10,8 +10,10 @@
 # the tools of build/env.sh: tests/run.sh calls it before it packs, since a folder that is not there stops the
 # packaging. A file is written only when it differs, so a second run leaves the package as it is.
 # The whole output goes to build/runs/ex-site.log; this prints the errors and what was built.
-source /Users/dlarimer/agents/app/wt-ex/build/env.sh
-LOG=/Users/dlarimer/agents/app/wt-ex/build/runs/ex-site.log
+TREE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || exit 2
+source "$TREE/build/env.sh" || exit 2
+mkdir -p "$TREE/build/runs" || exit 2
+LOG=$TREE/build/runs/ex-site.log
 EX=$EX_TREE/packages/user/Ex
 : > $LOG
 
