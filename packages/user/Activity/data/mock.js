@@ -33,7 +33,7 @@
     const ok = (ago, number, level) => ({ at: now - ago + 900, status: 200, level: level || "block", outcome: "ok", block: block(number) });
     const all = [
         row(1, 40 * 1000, "ex", [["ex", "order", 46]], undefined, { state: "sent" }),
-        row(2, 22 * min, "ex", [["ex", "order", 46]], ok(22 * min, 4814262), { state: "in-block" }),
+        row(2, 22 * min, "ex", [["ex", "order", 46]], ok(22 * min, 4814262), { state: "in-block", shell: "home" }),
         row(3, 54 * min, "wallet", [["tokens", "credit", 61]], ok(54 * min, 4812345, "final"), { state: "final" }),
         row(4, 69 * min, "mining", [["mining", "claim", 9]], ok(69 * min, 4811430), { state: "in-block" }),
         row(5, 161 * min, "wallet", [["tokens", "credit", 61]], { at: now - 161 * min + 9000, status: 200, level: "block", outcome: "expired", error: "the transaction expired" }, { state: "not-in" }),

@@ -320,8 +320,9 @@ export class PluginHost implements HostInterface {
                     xhr.setRequestHeader(name, value);
                 }
             }
-            // (A transaction is written down before it leaves, and with what is answered: host/signed-log.ts.)
-            const sent = isPush(req) ? noteSending(req.body?.val, { path: "plugin", app: this.supervisor.parentOrigination?.app }, req.uri) : undefined;
+            // (A transaction is written down before it leaves, and with what is answered: host/signed-log.ts. Nothing of
+            // the log may stop a push: `?.` is for a supervisor that cannot say whom it signs for.)
+            const sent = isPush(req) ? noteSending(req.body?.val, { path: "plugin", app: this.supervisor.parentOrigination?.app, ...this.supervisor.sendingFor?.() }, req.uri) : undefined;
             xhr.send(
                 req.body && req.body.val.length > 0
                     ? (req.body.val as string)

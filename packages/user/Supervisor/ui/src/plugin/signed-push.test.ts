@@ -30,10 +30,13 @@ describe("a plugin's push is written down before it leaves, with what the node a
     let answer: Answer;
     let notedWhenSent: number;
     let host: { sendRequest(req: unknown): { status: number } };
+    /** The app the signer says the transaction being signed is for (supervisor.ts `sendingFor`); undefined: none is being signed. */
+    let sendingFor: { app: string; shell?: string } | undefined;
     const supervisor = {
         checkOutgoing: () => undefined,
         pushAnswered: () => undefined,
         parentOrigination: { app: "wallet", origin: "https://wallet.psibase.localhost" },
+        sendingFor: () => sendingFor,
     } as unknown as Supervisor;
     const push = (val: Uint8Array | string = Uint8Array.of(1, 2, 3)) => ({
         uri: "https://transact.psibase.localhost/push_transaction?wait_for=block",
@@ -48,6 +51,7 @@ describe("a plugin's push is written down before it leaves, with what the node a
         setFold(undefined);
         answer = { status: 200, text: "" };
         notedWhenSent = -1;
+        sendingFor = undefined;
         vi.stubGlobal(
             "XMLHttpRequest",
             class {
@@ -94,6 +98,16 @@ describe("a plugin's push is written down before it leaves, with what the node a
         expect(note).toMatchObject({ path: "plugin", app: "wallet", to: "https://transact.psibase.localhost", size: 3 });
         expect(atob(note.bytes!)).toBe("\x01\x02\x03");
         expect(note.answer).toMatchObject({ status: 200, level: "block", outcome: "ok", block: { number: 41 } });
+    });
+    it("A PAGE SHOWN INSIDE HOME: the note names the app the signer says the transaction is for, and Home as where it was shown, not Home as the app", () => {
+        (supervisor as unknown as { parentOrigination: { app: string } }).parentOrigination.app = "home";
+        sendingFor = { app: "appstore", shell: "home" };
+        try {
+            host.sendRequest(push());
+            expect(theNote()).toMatchObject({ path: "plugin", app: "appstore", shell: "home" });
+        } finally {
+            (supervisor as unknown as { parentOrigination: { app: string } }).parentOrigination.app = "wallet";
+        }
     });
     it("A REFUSED PUSH IS IN THE LOG: the plugin is given the refusal as before, and the note holds it", () => {
         vi.spyOn(console, "error").mockImplementation(() => undefined);

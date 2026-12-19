@@ -125,7 +125,7 @@
                 el("p", { class: "statline" }, [el("span", { class: state.mark === "alert" ? "chip bad" : "st" }, [mark(state.mark), el("span", { text: state.label })]), el("span", { class: "s", text: ` ${state.note}` })]),
                 el("dl", { class: "card" }, [
                     pair("Sent", new Date(row.at).toLocaleString()),
-                    pair("From the page of", row.app || "not recorded"),
+                    pair("From the page of", ways.pageOf(row)),
                     row.as ? pair("Acting as", row.as) : null,
                     pair("To", row.to),
                     pair("Id", row.id || "could not be read", true),

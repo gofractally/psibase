@@ -84,6 +84,13 @@
         return `${block}${via}${role}`;
     };
 
+    /** Whose page sent it, in words: the app, and where that app was shown when it was not at its own address. */
+    const pageOf = (row) => {
+        if (!row.app) return "not recorded";
+        if (!row.shell || row.shell === row.app) return row.app;
+        return `${row.app}, shown in ${row.shell === "home" ? "Home" : row.shell === "cli" ? "the terminal" : row.shell}`;
+    };
+
     const two = (n) => String(n).padStart(2, "0");
     /** A time for a row: today "14:02", this year "3 Dec 14:02", else "3 Dec 2026". `now`, `at`: ms. */
     const timeOf = (at, now) => {
@@ -141,7 +148,7 @@
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

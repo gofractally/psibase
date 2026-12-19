@@ -46,8 +46,10 @@ export type SignedPath =
 
 export type Who = {
     path: SignedPath;
-    /** The app whose page it was sent for, where the caller knows. */
+    /** The app whose page it was sent for, where the caller knows. A page shown inside Home is its own app's, not Home's. */
     app?: string;
+    /** The page that showed that app, where it is another's: Home ("home"), the network's terminal page. */
+    shell?: string;
     /** The account it is filed under, where the caller knows better than the bytes (default: the first action's sender). */
     person?: string;
     /** The account the page was told it acts as, in a role. */
@@ -230,6 +232,7 @@ export const noteSending = (body: unknown, who: Who, to?: string, now: number = 
         }
         const note: Note = { v: 1, at: now, to: origin, size: bytes.length, path: who.path };
         if (typeof who.app === "string" && who.app) note.app = who.app;
+        if (typeof who.shell === "string" && who.shell && who.shell !== who.app) note.shell = who.shell;
         if (typeof who.person === "string" && who.person) note.person = who.person;
         if (typeof who.as === "string" && who.as) note.as = who.as;
         if (who.background === true) note.background = true;

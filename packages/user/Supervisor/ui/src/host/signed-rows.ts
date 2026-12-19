@@ -61,7 +61,13 @@ export const MOST_LISTED = 200;
 export const HELD_FOR_MS = 10 * 60 * 1000;
 
 export type SignedAction = { sender: string; service: string; method: string; /** The bytes of its arguments. */ size: number };
-export type SignedTapos = { /** Seconds since the epoch. */ expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
+export type SignedTapos = {
+    /** Seconds since the epoch. Of a SEQUENCED transaction (`flags & 2`, common-lib tapos.ts) it is not a time: it is the sender's sequence number. */
+    expiration: number;
+    refBlockIndex: number;
+    refBlockSuffix: number;
+    flags: number;
+};
 
 export type SignedRow = {
     v: 1;
@@ -70,8 +76,10 @@ export type SignedRow = {
     /** When it was handed to be sent (ms). */
     at: number;
     path: SignedPath;
-    /** The app whose page it was sent for ("": the sender did not say). */
+    /** The app whose page it was sent for ("": the sender did not say). A page shown inside Home is its own app's. */
     app: string;
+    /** The page that showed that app, where it is another's: Home ("home"), the network's terminal page. */
+    shell?: string;
     /** The account it is filed under ("": the bytes named none). */
     account: string;
     /** The account the page was told it acts as, in a role. */
@@ -128,6 +136,7 @@ export const readSent = (sent: Uint8Array): Read => {
 /** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
 export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
     const row: SignedRow = { v: 1, name, at: note.at, path: note.path, app: note.app ?? "", account: note.person ?? "", to: note.to ?? "", id: "", actions: [], actionCount: 0, claims: 0, proofs: 0, size: note.size };
+    if (note.shell) row.shell = note.shell;
     if (note.as) row.as = note.as;
     if (note.background) row.background = true;
     if (note.words) row.words = note.words;

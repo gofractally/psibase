@@ -94,6 +94,15 @@ test("what a row is of: its first action, how many more, the block and the page 
     assert.equal(ways.underOf(row({ actions: [], app: "ex" })), "no block · from ex");
 });
 
+test("whose page sent it: the app, and where it was shown when that was not its own address", () => {
+    assert.equal(ways.pageOf(row({ app: "wallet" })), "wallet");
+    assert.equal(ways.pageOf(row({ app: "appstore", shell: "home" })), "appstore, shown in Home");
+    assert.equal(ways.pageOf(row({ app: "tokens", shell: "cli" })), "tokens, shown in the terminal");
+    assert.equal(ways.pageOf(row({ app: "home", shell: "home" })), "home");
+    assert.equal(ways.pageOf(row({ app: "" })), "not recorded");
+    assert.equal(ways.pageOf(row({ app: "", shell: "home" })), "not recorded");
+});
+
 test("the four figures count the rows that are loaded, each once", () => {
     const rows = [row({ state: "final" }), row({ state: "in-block" }), row({ state: "not-in" }), row({ state: "accepted" }), row({ state: "unknown" }), row({ state: "sent" })];
     const t = ways.tally(rows, NOW);

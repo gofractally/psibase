@@ -269,6 +269,17 @@ describe("notes become rows", () => {
         expect(rows[0].answer?.block).toEqual({ number: 379, id: BLOCK });
         expect(await store.list(CHAIN, "bob")).toEqual([]);
         expect(await store.list("beef", "alice")).toEqual([]);
+        expect(rows[0].shell).toBeUndefined();
+    });
+    it("a push for an app shown inside Home: the row names the app, and Home as the page that showed it", async () => {
+        const sent = noteSending(signed().bytes, { path: "plugin", app: "appstore", shell: "home" }, undefined, 1000);
+        expect(readNote(sent!.name)).toMatchObject({ app: "appstore", shell: "home" });
+        const { store, run } = fold();
+        await run();
+        expect((await store.list(CHAIN, "alice"))[0]).toMatchObject({ app: "appstore", shell: "home" });
+        // (An app at its own address shows itself: nothing more is said.)
+        const own = noteSending(signed().bytes, { path: "plugin", app: "wallet", shell: "wallet" }, undefined, 2000);
+        expect(readNote(own!.name)?.shell).toBeUndefined();
     });
     it("A PAGE THAT ENDED BEFORE THE ANSWER leaves `sent, outcome not known`: the note another page finds is folded as it is", async () => {
         const { bytes } = signed();

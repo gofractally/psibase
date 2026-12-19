@@ -42,8 +42,10 @@ export type SignedLogRow = {
     at: number;
     /** Which of the supervisor's pushes it was: "plugin", "pre-approved", "prepared", "owner", "key-roots". */
     path: string;
-    /** The app whose page it was sent for ("": not known). */
+    /** The app whose page it was sent for ("": not known). A page shown inside Home is its own app's, not Home's. */
     app: string;
+    /** The page that showed that app, where it is another's: "home" (Home), or the network's terminal page. */
+    shell?: string;
     /** The account it is filed under. */
     account: string;
     /** The account the page was told it acts as, in a role. */
