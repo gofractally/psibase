@@ -30,6 +30,17 @@
 //     with it) is told that block and reads nothing below it. A block
 //     number and a time: NO credential, no token, no key, nothing of a
 //     page or of a transaction's content.
+//   - `HOST_SIGNED_DB` (IndexedDB; signed-rows.ts): THE LOG OF WHAT THIS
+//     BROWSER SENT TO BE PUT IN A BLOCK, by [chain id, account, time, name]:
+//     each transaction this origin pushed (its bytes as they were sent to
+//     the node, which app's page it was for, what the node answered), and,
+//     by [chain id, account, app], which apps the person lets read it.
+//     The person's own record. No key and no token: a transaction's bytes
+//     and its signatures are what the node was sent in the clear.
+//   - `HOST_SIGNED_PENDING_PREFIX`<a random name> (localStorage;
+//     signed-log.ts): one such transaction for the moment between its push
+//     and its move into that database (a plugin's push is synchronous, and
+//     nothing else can be written before it).
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
@@ -48,6 +59,12 @@ export const HOST_OUTSIDE_DB = "psibase-client-host-outside";
 export const HOST_OUTSIDE_STORE = "allowed";
 /** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
 export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
+/** The log of what this browser sent to be put in a block (signed-rows.ts): the rows, and which apps may read them. */
+export const HOST_SIGNED_DB = "psibase-client-host-signed";
+export const HOST_SIGNED_STORE = "sent";
+export const HOST_SIGNED_READERS = "readers";
+/** The start of the name of a transaction noted before its push and not yet a row: `<this><a random name>` (signed-log.ts). */
+export const HOST_SIGNED_PENDING_PREFIX = "psibase-client-host-signed-pending:";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */
@@ -200,6 +217,64 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
         }
     });
 
+/**
+ * The log of what this browser sent (signed-rows.ts). With no app: every row, every reader and every note not yet a
+ * row. With an app: only that app's leave to read (a row is the person's record, not the app's: it stays). Never rejects.
+ */
+const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the log of what this browser sent could not be emptied:", e);
+            resolve();
+        };
+        if (app === undefined) {
+            try {
+                const storage = globalThis.localStorage;
+                const names: string[] = [];
+                for (let i = 0; storage && i < storage.length; ++i) {
+                    const name = storage.key(i);
+                    if (name?.startsWith(HOST_SIGNED_PENDING_PREFIX)) names.push(name);
+                }
+                for (const name of names) storage.removeItem(name);
+            } catch (e) {
+                console.error("client host: a transaction noted before its push could not be removed:", e);
+            }
+        }
+        if (!idb) return resolve();
+        try {
+            const open = idb.open(HOST_SIGNED_DB, 1);
+            open.onupgradeneeded = () => {
+                open.result.createObjectStore(HOST_SIGNED_STORE);
+                open.result.createObjectStore(HOST_SIGNED_READERS);
+            };
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction([HOST_SIGNED_STORE, HOST_SIGNED_READERS], "readwrite");
+                const readers = tx.objectStore(HOST_SIGNED_READERS);
+                if (app === undefined) {
+                    tx.objectStore(HOST_SIGNED_STORE).clear();
+                    readers.clear();
+                } else {
+                    const cursor = readers.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, account, app]
+                        if (Array.isArray(at.key) && at.key[2] === app) readers.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => (db.close(), resolve());
+                tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
 /** The localStorage item an earlier form of the host wrote. */
 const removeIdentity = () => {
     try {
@@ -256,7 +331,8 @@ const dropTables = (idb: IDBFactory) =>
  *     records of the host's own running and of who was here.
  *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables, the
  *     standing permissions among them), `outside` (the person's list of
- *     outside hosts: their own setting, not a key), `tables` (the tables' database itself). SIGNING OUT
+ *     outside hosts: their own setting, not a key), `signed` (the log of what this browser sent to be put in a
+ *     block, and which apps may read it: the person's own record), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
  *     act (the sign-in page's "Erase what this browser kept").
  */
@@ -266,6 +342,7 @@ export type HostKept = {
     habits(): Promise<void>;
     outside(): Promise<void>;
     rows(): Promise<void>;
+    signed(): Promise<void>;
     tables(): Promise<void>;
 };
 
@@ -273,7 +350,7 @@ export type HostKept = {
 const browserKept = (): HostKept => {
     const idb = globalThis.indexedDB;
     const each = (remove: (idb: IDBFactory) => Promise<void>) => () => (idb ? remove(idb) : Promise.resolve());
-    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), tables: each(dropTables) };
+    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), signed: () => removeSigned(idb), tables: each(dropTables) };
 };
 
 /**
@@ -295,6 +372,7 @@ export const forgetHostSession = async (kept: HostKept = browserKept()): Promise
 export const eraseHostKept = async (kept: HostKept = browserKept()): Promise<void> => {
     await kept.rows();
     await kept.outside();
+    await kept.signed();
     await kept.tables();
 };
 
@@ -311,4 +389,5 @@ export const clearHostState = async (app?: string, kept: HostKept = browserKept(
     await removeRows(idb, app);
     await removeHabits(idb, app);
     await removeOutside(idb, app);
+    await removeSigned(idb, app);
 };

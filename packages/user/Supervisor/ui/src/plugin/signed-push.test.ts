@@ -1,0 +1,125 @@
+// EVERY PUSH OF THIS ORIGIN IS WRITTEN DOWN (host/signed-log.ts): a plugin's push, through the real request path.
+// (That no file posts to `/push_transaction` without the log's two calls: host/signed-sites.test.ts.)
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { dropHeld, heldNotes, notedNames, readNote, setFold } from "../host/signed-log";
+import type { Supervisor } from "../supervisor";
+import { REFUSED_PUSH } from "./errors";
+import { PluginHost } from "./plugin-host";
+
+type Answer = { status: number; text: string; type?: string } | "fails";
+
+/** This origin's localStorage for a test. */
+const storage = () => {
+    const map = new Map<string, string>();
+    return {
+        get length() {
+            return map.size;
+        },
+        key: (i: number) => [...map.keys()][i] ?? null,
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => void map.set(key, value),
+        removeItem: (key: string) => void map.delete(key),
+        clear: () => map.clear(),
+    };
+};
+
+describe("a plugin's push is written down before it leaves, with what the node answers", () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    /** What the node answers next, and what was in the log when the request left. */
+    let answer: Answer;
+    let notedWhenSent: number;
+    let host: { sendRequest(req: unknown): { status: number } };
+    const supervisor = {
+        checkOutgoing: () => undefined,
+        pushAnswered: () => undefined,
+        parentOrigination: { app: "wallet", origin: "https://wallet.psibase.localhost" },
+    } as unknown as Supervisor;
+    const push = (val: Uint8Array | string = Uint8Array.of(1, 2, 3)) => ({
+        uri: "https://transact.psibase.localhost/push_transaction?wait_for=block",
+        method: "POST",
+        headers: [],
+        body: { tag: "bytes", val },
+    });
+
+    beforeEach(() => {
+        Object.defineProperty(globalThis, "localStorage", { value: storage(), configurable: true, writable: true });
+        for (const [name] of heldNotes()) dropHeld(name);
+        setFold(undefined);
+        answer = { status: 200, text: "" };
+        notedWhenSent = -1;
+        vi.stubGlobal(
+            "XMLHttpRequest",
+            class {
+                status = 0;
+                responseText = "";
+                withCredentials = false;
+                open() {}
+                overrideMimeType() {}
+                setRequestHeader() {}
+                getAllResponseHeaders() {
+                    return "content-type: application/json";
+                }
+                getResponseHeader() {
+                    return "application/json";
+                }
+                send() {
+                    notedWhenSent = notedNames().length;
+                    if (answer === "fails") throw new Error("the network is gone");
+                    this.status = answer.status;
+                    this.responseText = answer.text;
+                }
+            },
+        );
+        host = new PluginHost(supervisor) as unknown as typeof host;
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        if (before) Object.defineProperty(globalThis, "localStorage", before);
+        else delete (globalThis as { localStorage?: unknown }).localStorage;
+    });
+
+    const theNote = () => {
+        const names = notedNames();
+        expect(names).toHaveLength(1);
+        return readNote(names[0])!;
+    };
+
+    it("the note is there when the request leaves, names the app of the page, and then holds the node's word", () => {
+        answer = { status: 200, text: JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 41, id: "cd".repeat(32) } }) };
+        expect(host.sendRequest(push()).status).toBe(200);
+        expect(notedWhenSent).toBe(1);
+        const note = theNote();
+        expect(note).toMatchObject({ path: "plugin", app: "wallet", to: "https://transact.psibase.localhost", size: 3 });
+        expect(atob(note.bytes!)).toBe("\x01\x02\x03");
+        expect(note.answer).toMatchObject({ status: 200, level: "block", outcome: "ok", block: { number: 41 } });
+    });
+    it("A REFUSED PUSH IS IN THE LOG: the plugin is given the refusal as before, and the note holds it", () => {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        answer = { status: 500, text: JSON.stringify({ cause: "service", text: "insufficient balance", error: { actionIndex: 0, service: "tokens", method: "transfer", bytes: "" } }) };
+        let thrown: { code?: number } | undefined;
+        try {
+            host.sendRequest(push());
+        } catch (e) {
+            thrown = e as { code?: number };
+        }
+        expect(thrown?.code).toBe(REFUSED_PUSH);
+        expect(theNote().answer).toMatchObject({ status: 500, error: "insufficient balance", cause: "service", action: { service: "tokens", method: "transfer" } });
+    });
+    it("a push that is never answered stays as it was written: sent, and no answer", () => {
+        answer = "fails";
+        expect(() => host.sendRequest(push())).toThrow();
+        expect(notedWhenSent).toBe(1);
+        expect(theNote().answer).toBeUndefined();
+    });
+    it("a body handed over as a binary string is noted as its bytes", () => {
+        host.sendRequest(push("\x01\x02\xff"));
+        expect(Array.from(atob(theNote().bytes!), (c) => c.charCodeAt(0))).toEqual([1, 2, 255]);
+    });
+    it("a request that is no push is not in the log", () => {
+        host.sendRequest({ uri: "https://transact.psibase.localhost/common/tapos/head", method: "GET", headers: [] });
+        host.sendRequest({ uri: "https://tokens.psibase.localhost/graphql", method: "POST", headers: [], body: { tag: "text", val: "{ a }" } });
+        expect(notedNames()).toEqual([]);
+    });
+});
