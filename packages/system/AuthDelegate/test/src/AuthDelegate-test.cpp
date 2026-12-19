@@ -244,6 +244,20 @@ TEST_CASE("auth-delg: an ownership ring of any length is refused")
    CHECK(d.to<AuthDelegate>().setOwner("ringe"_a).succeeded());
 }
 
+// setOwner does not ask that the owner exists: an account may name an
+// owner that is created afterwards. Creating that name as an account the
+// first one owns would close a ring.
+TEST_CASE("auth-delg: a new account does not close an ownership ring")
+{
+   DefaultTestChain t;
+   auto             a = t.from(t.addAccount("ringa"_a));
+   REQUIRE(a.to<AuthDelegate>().setOwner("ringlater"_a).succeeded());
+   CHECK(a.to<AuthDelegate>()
+             .newAccount("ringlater"_a, "ringa"_a, NewAccountMode::requireNew)
+             .failed("circular ownership"));
+   CHECK(!t.from("ringa"_a).to<Accounts>().exists("ringlater"_a).returnVal());
+}
+
 SCENARIO("An owner acts as an account it owns")
 {
    DefaultTestChain t;
