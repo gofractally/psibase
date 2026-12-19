@@ -701,8 +701,12 @@ mod service {
                                 level: level as u32,
                             })
                             .collect(),
-                        keys: set.members.iter().filter(|m| m.key.is_some()).count().min(255)
-                            as u32,
+                        keys: set
+                            .members
+                            .iter()
+                            .filter(|m| m.key.is_some())
+                            .count()
+                            .min(255) as u32,
                         needed: set.needed as u32,
                         control: set.control as u32,
                         public: record.public,

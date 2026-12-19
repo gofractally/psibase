@@ -92,9 +92,7 @@ pub fn numbers_in_force(wanted_needed: u8, wanted_control: u8, approvers: usize)
 /// change of control no fewer than for a send.
 pub fn may_be_wanted(wanted_needed: u8, wanted_control: u8, invited_approvers: usize) -> bool {
     let most = 1 + invited_approvers;
-    wanted_needed >= 1
-        && wanted_needed <= wanted_control
-        && wanted_control as usize <= most
+    wanted_needed >= 1 && wanted_needed <= wanted_control && wanted_control as usize <= most
 }
 
 /// NO ACCOUNT BECOMES A MEMBER BY BEING NAMED. When an account's record
@@ -162,24 +160,20 @@ pub fn told_of_a_record_change(
 }
 
 pub mod ui {
-    use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_INVITE_MEMBERS, MAX_REASON_BYTES};
+    use crate::{MAX_ACTIONS, MAX_INVITE_MEMBERS, MAX_MEMBERS, MAX_REASON_BYTES};
     use psibase::{AccountNumber, MethodNumber};
     use psio::pssz::{BoundedList, BoundedString};
 
     /// A member that is an account, and its level (1 view, 2 propose,
     /// 3 approve).
-    #[derive(
-        Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema,
-    )]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
     pub struct MemberLevel {
         pub account: AccountNumber,
         pub level: u8,
     }
 
     /// One action of a proposal: whose it is and which.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema,
-    )]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
     pub struct Method {
         pub service: AccountNumber,
         pub method: MethodNumber,
@@ -362,7 +356,10 @@ mod tests {
         let events = AuthMultiUi::ui_schema(&mut builder);
         let types = builder.finish();
         assert_eq!(
-            events.iter().map(|e| (e.bit, e.name.as_str())).collect::<Vec<_>>(),
+            events
+                .iter()
+                .map(|e| (e.bit, e.name.as_str()))
+                .collect::<Vec<_>>(),
             [
                 (7, "RecordChanged"),
                 (8, "ProposalMade"),
@@ -516,8 +513,14 @@ mod tests {
         assert_eq!(who(&members, &[]), None);
         // One who is no member, wherever it is named; the first of two.
         assert_eq!(who(&members, &[n("dave")]), Some(n("dave")));
-        assert_eq!(who(&members, &[n("alice"), n("bob"), n("dave")]), Some(n("dave")));
-        assert_eq!(who(&members, &[n("erin"), n("alice"), n("dave")]), Some(n("erin")));
+        assert_eq!(
+            who(&members, &[n("alice"), n("bob"), n("dave")]),
+            Some(n("dave"))
+        );
+        assert_eq!(
+            who(&members, &[n("erin"), n("alice"), n("dave")]),
+            Some(n("erin"))
+        );
         // A record that is not there yet has no members: anybody named is none.
         assert_eq!(who(&[], &[n("alice")]), Some(n("alice")));
         assert_eq!(
@@ -532,7 +535,11 @@ mod tests {
     fn an_invite_is_told_to_the_person_the_members_and_the_account() {
         let n = account;
         assert_eq!(
-            super::told_of_an_invite(n("larimerllc"), n("dave"), &[n("alice"), n("bob"), n("alice")]),
+            super::told_of_an_invite(
+                n("larimerllc"),
+                n("dave"),
+                &[n("alice"), n("bob"), n("alice")]
+            ),
             [n("dave"), n("alice"), n("bob"), n("larimerllc")]
         );
         assert_eq!(
@@ -555,12 +562,16 @@ mod tests {
         assert_eq!(record, [n("bob"), n("dave"), n("larimerllc")]);
         assert_eq!(removed, [n("alice"), n("carol")]);
         // Nobody removed: nobody is told so. The account among its own members is told once.
-        let (record, removed) =
-            super::told_of_a_record_change(n("larimerllc"), &[n("alice")], &[n("alice"), n("larimerllc")]);
+        let (record, removed) = super::told_of_a_record_change(
+            n("larimerllc"),
+            &[n("alice")],
+            &[n("alice"), n("larimerllc")],
+        );
         assert_eq!(record, [n("alice"), n("larimerllc")]);
         assert!(removed.is_empty());
         // The record's end (no members any more): each is told it was removed.
-        let (record, removed) = super::told_of_a_record_change(n("larimerllc"), &[n("alice"), n("bob")], &[]);
+        let (record, removed) =
+            super::told_of_a_record_change(n("larimerllc"), &[n("alice"), n("bob")], &[]);
         assert_eq!(record, [n("larimerllc")]);
         assert_eq!(removed, [n("alice"), n("bob")]);
     }

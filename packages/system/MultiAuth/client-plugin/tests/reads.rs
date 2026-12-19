@@ -47,8 +47,16 @@ fn a_record_is_read_as_the_service_wrote_it() {
     assert_eq!(
         record.invited,
         [
-            InvitedPerson { account: "erin".into(), level: "approve".into(), by: "alice".into() },
-            InvitedPerson { account: "frank".into(), level: "view".into(), by: "bob".into() },
+            InvitedPerson {
+                account: "erin".into(),
+                level: "approve".into(),
+                by: "alice".into()
+            },
+            InvitedPerson {
+                account: "frank".into(),
+                level: "view".into(),
+                by: "bob".into()
+            },
         ]
     );
     assert_eq!(
@@ -286,14 +294,21 @@ fn people_to_invite_are_packed_as_invite_members_takes_them() {
         person: person.to_string(),
         level: level.to_string(),
     };
-    let args = invite_members_args("larimerllc", &[invite("erin", "approve"), invite("frank", "view")]).unwrap();
+    let args = invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("frank", "view")],
+    )
+    .unwrap();
     // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
     let (role, invites) =
         psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&args).unwrap();
     assert_eq!(role, name("larimerllc"));
     assert_eq!(
         invites,
-        [(name("erin"), 3, String::new()), (name("frank"), 1, String::new())]
+        [
+            (name("erin"), 3, String::new()),
+            (name("frank"), 1, String::new())
+        ]
     );
     // What it says where an approver reads it.
     assert_eq!(
@@ -307,7 +322,11 @@ fn people_to_invite_are_packed_as_invite_members_takes_them() {
     );
     // Nobody; somebody twice; the account itself; no level.
     assert!(invite_members_args("larimerllc", &[]).is_err());
-    assert!(invite_members_args("larimerllc", &[invite("erin", "approve"), invite("erin", "view")]).is_err());
+    assert!(invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("erin", "view")]
+    )
+    .is_err());
     assert!(invite_members_args("larimerllc", &[invite("larimerllc", "approve")]).is_err());
     assert!(invite_members_args("larimerllc", &[invite("erin", "owner")]).is_err());
 }
