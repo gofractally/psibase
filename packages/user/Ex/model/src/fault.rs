@@ -185,6 +185,10 @@ faults! {
     CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "hold", "K1 without its limit";
+    // Run 5, the coordinator's decision on K1's order, 19 Dec: K1 takes turns.
+    CoverFixedOrder = "turn", "K1 looks at the weakest position owing quote first and then base, always (the rule before K1 took turns): with one step an action a short waits behind a long that is outside at every step";
+    TurnNotKept = "", "a cover step leaves K1's turn where it was";
+    TurnNotSaid = "", "event 8 carries K1's turn as the action found it";
     // Run 5, the coordinator's 21:00 decisions, points 1 and 2 (K3's least cover; K1a).
     CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (the rule before run 5; its parameter `cover_step_ppm` is struck), not the least that leaves the position inside";
     CoverOneShort = "cover", "K3: the search's last failing amount is taken, not the least that passed (rounded away from inside)";

@@ -123,6 +123,10 @@ pub struct Market2 {
     /// THE CLOCK: the time of the last clock step, and the average (Q48 log2 price).
     pub time: u32,
     pub slow: i64,
+    /// K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec): the place of
+    /// the token whose weakest position K1's next cover step looks at FIRST (1 quote, at
+    /// first; 0 base). After a step that covered, it is the token that step did NOT cover.
+    pub cover_turn: u8,
     /// Base, quote.
     pub debt: [Debt; 2],
     pub queue: Queue,
@@ -473,7 +477,13 @@ pub enum Event2 {
         time: u32,
     },
     /// 8.
-    ClockChanged { market: u32, slow: i64, time: u32 },
+    /// `turn`: K1's turn (`cover_turn`), which a cover step changes.
+    ClockChanged {
+        market: u32,
+        slow: i64,
+        time: u32,
+        turn: u8,
+    },
     /// 10: to the account only.
     PositionChanged {
         account: String,
@@ -922,6 +932,7 @@ impl Run {
                     params,
                     time: self.time,
                     slow: clock::slow_at(x, y),
+                    cover_turn: 1,
                     debt: [debt(), debt()],
                     queue: Queue::default(),
                 };
@@ -2283,10 +2294,17 @@ impl Run {
             if !(f.has(Fault::ClockEventOnlyOnMove)
                 && was.markets.get(mk).is_some_and(|b| b.slow == m2.slow))
             {
+                // PLANTED (TurnNotSaid): K1's turn as the action found it.
+                let turn = if f.has(Fault::TurnNotSaid) {
+                    was.markets.get(mk).map_or(1, |b| b.cover_turn)
+                } else {
+                    m2.cover_turn
+                };
                 events.push(Event2::ClockChanged {
                     market: *mk,
                     slow: m2.slow,
                     time: m2.time,
+                    turn,
                 });
             }
         }

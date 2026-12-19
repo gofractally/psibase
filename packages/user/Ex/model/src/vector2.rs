@@ -256,9 +256,12 @@ pub fn event2(e: &Event2) -> Value {
                 time
             ]),
         ),
-        Event2::ClockChanged { market, slow, time } => {
-            ("clockChanged", json!([market, s(slow), time]))
-        }
+        Event2::ClockChanged {
+            market,
+            slow,
+            time,
+            turn,
+        } => ("clockChanged", json!([market, s(slow), time, turn])),
         Event2::PositionChanged {
             account,
             market,
@@ -492,8 +495,8 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }
         let rr = st.reference_reserves(*id, mk.x, mk.y);
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow referenceReserves {{ base quote }} }} }} }}"),
-            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
+            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow coverTurn referenceReserves {{ base quote }} }} }} }}"),
+            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "coverTurn": m2.cover_turn, "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
         }));
         // The figures of debt, once BORROW is open or anything of them has moved.
         let moved = |d: &crate::stage2::Debt| {

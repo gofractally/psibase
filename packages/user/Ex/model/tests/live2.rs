@@ -84,6 +84,8 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
             "position",
         ),
         (Fault::ClockEventOnlyOnMove, "events-2-every-event", "clock"),
+        // K1's turn is pictured from event 8 (run 5, the decision on K1's order).
+        (Fault::TurnNotSaid, "turn-long-short", "clock"),
         // `lost` is pictured from event 15 alone (event 7 does not carry it).
         (
             Fault::LostUntold,

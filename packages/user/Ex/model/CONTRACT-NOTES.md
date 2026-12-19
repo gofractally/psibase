@@ -3665,3 +3665,73 @@ have been". Without the pusher every other figure is 0 and his push pays them, s
 says only "none ends under 0"; the fault made for it leaves it true. The family rows missing
 from vectors-2.md's table (`tie`, `least`, `ahead`, `hold`, `proportion`) are added as dated
 rows.
+
+### 19 Dec: K1 takes turns (the coordinator's decision on K1's order)
+
+His words are at K1 in actions-2.md (one `COORDINATOR 2026-12-19, K1's ORDER:` line, verbatim),
+with the dated line that states what was built. No run-5 line "about the fixed order" stood at
+K1 (the reading "quote first" was in K1's own words and in two vectors' notes), so both lines
+are at the end of K1's lines, before K2.
+
+**Asked before building.** (1) Does a shape with no stored figure do the same? No: which token
+was covered last is in no row; a turn read from the clock's time or "the one further outside
+first" is another rule (M3 gives no measure across the two tokens). (2) Is there a state where
+turns are worse for "no default" than the fixed order? None found: I16 does not rest on K1's
+order (C4b, K1a, K1b hold it). What turns change the other way: ONE position of the other
+token at its line takes every second step; under the fixed order a long at its line took
+every step and the shorts none.
+
+**The stored figure.** `Market2.cover_turn: u8` (1 quote at `createMarket`, 0 base); on the
+wire `coverTurn` in the clock query and as the fourth field of event 8,
+`clockChanged(market, slow, time, coverTurn)`; event 8 is also sent by a cover step that moves
+the turn. No row and no index more: a cover step already writes the market row.
+
+**Who uses it** (`Model::cover_order`, one place): the trade's K1; the clock's K1 (K1c); rule
+14's `cover`; `payBack`'s K1 (passes over the sender's own, as before); the K1 before a taking
+out (`toSpot`, `withdrawMargin`, `cancel`, `cancelAll`); K1b's choice when the trial leaves a
+position of each token outside. Every step that covered moves the turn to the other token.
+
+**The checker** (`check2::check_step`, from the cover steps the action reports, not from the
+engine's figure): the turn after an action is the token its last cover step did not cover,
+unchanged with no step; and for `poke` and `cover`: a turn's token that a step passed over,
+with no later step for it, has its weakest position inside at the end.
+
+**Vector `turn-long-short`** (typed: `k1_takes_turns`, tests/hand2.rs). One step an action,
+100% a year, bob short at his line (926,102,058 quote, owing 5,005,000 base), carol long at
+hers (9,215,712 base, owing 498,009,966 quote); four pokes thirty days apart, then a `cover`.
+
+| step | with turns | fixed order (`CoverFixedOrder`) |
+|---|---|---|
+| 11 | carol: 901,870 base sold for 90,105,736, penalty 901 | carol, the same |
+| 12 | BOB: 186,828,800 quote for 1,868,166, penalty 186,828 | carol: 815,013 for 81,288,300 |
+| 13 | carol: 1,655,398 for 165,585,809 | carol: 735,649 for 73,259,143 |
+| 14 | bob: 147,737,811 for 1,477,231, penalty 147,737 | carol: 663,881 for 66,019,934 |
+| 15 (`cover`) | carol: 628,323 for 62,891,909 | carol: 100,322; then bob: debt 6,864,693, 401,871,108 quote for 4,028,366, penalty 401,871 |
+| bob at the end | 590,866,315 quote, owes 3,199,581 | 523,427,207 quote, owes 2,836,328 |
+
+Under the fixed order bob waits 120 days outside his line with no step (debt 5,005,000 ->
+6,864,693) and his one cover costs him 67,304,497 more quote sold and 67,306 more penalty than
+the two steps with turns.
+
+| planted | seen |
+|---|---|
+| `CoverFixedOrder` (family `turn`) | red: `turn-long-short`, the checker at step 12: "K1's turn: market 1: it was token 0's turn, a step covered the other token ([1]), and bob, owing token 0, is outside its line" |
+| `TurnNotKept` (crate tests) | red: the checker at step 11: "the turn was 1 and the action's cover steps covered [1]; it is 1 and should be 0" |
+| `TurnNotSaid` (crate tests) | red: tests/live2.rs, the picture's `clock` |
+
+**Every pinned figure that moved.**
+- `interest-bound`, `interest-bound-penalty`, `payback-lend-level-held`: a short no longer
+  waits behind ONE long, so their crowd grew (five shorts of 2,000,000 base at their line, bob
+  the last by 1,000 atoms; dave 2,500,000 with collateral to spare; carol's long). 27 -> 48,
+  27 -> 48, 27 -> 46 steps. `interest-bound`: the eighth poke charges 591,475 of 1,148,276 due
+  (592,900 by I16's own test), the ninth 25,477. `interest-bound-penalty`: 18,848 of 1,116,085
+  (20,182; 18,969 with the form before R1). `payback-lend-level-held`: the sale buys 904,999
+  base and ends by K2a alone (`stopped` 2); pressed again 3,647,642.
+- `cover-order-weakest`: its last `cover` makes the same five transfers in another order.
+- 115 more vector files: the new field alone.
+- tests/fuzz2.rs, `the_streams_hold_no_default` (12 seeds): under the rules as they stand no
+  figure moved ([426, 255, 0, 0, 0, 0, 28, 1, 0, 246]); the four rows that plant something off
+  made fewer cover steps: [490, 1_197, ..] -> 1_179; [465, 592, ..] -> 589; [474, 635, ..] ->
+  633; [429, 324, .., 22, 0, 255] -> 322 and 21.
+- No walk and no report figure moved (tests/adv.rs, tests/adversarial.rs: their pins passed
+  unchanged).

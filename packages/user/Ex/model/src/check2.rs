@@ -1222,6 +1222,56 @@ pub fn check_step(
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
         }
+        // K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec), from the
+        // cover steps the action reports, apart from the engine. (1) THE FIGURE: after a
+        // step that covered, the turn is the token it did not cover; with no step it
+        // stays. (2) THE CHOICE, where the action has no legs of its own (`poke`,
+        // `cover`): a step that covered the token whose turn it was NOT says nobody
+        // owing the turn's token was outside then; a cover of the other token moves the
+        // price and the average in that token's favour and takes nothing its debtors
+        // count, so, unless a later step of the action covered it, its weakest position
+        // is inside when the action ends. (Not in a state made by hand where the service
+        // leaves a position outside, H of 22:30.)
+        let mut turn = b.cover_turn as usize;
+        let steps: Vec<usize> = out
+            .more
+            .covers
+            .iter()
+            .filter(|c| c.market == *id)
+            .map(|c| c.t)
+            .collect();
+        let mut passed = vec![];
+        for (i, t) in steps.iter().enumerate() {
+            if *t != turn && !steps[i + 1..].contains(&turn) && !passed.contains(&turn) {
+                passed.push(turn);
+            }
+            turn = 1 - *t;
+        }
+        if m2.cover_turn as usize != turn {
+            return fail(format!(
+                "K1's turn: market {id}: the turn was {} and the action's cover steps covered {steps:?}; it is {} and should be {turn}",
+                b.cover_turn, m2.cover_turn
+            ));
+        }
+        let no_legs = matches!(
+            action,
+            Action::Two(Action2::Poke { .. }) | Action::Two(Action2::Cover { .. })
+        );
+        if no_legs && !after.s2.no_booking {
+            for u in passed {
+                let Some((who, p)) = after.s2.weakest(*id, u, None) else {
+                    continue;
+                };
+                let (c, d) = (p.held[1 - u], after.debt(*id, u, p.ds[u]));
+                let line = after.line(*id, u);
+                let (_, depth) = after.reached(&line, *id, c, d);
+                if p.ds[u] > 0 && !line.inside(c, d, depth) {
+                    return fail(format!(
+                        "K1's turn: market {id}: it was token {u}'s turn, a step covered the other token ({steps:?}), and {who}, owing token {u}, is outside its line"
+                    ));
+                }
+            }
+        }
         // C3 and its gate: the rate and `stepped` move only in a clock step
         // that advanced, only while BORROW is open, and `stepped` never
         // passes the clock nor goes back.

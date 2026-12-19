@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -110,7 +110,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "levelChanged",
@@ -173,7 +173,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1004]
+            "fields": [1, "1870079266324480", 1004, 1]
           },
           {
             "name": "positionChanged",
@@ -198,7 +198,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1005]
+            "fields": [1, "1870079266324480", 1005, 1]
           },
           {
             "name": "poolChanged",
@@ -245,7 +245,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870095978389177", 1006]
+            "fields": [1, "1870095978389177", 1006, 1]
           },
           {
             "name": "poolChanged",
@@ -285,7 +285,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079307542709", 4606]
+            "fields": [1, "1870079307542709", 4606, 1]
           },
           {
             "name": "poolChanged",
@@ -318,7 +318,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079307474011", 4607]
+            "fields": [1, "1870079307474011", 4607, 1]
           },
           {
             "name": "poolChanged",
@@ -368,7 +368,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266425970", 8207]
+            "fields": [1, "1870079266425970", 8207, 1]
           },
           {
             "name": "poolChanged",
@@ -423,7 +423,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1866008066390605", 11807]
+            "fields": [1, "1866008066390605", 11807, 1]
           },
           {
             "name": "poolChanged",
@@ -470,7 +470,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1866008032865449", 11809]
+            "fields": [1, "1866008032865449", 11809, 1]
           },
           {
             "name": "poolChanged",
@@ -518,7 +518,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1864015682621056", 15409]
+            "fields": [1, "1864015682621056", 15409, 1]
           },
           {
             "name": "poolChanged",
@@ -550,7 +550,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1864015674411000", 15410]
+            "fields": [1, "1864015674411000", 15410, 1]
           },
           {
             "name": "poolChanged",
@@ -594,7 +594,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1864015666214627", 15411]
+            "fields": [1, "1864015666214627", 15411, 1]
           },
           {
             "name": "poolChanged",
@@ -674,11 +674,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 15411, "slow": "1864015666214627", "referenceReserves": { "base": "1007493909", "quote": "99256183125" } }
+              "clock": { "time": 15411, "slow": "1864015666214627", "coverTurn": 1, "referenceReserves": { "base": "1007493909", "quote": "99256183125" } }
             }
           }
         }

@@ -767,11 +767,31 @@ impl Run {
 
     // ----- K1, K2 -------------------------------------------------------------
 
-    /// K1 and rule 14, one look: `weakest(quote)`, then `weakest(base)`;
+    /// K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec): the two tokens
+    /// in the order a cover step looks at them: the token whose turn it is (the market's
+    /// `cover_turn`, quote at first), then the other. A step that covered leaves the turn
+    /// with the token it did not cover (`cover_step`).
+    /// PLANTED (CoverFixedOrder): quote, then base, always (the rule before).
+    pub(crate) fn cover_order(&self, mk: u32) -> [usize; 2] {
+        let turn = self
+            .m
+            .s2
+            .markets
+            .get(&mk)
+            .map_or(1, |m2| m2.cover_turn as usize);
+        if self.f().has(Fault::CoverFixedOrder) || turn == 1 {
+            [1, 0]
+        } else {
+            [0, 1]
+        }
+    }
+
+    /// K1 and rule 14, one look: the weakest position of the token whose turn it is,
+    /// then the other token's (`cover_order`);
     /// the first that is not inside (M3 after M1) gets one cover step.
     fn cover_one(&mut self, mk: u32, skip_sender: bool) -> R<bool> {
         let f = self.f();
-        for t in [1usize, 0] {
+        for t in self.cover_order(mk) {
             let skip = skip_sender.then(|| self.sender.clone());
             let who = if f.has(Fault::CoverOldestFirst) {
                 // PLANTED: the position that has owed longest, not the index's first entry.
@@ -967,7 +987,8 @@ impl Run {
                 // The action will be refused: it causes nothing.
                 return Ok((n, false));
             }
-            let outside = [1usize, 0].into_iter().find_map(|t| {
+            // (K1's turn decides which of two the trial leaves outside is covered first.)
+            let outside = self.cover_order(mk).into_iter().find_map(|t| {
                 trial
                     .m
                     .s2
@@ -1676,6 +1697,17 @@ impl Run {
             self.m.s2.markets.get_mut(&mk).expect("market").slow += slow_moved;
             if slow_moved != 0 && !self.x2.clock.contains(&mk) {
                 self.x2.clock.push(mk);
+            }
+        }
+        // K1's turn: after a step that covered, the token it did NOT cover is next; event 8
+        // says so. PLANTED (TurnNotKept): the turn stays where it was.
+        if !f.has(Fault::TurnNotKept) {
+            let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
+            if m2.cover_turn as usize != 1 - t {
+                m2.cover_turn = (1 - t) as u8;
+                if !self.x2.clock.contains(&mk) {
+                    self.x2.clock.push(mk);
+                }
             }
         }
         // What was raised repays as M2 without passing through the margin row.

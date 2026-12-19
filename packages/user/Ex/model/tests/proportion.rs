@@ -230,6 +230,7 @@ fn planted(rng: &mut Rng) -> Model {
                 params,
                 time: TIME,
                 slow: slow_at(market.x, market.y),
+                cover_turn: 1,
                 debt: [debt(), debt()],
                 queue: Queue::default(),
             },
