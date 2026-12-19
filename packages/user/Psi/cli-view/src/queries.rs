@@ -9,7 +9,7 @@
 psio_pql_macros::pql_query! {
     pub mod public,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($now: UInt64!) { config { token btc precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid price maturesAt } today { day btc psi price endsAt } } lines { id beneficiary rate due(at: $now) } }",
+    query = "query($now: UInt64!) { config { token btc precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid price yearly maturesAt } today { day btc psi price endsAt } } lines { id beneficiary rate due(at: $now) } }",
 }
 
 // The signed-in person's own.

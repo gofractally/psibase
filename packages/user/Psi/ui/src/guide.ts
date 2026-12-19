@@ -48,6 +48,10 @@ export const guide = (config: Config | undefined): Part[] => {
                 { formula: "your bonds = bonds for sale × (what you paid ÷ all that was paid)" },
                 "So the price of a bond is all that was paid divided by the bonds for sale, and everyone in a pool pays that same price, whenever they paid.",
                 "The price shown before the closing is what it would be if the pool closed at that moment. Every later payment raises it, so the bonds a payment buys can only shrink until the closing.",
+                { head: "The yield" },
+                "A bond bought for less than one psi and redeemed for one earns the difference. Said as a rate a year, compounded, so that terms of different lengths can be compared:",
+                { formula: "yield a year = (1 ÷ price) ^ (a year ÷ the bond's term) − 1" },
+                "It is shown for each pool at the price as it stands, and falls as more is paid in. A year is 365.2425 days. A yield over 1,000,000% is said as 1,000,000%.",
                 { head: "Two limits" },
                 {
                     list: [

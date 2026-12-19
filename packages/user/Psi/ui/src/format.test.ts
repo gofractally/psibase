@@ -1,7 +1,7 @@
 // How figures and times are said, and what is taken as an amount.
 import { describe, expect, it } from "vitest";
 
-import { amount, dayIn, dayOf, left, lengthOf, moons, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, lengthOf, moons, percent, typedAmount, u64, when } from "./format";
 
 describe("figures", () => {
     // THE FAULT THIS CATCHES: an amount written short of its places, or grouped from the wrong end.
@@ -13,6 +13,10 @@ describe("figures", () => {
         expect(amount(1234567n, 0)).toBe("1,234,567");
         // Beyond what a double holds exactly.
         expect(amount(18446744073709551615n, 4)).toBe("1,844,674,407,370,955.1615");
+    });
+
+    it("writes a yield kept in hundredths of a percent as a percentage", () => {
+        expect([percent(1323n), percent(0n), percent(5n), percent(100000000n)]).toEqual(["13.23%", "0.00%", "0.05%", "1,000,000.00%"]);
     });
 
     it("takes what a person typed as an amount, or as none", () => {

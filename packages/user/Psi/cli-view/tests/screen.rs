@@ -222,15 +222,16 @@ fn the_screen_says_what_is_open_what_is_yours_and_the_budget() {
             "",
             // (The played calendar: closing 0 is 10,000 seconds after 1970.)
             "Bond pools   close 1970-01-01 02:46 UTC, in 8m 20s",
-            "   term               psi paid in       price               yours",
-            " ▸   1 moon                0.0000           -                    ",
-            "     3 moons               0.0000           -                    ",
-            "     6 moons               0.0000           -                    ",
-            // 300 psi for 1,000 bonds; 100 of the 300 are hers.
-            "    12 moons             300.0000      0.3000            100.0000",
-            "    24 moons               0.0000           -                    ",
-            "    60 moons               0.0000           -                    ",
-            "   120 moons               0.0000           -                    ",
+            "   term               psi paid in       price           a year               yours",
+            " ▸   1 moon                0.0000           -                -                    ",
+            "     3 moons               0.0000           -                -                    ",
+            "     6 moons               0.0000           -                -                    ",
+            // 300 psi for 1,000 bonds; 100 of the 300 are hers. (On the played calendar a moon is 1,000
+            // seconds, so 0.3 psi for a psi twelve of them later is more a year than the plugin says.)
+            "    12 moons             300.0000      0.3000    1,000,000.00%            100.0000",
+            "    24 moons               0.0000           -                -                    ",
+            "    60 moons               0.0000           -                -                    ",
+            "   120 moons               0.0000           -                -                    ",
             "",
             "Btc today   ends 1970-01-01 02:40 UTC, in 1m 40s",
             "   700.0000 psi for 0.07000000 btc paid in   0.00010000 btc a psi   yours 0.02000000",
@@ -317,7 +318,7 @@ fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     assert!(open.has("psi   (sending…)"));
     assert_eq!(
         figures(&open.pointed()),
-        figures("12 moons 325.5000 0.3255 125.5000")
+        figures("12 moons 325.5000 0.3255 1,000,000.00% 125.5000")
     );
     assert_eq!(
         open.line("125.5000 psi in the pool"),
@@ -350,7 +351,7 @@ fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     assert!(open.has("psi") && !open.has("psi   (sending…)"));
     assert_eq!(
         figures(&open.pointed()),
-        figures("12 moons 325.5000 0.3255 125.5000")
+        figures("12 moons 325.5000 0.3255 1,000,000.00% 125.5000")
     );
     assert_eq!(open.said(), ("Paid in.".to_string(), Kind::Good));
     // What was typed is gone.
@@ -585,7 +586,7 @@ fn when_the_day_or_the_closing_is_over_the_view_asks_about_the_time_it_is() {
     // Her payment is into the closing before: no pool of this one has anything of hers.
     assert_eq!(
         figures(&open.line("12 moons")),
-        figures("12 moons 0.0000 -")
+        figures("12 moons 0.0000 - -")
     );
     assert!(open
         .line("100.0000 psi in the pool")
@@ -734,7 +735,7 @@ fn before_psi_is_started_and_with_nobody_signed_in_the_view_says_so() {
     let mut open = Open::new(host, 9_500);
     assert_eq!(
         figures(&open.line("12 moons")),
-        figures("12 moons 300.0000 0.3000")
+        figures("12 moons 300.0000 0.3000 1,000,000.00%")
     );
     let text = open.text();
     let yours = text.iter().position(|l| l == "Yours").unwrap();

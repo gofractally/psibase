@@ -38,6 +38,8 @@ pub struct Pool {
     pub term: u8,
     pub paid: u64,
     pub price: u64,
+    /// What a bond earns a year at that price, in hundredths of a percent.
+    pub yearly: Option<u64>,
     pub matures_at: u64,
 }
 
@@ -433,6 +435,7 @@ impl Model {
                                 term: p.term,
                                 paid: p.paid,
                                 price: p.price,
+                                yearly: p.yearly,
                                 matures_at: p.matures_at,
                             })
                             .collect(),
@@ -937,8 +940,8 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
         rows.push(row(
             Kind::Dim,
             format!(
-                "   {:<10}{:>20}{:>12}{:>20}",
-                "term", "psi paid in", "price", "yours"
+                "   {:<10}{:>20}{:>12}{:>17}{:>20}",
+                "term", "psi paid in", "price", "a year", "yours"
             ),
         ));
         for pool in &open.pools {
@@ -947,12 +950,16 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 &mut rows,
                 Target::Pool(pool.term),
                 vec![plain(format!(
-                    "{:<10}{:>20}{:>12}{:>20}",
+                    "{:<10}{:>20}{:>12}{:>17}{:>20}",
                     moons(pool.term),
                     psi(pool.paid),
                     match pool.price {
                         0 => "-".to_string(),
                         price => psi(price),
+                    },
+                    match pool.yearly {
+                        None => "-".to_string(),
+                        Some(hundredths) => format!("{}%", amount(hundredths, 2)),
                     },
                     mine.map(psi).unwrap_or_default()
                 ))],

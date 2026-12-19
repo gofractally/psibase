@@ -33,7 +33,9 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(config && [config.token, config.btc, config.precision, config.btcPrecision, config.period, config.day, config.forSale, config.btcRate, Array.from(config.terms)]).toEqual([1, 4, 4, 8, 1000, 100, 10000000n, 7000000n, [1, 3, 6, 12, 24, 60, 120]]);
         expect([totals.reserves, totals.owed, totals.minted]).toEqual([9000000n, 49000000n, 50000n]);
         expect(open && [open.closing, open.closesAt, open.day, open.pools.length, open.today?.endsAt]).toEqual([3, 13000n, 123, 7, 12400n]);
-        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, price: 2500n, maturesAt: 14000n });
+        // (A moon is 1,000 seconds on the played calendar: a quarter of a psi for a psi a moon later is more a year than the plugin says.)
+        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, price: 2500n, yearly: 100000000n, maturesAt: 14000n });
+        expect(open?.pools.map((pool) => pool.yearly)).toEqual([100000000n, null, null, 100000000n, null, 540n, 0n]);
         expect(lines.map((line) => [line.id, line.beneficiary, line.rate])).toEqual([
             [0, "producers", 700000n],
             [1, "carol", 0n],

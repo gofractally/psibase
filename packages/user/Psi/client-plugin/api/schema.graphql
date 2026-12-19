@@ -131,6 +131,14 @@ type Pool {
   closesAt: UInt64!
   "When its bonds mature. Derived."
   maturesAt: UInt64!
+  """
+  What a bond earns a year at `price`, in hundredths of a percent
+  (1234 is 12.34%): bought at the closing, paid one psi at its
+  maturity, compounded over a year of 365.2425 days. Nothing where
+  nothing was paid in; 0 where the pool is full. At most 100000000
+  (a million percent): more is said as that. Derived.
+  """
+  yearly: UInt64
 }
 
 "A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`."

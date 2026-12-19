@@ -129,7 +129,7 @@ fn a_line_read_from_the_node_is_held_whole_and_follows_its_event() {
 
 const OPEN: &str = "query($now: UInt64!) { open(at: $now) { closing closesAt pools { closing term paid bonds closesAt maturesAt } day today { day btc psi endsAt } } }";
 const PRICES: &str =
-    "query($now: UInt64!) { open(at: $now) { pools { term price } today { price } } }";
+    "query($now: UInt64!) { open(at: $now) { pools { term price yearly } today { price } } }";
 
 /// The seven pools of `closing`, with what was paid into the terms named.
 fn seven(closing: u32, paid: &[(u8, u64)]) -> serde_json::Value {
@@ -239,9 +239,10 @@ fn a_pool_and_a_day_say_their_price_as_they_stand() {
     assert_eq!(
         (&open["pools"][0], &open["pools"][1], &open["today"]),
         (
-            &json!({ "term": 1, "price": UNIT / 20 }),
-            // Nothing paid in: no price yet.
-            &json!({ "term": 3, "price": 0 }),
+            // (A twentieth of a psi for a psi 1,000 seconds later: more a year than is said.)
+            &json!({ "term": 1, "price": UNIT / 20, "yearly": 100_000_000 }),
+            // Nothing paid in: no price yet, and no yield.
+            &json!({ "term": 3, "price": 0, "yearly": null }),
             &json!({ "price": 10_000 })
         )
     );
@@ -875,9 +876,13 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         ((1, 1), (200 * UNIT, FOR_SALE)),
         ((1, 12), (300 * UNIT, FOR_SALE)),
         ((2, 1), (500 * UNIT, FOR_SALE)),
+        // 0.999 psi a bond for a psi 60,000 seconds later.
+        ((2, 60), (999 * UNIT, FOR_SALE)),
         ((2, 120), (1_000 * UNIT, FOR_SALE)),
         ((3, 1), (250 * UNIT, FOR_SALE)),
         ((3, 12), (400 * UNIT, FOR_SALE)),
+        // 0.9999 psi a bond: a yield a year that can be said.
+        ((3, 60), (9_999 * UNIT / 10, FOR_SALE)),
         // Full: one psi a bond.
         ((3, 120), (1_000 * UNIT, FOR_SALE)),
     ]);
@@ -941,6 +946,14 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         (&json!(3), &json!(123))
     );
     assert_eq!(data["open"]["pools"][0]["price"], json!(UNIT / 4));
+    // The pool of 60 moons: 0.9999 psi for a psi 60,000 seconds later is 5.40% a year. The full pool earns none.
+    assert_eq!(
+        (
+            &data["open"]["pools"][5]["yearly"],
+            &data["open"]["pools"][6]["yearly"]
+        ),
+        (&json!(540), &json!(0))
+    );
     // 350 seconds of 70 psi a day (a day is 100 seconds here), with the 3 it carried, less the 1 paid.
     let (data, _) = said(&mut host, &due, d, "due.answer");
     assert_eq!(
@@ -953,7 +966,9 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let (data, _) = said(&mut host, &days, t, "days.answer");
     assert_eq!(data["days"].as_array().unwrap().len(), 3, "{data}");
     let (data, _) = said(&mut host, &pools, c, "pools.answer");
-    assert_eq!(data["pools"].as_array().unwrap().len(), 4, "{data}");
+    assert_eq!(data["pools"].as_array().unwrap().len(), 5, "{data}");
+    // (Closing 2's pool of 60 moons closed at 0.999 psi a bond.)
+    assert_eq!(data["pools"][3]["yearly"], json!(6_925), "{data}");
 
     // She pays 25 psi into the pool of 1 moon, and the chain has not said so yet: both answers
     // carry it, marked.

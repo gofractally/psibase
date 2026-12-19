@@ -34,6 +34,7 @@ query ($now: UInt64!) {
             paid
             bonds
             price
+            yearly
             maturesAt
         }
         day

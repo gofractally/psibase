@@ -82,13 +82,14 @@ describe("Auctions", () => {
         expect(text(".eyebrow")[0]).toContain("Bond pools close · closing 3");
         expect(text(".hero-figure")).toEqual(["in 10m 50s"]);
         expect(rows("table.markets")).toEqual([
-            ["1 moonmatures 1970-01-01 03:53 UTC", "250.0000of 1,000.0000", "0.2500", "nothing", "Pay in"],
-            ["3 moonsmatures 1970-01-01 04:26 UTC", "0.0000of 1,000.0000", "none yet", "nothing", "Pay in"],
-            ["6 moonsmatures 1970-01-01 05:16 UTC", "0.0000of 1,000.0000", "none yet", "nothing", "Pay in"],
-            ["12 moonsmatures 1970-01-01 06:56 UTC", "400.0000of 1,000.0000", "0.4000", "100.0000≈ 250.0000 bonds", "Pay in"],
-            ["24 moonsmatures 1970-01-01 10:16 UTC", "0.0000of 1,000.0000", "none yet", "nothing", "Pay in"],
-            ["60 moonsmatures 1970-01-01 20:16 UTC", "0.0000of 1,000.0000", "none yet", "nothing", "Pay in"],
-            ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000full", "1.0000", "nothing", "Full"],
+            // (The yield is the plugin's figure, written as a percentage: on the played calendar a moon is 1,000 seconds.)
+            ["1 moonmatures 1970-01-01 03:53 UTC", "250.0000of 1,000.0000", "0.2500", "1,000,000.00%", "nothing", "Pay in"],
+            ["3 moonsmatures 1970-01-01 04:26 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["6 moonsmatures 1970-01-01 05:16 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["12 moonsmatures 1970-01-01 06:56 UTC", "400.0000of 1,000.0000", "0.4000", "1,000,000.00%", "100.0000≈ 250.0000 bonds", "Pay in"],
+            ["24 moonsmatures 1970-01-01 10:16 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["60 moonsmatures 1970-01-01 20:16 UTC", "999.9000of 1,000.0000", "0.9999", "5.40%", "nothing", "Pay in"],
+            ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000full", "1.0000", "0.00%", "nothing", "Full"],
         ]);
         expect(button("Full").disabled).toBe(true);
         expect(text(".pool .fact")).toEqual(["Closesin 50s1970-01-01 03:26 UTC", "For sale700.0000 psi", "In the pool0.00004000 btc", "Price now0.00000005 btca psi"]);
@@ -120,7 +121,7 @@ describe("Auctions", () => {
         expect([...document.querySelectorAll("button.primary")].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
         page.say("public", "public.paid", { pending: true });
         page.say("mine", "mine.paid", { pending: true });
-        expect(rows("table.markets")[0].slice(1, 4)).toEqual(["275.0000of 1,000.0000", "0.2750", "25.0000≈ 90.9090 bonds"]);
+        expect(rows("table.markets")[0].slice(1, 5)).toEqual(["275.0000of 1,000.0000", "0.2750", "1,000,000.00%", "25.0000≈ 90.9090 bonds"]);
         expect(text("#pending")).toEqual(["Sent. Not yet confirmed by the chain."]);
         await settled();
         expect(text("#said")).toEqual(["Paid in."]);
@@ -288,8 +289,8 @@ describe("History, Supply, Budget and the write-up", () => {
         const tables = [...document.querySelectorAll("table.rtable")];
         expect(text("table.rtable thead")[0]).toBe("Closing1 moon3 moons6 moons12 moons24 moons60 moons120 moons");
         expect([...tables[0].querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)))).toEqual([
-            ["1970-01-01 03:20 UTC", "0.5000", "–", "–", "–", "–", "–", "1.0000"],
-            ["1970-01-01 03:03 UTC", "0.2000", "–", "–", "0.3000", "–", "–", "–"],
+            ["1970-01-01 03:20 UTC", "0.50001,000,000.00% a year", "–", "–", "–", "–", "0.999069.25% a year", "1.00000.00% a year"],
+            ["1970-01-01 03:03 UTC", "0.20001,000,000.00% a year", "–", "–", "0.30001,000,000.00% a year", "–", "–", "–"],
         ]);
         expect([...tables[1].querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)))).toEqual([
             ["1970-01-01 03:25open", "0.00004000", "700.0000", "0.00000005"],

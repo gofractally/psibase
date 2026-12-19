@@ -18,7 +18,7 @@
 // the part of the write-up (guide.ts, the place #how) that says the rest.
 import { type Column, columnChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, dayIn, dayOf, left, moons, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, moons, percent, typedAmount, u64, when } from "./format";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
 import { mineQuery } from "./generated/mine.pql";
@@ -271,18 +271,19 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
                         h("span", { class: "meter small", role: "img", "aria-label": `${share.toFixed(1)}% of what the pool takes` }, h("span", { class: "meter-fill", width: `${share.toFixed(1)}%` })),
                     ),
                     cell("Price", pool.paid > 0n ? psi(pool.price) : none("none yet")),
+                    cell("Yield a year", pool.yearly === null ? none("–") : percent(pool.yearly)),
                     cell("Yours", bid ? [psi(bid.paid), h("span", { class: "sub" }, `≈ ${psi(bid.bonds)} bonds`)] : none("nothing")),
                     h("td", { class: "do" }, h("button", { class: "primary", disabled: !m.user || full || ui.busy, "aria-expanded": String(paying), onclick: () => openPanel(pool.term) }, full ? "Full" : "Pay in")),
                 ),
             ];
-            if (paying) rows.push(h("tr", { class: "panel-row" }, h("td", { colspan: 5 }, payPanel(`psi into the ${moons(pool.term)} pool`, "psi", cfg.precision, (units) => ({ do: "bid", term: pool.term, amount: units })))));
+            if (paying) rows.push(h("tr", { class: "panel-row" }, h("td", { colspan: 6 }, payPanel(`psi into the ${moons(pool.term)} pool`, "psi", cfg.precision, (units) => ({ do: "bid", term: pool.term, amount: units })))));
             return rows;
         };
         const out: Child[] = [
             hero,
             !m.user && h("p", { class: "notice" }, SIGN_IN),
-            head("h2", "This closing's pools", `Pay psi into a term's pool before the closing. Then the pool's ${psi(cfg.forSale)} bonds are divided by what each paid, so everyone in a pool pays the same price. A pool is full at one psi a bond.`, "auctions"),
-            h("table", { class: "rtable markets" }, heads(["Term", "In the pool, psi", "Price, psi a bond", "Yours, psi", ""]), h("tbody", {}, open.pools.map(row))),
+            head("h2", "This closing's pools", `Pay psi into a term's pool before the closing. Then the pool's ${psi(cfg.forSale)} bonds are divided by what each paid, so everyone in a pool pays the same price. A pool is full at one psi a bond. The yield is what a bond earns a year at the price as it stands.`, "auctions"),
+            h("table", { class: "rtable markets" }, heads(["Term", "In the pool, psi", "Price, psi a bond", "Yield a year", "Yours, psi", ""]), h("tbody", {}, open.pools.map(row))),
         ];
         const today = open.today;
         if (today) {
@@ -445,7 +446,7 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
         const terms = Array.from(cfg.terms);
         const out: Child[] = [h("h1", {}, "History")];
 
-        out.push(head("h2", "Bond prices, closing by closing", "What one bond of each term cost at each of the last 12 closings, in psi. A pool nobody paid into sold nothing.", "auctions"));
+        out.push(head("h2", "Bond prices, closing by closing", "What one bond of each term cost at each of the last 12 closings, in psi, and what it earns a year at that price. A pool nobody paid into sold nothing.", "auctions"));
         const past = m.pools.data?.pools;
         const range = closingsShown(open);
         if (!range) out.push(h("p", { class: "empty" }, "No closing yet."));
@@ -469,7 +470,7 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
                                 h("th", { scope: "row", "data-label": "Closing" }, `${when(of[0].closesAt)} UTC`),
                                 terms.map((term) => {
                                     const pool = of.find((p) => p.term === term);
-                                    return cell(moons(term), pool ? psi(pool.price) : none("–"));
+                                    return cell(moons(term), pool ? [psi(pool.price), pool.yearly !== null && h("span", { class: "sub" }, `${percent(pool.yearly)} a year`)] : none("–"));
                                 }),
                             );
                         }),

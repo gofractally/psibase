@@ -30,6 +30,9 @@ export const typedAmount = (text: string, places: number): bigint | null => {
 
 const two = (n: number) => String(n).padStart(2, "0");
 
+/** A yield in hundredths of a percent, as a percentage: `13.23%`. */
+export const percent = (hundredths: bigint): string => `${amount(hundredths, 2)}%`;
+
 /** A time as a date and the time of day, UTC: `2026-12-24 01:28`. */
 export const when = (seconds: number | bigint): string => {
     const at = new Date(Number(seconds) * 1000);

@@ -124,15 +124,45 @@ impl Root {
 
 fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64) -> Pool {
     let calendar = config.calendar();
+    let whole = one(config.precision);
+    let price = share(paid, bonds, whole);
+    let closes_at = calendar.time_of(closing);
+    let matures_at = calendar.time_of(closing + u32::from(term));
     Pool {
         closing,
         term,
         paid,
         bonds,
-        price: share(paid, bonds, one(config.precision)),
-        closes_at: calendar.time_of(closing),
-        matures_at: calendar.time_of(closing + u32::from(term)),
+        price,
+        closes_at,
+        matures_at,
+        yearly: yearly(price, whole, matures_at.saturating_sub(closes_at)),
     }
+}
+
+/// A year, in seconds: 365.2425 days.
+const YEAR: f64 = 31_556_952.0;
+/// The most a yield is said as, in hundredths of a percent.
+const YEARLY_MOST: u64 = 100_000_000;
+
+/// What a bond bought at `price` (`whole` is one psi) and paid one psi
+/// `seconds` later earns a year, compounded, in hundredths of a percent,
+/// rounded down. None where there is no price or no time.
+fn yearly(price: u64, whole: u64, seconds: u64) -> Option<u64> {
+    if price == 0 || seconds == 0 {
+        return None;
+    }
+    if price >= whole {
+        return Some(0);
+    }
+    let grows = (whole as f64 / price as f64).powf(YEAR / seconds as f64) - 1.0;
+    let hundredths = (grows * 10_000.0).floor();
+    // (Not a number, or past what is said: the most.)
+    Some(if hundredths < YEARLY_MOST as f64 {
+        hundredths as u64
+    } else {
+        YEARLY_MOST
+    })
 }
 
 fn day_pool(config: &picture::Config, day: u32, btc: u64, psi: u64) -> Day {
@@ -443,5 +473,36 @@ impl Root {
             bonds,
             more_bonds,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A moon as the network keeps it: 29.53 days.
+    const MOON: u64 = 2_551_443;
+    const ONE: u64 = 10_000;
+
+    // THE FAULTS THIS CATCHES: a yield not compounded (0.99 for a moon would read 12.49%), or over the
+    // term's count of moons and not its time; a yield said where there is no price; a figure past what a
+    // 64-bit number holds, where a pool has taken almost nothing yet.
+    #[test]
+    fn a_bonds_yield_a_year_is_compounded_over_its_term() {
+        // 0.99 for a psi a moon later: 1.0101 to the power of the moons in a year, 12.37.
+        assert_eq!(yearly(9_900, ONE, MOON), Some(1_323));
+        // The same price for a psi ten years later is a tenth of a percent a year.
+        assert_eq!(yearly(9_900, ONE, 120 * MOON), Some(10));
+        assert_eq!(yearly(9_000, ONE, 12 * MOON), Some(1_147));
+        assert_eq!(yearly(2_500, ONE, 12 * MOON), Some(31_738));
+        // Half a psi for a psi a moon later doubles twelve times a year.
+        assert_eq!(yearly(5_000, ONE, MOON), Some(52_861_564));
+        // Nothing paid in: no price, no yield. A full pool: none to earn.
+        assert_eq!(yearly(0, ONE, MOON), None);
+        assert_eq!(yearly(ONE, ONE, MOON), Some(0));
+        assert_eq!(yearly(9_900, ONE, 0), None);
+        // More than is said, and more than a number holds: the most.
+        assert_eq!(yearly(4_000, ONE, MOON), Some(YEARLY_MOST));
+        assert_eq!(yearly(1, ONE, 1_000), Some(YEARLY_MOST));
     }
 }

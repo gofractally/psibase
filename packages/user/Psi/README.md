@@ -83,13 +83,17 @@ into what they hold at psi, asked of the wallet, then the service's action),
 Every method is for psi's own view.
 
 A pool and a day say their price as they stand (`Pool.price`, psi a bond;
-`Day.price`, btc a psi), so no view divides.
+`Day.price`, btc a psi), so no view divides. A pool also says what a bond
+earns a year at that price (`Pool.yearly`, in hundredths of a percent):
+bought at the closing and paid one psi at its maturity, compounded over a
+year of 365.2425 days; nothing where nothing was paid in, and at most a
+million percent.
 
 ## The terminal view
 
 `clpsi open psi`: one screen. The bond pools of the closing that is open
-and the day's btc pool, each with what was paid in, its price and the
-person's own part; what is the person's own (psi and btc held at psi, bond
+and the day's btc pool, each with what was paid in, its price (a bond
+pool's yield a year beside it) and the person's own part; what is the person's own (psi and btc held at psi, bond
 tokens, payments not yet taken); the budget's lines with what each is due;
 psi's totals. Keys act on the line pointed at: an amount typed and Enter
 pays into a pool (said back first: it is not taken back), `c` takes bonds
@@ -110,11 +114,12 @@ to the front, and the payment is sent when it is approved.
 at its own address it hands the tab to Home). Five sections and a write-up:
 
 - **Auctions.** The closing that is open, counted down; its seven pools
-  with what was paid in, the price, the person's part and "Pay in"; today's
-  btc pool; the btc taken in on each of the last 30 days.
+  with what was paid in, the price, the yield a year, the person's part and
+  "Pay in"; today's btc pool; the btc taken in on each of the last 30 days.
 - **Yours.** Bond tokens, payments not yet taken and what is held at psi,
   each with the press the clock allows.
-- **History.** Bond prices at the last 12 closings; the btc pool day by day.
+- **History.** Bond prices and yields at the last 12 closings; the btc pool
+  day by day.
 - **Supply.** Reserves, what is owed on bonds, how far the reserves cover
   it, what was newly issued; what was paid out, from reserves and newly
   issued.
@@ -144,13 +149,13 @@ the terminal seen on the open page with nothing pressed there.
 
 ## Not here yet
 
-- On the page, of the mock's design: the yield a year by term (wants a
-  field of the plugin, `Pool.yearly`, so that no view does the arithmetic),
-  the ring of the supply (liquid, in bonds, in fuel, retired: wants the
-  token's supply from the wallet), the bonds maturing at each coming
-  closing, accepting psi with its terms. A part of a holding cannot be
-  taken out on the page (the whole of it is; the terminal view takes an
-  amount).
+- On the page, of the mock's design: the yield by term as a chart (each
+  pool's yield a year is said as a figure), what a payment typed would buy
+  before it is sent, the ring of the supply (liquid, in bonds, in fuel,
+  retired: wants the token's supply from the wallet), the bonds maturing at
+  each coming closing, accepting psi with its terms. A part of a holding
+  cannot be taken out on the page (the whole of it is; the terminal view
+  takes an amount).
 - The sentence a view says after a press ("Paid in.") is each view's own,
   the same six in both: the plugin should say it.
 - The page was walked in Chromium only, in Light: not in WebKit, not Dark.
