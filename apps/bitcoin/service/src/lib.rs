@@ -2,7 +2,7 @@
 //!
 //! The token is a `tokens` token the bridge issues. Where funds are:
 //!
-//! - `bitcoin.<account>.16`: what the bridge HOLDS FOR an account. The
+//! - `btc.<account>.16`: what the bridge HOLDS FOR an account. The
 //!   bridge offers this escrow (its beneficiary may withdraw from it, the
 //!   bridge takes a withdrawal's allowance out of it, any part may leave),
 //!   so a user puts an allowance into it with one `tokens.transfer`, and
@@ -11,7 +11,7 @@
 //!   INTO it: a trustee's deposit into its own escrow lands whatever the
 //!   account has said about the token, so no payment waits to be accepted
 //!   and none can make a proof fail.
-//! - `bitcoin.bitcoin` (the bridge's own balance): exactly the
+//! - `btc.btc` (the bridge's own balance): exactly the
 //!   allowances LOCKED for withdrawals that were asked for
 //!   (`Config::escrow`). The bridge rejects the token for its own balance,
 //!   so nobody else can put anything there; what it mints leaves in the
@@ -21,7 +21,7 @@ use psibase::services::tokens::{self, Address, Wrapper as Tokens};
 use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
-/// (`bitcoin.<account>.16`): the first a trustee may give a meaning.
+/// (`btc.<account>.16`): the first a trustee may give a meaning.
 pub const HELD: u8 = tokens::KIND_FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
@@ -254,7 +254,7 @@ fn index_events() {
         );
     }
 }
-#[psibase::service(name = "bitcoin", tables = "tables::tables")]
+#[psibase::service(name = "btc", tables = "tables::tables")]
 #[allow(non_snake_case)]
 pub mod service {
     use super::*;
@@ -1089,7 +1089,7 @@ pub mod service {
     fn heldFor(account: AccountNumber) -> u64 {
         assert_eq!(
             Some(get_sender()),
-            AccountNumber::from_exact("bitcoin+1").ok(),
+            AccountNumber::from_exact("btc+1").ok(),
             "For the bridge's query service"
         );
         let Some(c) = ConfigTable::read().get_index_pk().get(&()) else {

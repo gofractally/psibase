@@ -1,6 +1,6 @@
 [package]
 name = "btcbridge"
-description = "bitcoin: deposits proven from Bitcoin, withdrawals batched into transactions the bridge itself fixes, signed by three providers of whom two must sign"
+description = "btc: deposits proven from Bitcoin, withdrawals batched into transactions the bridge itself fixes, signed by three providers of whom two must sign"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

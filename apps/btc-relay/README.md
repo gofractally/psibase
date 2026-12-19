@@ -32,7 +32,7 @@ apps/btc-relay/
 | `init(network, checkpoint_height, context, required)` | the relay's own account, once | the network (`bitcoin`, `signet`, `regtest`), the trusted block and the headers before it that the timestamp and difficulty rules need, and how many confirmations a proof needs (1 to 144) |
 | `headers(headers)` | anyone | up to 32 headers, each on a block the relay has, with its proof of work |
 | `signetHeaders(blocks)` | anyone | signet: each header with its coinbase transaction and Merkle branch, from which the block's signature is verified |
-| `protect(block)` | `bitcoin` only | a block the bridge has relied on: a fork that would undo it pauses the relay |
+| `protect(block)` | `btc` only | a block the bridge has relied on: a fork that would undo it pauses the relay |
 | `setRequired(required)` | the relay's own account | the confirmation depth; on mainnet it may only be raised |
 | `check(block) -> HeaderRow` | another service | the header, if the relay is live and the block is confirmed on the selected chain; fails otherwise |
 | `assertLive()` | another service | fails if the relay is paused or its tip is more than six hours old |
@@ -66,7 +66,7 @@ bridge's half out is not done.
 
 ## What does not fit the shape yet
 
-- **`protect` names one account in code**: only `bitcoin` may call it. A
+- **`protect` names one account in code**: only `btc` may call it. A
   second app that relies on the relay cannot protect what it relied on.
 - **No query service**: state is read by other services through actions.
 - **Nobody is paid to bring headers.** The legacy page's header sync (and
