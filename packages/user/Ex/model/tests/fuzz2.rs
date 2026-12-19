@@ -633,6 +633,8 @@ struct Seen {
     /// Cover steps that took the whole debt; takes whose legs ended before their first.
     whole: u32,
     ended: u32,
+    /// E of 22:30: takings out accepted with nothing moved (event 18, `coversFirst`).
+    waited: u32,
     broke_real: u32,
     broke_dust: u32,
     first_real: Option<String>,
@@ -1336,6 +1338,12 @@ fn stream_under(
                     .filter(|c| c.target >= c.debt)
                     .count() as u32;
                 seen.ended += out.more.take.as_ref().is_some_and(|t| t.stopped == 2) as u32;
+                seen.waited += out
+                    .more
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, ex_model::stage2::Event2::CoversFirst { .. }))
+                    .count() as u32;
                 // Run 5, the 21:00 decisions' THEN: under the rules as they stand "no
                 // default" (I16) and "K6 books nothing" are asserted after EVERY step of
                 // EVERY stream of this file, the seed in the text. No switch.
@@ -1519,16 +1527,17 @@ const DUST: u64 = 10_000;
 /// `covers come first` and `position too small`. And the first of the fifth.
 fn held_streams(before: bool, faults: Faults) -> ([u64; 10], Option<String>) {
     let (mut row, mut first) = ([0u64; 10], None);
-    let (mut cut, mut forgone) = (0u32, 0u64);
+    let (mut cut, mut forgone, mut waited) = (0u32, 0u64, 0u32);
     for seed in 11..=22u64 {
         let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, before)
             .unwrap_or_else(|t| panic!("{t}"));
         tally(&mut row, &seen);
         cut += seen.cut;
         forgone += seen.forgone;
+        waited += seen.waited;
         first = first.or(seen.first_real);
     }
-    println!("    C4's bound in these 12 streams: {cut} clock steps charged less than was due, {forgone} atoms not charged");
+    println!("    C4's bound in these 12 streams: {cut} clock steps charged less than was due, {forgone} atoms not charged; takings out that waited for covers (event 18): {waited}");
     (row, first)
 }
 
@@ -1593,7 +1602,7 @@ fn the_streams_hold_no_default() {
     assert_eq!(written, WRITTEN);
     let first = first.expect("a first failure");
     assert!(
-        first.contains("erin owes 1194384 of token 1 of market 2 with collateral 16025")
+        first.contains("erin owes 1194295 of token 1 of market 2 with collateral 16005")
             && first.contains("seed 12, flavour 5, step 567"),
         "{first}"
     );
@@ -1601,13 +1610,13 @@ fn the_streams_hold_no_default() {
     assert_eq!(none.is_some(), one[4] > 0);
     assert_eq!(one, PART_ONE);
     assert_eq!(held, THE_RULES);
-    // Seen red: without the least position K6 books 6 times (dust, 132 atoms at most). (Until
+    // Seen red: without the least position K6 books 7 times (dust, 132 atoms at most). (Until
     // rule 15's "a repayment never weakens", 19 Dec, five steps also left dust short by I16's
     // measure and K6 booked 5 times; none is left short now.)
     assert_eq!(dusty, LEAST_OFF);
     assert!(dusty[2] > 0, "{dusty:?}");
     // (Part two: with the least position and the cover ahead in force, tenth steps book
-    // nothing in these streams any more; they end 25 takes before their first leg where the
+    // nothing in these streams any more; they end 22 takes before their first leg where the
     // least cover ends 1. K3's least cover is held red by its own vectors and reports.)
     assert_eq!(tenth, TENTH);
 }
@@ -1621,13 +1630,22 @@ fn the_streams_hold_no_default() {
 // [429, 222, 0, 0, 0, 0, 22, 2, 6, 252], [490, 605, 3, 89, 0, 0, 43, 20, 22, 0] and
 // [427, 298, 0, 0, 0, 0, 21, 24, 6, 253]. Under the rules: 255 cover steps where 222 (the
 // clock no longer passes over the sender), nothing short, nothing booked, as before.
-const WRITTEN: [u64; 10] = [479, 1_202, 23, 240_303, 19, 563, 52, 0, 0, 0];
-const PART_ONE: [u64; 10] = [495, 587, 4, 61, 1, 0, 35, 22, 24, 0];
+const WRITTEN: [u64; 10] = [490, 1_197, 21, 240_303, 18, 416, 56, 0, 0, 0];
+const PART_ONE: [u64; 10] = [465, 592, 2, 73, 1, 0, 36, 21, 0, 0];
 // 19 Dec (a cover made ahead pays the pool, K1b (b)): 222 cover steps, 22 of a whole debt,
 // where 223 and 23 while the sender was paid; nothing short, nothing booked, as before.
-const THE_RULES: [u64; 10] = [426, 255, 0, 0, 0, 0, 28, 1, 7, 246];
-const LEAST_OFF: [u64; 10] = [487, 622, 6, 132, 0, 0, 44, 21, 22, 0];
-const TENTH: [u64; 10] = [431, 321, 0, 0, 0, 0, 20, 25, 8, 253];
+const THE_RULES: [u64; 10] = [426, 255, 0, 0, 0, 0, 28, 1, 0, 246];
+const LEAST_OFF: [u64; 10] = [474, 635, 7, 132, 0, 0, 47, 21, 0, 0];
+const TENTH: [u64; 10] = [429, 324, 0, 0, 0, 0, 20, 22, 0, 255];
+// 19 Dec, the 22:30 decision, E (what is taken out makes K1's covers first and is accepted
+// with nothing moved while somebody is still outside; `covers come first` is said by no
+// action), in force in every row: the five rows were
+// [479, 1_202, 23, 240_303, 19, 563, 52, 0, 0, 0], [495, 587, 4, 61, 1, 0, 35, 22, 24, 0],
+// [426, 255, 0, 0, 0, 0, 28, 1, 7, 246], [487, 622, 6, 132, 0, 0, 44, 21, 22, 0] and
+// [431, 321, 0, 0, 0, 0, 20, 25, 8, 253]. Under the rules nothing moved but the refusal: the
+// 7 takings out that were refused now go through after their own covers, and event 18 was
+// sent 0 times in these 12 streams (once under part one, twice with tenth steps): two cover
+// steps an action leave nobody outside here. Its case is the vector `hold-take-out`.
 
 /// THE LONG RUN of `the_streams_hold_no_default`, for another machine (not part of the suite):
 /// `EX_SEEDS` seeds from 11 (default 1,000; about 2 s a seed) under the rules as they stand.
@@ -2069,7 +2087,9 @@ fn the_streams_keep_every_invariant() {
                 // interest covers to inside and leaves rule 14 little; since 19 Dec 01:20
                 // the clock's K1 covers the sender's own position too: 3 of the `cover`s
                 // sent find something. The cover steps are counted below.)
-                ("cover", 3),
+                // (22:30, E: `toSpot`, `withdrawMargin` and a lend order's `cancel` make
+                // cover steps too: 2 of the `cover`s sent still find something.)
+                ("cover", 2),
                 ("poke", 200),
             ],
             _ => &[
@@ -2204,7 +2224,7 @@ fn the_shadow_alone_sees_a_leaver_paid_short() {
 /// do NOT find the faults that put one allowed-looking figure in the
 /// place of another: `SharesAfterDebt`, `InterestAfterStep`,
 /// `PayBackPenalty`, `CreationAtReference`, `ToSpotByCreation`,
-/// `LossFromOwed`, `CoverOldestFirst`, `K1Unbounded`, `K1CoversOwn`
+/// `LossFromOwed` (retired since: 22:30, H), `CoverOldestFirst`, `K1Unbounded`, `K1CoversOwn`
 /// (27,000 actions each, 2026-12-18, no invariant failed; `K1CoversOwn`
 /// is the rule since run 4, and its opposite `K1PassesOwn` was not put
 /// through these streams). Those are

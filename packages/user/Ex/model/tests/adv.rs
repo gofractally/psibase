@@ -958,19 +958,25 @@ fn ann_covered_alone(rules: Rules) -> (u32, i128, (u64, u64, u64, u64, u64), i12
 
 /// THE COVER MADE AHEAD OF A PUSHER'S BUY (R1; the finding named in CONTRACT-NOTES.md):
 /// what the owner's page needs of `adv_weakest_shares`, a row a share of the pool the
-/// pusher holds. Printed; and ONE LINE ASSERTED: nobody other than ann (the pool's other
-/// members, the maker of the asks he buys from, the fee pot, the arbitrageur) ends below
-/// where the same world WITHOUT THE PUSHER leaves them.
-fn weakest_page(rules: Rules) -> Vec<String> {
+/// pusher holds. Printed; and for every other party (the pool's other members, the maker of
+/// the asks he buys from, the arbitrageur, the fee pot) its worth with the pusher and in the
+/// same world WITHOUT him, pinned to the atom in `adv_weakest_nobody_else_below`.
+fn weakest_page(rules: Rules) -> (Vec<String>, Vec<[(i128, i128); 4]>) {
     let alone = ann_covered_alone(rules);
     println!(
         "THE COVER MADE AHEAD OF A PUSHER'S BUY. The pool: {POOL} base and {POOL} quote at 1,000 ppm; 60,000,000 base offered at 1. ANN: long 20,000,000 base bought on credit, a thousandth inside her line. COVERED WITH NOBODY PUSHING: {} hours until interest puts her outside ({} of interest), then a keeper's poke covers her: owed {}, repaid {}, sold {} base, fee {}, penalty {}; that cover costs her {:+}.",
         alone.0, -alone.1, alone.2.0, alone.2.1, alone.2.2, alone.2.3, alone.2.4, alone.3
     );
-    let mut below = vec![];
+    let (mut below, mut figures) = (vec![], vec![]);
     for share in [0u64, 500_000, 900_000] {
         let with = weakest_world(rules, false, false, false, 1, share, true);
         let without = weakest_world(rules, false, false, false, 1, share, false);
+        figures.push([
+            (with.pool, without.pool),
+            (with.asks, without.asks),
+            (with.arbitrageur, without.arbitrageur),
+            (with.pot, without.pot),
+        ]);
         // (None under a planted fault that makes no cover ahead: zeros.)
         let a = with.ahead.unwrap_or_default();
         println!(
@@ -995,19 +1001,50 @@ fn weakest_page(rules: Rules) -> Vec<String> {
             }
         }
     }
-    below
+    (below, figures)
 }
 
-/// R1: IS ANYBODY OTHER THAN ANN BELOW WHERE THEY WOULD HAVE BEEN WITHOUT THE PUSHER?
-/// Asserted: nobody. (A name here is a FAILED TEST by the owner's rule: somebody who did
-/// nothing pays for the push.) NOT SEEN RED: no planted fault tried names anybody
-/// (`adv_weakest_below_search`); the line is asserted because the decision asks for it and
-/// is not proved by a fault.
+/// THE COVER MADE AHEAD OF A PUSHER'S BUY: EVERY OTHER PARTY, TO THE ATOM (run 5, the fork
+/// after R1; the coordinator's sharpened leftover 2). For the pusher holding 0%, 50% and 90%
+/// of the pool's shares: the worth of the pool's other members, of the maker of the asks he
+/// buys from, of the arbitrageur and of the fee pot, (in the world with the pusher, in the
+/// same world without him).
+const THIRD_PARTIES: [[(i128, i128); 4]; 3] = [
+    [(94_416, 0), (0, 0), (2_566_932, 0), (94_404, 0)],
+    [(47_208, 0), (0, 0), (2_566_932, 0), (94_404, 0)],
+    [(9_441, 0), (0, 0), (2_566_932, 0), (94_404, 0)],
+];
+/// The same with `AheadFromPot` planted (the cover made ahead pays the pusher the pool's
+/// whole fee pot of the collateral token): the pot and the pool's other members end 37,859
+/// (and their shares of it) lower. They are still ABOVE the world without him.
+const THIRD_PARTIES_FROM_POT: [[(i128, i128); 4]; 3] = [
+    [(56_557, 0), (0, 0), (2_566_932, 0), (56_545, 0)],
+    [(28_278, 0), (0, 0), (2_566_932, 0), (56_545, 0)],
+    [(5_655, 0), (0, 0), (2_566_932, 0), (56_545, 0)],
+];
+
+/// WHAT IS HELD: the exact figures above; a fault MADE for it, a third party (the fee pot)
+/// paying the pusher, turns them (seen red: the second table).
+/// WHAT IS NOT SHOWN, and is no longer asserted or printed as a line of the owner's figures:
+/// "nobody but ann is below where they would have been without the pusher". In the world
+/// without him nothing happens to anybody else (every figure 0), and his push PAYS them (the
+/// fee pot gains 94,404). So that sentence only says "none of them ends under 0", and a fault
+/// turns it only by taking MORE than a party's whole gain from the push: the fault made for
+/// it takes the whole fee pot of the collateral token, 37,859, and the sentence stays true.
+/// It cannot tell a third party charged up to its gain from one not charged at all.
 #[test]
 fn adv_weakest_nobody_else_below() {
-    let below = weakest_page(ADOPTED);
-    println!("THE COVER MADE AHEAD OF A PUSHER'S BUY: anybody other than ann below where they would have been without him: {below:?}");
-    assert!(below.is_empty(), "{below:?}");
+    let (_, figures) = weakest_page(ADOPTED);
+    println!("THE COVER MADE AHEAD OF A PUSHER'S BUY, EVERY OTHER PARTY (with the pusher, without him), the pusher holding 0%, 50%, 90%: the pool's other members, the maker of the asks, the arbitrageur, the fee pot: {figures:?}");
+    assert_eq!(figures, THIRD_PARTIES);
+    let planted = Rules {
+        name: "ahead from the pot",
+        faults: ADOPTED.faults.with(Fault::AheadFromPot),
+        ..ADOPTED
+    };
+    let (below, figures) = weakest_page(planted);
+    println!("  planted (AheadFromPot: the pusher is paid the pool's fee pot of the collateral token): {figures:?}; named as below the world without him: {below:?}");
+    assert_eq!(figures, THIRD_PARTIES_FROM_POT);
 }
 
 /// `share_ppm` of the pool's shares moved from the pool's maker to `who` (a plain transfer

@@ -1185,13 +1185,9 @@ fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
         loss - 1_500,
         "what the pot and the reserve could not pay"
     );
-    // No vanity: the two planted faults of K6 change these figures.
-    let from_owed = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossFromOwed));
-    assert_eq!(
-        (from_owed.3, from_owed.2),
-        (0, loss - 2_200),
-        "planted: OWED pays first"
-    );
+    // No vanity: the planted fault of K6 changes these figures.
+    // (`LossFromOwed`, the loss taken from the lenders' interest first, is RETIRED: run 5,
+    // the 22:30 decision, H: the service builds no K6, and no detector reads who pays.)
     let reserve_first = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossReserveFirst));
     assert_eq!(
         (reserve_first.0, reserve_first.2),
@@ -3011,4 +3007,114 @@ fn a_buy_into_the_lend_level() -> (Model, u32, Action) {
     args["worstPrice"] = serde_json::json!({ "quote": "18446744073709551615", "base": "1" });
     let buy = vector::action("take", &args).unwrap();
     (at(name, 25, Faults::NONE), time, buy)
+}
+
+/// E of the coordinator's 22:30 decisions, the vector `hold-take-out` by typed figures: K1a
+/// for what is taken out of a margin row or a lend order. One cover step an action; bob,
+/// carol and dave are outside. Step 23, alice's `toSpot` of 1,000,000 base: the clock step
+/// covers bob (798,867 base sold for 79,131,060 quote, reward 399 to her); two are still
+/// outside: ACCEPTED, nothing moved, event 18. Step 25, her `cancel` of lend order 2: the
+/// action's own step covers carol (724,243 for 71,700,057); dave is outside: the order stays,
+/// event 18. Step 26, `toSpot` again: dave is covered (649,799 for 64,330,101), nobody is
+/// outside, 1,000,000 move. Step 27: the order leaves.
+#[test]
+fn what_is_taken_out_waits_for_the_covers_and_each_press_moves_on() {
+    use ex_model::stage2::Event2;
+    let name = "hold-take-out";
+    let v = file(name);
+    let play = |n: usize, faults: Faults| {
+        let step = &v["steps"][n];
+        let mut m = at(name, n, Faults::NONE);
+        m.faults = faults;
+        let act = vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
+        m.step(step["time"].as_u64().unwrap() as u32, "alice", &act)
+    };
+    let row = |m: &Model| m.ledger.balance(&ex_model::Address::margin("alice", 1), 1);
+    let outside = |m: &Model| {
+        ["bob", "carol", "dave"]
+            .iter()
+            .filter(|who| !m.inside_position(1, &m.s2.positions[&(who.to_string(), 1)]))
+            .count()
+    };
+    let waits = |o: &ex_model::Outcome| {
+        o.more
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event2::CoversFirst {
+                    account,
+                    market,
+                    action,
+                    token,
+                    amount,
+                    order,
+                } => Some((account.clone(), *market, *action, *token, *amount, *order)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = at(name, 23, Faults::NONE);
+    assert_eq!(
+        (row(&before), before.s2.markets[&1].params.covers_per_action),
+        (3_000_000, 1)
+    );
+    // Step 23: one cover, two still outside, nothing moved, the event.
+    let (m, o) = play(23, Faults::NONE).expect("accepted");
+    let c = &o.more.covers[0];
+    assert_eq!(
+        (
+            o.more.covers.len(),
+            c.account.as_str(),
+            c.sold,
+            c.raised,
+            c.reward
+        ),
+        (1, "bob", 798_867, 79_131_060, 399)
+    );
+    assert_eq!((outside(&m), row(&m)), (2, 3_000_000));
+    assert_eq!(waits(&o), [("alice".to_string(), 1, 1, 1, 1_000_000, 0)]);
+    // PLANTED (TakeOutRefused), the rule before E: refused, and the refusal undoes the cover.
+    assert_eq!(
+        play(23, Faults::one(Fault::TakeOutRefused)).unwrap_err(),
+        "covers come first"
+    );
+    // PLANTED (TakeOutPastBacklog): it moves although two are outside.
+    let (past, o) = play(23, Faults::one(Fault::TakeOutPastBacklog)).expect("accepted");
+    assert_eq!((outside(&past), row(&past)), (2, 2_000_000));
+    assert!(waits(&o).is_empty());
+    // Step 25: the lend order's `cancel`: carol covered, dave outside, the order stays.
+    let (m, o) = play(25, Faults::NONE).expect("accepted");
+    let c = &o.more.covers[0];
+    assert_eq!(
+        (o.more.covers.len(), c.account.as_str(), c.sold, c.raised),
+        (1, "carol", 724_243, 71_700_057)
+    );
+    assert_eq!(outside(&m), 1);
+    assert!(m.orders.contains_key(&2) && m.s2.lend_orders.contains_key(&2));
+    assert_eq!(waits(&o), [("alice".to_string(), 1, 3, 0, 0, 2)]);
+    assert_eq!(
+        play(25, Faults::one(Fault::TakeOutRefused)).unwrap_err(),
+        "covers come first"
+    );
+    let (past, _) = play(25, Faults::one(Fault::TakeOutPastBacklog)).expect("accepted");
+    assert!(!past.orders.contains_key(&2));
+    // `cancelAll` in its place: her ordinary order leaves, the lend order stays, event 18.
+    let all = vector::action("cancelAll", &serde_json::json!({ "market": 1 })).unwrap();
+    let time = v["steps"][25]["time"].as_u64().unwrap() as u32;
+    let (m, o) = at(name, 25, Faults::NONE)
+        .step(time, "alice", &all)
+        .expect("accepted");
+    assert!(!m.orders.contains_key(&1) && m.orders.contains_key(&2));
+    assert_eq!(waits(&o), [("alice".to_string(), 1, 4, 0, 0, 2)]);
+    // Step 26: pressed again: dave covered, nobody outside, the 1,000,000 move.
+    let (m, o) = play(26, Faults::NONE).expect("accepted");
+    assert_eq!(
+        (o.more.covers[0].account.as_str(), o.more.covers[0].sold),
+        ("dave", 649_799)
+    );
+    assert_eq!((outside(&m), row(&m)), (0, 2_000_000));
+    assert!(waits(&o).is_empty());
+    // Step 27: the order leaves.
+    let (m, o) = play(27, Faults::NONE).expect("accepted");
+    assert!(!m.orders.contains_key(&2) && waits(&o).is_empty());
 }

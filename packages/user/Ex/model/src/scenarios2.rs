@@ -2112,6 +2112,13 @@ fn by_hand(mut v: V) -> V {
     v
 }
 
+/// Run 5, the 22:30 decision, H: THE SERVICE'S RULE in a state made by hand
+/// (`config.noBooking`): a position K1 cannot cover in full is left outside; nothing is booked.
+fn no_booking(mut v: V) -> V {
+    v.v["config"]["noBooking"] = json!(true);
+    v
+}
+
 /// Bob is long on borrowed quote (`buy` base bought from alice's ask at
 /// 100.125, so the pool did not move), his collateral taken back to his
 /// line; carol then sells `push` base into the pool and `gap` seconds
@@ -2236,7 +2243,7 @@ fn covers() -> Vec<(String, Value)> {
             long(
                 long(
                     long(
-                        s2("hold-take-ends", &["K1", "K3", "9", "12", "15", "14"], "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)", DEBT)
+                        s2("hold-take-ends", &["K1", "K3", "9", "12", "15", "14"], "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of 2,000 quote atoms out of her own margin row, which holds 1,000 and owes nothing, is `insufficient funds`, and so is her `withdrawMargin` of them: these actions make K1's cover steps first (run 5, the 22:30 decision, E), a request that is wrong in itself is still refused, and a refusal undoes the covers it made: all three are still outside. (What is taken out while somebody is outside: `hold-take-out`.) (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` of the 2,000 is `insufficient funds` again, and the cover it made of the third is undone with it. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)", DEBT)
                             .usual()
                             .step("alice", post(1, SELL, 100_000_000, p(801))),
                         "bob",
@@ -2271,12 +2278,12 @@ fn covers() -> Vec<(String, Value)> {
         .same()
         .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
         .wait(86_400)
-        .step("alice", to_spot(1, 2, 1))
+        .step("alice", to_spot(1, 2, 2_000))
         .same()
-        .step("alice", withdraw(1, 2, 1))
+        .step("alice", withdraw(1, 2, 2_000))
         .step("alice", take(1, BUY, 1_000, ANY_BUY, 0))
         .same()
-        .step("alice", to_spot(1, 2, 1))
+        .step("alice", to_spot(1, 2, 2_000))
         .same()
         .step("bob", pay_back(1, 0, ANY_SELL))
         .same()
@@ -2537,6 +2544,30 @@ fn covers() -> Vec<(String, Value)> {
         .wait(86_400)
         .step("dave", cover(1, 1))
         .step("dave", cover(1, 1))
+        .done(),
+    );
+    out.push(
+        lent_out(
+            no_booking(by_hand(s2(
+                "hold-cannot-cover",
+                &["K6", "K5", "K1", "9", "12", "14", "15"],
+                "THE SERVICE'S RULE WHERE A POSITION CANNOT BE COVERED IN FULL (run 5, the coordinator's 22:30 decision, H): the service builds neither K6 nor K5's cap; such a position is LEFT OUTSIDE and the market stops taking instead of booking. A state no action can make: a BROKEN PARAMETER set by hand (`config.byHand`: the band is OFF, as in `loss-pot-then-reserve`), and `config.noBooking`, the model's switch for the service's rule (off, the model's K6 books: the detector the tests read). Bob borrowed 40,090,010,925 quote against 1,400,000,000 base; carol's sale of 1,495,011,358 base leaves the price a sixteenth of what it was. A day later dave's `cover` is `nothing to cover`: the sale of all bob's base would leave 25,696,420,976 quote unpaid, so no step is made and nothing is sold. Carol buys 1,000,000 base: K1 meets bob and leaves him outside, event 19 (`coverShort`: market 1, token 2, 25,696,420,976) says so, and her legs END before their first (K1a): accepted, `stopped` 2, nothing bought. Bob's `payBack` of 100,000,000 base is not stopped, but rule 15 lets him sell nothing below his own break-even: accepted, nothing sold, `stopped` 4. His `toMargin` of 30,000,000,000 quote repays that much: he is inside his line. Carol's buy is taken: 1,000,000 base for 16,078,536. Bob's `payBack` of all he owes sells 838,160,843 base for 10,090,010,996 and repays 10,090,010,989: he owes nothing and keeps 561,000,996 base. Nothing was booked; nothing left the fee pot or the reserve. (Planted: the cover step is made all the same and K6 books the 25,696,420,976, as in `loss-pot-then-reserve`; the legs go on while he is outside.)",
+                DEBT,
+            ))),
+            1000,
+        )
+        .step("carol", take(1, SELL, 1_500_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("dave", cover(1, 1))
+        .step("carol", take(1, BUY, 1_000_000, ANY_BUY, 0))
+        .same()
+        .step("bob", pay_back(1, 100_000_000, ANY_SELL))
+        .same()
+        .step("bob", to_margin(1, 2, 30_000_000_000))
+        .same()
+        .step("carol", take(1, BUY, 1_000_000, ANY_BUY, 0))
+        .same()
+        .step("bob", pay_back(1, 0, ANY_SELL))
         .done(),
     );
     out.push(
@@ -3060,7 +3091,7 @@ fn run5_clock() -> Vec<(String, Value)> {
         long(
             long(
                 long(
-                    lend_build(s2("hold-take-out", &["K1", "12", "13", "7", "7L", "M3", "21"], "K1a for what is taken out of a margin row or a lend order, on a market with ONE cover step an action (`coversPerAction` 1, the least rule 21 takes since G of 22:30). Bob, carol and dave are long at their lines; alice has 3,000,000 base in a margin row of her own (she owes nothing) and a lend order at 80 nobody stands on. She sells 5,000,000 base into the pool; a day later the average has followed and all three are outside: three covers are needed and an action carries one. AS THE RULE STANDS BEFORE E: `toSpot`, `withdrawMargin` and `cancel` of the lend order are each `covers come first`, and the refusal undoes the one cover the action made, so no press gets through; `cancelAll` is accepted, leaves the lend order and keeps its cover.", LENDS))
+                    lend_build(s2("hold-take-out", &["K1", "12", "13", "7", "7L", "M3", "21"], "K1a FOR WHAT IS TAKEN OUT of a margin row or a lend order (run 5, the coordinator's 22:30 decision, E): K1 FIRST, and if somebody is still outside the action is ACCEPTED WITH NOTHING MOVED; its covers stand, event 18 (`coversFirst`) says so, and pressing again goes on. A market with ONE cover step an action (`coversPerAction` 1, the least rule 21 takes). Bob, carol and dave are long at their lines; alice has 3,000,000 base in a margin row of her own (she owes nothing) and a lend order at 99 the three stand on. She gives notice for it and sells 5,000,000 base into the pool. A day and a second later the notice has run out, the average has followed the pool, and all three are outside: three covers are needed and an action carries one. HER `toSpot` of 1,000,000: the clock step's cover is bob's (798,867 base for 79,131,060 quote; its reward, 399, is hers); carol and dave are still outside: accepted, NOTHING MOVED, event 18 (alice, market 1, action 1, token 1, 1,000,000, order 0). `endNotice` (never stopped). HER `cancel` of the lend order: this action's cover step is carol's (724,243 base for 71,700,057); dave is still outside: accepted, the order STAYS, event 18 (action 3, order 2). `toSpot` again: the cover is dave's (649,799 for 64,330,101), nobody is outside, and the 1,000,000 move. `cancel` again: the order leaves, paid as rule 7. `withdrawMargin`: 1,000,000 to her own account. Three presses, three covers, each press moved it forward. (Planted, the rule before E: no cover step in these actions and `covers come first`, which undoes the clock's cover too: no press gets through. Planted: the first `toSpot` moves although carol and dave are outside.)", LENDS))
                         .defaults(&[("coversPerAction", 1)])
                         .usual()
                         .step("alice", post(1, SELL, 100_000_000, p(801)))
@@ -3098,18 +3129,18 @@ fn run5_clock() -> Vec<(String, Value)> {
         .step("alice", give_notice(2))
         .same()
         .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
-        .wait(86_400)
+        .wait(86_401)
         .step("alice", to_spot(1, 1, 1_000_000))
         .same()
-        .step("alice", withdraw(1, 1, 1_000_000))
-        .same()
-        .step("alice", to_spot(1, 1, 1_000_000))
-        .wait(6)
         .step("alice", end_notice(2))
         .same()
-        .step("alice", cancel_all(1))
+        .step("alice", cancel(2))
+        .same()
+        .step("alice", to_spot(1, 1, 1_000_000))
         .same()
         .step("alice", cancel(2))
+        .same()
+        .step("alice", withdraw(1, 1, 1_000_000))
         .done(),
     );
     // A: K1 follows the interest of a clock step.

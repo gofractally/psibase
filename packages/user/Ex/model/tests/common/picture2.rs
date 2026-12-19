@@ -364,6 +364,11 @@ impl Picture2 {
                         );
                     }
                 }
+                // 18 (E of 22:30): a notice to the sender alone: his action moved nothing,
+                // covers come first. No pictured field follows it (live-2.md).
+                Event2::CoversFirst { .. } => {}
+                // 19: a notice too (H of 22:30); it changes no pictured figure.
+                Event2::CoverShort { .. } => {}
                 Event2::OpenChanged {
                     open,
                     built,

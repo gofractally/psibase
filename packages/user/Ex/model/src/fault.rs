@@ -166,9 +166,6 @@ faults! {
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
     // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` is held by
     // tests/k2.rs, the others by their vector family.
-    // `LossFromOwed` waits for a vector ("later:"): nothing is owed to
-    // lenders before 2e; until then a hand test on a state set by hand
-    // holds it (tests/hand2.rs).
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
     K2aOff = "payback", "K2a not applied: a sale takes lendable levels while the weakest position is outside its line (since run 5 the one sale it can end is `payBack`'s; in the rule sets of earlier times, a trade's)";
     HoldSkipped = "", "K1a and K1b's last resort both skipped on the rules as they stand: a trade's legs begin while a weakest position is outside (it trips the check at K2a: held by tests/hand2.rs)";
@@ -194,6 +191,9 @@ faults! {
     LegsPastBacklog = "hold", "K1a: a trade's own legs go on while a weakest position is not inside after K1";
     TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
     PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
+    ShortBooked = "hold", "H of 22:30, the service's rule in a state made by hand: a position K1 cannot cover in full is covered all the same, and K6 books (the service builds no such path)";
+    AheadFromPot = "", "a cover made ahead of an action's legs pays that action's sender the pool's whole fee pot of the collateral token: a third party pays for the push (made for tests/adv.rs, `adv_weakest_nobody_else_below`)";
+    TakeOutRefused = "hold", "K1a as it was before the 22:30 decision, E: `toSpot`, `withdrawMargin` and a lend order's `cancel` make no cover step and are refused `covers come first` while somebody is outside (a refusal undoes the covers: no press gets through)";
     BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
@@ -205,7 +205,6 @@ faults! {
     RewardInTwo = "", "K5: a cover's reward sent in two transfers (one more than section 6 allows a cover step; held by tests/hand2.rs)";
     WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
-    LossFromOwed = "later:loss", "the loss taken from OWED";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
     LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
     LostUnanswered = "loss", "the query answers `lost` as 0";

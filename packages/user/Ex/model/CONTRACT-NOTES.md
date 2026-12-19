@@ -3598,3 +3598,70 @@ the stream's line prints how many are exactly one atom, the largest difference, 
 could not be measured. No bound is asserted (reason at rule 15). Pinned in
 `the_raw_cases_are_the_clock_steps_interest`: seed 7 step 533 (1 atom), seed 76 step 909 and
 seed 144 step 1137 (interest only, a found deposit).
+
+**E: what is taken out waits for the covers and each press moves on.** `toSpot`,
+`withdrawMargin` and a lend order's `cancel` (`cancelAll` once for the market) run K1 after
+their clock step, the sender's own position covered like any other. If somebody is still
+outside after it the action is accepted with nothing moved, the covers stand, and event 18
+says so to the sender:
+
+`coversFirst(account, market, action, token, amount, order)`: `action` 1 `toSpot`, 2
+`withdrawMargin`, 3 `cancel` of a lend order, 4 `cancelAll` (one per lend order that stayed);
+`token`, `amount` what was asked (1, 2); `order` the lend order (3, 4). Sent last.
+
+`covers come first` is said by no action now; it remains only behind the planted faults
+`TakeOutRefused`, `PayBackHeld` and `ProportionHeld`.
+
+| vector | what it shows |
+|---|---|
+| `hold-take-out` (`coversPerAction` 1) | three outside; `toSpot` 1,000,000 base: bob covered (798,867 base for 79,131,060 quote, reward 399), nothing moved, event 18; `cancel`: carol covered (724,243 for 71,700,057), the order stays, event 18; `toSpot` again: dave covered (649,799 for 64,330,101), the 1,000,000 move; `cancel` again: the order leaves; `withdrawMargin`: 1,000,000 |
+| `hold-take-ends` (re-pinned) | a request wrong in itself (2,000 out of a row of 1,000) is still refused, `insufficient funds`, and the refusal undoes the covers it made: all three still outside; then the take ends `stopped` 2 with two covers, and bob's `payBack` is made while he is outside |
+| `hold-read-answers` (re-pinned) | step 21: `toSpot` of 1 atom makes two covers and moves nothing, event 18 |
+
+| planted | seen |
+|---|---|
+| `TakeOutRefused` (refused as before; the covers undone) | red: `hold-take-out`, `hold-read-answers`; typed in `what_is_taken_out_waits_for_the_covers_and_each_press_moves_on` |
+| `TakeOutPastBacklog` (moved although somebody is outside) | red: the same; the row falls to 2,000,000 with two outside |
+| `LegsPastBacklog`, `PayBackHeld` | went UNSEEN once the takings out of `hold-take-ends` made covers (its take then found nobody outside); red again with the script above |
+| `InterestInTwo` | went unseen while a lend order's `cancel` row was loosened by K1's whole bound; K1's transfers before a taking out are now counted apart (`Outcome.more.out`), and it is red again |
+
+Streams (the 12 of `the_streams_hold_no_default`): the 7 takings out that were refused now go
+through after their own covers; event 18 was sent 0 times under the rules as they stand (once
+under part one of the 21:00 decisions, twice with tenth steps). Borrows 426, cover steps 255,
+takes ended 1, nothing short, nothing booked: as before. `the_streams_keep_every_invariant`:
+2 `cover`s still find something where 3 did (the floor moved with a line saying why).
+
+**H: K6 and K5's cap.** Confirmed asserted by default, with the by-hand exceptions named at K6
+in actions-2.md. Nothing reaches either through actions here. For the service builder: build
+neither path; a position K1 cannot cover in full is left outside (no step, nothing sold), K1a
+holds the takers, `payBack` and `toMargin` are not stopped, and event 19 says so to everybody:
+
+`coverShort(market, token, short, time)`: `token` the token it owes; `short` what the sale of
+all its collateral would leave unpaid (0: only the penalty could not be paid in full).
+
+The model keeps K6 as the detector: its K6 books in a state made by hand; the service's rule is
+the switch `no_booking` (`config.noBooking` beside `config.byHand`). Vector `hold-cannot-cover`
+(by hand): `cover` is `nothing to cover`; a buy is accepted with `stopped` 2 and event 19
+(short 25,696,420,976 quote); bob's `payBack` of 100,000,000 base is accepted and sells nothing
+(`stopped` 4: rule 15); his `toMargin` of 30,000,000,000 quote takes him inside; the buy is
+taken; his `payBack` of the rest sells 838,160,843 base for 10,090,010,996.
+
+| planted | seen |
+|---|---|
+| `ShortBooked` (new, family `hold`) | red: `hold-cannot-cover` (the step is made and K6 books 25,696,420,976) |
+| `LossFromOwed` | RETIRED: it changed who pays inside a booking the service never makes; no detector reads it |
+
+Findings: `payBack` does not help a position that cannot be covered (rule 15 lets it sell
+nothing below break-even); with G's one step, `band-reserve-lent` (by hand) books 25,696,420,976
+by K6 at bob's own poke. Questions with shapes are at K6.
+
+**Leftover 2: the cover made ahead of a pusher's buy, every other party to the atom**
+(`adv_weakest_nobody_else_below`). With the pusher (0 for each without him), holding 0% | 50% |
+90%: the pool's other members +94,416 | +47,208 | +9,441; the maker of the asks 0; the
+arbitrageur +2,566,932; the fee pot +94,404. Seen red by `AheadFromPot` (new; the pusher is
+paid the pool's whole fee pot of the collateral token, 37,859): the pot +56,545, the others
++56,557 | +28,278 | +5,655. NOT SHOWN and taken out: "nobody but ann is below where they would
+have been". Without the pusher every other figure is 0 and his push pays them, so the sentence
+says only "none ends under 0"; the fault made for it leaves it true. The family rows missing
+from vectors-2.md's table (`tie`, `least`, `ahead`, `hold`, `proportion`) are added as dated
+rows.

@@ -206,6 +206,12 @@ pub struct State {
     /// decision, D: no rule reads it). Read only with `CoverNotToInside` planted; the
     /// measure `Model::liquidate_all` sets it to the whole.
     pub old_cover_step_ppm: u32,
+    /// THE SERVICE'S RULE where a position cannot be covered in full (run 5, the 22:30
+    /// decision, H): a cover step that would reach K5's cap or K6 is NOT made; the position
+    /// is left outside and event 19 says so. Only a state made by hand can ask it (a vector's
+    /// `config.noBooking` beside `config.byHand`): no action makes such a state. Off, the
+    /// model's K6 books: the detector the tests read ("K6 books nothing").
+    pub no_booking: bool,
     pub opening: BTreeMap<u32, i64>,
 }
 
@@ -300,6 +306,7 @@ impl State {
             borrows: 0,
             cover_worst: CoverWorst::Off,
             old_cover_step_ppm: 100_000,
+            no_booking: false,
             opening: BTreeMap::new(),
         }
     }
@@ -554,6 +561,31 @@ pub enum Event2 {
         built: u32,
         borrow_since: u32,
     },
+    /// 18 (run 5, the coordinator's 22:30 decision, E): to the account only. Its own
+    /// action was ACCEPTED WITH NOTHING MOVED, because after the action's cover steps
+    /// somebody is still outside (K1a); the covers stand; pressing again goes on.
+    /// `action`: 1 `toSpot`, 2 `withdrawMargin`, 3 `cancel` of a lend order, 4 `cancelAll`
+    /// (once for each lend order it left). `token`, `amount`: what was asked to move (0, 0
+    /// for an order); `order`: the lend order (0 for a move).
+    CoversFirst {
+        account: String,
+        market: u32,
+        action: u8,
+        token: u32,
+        amount: u64,
+        order: u64,
+    },
+    /// 19 (run 5, the coordinator's 22:30 decision, H): to everybody. K1 met a position it
+    /// cannot cover in full: nothing of it was sold and it is left outside, so the market
+    /// takes nothing (K1a) until its owner pays back or adds collateral. `token`: the token
+    /// it owes; `short`: what the sale of all its collateral would leave unpaid (0: only
+    /// the penalty could not be paid in full). No account.
+    CoverShort {
+        market: u32,
+        token: u32,
+        short: u64,
+        time: u32,
+    },
 }
 
 impl Event2 {
@@ -572,6 +604,8 @@ impl Event2 {
             Event2::LossBooked { .. } => 15,
             Event2::LendChanged { .. } => 9,
             Event2::LendOrderChanged { .. } => 11,
+            Event2::CoversFirst { .. } => 18,
+            Event2::CoverShort { .. } => 19,
         }
     }
     /// Its place in the fixed order of one action: a cover step's 3 goes with its 13.
@@ -587,7 +621,9 @@ impl Event2 {
 /// (actions-2.md section 5): 0, 16, 8, 12, 1, 7, 2, 9, 13 (with its 3), 15,
 /// 4, 11, 3, 10, 14, 5, 6, 17.
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 18] = [0, 16, 8, 12, 1, 7, 2, 9, 13, 15, 4, 11, 3, 10, 14, 5, 6, 17];
+    const ORDER: [u8; 20] = [
+        0, 16, 8, 12, 1, 7, 2, 9, 13, 15, 19, 4, 11, 3, 10, 14, 5, 6, 17, 18,
+    ];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -658,6 +694,10 @@ pub struct More {
     /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
     /// and the cover steps it made (section 6 counts them apart from the action's own row).
     pub clock: (usize, usize),
+    /// E of 22:30: the transfers K1 sent before something was taken out of a margin row or
+    /// a lend order (`toSpot`, `withdrawMargin`, a lend order's `cancel`, `cancelAll`), and
+    /// the cover steps it made: counted apart like the clock's, they follow the clock's.
+    pub out: (usize, usize),
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -711,6 +751,8 @@ pub struct Scratch {
     pub(crate) k1_covers: u32,
     /// K1c: the transfers the clock's K1 sent in this action and the cover steps it made.
     pub(crate) clock_k1: (usize, usize),
+    /// E of 22:30: the same for K1 before something is taken out (`k1_out`).
+    pub(crate) out_k1: (usize, usize),
     /// K3 (run 5): a cover step's amount, set for a trial of `least_cover`.
     pub(crate) cover_target: Option<u64>,
     /// K1b (run 5): this run is a TRIAL of an action's own legs: no K1, no K1a, no K1b.
@@ -731,6 +773,12 @@ pub struct Scratch {
     /// Events 13, each with its 3, in the order made.
     pub(crate) cover_events: Vec<Event2>,
     pub(crate) losses: Vec<(u32, usize, u64, u64)>,
+    /// E of 22:30: what this action was asked to take out and did not move, because
+    /// somebody is still outside after its covers: (action, market, token, amount, order).
+    pub(crate) waits: Vec<(u8, u32, u32, u64, u64)>,
+    /// H of 22:30: the positions K1 could not cover in full and left outside in this
+    /// action: (market, the token owed, what the collateral would leave unpaid).
+    pub(crate) shorts: Vec<(u32, usize, u64)>,
     pub(crate) forgone: Vec<(u32, usize, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
@@ -1640,6 +1688,12 @@ impl Run {
         // the counted deposit repays first, and nothing is left to repay after.)
         // PLANTED (ToMarginRepaysTwice): the counted deposit repays apart, before the move.
         let who = self.sender.clone();
+        // E of 22:30 (K1a for what is taken out of a margin row): K1 FIRST, as before a
+        // trade's own legs (the sender's own position is covered like any other).
+        // PLANTED (TakeOutRefused): the rule before: no K1 here.
+        if which != Move::ToMargin && !self.f().has(Fault::TakeOutRefused) {
+            self.k1_out(mk)?;
+        }
         let mut p = if which == Move::ToMargin && !self.f().has(Fault::ToMarginRepaysTwice) {
             self.counted_of(&who, mk)
         } else {
@@ -1683,12 +1737,22 @@ impl Run {
                 self.m.sized(mk, &after).map_err(String::from)?;
                 // K1a (run 5, the coordinator's 21:00 decision, point 2): nothing is taken
                 // out of a margin row while a weakest position is not inside its line.
-                // PLANTED (TakeOutPastBacklog): it is.
+                // E of 22:30: after K1, if somebody is STILL outside, the action is ACCEPTED
+                // WITH NOTHING MOVED (as a trade's legs end); its covers stand, and event 18
+                // says so. PLANTED (TakeOutRefused): refused `covers come first`, the rule
+                // before (the refusal undoes the covers). PLANTED (TakeOutPastBacklog): it
+                // moves although somebody is outside.
                 if self.m.s2.is_open(bit::COVER)
                     && !self.f().has(Fault::TakeOutPastBacklog)
                     && self.somebody_outside(mk)
                 {
-                    return no("covers come first");
+                    if self.f().has(Fault::TakeOutRefused) {
+                        return no("covers come first");
+                    }
+                    let action = if which == Move::ToSpot { 1 } else { 2 };
+                    self.x2.waits.push((action, mk, token, amount, 0));
+                    self.put_position(mk, p);
+                    return Ok(());
                 }
                 // PLANTED (ToSpotByCreation): the creation test (M4) instead of the line.
                 if self.f().has(Fault::ToSpotByCreation) {
@@ -2414,6 +2478,16 @@ impl Run {
                 to_lost: if told { *to_lost } else { 0 },
             });
         }
+        // 19 (H of 22:30): a position K1 could not cover in full, left outside.
+        for (mk, t, short) in std::mem::take(&mut self.x2.shorts) {
+            let pool = &self.m.markets[&mk];
+            events.push(Event2::CoverShort {
+                market: mk,
+                token: [pool.base, pool.quote][t],
+                short,
+                time: self.time,
+            });
+        }
         // 10: the covered positions in the order covered, then the sender's (and any other that changed).
         let covered: Vec<(String, u32)> = self
             .x2
@@ -2480,6 +2554,17 @@ impl Run {
                 borrow_since: is.borrow_since,
             });
         }
+        // 18: what the action did not move (E of 22:30), in the order asked.
+        for (action, market, token, amount, order) in std::mem::take(&mut self.x2.waits) {
+            events.push(Event2::CoversFirst {
+                account: self.sender.clone(),
+                market,
+                action,
+                token,
+                amount,
+                order,
+            });
+        }
         More {
             events,
             take: self.x2.take,
@@ -2490,6 +2575,7 @@ impl Run {
             losses: std::mem::take(&mut self.x2.losses),
             forgone: std::mem::take(&mut self.x2.forgone),
             clock: self.x2.clock_k1,
+            out: self.x2.out_k1,
         }
     }
 }

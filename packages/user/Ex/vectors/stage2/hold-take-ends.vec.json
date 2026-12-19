@@ -2,7 +2,7 @@
   "v": 1,
   "name": "hold-take-ends",
   "rules": ["K1", "K3", "9", "12", "15", "14"],
-  "note": "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)",
+  "note": "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of 2,000 quote atoms out of her own margin row, which holds 1,000 and owes nothing, is `insufficient funds`, and so is her `withdrawMargin` of them: these actions make K1's cover steps first (run 5, the 22:30 decision, E), a request that is wrong in itself is still refused, and a refusal undoes the covers it made: all three are still outside. (What is taken out while somebody is outside: `hold-take-out`.) (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` of the 2,000 is `insufficient funds` again, and the cover it made of the third is undone with it. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -603,8 +603,8 @@
         ]
       }
     },
-    { "time": 87417, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
-    { "time": 87417, "sender": "alice", "action": "withdrawMargin", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
+    { "time": 87417, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "2000" }, "expect": { "refused": "insufficient funds" } },
+    { "time": 87417, "sender": "alice", "action": "withdrawMargin", "args": { "market": 1, "token": 2, "amount": "2000" }, "expect": { "refused": "insufficient funds" } },
     {
       "time": 87418,
       "sender": "alice",
@@ -685,7 +685,7 @@
         ]
       }
     },
-    { "time": 87418, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
+    { "time": 87418, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "2000" }, "expect": { "refused": "insufficient funds" } },
     {
       "time": 87418,
       "sender": "bob",

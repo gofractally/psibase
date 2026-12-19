@@ -560,15 +560,56 @@ impl Run {
         self.m.free_order(id)
     }
 
-    /// 7L: `cancel` of a lendable order.
-    pub(crate) fn leave2(&self, id: u64) -> R<()> {
+    /// 7L: `cancel` of a lendable order. Answers whether it leaves.
+    /// E of 22:30: K1 FIRST (after the action's clock step), as before a trade's own legs;
+    /// if the order is then still held (`held2`: somebody owing the token it offers is
+    /// outside), the action is ACCEPTED WITH NOTHING MOVED: the covers stand and event 18
+    /// says so. PLANTED (TakeOutRefused): the rule before: no K1, refused `covers come first`.
+    pub(crate) fn leave2(&mut self, id: u64) -> R<bool> {
         if !self.free2(id) && !self.f().has(Fault::LeaveNotFree) {
             return no("notice needed");
         }
-        if self.held2(id) {
-            return no("covers come first");
+        let Some(mk) = self.m.s2.lend_orders.get(&id).map(|lo| lo.key.0) else {
+            return Ok(true);
+        };
+        if self.f().has(Fault::TakeOutRefused) {
+            if self.held2(id) {
+                return no("covers come first");
+            }
+            return Ok(true);
         }
-        Ok(())
+        self.clock_step(mk)?;
+        self.k1_out(mk)?;
+        if self.held2(id) {
+            self.x2.waits.push((3, mk, 0, 0, id));
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// `cancelAll` (E of 22:30): K1 first where the sender has a lend order in the market;
+    /// answers how many of his free lend orders are held and stay (event 18 for each).
+    pub(crate) fn hold_all2(&mut self, mk: u32) -> R<usize> {
+        let mine: Vec<u64> = self
+            .m
+            .s2
+            .lend_orders
+            .iter()
+            .filter(|(_, lo)| lo.key.0 == mk && lo.owner == self.sender)
+            .map(|(id, _)| *id)
+            .collect();
+        if mine.is_empty() || self.f().has(Fault::TakeOutRefused) {
+            return Ok(0);
+        }
+        self.k1_out(mk)?;
+        let mut held = 0;
+        for id in mine {
+            if self.free2(id) && self.held2(id) {
+                self.x2.waits.push((4, mk, 0, 0, id));
+                held += 1;
+            }
+        }
+        Ok(held)
     }
 
     /// K1a (run 5, the coordinator's 21:00 decision, point 2): an order of

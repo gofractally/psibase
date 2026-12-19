@@ -810,7 +810,7 @@ impl Run {
             };
             let mut covered = p.ds[t] > 0 && !self.m.inside_position(mk, &p);
             if covered {
-                covered = self.cover_step(&who, mk, t, p)?;
+                covered = !self.left_outside(&who, mk, t, &p) && self.cover_step(&who, mk, t, p)?;
             }
             self.x2.covering = None;
             if covered {
@@ -818,6 +818,35 @@ impl Run {
             }
         }
         Ok(false)
+    }
+
+    /// H of 22:30, THE SERVICE'S RULE, in the model behind `s2.no_booking` (a state made by
+    /// hand): a position K1 cannot cover in full is LEFT OUTSIDE. Whether a cover step of
+    /// this position would reach K5's cap or K6 is found by a trial of the step; if so no
+    /// step is made, and event 19 says what the sale of all its collateral would leave
+    /// unpaid. PLANTED (ShortBooked): the step is made, and K6 books.
+    fn left_outside(&mut self, who: &str, mk: u32, t: usize, p: &Position) -> bool {
+        if !self.m.s2.no_booking || self.f().has(Fault::ShortBooked) {
+            return false;
+        }
+        let mut trial = self.m.run(self.time, &self.sender);
+        trial.x2.trial = true;
+        trial.x2.covering = Some((who.to_string(), mk));
+        trial.x2.to_pot = self.x2.to_pot;
+        if !matches!(trial.cover_step(who, mk, t, p.clone()), Ok(true)) {
+            return false;
+        }
+        let Some(c) = trial.x2.covers.last() else {
+            return false;
+        };
+        let due = mul_div_floor(c.sold, self.par(mk).penalty_ppm as u64, PPM) as u64;
+        if c.loss == 0 && c.penalty >= due {
+            return false;
+        }
+        if !self.x2.shorts.iter().any(|s| s.0 == mk && s.1 == t) {
+            self.x2.shorts.push((mk, t, c.loss));
+        }
+        true
     }
 
     /// K1: before a trade, up to `covers_per_action` cover steps. Run 4
@@ -834,6 +863,17 @@ impl Run {
             !self.f().has(Fault::PayBackCoversOwn)
         };
         self.k1_steps(mk, pass_own)
+    }
+
+    /// E of 22:30: K1 before something is taken out of a margin row or a lend order, the
+    /// sender's own position covered like any other. Its transfers and steps are counted
+    /// apart (`More::out`), so the action's own row of section 6 stays exact.
+    pub(crate) fn k1_out(&mut self, mk: u32) -> R<u32> {
+        let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
+        let n = self.k1(mk, true)?;
+        self.x2.out_k1.0 += self.transfers.len() - sent;
+        self.x2.out_k1.1 += self.x2.covers.len() - steps;
+        Ok(n)
     }
 
     /// K1's steps: up to `covers_per_action` in the action, the clock's counted.
@@ -951,7 +991,7 @@ impl Run {
             if p.ds[t] > 0 {
                 self.x2.ahead = Some(action.clone());
                 self.x2.to_pot = true;
-                covered = self.cover_step(&who, mk, t, p)?;
+                covered = !self.left_outside(&who, mk, t, &p) && self.cover_step(&who, mk, t, p)?;
                 self.x2.ahead = None;
                 self.x2.to_pot = false;
             }
@@ -1656,7 +1696,8 @@ impl Run {
         // made AHEAD of an action's legs (K1b) pays no reward: its penalty goes whole to the
         // fee pot of the pool, never to the sender whose action causes the cover.
         // PLANTED (AheadPaysSender): the sender is paid, as for any cover (the rule before).
-        let reward = if std::mem::take(&mut self.x2.to_pot) && !f.has(Fault::AheadPaysSender) {
+        let ahead = std::mem::take(&mut self.x2.to_pot);
+        let reward = if ahead && !f.has(Fault::AheadPaysSender) {
             0
         } else {
             mul_div_floor(penalty, par.cover_reward_ppm as u64, PPM) as u64
@@ -1723,6 +1764,21 @@ impl Run {
             me
         };
         let sender = Address::spot(&self.sender);
+        // PLANTED (AheadFromPot; made for tests/adv.rs, `adv_weakest_nobody_else_below`): a
+        // cover made ahead of an action's legs pays the sender of that action the pool's
+        // whole fee pot of the collateral token: a third party pays for the push.
+        if ahead && f.has(Fault::AheadFromPot) {
+            let m = self.mk(mk);
+            let pot = if c == 0 { &mut m.fx } else { &mut m.fy };
+            let gift = std::mem::take(pot);
+            self.send(
+                tokens[c],
+                Address::pool(mk),
+                sender.clone(),
+                gift,
+                deal("reward"),
+            )?;
+        }
         // PLANTED (RewardInTwo): the reward's last atom apart, one transfer more than
         // section 6 allows a cover step (the figures are right; only the bound sees it).
         if f.has(Fault::RewardInTwo) && reward > 1 {
@@ -1798,12 +1854,6 @@ impl Run {
         d.ds -= *ds;
         *ds = 0;
         let mut left = drop;
-        if f.has(Fault::LossFromOwed) {
-            // PLANTED: the lenders' interest pays first.
-            let from = left.min(d.owed);
-            d.owed -= from;
-            left -= from;
-        }
         let m = self.m.markets.get_mut(&mk).expect("market");
         let floor = if t == 0 { min_x(m.bp) as u64 } else { MIN_Y };
         let (pot, reserve) = if t == 0 {

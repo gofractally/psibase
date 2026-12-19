@@ -930,6 +930,8 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
         // counted and what the move brought together (run 4 (vi)); a move
         // out is a counted deposit's repayment and the move (section 6).
         Action::ToMargin { .. } => 2 + kc,
+        // E of 22:30: a move out makes K1's cover steps first (the count it shares with
+        // the clock's); they are counted apart (`More::out`), and its own row stands.
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2 + kc,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1 + kc,
@@ -952,6 +954,8 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
                     .and_then(|l| l.gens.get(&o.g))
                     .is_some_and(|g| !g.open && g.n == 1 && g.final_r > 0)
             });
+            // E of 22:30: `cancel` of a lend order makes K1's cover steps first; they are
+            // counted apart (`More::out`), and the 4 (5) stand.
             4 + kept as usize + kc
         }
         Action::Two(a) => match a {
@@ -1490,12 +1494,35 @@ pub fn check_step(
                 "I13: the clock's K1 sent {sent} transfers ({looks} of them looks' repayments) in {steps} cover steps; at most {of_steps} and 2"
             ));
         }
+        // E of 22:30: K1 before something is taken out, counted the same way: its transfers
+        // follow the clock's.
+        let (sent2, steps2) = out.more.out;
+        let looks2 = out
+            .transfers
+            .iter()
+            .skip(sent)
+            .take(sent2)
+            .filter(|t| t.data.w == "repay" && t.from.is_margin())
+            .count();
+        let of_steps2: usize = out
+            .more
+            .covers
+            .iter()
+            .skip(steps)
+            .take(steps2)
+            .map(|c| lc + 2 + (c.raised > c.debt) as usize + (c.reward > 0) as usize)
+            .sum();
+        if looks2 > 2 || sent2 - looks2 > of_steps2 {
+            return fail(format!(
+                "I13: K1 before a taking out sent {sent2} transfers ({looks2} of them looks' repayments) in {steps2} cover steps; at most {of_steps2} and 2"
+            ));
+        }
         let shared = matches!(action, Action::Take { mode, .. } if *mode != 0)
             || matches!(action, Action::Two(Action2::PayBack { .. }));
         let own = if shared {
             out.transfers.len()
         } else {
-            out.transfers.len() - sent
+            out.transfers.len() - sent - sent2
         };
         if own > most {
             return fail(format!(
