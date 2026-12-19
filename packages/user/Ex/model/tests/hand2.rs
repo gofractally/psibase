@@ -3119,3 +3119,393 @@ fn k1_takes_turns() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// What the step check says of a vector's step `n` when it is played with `faults` planted
+/// on the state the plain rules leave before it (`Err`: the step was refused, its text).
+fn checked(name: &str, n: usize, faults: Faults) -> Result<Result<(), String>, String> {
+    let v = file(name);
+    let step = &v["steps"][n];
+    let mut before = at(name, n, Faults::NONE);
+    before.faults = faults;
+    let act = vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
+    let (after, out) = played(name, n, faults)?;
+    Ok(ex_model::check::check_step(
+        &before,
+        step["sender"].as_str().unwrap(),
+        &act,
+        &after,
+        &out,
+    ))
+}
+
+/// An entry in proportion made on a state: what it answers, or its refusal.
+fn enter_in(
+    m: &Model,
+    time: u32,
+    (token, amount, at_most): (u32, u64, u64),
+) -> Result<ex_model::model::EnterResult, String> {
+    let action = Action::EnterInProportion {
+        market: 1,
+        token,
+        amount,
+        at_most,
+    };
+    m.step(time, "alice", &action).map(|(_, o)| match o.result {
+        Answer::Enter(r) => r,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// Rule 4c under stage 2 (run 5, the coordinator's points 1 to 3), AT THE CROWD STATE: the
+/// entry makes the action's clock step and K1 FIRST and reads its figure from the rows they
+/// leave. Vector `proportion-enter-crowd`: three longs outside; alice's `poke` covers two
+/// (carol, dave); bob is still outside. Erin reads 98,909,115 quote for 1,000,000 base and
+/// 1,011,030 base for 100,000,000 quote.
+/// FROM QUOTE with `atMost` 1,011,030: the entry's own cover of bob sells his base into the
+/// pool, the figure of base is 1,012,190: `too much`, and bob's cover does not stand.
+/// FROM BASE with `atMost` 98,909,115: the same cover is made by the entry (576,321 base sold
+/// for 56,970,260 quote; 577,186 leave bob's margin row for the pool with the fee 577 and the
+/// pot's 288 of the penalty 576; the reward 288 to alice), the figure of quote fell, and the
+/// entry itself sells and buys nothing: 993,948 shares for (1,000,000, 98,795,627), every
+/// trade field 0, `returned` 0, five transfers: the cover's two, then the entry's three.
+/// Then a read of 1,012,190 and the entry from quote with it: exact, three transfers.
+#[test]
+fn an_entry_in_proportion_makes_its_clock_step_and_covers_first() {
+    let name = "proportion-enter-crowd";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (refused_one, made, last) = (n - 4, n - 3, n - 1);
+    assert_eq!(v["steps"][n - 7]["action"], "poke");
+    assert_eq!(
+        [n - 6, n - 5, n - 2].map(|i| num(result(&v, i))),
+        [98_909_115, 1_011_030, 1_012_190]
+    );
+    // The third is outside when the entries come; the refused entry's cover does not stand.
+    assert_eq!(outside_of(&at(name, refused_one, Faults::NONE)), ["bob"]);
+    assert_eq!(refused(&v, refused_one), "too much");
+    assert_eq!(outside_of(&at(name, made, Faults::NONE)), ["bob"]);
+    // The entry that is made covers him first.
+    let (after, out) = played(name, made, Faults::NONE).unwrap();
+    assert!(outside_of(&after).is_empty());
+    assert_eq!(
+        steps_of(&out),
+        [("bob".to_string(), 576_321, 56_970_260, 576, 288)]
+    );
+    assert_eq!(
+        transfers(&v, made),
+        [
+            t("ex.bob.17.1", "ex.ex.18.1", 1, "577186"),
+            t("ex.bob.17.1", "ex.alice.16.0", 1, "288"),
+            t("ex.alice.16.0", "ex.ex.18.1", 1, "1000000"),
+            t("ex.alice.16.0", "ex.ex.18.1", 2, "98795627"),
+            t("ex.ex.0.0", "ex.alice.16.0", 3, "993948"),
+        ]
+    );
+    let said = |step: usize| {
+        let r = result(&v, step);
+        (
+            [&r["shares"], &r["paidIn"]["base"], &r["paidIn"]["quote"]].map(num),
+            [
+                &r["sold"]["base"],
+                &r["sold"]["quote"],
+                &r["bought"]["base"],
+                &r["bought"]["quote"],
+                &r["fee"],
+                &r["levels"],
+                &r["returned"]["base"],
+                &r["returned"]["quote"],
+            ]
+            .map(num),
+        )
+    };
+    assert_eq!(said(made), ([993_948, 1_000_000, 98_795_627], [0; 8]));
+    assert_eq!(said(last), ([1_006_064, 1_012_189, 99_999_923], [0; 8]));
+    assert_eq!(transfers(&v, last).len(), 3);
+    let one = Faults::one;
+    // PLANTED (EnterFigureStale): the figure read before the covers is not the proportion of
+    // the rows they leave: rule 4 would convert the difference, a leg, which the entry
+    // refuses: `fault: leg` where the rule says `too much` and where it accepts.
+    for step in [refused_one, made] {
+        assert_eq!(
+            played(name, step, one(Fault::EnterFigureStale)).map(|_| ()),
+            Err("fault: leg".to_string())
+        );
+    }
+    match vector::check(&file(name), one(Fault::EnterFigureStale)) {
+        Err(vector::Trouble::Differs(text)) => assert_eq!(
+            text,
+            ".steps[22].expect.refused: expected \"too much\", the model has \"fault: leg\""
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // PLANTED (EnterNoCovers): no K1 of the entry's own. From quote it is accepted at the
+    // read's figure with bob still outside, and the check names the figure of the rows its
+    // covers leave; from base it is accepted with three transfers, and the check misses the
+    // cover's.
+    let (after, out) = played(name, refused_one, one(Fault::EnterNoCovers)).unwrap();
+    assert_eq!(
+        (outside_of(&after), out.transfers.len()),
+        (vec!["bob".to_string()], 3)
+    );
+    assert_eq!(
+        checked(name, refused_one, one(Fault::EnterNoCovers)),
+        Ok(Err(
+            "4c: accepted with 1012190 of the other token, over atMost 1011030".to_string()
+        ))
+    );
+    assert_eq!(
+        checked(name, made, one(Fault::EnterNoCovers)),
+        Ok(Err(
+            "4c: the action's transfers do not begin with those of its clock step and covers"
+                .to_string()
+        ))
+    );
+    // PLANTED (EnterGuardWholeAction): the leg guard reads the whole action, and the cover's
+    // trade trips it.
+    assert_eq!(
+        played(name, made, one(Fault::EnterGuardWholeAction)).map(|_| ()),
+        Err("fault: leg".to_string())
+    );
+    assert_eq!(
+        played(name, refused_one, one(Fault::EnterGuardWholeAction)).map(|_| ()),
+        Err("too much".to_string())
+    );
+    // PLANTED (EnterResultWithCovers): the cover's trade said in the entry's result.
+    assert_eq!(
+        checked(name, made, one(Fault::EnterResultWithCovers)),
+        Ok(Err(
+            "4c: a trade: sold Pair { base: 576321, quote: 0 }, bought Pair { base: 0, quote: 56970260 }, fee 577, levels 0"
+                .to_string()
+        ))
+    );
+    // PLANTED IN THE CHECK (CheckEnterFromBefore): compared with the figure of the rows as
+    // the action found them, the entry the rules make is not rule 4's of the two amounts.
+    assert_eq!(
+        checked(name, made, one(Fault::CheckEnterFromBefore)),
+        Ok(Err(
+            "4c: the state is not the one enterPool(1000000, 98909115) leaves".to_string()
+        ))
+    );
+    assert_eq!(checked(name, made, Faults::NONE), Ok(Ok(())));
+}
+
+/// Rule 4c under stage 2 (run 5, the coordinator's point 5): THE CLOCK STEP MOVES THE
+/// PROPORTION BETWEEN A READ AND THE ENTRY, from both tokens. `atMost` = the read's answer is
+/// refused when the figure rose and accepted when it fell.
+/// `proportion-enter-clock-long`: bob owes 503,015,076 quote at 50,000 ppm a year; the pool
+/// holds 995,000,000 base and 100,502,512,563 quote with 502,513 in the quote pot. The read:
+/// ceil(1,000,000,000 * 100,503,015,076 / 995,000,000) = 101,008,055,353. An hour's interest,
+/// 503,015,076 * 50,000 * 3,600 / (31,536,000 * 1,000,000) = 2,871, goes to the quote pot:
+/// ceil(1,000,000,000 * 100,503,017,947 / 995,000,000) = 101,008,058,239.
+/// `proportion-enter-clock-short`: carol owes 3,003,000 base; 1,003,000,000 base with 3,000 in
+/// the base pot, 99,700,897,309 quote. The read: ceil(100,000,000,000 * 1,003,003,000 /
+/// 99,700,897,309) = 1,006,012,009. An hour's interest, 17, goes to the base pot:
+/// ceil(100,000,000,000 * 1,003,003,017 / 99,700,897,309) = 1,006,012,027.
+#[test]
+fn the_clock_step_moves_the_proportion_between_a_read_and_the_entry() {
+    // (name; the token whose entry is refused, its amount, the read, the figure an hour on;
+    // the other token's read; what the accepted entry says: shares, base, quote)
+    for (name, up, down, said) in [
+        (
+            "proportion-enter-clock-long",
+            (1, 1_000_000_000, 101_008_055_353u64, 101_008_058_239u64),
+            990_020_050u64,
+            [994_994_996, 990_020_022, 99_999_999_941],
+        ),
+        (
+            "proportion-enter-clock-short",
+            (2, 100_000_000_000, 1_006_012_009, 1_006_012_027),
+            99_402_391_927,
+            [997_005_974, 1_000_000_000, 99_402_390_231],
+        ),
+    ] {
+        let v = run(name);
+        let n = v["steps"].as_array().unwrap().len();
+        let (rose, fell) = (n - 4, n - 3);
+        let reads = [n - 6, n - 5].map(|i| num(result(&v, i)) as u64);
+        let (read_up, read_down) = if up.0 == 1 {
+            (reads[0], reads[1])
+        } else {
+            (reads[1], reads[0])
+        };
+        assert_eq!((read_up, read_down), (up.2, down), "{name}");
+        // The figure rose: refused. It fell: accepted, no leg, at most (amount, figure).
+        assert_eq!(refused(&v, rose), "too much", "{name}");
+        let r = result(&v, fell);
+        assert_eq!(
+            [&r["shares"], &r["paidIn"]["base"], &r["paidIn"]["quote"]].map(num),
+            said,
+            "{name}"
+        );
+        assert_eq!(
+            [&r["sold"]["base"], &r["sold"]["quote"], &r["fee"]].map(num),
+            [0, 0, 0]
+        );
+        assert_eq!(transfers(&v, fell).len(), 3);
+        // The figure of the entry, to the atom: one under it is `too much`, it is accepted.
+        let m = at(name, rose, Faults::NONE);
+        assert_eq!(
+            enter_in(&m, 4604, (up.0, up.1, up.3 - 1)).map(|_| ()),
+            Err("too much".to_string()),
+            "{name}"
+        );
+        let r = enter_in(&m, 4604, (up.0, up.1, up.3)).unwrap();
+        assert_eq!((r.sold, r.bought, r.fee), Default::default(), "{name}");
+        // PLANTED (EnterFigureStale): the figure read before the clock step is accepted as
+        // within `atMost` and is not the proportion of the rows the clock step leaves.
+        assert_eq!(
+            played(name, rose, Faults::one(Fault::EnterFigureStale)).map(|_| ()),
+            Err("fault: leg".to_string()),
+            "{name}"
+        );
+        assert!(matches!(
+            vector::check(&file(name), Faults::one(Fault::EnterFigureStale)),
+            Err(vector::Trouble::Differs(_))
+        ));
+        // PLANTED IN THE CHECK (CheckEnterFromBefore): the entry the rules make is refused
+        // its pass.
+        assert!(
+            matches!(checked(name, fell, Faults::one(Fault::CheckEnterFromBefore)), Ok(Err(text)) if text.starts_with("4c: the state is not the one enterPool(")),
+            "{name}"
+        );
+    }
+}
+
+/// Rule 4c under stage 2 and 4n: an entry in proportion nets against the exit queue first,
+/// as `enterPool`. Vector `proportion-enter-netted`: alice waits with 50,000,000 shares of a
+/// pool of 100,000,000 (100,000,000 base, 10,000,000,000 quote). Bob enters 1,000,000 base
+/// in proportion: his result is what it is with nobody waiting (1,000,000 shares for
+/// (1,000,000, 100,000,000)); 1,000,000 of the waiting shares are retired at once, so the
+/// pool has the shares and reserves it had, 49,000,000 wait, and no `poolChanged` is sent.
+/// Carol's entry from 6,000,000,000 quote is minted 60,000,000 and retires the other
+/// 49,000,000: the pool ends at 111,000,000 shares.
+#[test]
+fn an_entry_in_proportion_nets_against_the_exit_queue() {
+    let name = "proportion-enter-netted";
+    let v = run(name);
+    let said = |step: usize| {
+        let r = result(&v, step);
+        [&r["shares"], &r["paidIn"]["base"], &r["paidIn"]["quote"]].map(num)
+    };
+    assert_eq!(said(2), [1_000_000, 1_000_000, 100_000_000]);
+    assert_eq!(said(3), [60_000_000, 60_000_000, 6_000_000_000]);
+    let pool = |steps: usize, faults: Faults| {
+        let m = at(name, steps, faults);
+        let p = &m.markets[&1];
+        (p.x, p.y, p.t)
+    };
+    assert_eq!(
+        pool(3, Faults::NONE),
+        (100_000_000, 10_000_000_000, 100_000_000)
+    );
+    assert_eq!(
+        pool(4, Faults::NONE),
+        (111_000_000, 11_100_000_000, 111_000_000)
+    );
+    let names = |step: usize| -> Vec<String> {
+        expect(&v, step)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(2), ["queueChanged"]);
+    // PLANTED (EnterNotNetted): nothing is retired; the pool keeps his shares on top.
+    let planted = Faults::one(Fault::EnterNotNetted);
+    assert_eq!(pool(3, planted), (101_000_000, 10_100_000_000, 101_000_000));
+    assert_eq!(
+        checked(name, 2, planted),
+        Ok(Err(
+            "4c: the state is not the one enterPool(1000000, 100000000) leaves".to_string()
+        ))
+    );
+    // PLANTED (QueueEventDifference): the state is the rule's and event 12 is not: what
+    // stage 2 says of the action is compared too.
+    assert_eq!(
+        checked(name, 2, Faults::one(Fault::QueueEventDifference)),
+        Ok(Err(
+            "4c: what stage 2 says of the action (its covers, its events 7 and up) is not what its clock step, its covers and enterPool(1000000, 100000000) make".to_string()
+        ))
+    );
+}
+
+/// Rule 4c under stage 2 (run 5, the coordinator's point 6), AT THE BOUND OF THE BAND. Vector
+/// `proportion-enter-band-edge`, one block, nobody owing: alice's sale leaves the pool at the
+/// band's lower edge; the read says 97,498,774 quote for 1,000,000 base; bob's buy takes the
+/// pool to the upper edge (he pays 2,500,195,225 quote, the fee 2,500,196 to the quote pot,
+/// which then holds 101,244,783,818 with the reserve). The figure is then 102,501,210:
+/// 97,498,774 * 1,025,000 / 975,000 = 102,498,711 by the band, and the fee's
+/// 102,498,711 * 1,000 * 2,500,195,225 / (1,000,000 * 101,244,783,818) = 2,531 on top:
+/// 102,501,242 to the band's own rounding. The bound stated to a caller, the band's ratio
+/// and the whole fee: floor(97,498,774 * 1,025,000 * 1,001,000 / (975,000 * 1,000,000)) + 1
+/// = 102,601,210.
+#[test]
+fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
+    let name = "proportion-enter-band-edge";
+    let v = run(name);
+    assert_eq!(num(result(&v, 2)), 97_498_774);
+    assert_eq!(num(&result(&v, 1)["stopped"]), 3);
+    assert_eq!(
+        [
+            &result(&v, 4)["quote"],
+            &result(&v, 4)["fee"],
+            &result(&v, 4)["stopped"]
+        ]
+        .map(num),
+        [2_500_195_225, 2_500_196, 3]
+    );
+    assert_eq!(refused(&v, 5), "too much");
+    assert_eq!(v["steps"][6]["args"]["atMost"], "102601210");
+    assert_eq!(num(&result(&v, 6)["paidIn"]["quote"]), 102_501_132);
+    // The figure, to the atom, and under the band's ratio with the fee of what bob paid.
+    let m = at(name, 5, Faults::NONE);
+    assert_eq!(
+        enter_in(&m, 1001, (1, 1_000_000, 102_501_209)).map(|_| ()),
+        Err("too much".to_string())
+    );
+    assert!(enter_in(&m, 1001, (1, 1_000_000, 102_501_210)).is_ok());
+    // PLANTED (BandTwice: the band at 5%): bob's buy ends further and the bound is not
+    // kept: the entry with `atMost` at the bound is `too much`.
+    let wide = at(name, 5, Faults::one(Fault::BandTwice));
+    let mut plain = wide.clone();
+    plain.faults = Faults::NONE;
+    assert_eq!(
+        enter_in(&plain, 1001, (1, 1_000_000, 102_601_210)).map(|_| ()),
+        Err("too much".to_string())
+    );
+}
+
+/// Rule 4c under stage 2 (run 5, the coordinator's point 4): what an entry in proportion
+/// refuses before anything of stage 2 (`no market`, `not this market's token`, `zero amount`)
+/// comes before its clock step and covers. A STATE BY HAND, the only kind where the clock
+/// step itself refuses: `proportion-enter-clock-long` before the hour, the quote pot set to
+/// the end of a u64, so the hour's interest does not fit: the clock step is `overflow`.
+/// PLANTED (EnterClockBeforeChecks): the clock step first: `overflow` where the rule says
+/// `not this market's token` and `zero amount`.
+#[test]
+fn an_entry_in_proportion_refuses_its_question_before_its_clock_step() {
+    let name = "proportion-enter-clock-long";
+    let n = file(name)["steps"].as_array().unwrap().len();
+    let ask = |faults: Faults, market: u32, token: u32, amount: u64| {
+        let mut m = at(name, n - 4, Faults::NONE);
+        m.markets.get_mut(&1).unwrap().fy = u64::MAX - 100;
+        m.faults = faults;
+        let action = Action::EnterInProportion {
+            market,
+            token,
+            amount,
+            at_most: u64::MAX,
+        };
+        m.step(4604, "alice", &action).map(|_| ()).unwrap_err()
+    };
+    let planted = Faults::one(Fault::EnterClockBeforeChecks);
+    assert_eq!(ask(Faults::NONE, 9, 1, 5), "no market");
+    assert_eq!(ask(Faults::NONE, 1, 9, 5), "not this market's token");
+    assert_eq!(ask(Faults::NONE, 1, 1, 0), "zero amount");
+    assert_eq!(ask(Faults::NONE, 1, 2, 0), "zero amount");
+    assert_eq!(ask(Faults::NONE, 1, 1, 5), "overflow");
+    assert_eq!(ask(planted, 1, 9, 5), "overflow");
+    assert_eq!(ask(planted, 1, 1, 0), "overflow");
+    assert_eq!(ask(planted, 1, 2, 0), "overflow");
+}

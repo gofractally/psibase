@@ -2440,6 +2440,157 @@ fn covers() -> Vec<(String, Value)> {
         })
         .done(),
     );
+    // Run 5, rule 4c under stage 2 (the coordinator's six points): the entry
+    // `enterInProportion` makes its clock step and covers first and reads its figure then.
+    out.push(
+        long(
+            long(
+                long(
+                    s2("proportion-enter-crowd", &["4c", "4b", "4", "C1", "K1", "K1a", "19"], "Rule 4c under stage 2, AT THE CROWD STATE (three outside, two covered per action; the state of `proportion-after-poke-crowd`): `enterInProportion` makes the action's clock step and K1 FIRST and reads its figure from the rows they leave. Bob, carol and dave are long at their line; alice sells the pool down and a day passes: all three are outside. (1) Erin reads as the block begins (the clock not stepped). (2) Alice's `poke`: the clock step charges the interest and its K1 covers two of the three; the third is still outside. (3), (4) Erin reads for 1,000,000 base and for 100,000,000 quote, same block. (5) Alice enters FROM QUOTE with 100,000,000 and `atMost` = the read's answer: her entry's own K1 would cover the third long first (base is sold into the pool: the base row rises, the quote row falls), so the figure of base ROSE over the read's: `too much`, and nothing stands, the cover included: the same entry is refused again until somebody's action makes that cover. (6) Alice enters FROM BASE with 1,000,000 and `atMost` = the read's answer: the same cover is made by the entry, the figure of quote FELL: accepted; the third cover is the entry's (event 13 and the cover's own trade, its reward to alice), and the entry itself sells nothing and buys nothing: `sold`, `bought`, `fee`, `levels` are 0, `returned` 0, `paidIn` at most (amount, figure). The entry is never stopped (no legs for K1a). (7), (8) Erin reads for quote again and alice enters from quote with that answer, nobody outside: exact. (Planted: the figure read before the covers; no K1 of the entry's own; a cover's trade tripping the entry's leg guard; a cover's trade said in the entry's result.)", DEBT)
+                        .usual()
+                        .step("alice", post(1, SELL, 100_000_000, p(801))),
+                    "bob",
+                    10_000_000,
+                    5_000_000,
+                ),
+                "carol",
+                10_000_000,
+                5_000_000,
+            ),
+            "dave",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("carol", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("carol", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("dave", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("dave", to_spot(1, 1, n))]
+        })
+        .same()
+        .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .step("alice", poke(1))
+        .same()
+        .then(|v| {
+            let m = v.model();
+            let quote = m.in_proportion(1, 1, 1_000_000).expect("the read");
+            let base = m.in_proportion(1, 2, 100_000_000).expect("the read");
+            vec![
+                ("erin", proportion(1, 1, 1_000_000)),
+                ("erin", proportion(1, 2, 100_000_000)),
+                ("alice", enter_in(1, 2, 100_000_000, base)),
+                ("alice", enter_in(1, 1, 1_000_000, quote)),
+            ]
+        })
+        .same()
+        .then(|v| {
+            let base = v.model().in_proportion(1, 2, 100_000_000).expect("the read");
+            vec![
+                ("erin", proportion(1, 2, 100_000_000)),
+                ("alice", enter_in(1, 2, 100_000_000, base)),
+            ]
+        })
+        .done(),
+    );
+    // (5): the clock step alone moves the proportion between a read and the entry.
+    for (name, note, short_side) in [
+        ("proportion-enter-clock-long", "Rule 4c under stage 2, THE CLOCK STEP BETWEEN A READ AND THE ENTRY, where QUOTE is owed. Bob is long (he owes quote) and stays inside his line throughout: no cover. (1), (2) Erin reads for 1,000,000,000 base and for 100,000,000,000 quote in the block of bob's take. An hour passes. (3) Alice enters from BASE with `atMost` = the read's answer: her entry's clock step puts the pool's part of the hour's interest in the QUOTE pot, so the figure of quote ROSE: `too much`. (4) She enters from QUOTE with `atMost` = the read's answer, same block: the same clock step (a refused action changed nothing), the figure of base FELL: accepted, no leg, `paidIn` at most (amount, figure). (5), (6) Erin reads for base again and alice enters from base with that answer, same block: exact. (Planted: the figure read before the clock step: (3) is not `too much`.)", false),
+        ("proportion-enter-clock-short", "Rule 4c under stage 2, THE CLOCK STEP BETWEEN A READ AND THE ENTRY, where BASE is owed: the mirror of `proportion-enter-clock-long`. Carol is short (she owes base) and stays inside her line: no cover. (1), (2) Erin reads for 1,000,000,000 base and for 100,000,000,000 quote in the block of carol's take. An hour passes. (3) Alice enters from QUOTE with `atMost` = the read's answer: her entry's clock step puts the pool's part of the hour's interest in the BASE pot, so the figure of base ROSE: `too much`. (4) She enters from BASE with `atMost` = the read's answer, same block: the figure of quote FELL: accepted, no leg. (5), (6) Erin reads for quote again and alice enters from quote with that answer: exact.", true),
+    ] {
+        let v = s2(name, &["4c", "4b", "4", "C1", "C4"], note, DEBT).usual();
+        let v = if short_side {
+            short(v, "carol", 1_000_000_000, 3_000_000)
+        } else {
+            long(v, "bob", 10_000_000, 5_000_000)
+        };
+        let m = v.model();
+        let quote = m.in_proportion(1, 1, 1_000_000_000).expect("the read");
+        let base = m.in_proportion(1, 2, 100_000_000_000).expect("the read");
+        // The token whose figure rises: the other one of the token that is owed.
+        let (rises, falls) = if short_side {
+            (enter_in(1, 2, 100_000_000_000, base), enter_in(1, 1, 1_000_000_000, quote))
+        } else {
+            (enter_in(1, 1, 1_000_000_000, quote), enter_in(1, 2, 100_000_000_000, base))
+        };
+        out.push(
+            v.same()
+                .step("erin", proportion(1, 1, 1_000_000_000))
+                .same()
+                .step("erin", proportion(1, 2, 100_000_000_000))
+                .wait(3_600)
+                .step("alice", rises)
+                .same()
+                .step("alice", falls)
+                .same()
+                .then(|v| {
+                    let m = v.model();
+                    if short_side {
+                        let n = m.in_proportion(1, 2, 100_000_000_000).expect("the read");
+                        vec![
+                            ("erin", proportion(1, 2, 100_000_000_000)),
+                            ("alice", enter_in(1, 2, 100_000_000_000, n)),
+                        ]
+                    } else {
+                        let n = m.in_proportion(1, 1, 1_000_000_000).expect("the read");
+                        vec![
+                            ("erin", proportion(1, 1, 1_000_000_000)),
+                            ("alice", enter_in(1, 1, 1_000_000_000, n)),
+                        ]
+                    }
+                })
+                .done(),
+        );
+    }
+    // 4n: an entry in proportion nets against the exit queue first, as `enterPool`.
+    out.push(
+        s2("proportion-enter-netted", &["4c", "4n", "18s", "I5'", "I12"], "Rule 4c under stage 2 and 4n: new money nets first, as for `enterPool` (the state of `exit-net-entry`). Alice waits with 50,000,000 shares. (1) Bob enters in proportion from BASE with 1,000,000: he is minted the shares the two amounts pay for and his result says them and `paidIn`, as with nobody waiting; at once a slice of as many of the waiting shares is retired at the pool's value per share then, and the pool ends with the shares, reserves and price it had before he came (to the rounding of his entry); alice's money is put aside for her claim. (2) Carol enters in proportion from QUOTE with 6,000,000,000 and no bound: more than is waiting: every waiting share is retired and the generation closes. (3) Alice claims. No trade anywhere. (Planted: an entry in proportion that does not net.)", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .then(|v| {
+                let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+                vec![("bob", enter_in(1, 1, 1_000_000, n))]
+            })
+            .same()
+            .step("carol", enter_in(1, 2, 6_000_000_000, u64::MAX))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+    // (6): the bound of the band, for trade through the pool between a read and the entry.
+    out.push(
+        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE BAND (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, with nobody outside their line, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (from one edge of the band to the other: 1,025,000 / 975,000), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). Nobody owes anything here: no cover, no interest. ONE BLOCK: (1) alice sells base until the band stops her (the pool at the band's lower edge); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the band stops him (the pool at the upper edge); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,025,000 / 975,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the read's answer times 1,025,000 / 975,000 and the fee of bob's one crossing (a fortieth of `feePpm`), to the atom of the band's own rounding; (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (What has NO bound of this kind is written at rule 4c in actions-2.md: a cover step's legs are not bounded by the band, and the fees of trade through levels are bounded by the book alone.)", DEBT)
+            .usual()
+            .step("alice", take(1, SELL, 500_000_000, ANY_SELL, 0))
+            .same()
+            .then(|v| {
+                let m = v.model();
+                let quote = m.in_proportion(1, 1, 1_000_000).expect("the read");
+                let base = m.in_proportion(1, 2, 100_000_000).expect("the read");
+                // The bound: (PPM + speed) / (PPM - speed) * (PPM + fee) / PPM, and the atom.
+                let most = (quote as u128 * 1_025_000 * 1_001_000 / (975_000u128 * 1_000_000)) as u64 + 1;
+                vec![
+                    ("erin", proportion(1, 1, 1_000_000)),
+                    ("erin", proportion(1, 2, 100_000_000)),
+                    ("bob", take(1, BUY, 500_000_000, ANY_BUY, 0)),
+                    ("alice", enter_in(1, 1, 1_000_000, quote)),
+                    ("alice", enter_in(1, 1, 1_000_000, most)),
+                    ("alice", enter_in(1, 2, 100_000_000, base)),
+                ]
+            })
+            .done(),
+    );
     out.push(
         margins(
             long(

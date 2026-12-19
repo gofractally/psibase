@@ -108,6 +108,14 @@ faults! {
     EnterProportionAtMostIgnored = "proportion-enter", "atMost of enterInProportion not tested";
     EnterProportionReturnedKept = "proportion-enter", "enterInProportion answers rule 4's `returned` instead of nothing";
     EnterProportionLegNotRefused = "", "enterInProportion does not refuse a leg (with EnterProportionTakesAtMost: a silent sale)";
+    // Rule 4c under stage 2 (run 5, the coordinator's six points).
+    EnterFigureStale = "proportion-enter", "enterInProportion reads its figure before the action's clock step and covers (stage 2): the entry is made with a figure of rows that have moved";
+    EnterNoCovers = "proportion-enter", "enterInProportion makes its clock step and no K1 of its own before the figure (stage 2): a position a poke left outside is not covered by the entry";
+    EnterGuardWholeAction = "proportion-enter", "enterInProportion's leg guard reads the whole action (stage 2): a cover's trade in it is refused `fault: leg`";
+    EnterResultWithCovers = "proportion-enter", "enterInProportion reports its covers' trade in its own result (stage 2): sold, bought and fee are not 0";
+    EnterNotNetted = "proportion-enter", "an entry in proportion does not net against the exit queue first (4n, stage 2)";
+    EnterClockBeforeChecks = "", "enterInProportion makes its clock step and covers before `no market`, `not this market's token` and `zero amount` (stage 2; held by tests/hand2.rs)";
+    CheckEnterFromBefore = "", "IN THE STEP CHECK: an entry in proportion is compared with the figure of the rows as the action found them, before its clock step and covers (stage 2; held by tests/hand2.rs)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";

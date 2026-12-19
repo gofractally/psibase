@@ -4283,6 +4283,99 @@ each about 40 minutes at the 2.25 s a seed measured here on 20 seeds):
   (1,120 streams; about 30 minutes).
 - the walks (about 100 s; run here): `cargo test --test adv adv_leavers_wait -- --ignored --nocapture`.
 
+### 19 Dec: the merge of claude/exchange at ccd3b134ea: rule 4c's entry `enterInProportion` under stage 2 (the coordinator's six points; the bound)
+
+Stage 1's rule 4c came with the merge (commit b0d0b8889e): `enterInProportion(market, token,
+amount, atMost) -> EnterResult`, rule 4's entry of `amount` of one token and of rule 4b's
+figure of the other, refused `too much` over `atMost`, with no trade ever. The coordinator's
+six points for stage 2 are at rule 4 in actions-2.md (a `COORDINATOR` line and the line under
+it, which decides); all six are built as written. This section says how, the smallest cases,
+and what the words left open.
+
+**The action, in order** (`Run::enter_in_proportion`, src/model.rs). (i) What reads no figure:
+`no market`, `not this market's token`, `zero amount`. (ii) `enter_first2` (src/stage2.rs): the
+action's clock step (C1; K1c when interest was due), then K1 by `k1_out` (the turns; up to
+`coversPerAction` steps with the clock's; the sender's own position covered like any other;
+counted apart in `More::out`, as before a taking out). (iii) The figure, `Model::proportion` on
+the rows (ii) leaves: `overflow`, then `too much`. (iv) `enter_alone`: rule 4's `enter(mk,
+base, quote, 0)` with K1 switched off for it (`x2.in_proportion`; the amounts are exact, so
+there is no leg, K1a ends nothing, K1b makes nothing ahead); the guard `fault: leg` reads the
+entry's own result and tape only. (v) 4n in `after2`, as for `enterPool`. `before2` no longer
+steps the clock for this action: the action does it itself, after its first refusals.
+
+**A difference from `enterPool` to know about.** `enterPool` with two amounts exactly in
+proportion makes no K1 (rule 4: K1 comes before a conversion's legs). `enterInProportion`
+always makes K1, because point 1 puts the covers before the figure. So the two actions with the
+same two amounts are not the same action under stage 2 when somebody is outside: one covers,
+the other does not.
+
+**The result.** `shares` and `paidIn` are rule 4's; `paidIn` is at most (amount, figure), a few
+atoms under where shares are whole. `sold`, `bought`, `fee` and `levels` are 0 whatever the
+action's covers traded: a cover step's trade is on the cover's own tape (`x2.cover_events`,
+event 13 and its `traded`), never on the action's (`self.traded`). `returned` is {0, 0}. Under
+4n the result is the same as with nobody waiting: the slice retires waiting shares, not the
+entrant's. An entry whose shares all net leaves the pool's row as it was and sends no
+`poolChanged` (the check asks for one whenever the pool's row changed, at either stage).
+
+**The step check** (`check::entered_in_proportion`), apart from the engine: `Model::step_by`
+plays `Run::replay_entry` on the state before with no fault planted, twice. First half only
+(the clock step and the covers): the figure is read from the rows it leaves by the check's own
+arithmetic, and the action's transfers must begin with its transfers. Both halves with
+`enterPool(amount, figure)`: the state, the transfers, stage 1's events, everything stage 2
+says (`More`: cover steps, events 7 and up), and the answer must be the same. "No trade" is
+asked of the entry alone: the block's count of trades and the last price are compared with what
+the first half left.
+
+**A refused `too much` after the entry's own covers: the state exists.**
+`proportion-enter-crowd`: three longs outside, the poke covers two, the read says 1,011,030
+base for 100,000,000 quote; the entry from quote would first cover the third long (his base is
+sold into the pool), which makes the figure 1,012,190: `too much`. Nothing stands, the cover
+included, so the same entry is refused again and again until some other action makes that
+cover. From base the same cover lowers the figure, and the entry is made: the third cover is
+the entry's (576,321 base sold for 56,970,260 quote, fee 577, penalty 576, reward 288 to the
+sender), then 0 sold and 0 bought, 993,948 shares for (1,000,000, 98,795,627).
+
+**The bound** (point 6; the formulas and their derivation are at rule 4 in actions-2.md). In
+one line each: (a) same transaction after a `poke`: 0 when nobody is outside after the poke;
+with somebody outside NO BOUND OF USE, because a cover step's legs are not bounded by the band
+(K4) and carry the average (D28), and `coversPerAction` bounds the count of steps, not their
+size; the only true bound is the debt, `(1 + (f + pen) * u) / (1 - u)^2` with `u` = what the
+steps raise over the reserve, 4.004 times at the debt limit. (b) Same block, others' trade
+through the pool, nobody outside: `(1 + s) / (1 - s) * (1 + f * T)`, under `(1 + s) / (1 - s) *
+(1 + f)` = 5.2334% at the defaults; not covering cover steps and the fees of trade through
+levels. (c) Across N seconds: times `(1 + s)^(N / W)` for the average's walk and `1 + d *
+(e^(rho * N / YEAR) - 1)` for interest; with one cover step between, no bound. The vector at
+the bound is (b)'s, `proportion-enter-band-edge`: read 97,498,774, figure 102,501,210
+(5.1308%), stated bound 102,601,210.
+
+**What it means for a caller.** `atMost` is a budget, not a price guard: the entry sells and
+buys nothing at any figure and takes no more than the proportion. A caller that wants the entry
+made gives what it is ready to put in. A caller that gives the read's answer must be ready for
+`too much`, and where the cause is the entry's own cover it must have that cover made by
+another action first (`cover(market, max)`, rule 14), then read and enter.
+
+**Tests** (tests/hand2.rs, every figure typed):
+`an_entry_in_proportion_makes_its_clock_step_and_covers_first` (the crowd; red under
+`EnterFigureStale`, `EnterNoCovers`, `EnterGuardWholeAction`, `EnterResultWithCovers`, and
+under `CheckEnterFromBefore`, which is planted in the check itself);
+`the_clock_step_moves_the_proportion_between_a_read_and_the_entry` (point 5, both tokens; the
+figure to the atom: one under it is `too much`; red under `EnterFigureStale`);
+`an_entry_in_proportion_nets_against_the_exit_queue` (red under `EnterNotNetted`;
+`QueueEventDifference` shows the check compares what stage 2 says);
+`the_figure_rises_by_the_band_and_the_fee_in_a_block` (red under `BandTwice`);
+`an_entry_in_proportion_refuses_its_question_before_its_clock_step` (point 4, on a state by
+hand, the only kind where the clock step itself refuses: the quote pot at the end of a u64; red
+under `EnterClockBeforeChecks`).
+
+**Not decided by the words; built as said.** (1) The entry's K1 covers the sender's own
+position like any other (as before a taking out); `payBack`'s K1 passes it over. (2) "18/19":
+an entry sends no event 18 (nothing of it is held back). (3) The vector "at the bound" is at
+the band's bound, because the case after a poke has no bound of use. (4) The check's line
+"accepted where its clock step and covers are refused" was not seen red: no planted fault
+reaches it. (5) Point 4's order shows only where the clock step or a cover refuses, which in
+play they never do; it is held on a state by hand.
+
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4315,3 +4408,31 @@ place. Each line names where the contract states it; the contract's dated line d
    pool holds only a few least positions of it (the debt limit is half the row), or when a
    block's band passes less than one least position through the pool (a borrow is sold or
    spent in the action that makes it, at least `minPosition` atoms at once).
+6. **`enterInProportion` under stage 2, for the service** (actions-2.md at rule 4, the 19 Dec
+   line "RULE 4c UNDER STAGE 2"; no declared shape changes).
+   - Order: `no market`, `not this market's token`, `zero amount`; then the clock step and K1
+     (always, even though `enterPool` in exact proportion makes none); then the figure from the
+     rows they leave (`overflow`, `too much`); then rule 4's entry of the two amounts with no
+     K1 of its own; then 4n.
+   - The leg guard reads the ENTRY alone. Stage 1's guard reads "the action traded"; under
+     stage 2 a cover step in the same action trades, and a guard left as it is refuses every
+     entry that covers (`fault: leg`).
+   - The figure is the market's own (reserve and fee pot of each token), not the pool's row at
+     the token service: under stage 2 that row is less what is lent.
+   - `EnterResult`: `sold`, `bought`, `fee`, `levels` 0 whatever the covers traded; `returned`
+     {0, 0}; `paidIn` at most (amount, figure).
+   - Transfers: the covers' first, then the entry's three; section 6 counts the covers' apart.
+7. **`enterInProportion` under stage 2, for the page** (the same line, "WHAT A CALLER CAN DO").
+   - `atMost` is a budget. The read's answer is exact for an entry only in the same transaction
+     after a `poke` with nobody outside; otherwise the figure can move, and no parameter bounds
+     it once a cover step comes between. Trade alone moves it by at most the band and the fee:
+     5.2334% in a block at the defaults.
+   - On `too much` nothing happened. Where somebody is outside owing the token the user gives,
+     the same entry is refused again until that position is covered: send `cover` first, then
+     read and enter.
+   - The user who enters may be paid a cover reward in the same action (the entry's own
+     covers); history should name it as such. `EnterResult` never shows the covers' trade.
+   - An entry whose shares all net against the exit queue sends event 12 and no `poolChanged`:
+     do not wait for one (live-2.md, the 19 Dec line).
+8. **The model's planted faults are at 248 of 256** (`Faults([u128; 2])`, `Fault` is a `u8`):
+   the next families need a wider set before they are planted.

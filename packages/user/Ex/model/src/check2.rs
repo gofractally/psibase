@@ -938,6 +938,9 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2 + kc,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1 + kc,
+        // Rule 4c: the two amounts into the pool and the shares out. Its K1's cover steps
+        // are counted apart (`More::out`), as before a taking out.
+        Action::EnterInProportion { .. } => 3 + kc,
         // 7L: stage 1's transfers and the interest. Run 5 (the coordinator's
         // (xi)): up to 4 (what remains, the proceeds, the dust of the
         // proceeds when the order is the last of its generation, the

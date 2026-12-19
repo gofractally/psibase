@@ -1382,6 +1382,10 @@ impl Run {
         if !self.m.s2.is_open(bit::COVER) || !self.m.s2.markets.contains_key(&mk) {
             return Ok(());
         }
+        if self.x2.in_proportion {
+            // Rule 4c: the covers were made before the figure was read; no legs follow.
+            return Ok(());
+        }
         let m = &self.m.markets[&mk];
         let (rx, ry) = (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
         let excess = w(base).mul(w(ry)).cmp(&w(quote).mul(w(rx)));
