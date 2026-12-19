@@ -923,7 +923,7 @@ fn heard(chain: &Chain) -> Vec<(AccountNumber, Vec<AccountNumber>)> {
             // client-plugin/tests/events.rs).
             assert_eq!(index, 6);
             if account == UNION {
-                assert_eq!(psio::to_hex(data), "08000AD58C17D71F");
+                assert_eq!(psio::to_hex(data), "0800000AD58C17D71F");
             }
             let event_wire::Audience::Accounts(mut readers) = audience else {
                 panic!("a member change is told to everybody")
