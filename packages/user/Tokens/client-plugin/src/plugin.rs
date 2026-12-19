@@ -247,6 +247,13 @@ async fn typed_token(
     }
 }
 
+/// THE SETTINGS OF A TOKEN CREATED TO LET ITS ISSUER SEE ALL: that (16),
+/// and the record of its transfers kept from the start (8): what the
+/// issuer was promised to see is every transfer, and only a kept record
+/// has them.
+const SEES_AND_KEEPS: u8 =
+    tokens_core::token_flag::ISSUER_SEES_ALL | tokens_core::token_flag::KEEPS_HISTORY;
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -1439,7 +1446,10 @@ async fn history_page(
     fuel_use: bool,
     of: Option<&api::Address>,
 ) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)> {
-    history_page_of(token, page, fuel_use, of, false).await
+    // (Only a token's whole history can be "not kept".)
+    history_page_of(token, page, fuel_use, of, false)
+        .await?
+        .ok_or_else(|| Error::new("the history could not be read"))
 }
 
 /// `whole_token`: the token's WHOLE history, for its issuer where the
@@ -1450,7 +1460,7 @@ async fn history_page_of(
     fuel_use: bool,
     of: Option<&api::Address>,
     whole_token: bool,
-) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)> {
+) -> Result<Option<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)>> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -1460,7 +1470,7 @@ async fn history_page_of(
         }
         let user = host::user();
         if user.is_empty() {
-            return Ok(Default::default());
+            return Ok(Some(Default::default()));
         }
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
@@ -1502,7 +1512,15 @@ async fn history_page_of(
             // (A client without that service: the plain read.)
             Err(_) => (host::query(query).await?, None),
         };
-        let raw = logic::history_from_json(&answer)?;
+        // (A token's whole history, where the service says the token
+        // keeps none: `None`, a state of the token. Nothing else is.)
+        let raw = match whole_token {
+            true => match logic::token_history_from_json(&answer)? {
+                logic::TokenHistory::Kept(raw) => raw,
+                logic::TokenHistory::NotKept => return Ok(None),
+            },
+            false => logic::history_from_json(&answer)?,
+        };
         // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements (all
         // of them, the fuel's own included), or everything but what the
         // billing service did by itself with the user's fuel.
@@ -1563,7 +1581,7 @@ async fn history_page_of(
             edges,
             block: data.block,
         };
-        Ok((rows, tokens))
+        Ok(Some((rows, tokens)))
     }
 }
 
@@ -2207,9 +2225,21 @@ impl ApiHandler for Tokens {
         Ok(history_page(token, page, false, None).await?.0)
     }
 
-    async fn token_history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
+    async fn token_history(&self, token: u32, page: Page) -> Result<api::TokenHistory> {
         own_view_only()?;
-        Ok(history_page_of(token, page, false, None, true).await?.0)
+        // A TOKEN THAT KEEPS NO RECORD OF ITS TRANSFERS has no list to
+        // read: said as that, from its settings, without asking the node
+        // (which would refuse).
+        if !known_token(token).await?.keeps_history {
+            return Ok(api::TokenHistory::default());
+        }
+        Ok(
+            match history_page_of(token, page, false, None, true).await? {
+                Some((rows, _)) => api::TokenHistory { kept: true, rows },
+                // (The setting was turned off since the plugin read it.)
+                None => api::TokenHistory::default(),
+            },
+        )
     }
 
     async fn address_history(
@@ -3646,7 +3676,9 @@ impl ApiHandler for Tokens {
             true => Service::pack().createWith(
                 places,
                 Quantity::new(units),
-                TokenSettings(tokens_core::token_flag::ISSUER_SEES_ALL),
+                // (WITH ITS RECORD OF TRANSFERS KEPT FROM THE START: to see
+                // every transfer there has to be a list of them.)
+                TokenSettings(SEES_AND_KEEPS),
                 Proxies::NONE,
             ),
             false => Service::pack().create(places, Quantity::new(units)),
@@ -3696,7 +3728,7 @@ impl ApiHandler for Tokens {
         // (A token that may be proxied lets its issuer see all: the
         // service takes no other combination.)
         let settings = if issuer_sees_all || may_proxy != 0 {
-            tokens_core::token_flag::ISSUER_SEES_ALL
+            SEES_AND_KEEPS
         } else {
             0
         };
@@ -3770,7 +3802,7 @@ impl ApiHandler for Tokens {
         let action = Service::pack().createWith(
             places,
             Quantity::new(units),
-            TokenSettings(tokens_core::token_flag::ISSUER_SEES_ALL),
+            TokenSettings(SEES_AND_KEEPS),
             Proxies(may_proxy),
         );
         let did = done(
@@ -4042,6 +4074,32 @@ impl ApiHandler for Tokens {
                 info.label.clone()
             ),
             action,
+        )
+        .await
+    }
+
+    async fn set_history(&self, token: u32, on: bool) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        command(
+            done(
+                if on {
+                    format!(
+                        "{} keeps a record of every transfer of it from now on",
+                        info.label
+                    )
+                } else {
+                    format!("{} keeps no record of its transfers any more", info.label)
+                },
+                &[],
+            ),
+            format!(
+                "{} the record of {}'s transfers",
+                if on { "keep" } else { "stop keeping" },
+                info.label
+            ),
+            Service::pack().setHistory(token, on),
         )
         .await
     }

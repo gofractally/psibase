@@ -146,6 +146,25 @@ pub struct TokenInfo {
     /// 0, or the issuance is cancelled and this is the time (seconds
     /// since 1970) from which anyone may remove what is left of it.
     pub cancelled: u32,
+    /// THE TOKEN KEEPS A RECORD OF EVERY TRANSFER OF IT FOR ITS ISSUER
+    /// (the service's setting 8). Only a token whose issuer sees all can;
+    /// its issuer turns it on and off ([`Wallet::set_history`]), and a
+    /// token created here to let its issuer see all is created keeping
+    /// it. While it is off there is no list for `token_history` to read:
+    /// transfers made meanwhile are never in it.
+    pub keeps_history: bool,
+}
+
+/// What a token's issuer is answered by `token_history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TokenHistory {
+    /// Whether the token keeps a record of its transfers for its issuer.
+    /// False: it keeps none (yet), `rows` is empty, and that is a state
+    /// of the token a view says in a sentence, not a failure: the issuer
+    /// turns the record on with `set_history`.
+    pub kept: bool,
+    /// The page of the record, newest first; empty where none is kept.
+    pub rows: Connection<Activity>,
 }
 
 /// A token's public totals (gofractally/psibase#2470). Counts as
@@ -2337,8 +2356,12 @@ interface! {
         // ---- reads the wallet's own pages make (its own view only) ----
         /// A token's WHOLE history, newest first (`page`: `first` +
         /// `after`), for its issuer where the token lets its issuer see
-        /// all; the service refuses anyone else. Own view.
-        fn token_history(token: u32, page: Page) -> Connection<Activity>;
+        /// all AND keeps a record of its transfers; the service refuses
+        /// anyone else. A token that keeps no record (its setting is off:
+        /// `TokenInfo::keeps_history`) is answered `kept` false and no
+        /// rows, without the node being asked. The record has the
+        /// transfers made while it was on. Own view.
+        fn token_history(token: u32, page: Page) -> TokenHistory;
         /// The movements in and out of ONE `address` of a token, newest
         /// first (`page`: `first` + `after`), for one of its two
         /// accounts. `token` 0 is refused with `an address's history is
@@ -2655,6 +2678,16 @@ interface! {
         /// is refused, and nothing is sent, with `<flag> cannot be turned
         /// off again`. Own view, signed in.
         fn set_flag(token: u32, flag: String, enabled: bool) -> Receipt;
+        /// THE ISSUER KEEPS A RECORD OF EVERY TRANSFER OF ITS TOKEN, from
+        /// now on (`on` true), or stops keeping it (`on` false; what was
+        /// recorded stays until it is 18 months old and is read again
+        /// when the record is turned back on). Only for a token created
+        /// to let its issuer see all; the service refuses any other, and
+        /// anybody but the issuer, in its own words. One action:
+        /// `setHistory(token, on)`. A kept record costs one more row for
+        /// each transfer of the token, paid by whoever pays for that
+        /// transfer. Own view, signed in.
+        fn set_history(token: u32, on: bool) -> Receipt;
         /// The token's icon: the `image`'s bytes (in JSON, hex digits; a
         /// terminal view reads a file) and its type `mime`: "image/png",
         /// "image/jpeg" or "image/webp" (another is `An icon must be
