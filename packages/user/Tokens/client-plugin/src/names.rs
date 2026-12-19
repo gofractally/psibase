@@ -58,7 +58,9 @@ pub fn written(account: &str) -> String {
     if !account.starts_with('#') {
         return account.to_string();
     }
-    let number = pcp::account_number_of(account).value;
+    let Some(number) = pcp::AccountNumber::from_text(account).map(|n| n.value) else {
+        return account.to_string();
+    };
     if let Some(spelling) = KNOWN.with(|k| k.borrow().get(&number).cloned()) {
         return spelling;
     }
@@ -78,7 +80,7 @@ pub fn written_number(number: u64) -> String {
 async fn learn() -> Result<()> {
     let wanted: Vec<u64> =
         WANTED.with(|w| std::mem::take(&mut *w.borrow_mut()).into_iter().collect());
-    for chunk in wanted.chunks(host::MAX_ACCOUNT_NAMES) {
+    for chunk in wanted.chunks(pcp::names::MAX_ACCOUNT_NAMES) {
         let numbers: Vec<pcp::AccountNumber> =
             chunk.iter().map(|n| pcp::AccountNumber::new(*n)).collect();
         let spellings = host::account_names(numbers.clone()).await?;

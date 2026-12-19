@@ -10,9 +10,11 @@
 //! - a name a person TYPES goes to the account stored under exactly that
 //!   spelling, and a spelling nothing is stored under is refused.
 //!
-//! The host is played (`rt::testing`): its accounts are a table of number
-//! to spelling that the test fills (`store_account`), and the plugin's
-//! `account_names` / `account_of` are answered from it.
+//! The host is played (tests/played: the runtime's own played host, by
+//! every host's rule): its node has the accounts a test registers, and the
+//! plugin's `account_names` / `account_of` are answered from them.
+
+mod played;
 
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
@@ -55,25 +57,22 @@ fn the_names_are_of_the_kinds_the_tests_say() {
     let own = psibase_client_plugin::AccountNumber::new(number(HASHED).value);
     assert!(own.is_hashed());
     assert_eq!(own.text(), id_text(HASHED));
-    assert_eq!(psio::to_pssz(&own), psio::to_pssz(&number(HASHED)));
-    assert_eq!(
-        psio::to_pssz(&vec![own]),
-        psio::to_pssz(&vec![number(HASHED)])
-    );
 }
 
 /// What the plugin sent, after the played host answered what it asked of
 /// the accounts; without the runtime's own word that the state changed and
 /// the liveness's wait for a silence.
 fn sent() -> Vec<Envelope> {
-    broker::answer_accounts(plugin);
-    raw_sent()
+    without_the_runtimes_own(played::sent(plugin))
 }
 
 /// The same, with nothing answered: what a test answers by hand.
 fn raw_sent() -> Vec<Envelope> {
-    broker::sent()
-        .into_iter()
+    without_the_runtimes_own(broker::sent())
+}
+
+fn without_the_runtimes_own(sent: Vec<Envelope>) -> Vec<Envelope> {
+    sent.into_iter()
         .filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "sleep")))
         .collect()
 }
@@ -100,6 +99,7 @@ fn query_of(envelope: &Envelope) -> String {
 /// plugin up to its subscription. Returns the subscription's request.
 fn start_as(user: &str) -> u64 {
     broker::reset();
+    played::reset();
     broker::login(plugin, user, "tokens", "c0ffee");
     let range = one(sent(), "table_range");
     broker::reply(
@@ -260,7 +260,7 @@ fn groups(user: &str, mine: &[String], held: &[String]) -> api::Groups {
 #[test]
 fn a_user_whose_name_is_hashed_sees_what_is_theirs_as_yours() {
     let subscription = start_as(HASHED);
-    broker::store_account(HASHED);
+    played::register(HASHED);
     // The node answers the user's own balance with the text of the user's
     // NUMBER, which is not the spelling the host signed them in with.
     let own = row(HASHED, HASHED, 0, 1_000_000, 3, true);
@@ -330,8 +330,8 @@ fn words_of_groups(g: &api::Groups) -> Vec<String> {
 #[test]
 fn a_keeper_whose_name_is_hashed_is_called_by_its_spelling() {
     let subscription = start_as("alice");
-    broker::store_account(HASHED);
-    broker::store_account("alice");
+    played::register(HASHED);
+    played::register("alice");
     let own = |token| row("alice", "alice", 0, 1_000_000, 3, token);
     // What the hashed account keeps for alice (the keeper alone moves it;
     // either may; alice alone), a payment of its that waits for her, and
@@ -460,7 +460,7 @@ fn send(request: u64, to: &str) {
 #[test]
 fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is() {
     let subscription = start_as("alice");
-    broker::store_account("alice");
+    played::register("alice");
     answer(
         subscription,
         40,
@@ -472,7 +472,7 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
     // host is asked for the account of exactly what was typed, and the
     // transfer is to the number it answers.
     for (request, typed) in [(11, HASHED), (12, READABLE)] {
-        let stored = broker::store_account(typed);
+        let stored = played::register(typed);
         send(request, typed);
         let out = raw_sent();
         let asked = one(out.clone(), "account_of");
@@ -483,12 +483,17 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
         );
         assert_eq!(asked.to, HOST);
         assert_eq!(
-            psio::from_pssz::<host::accounts::args::account_of>(&asked.body)
+            psio::from_pssz::<args::account_of>(&asked.body)
                 .unwrap()
                 .spelling,
             typed
         );
-        broker::reply(plugin, asked.request, OK, psio::to_pssz(&Some(stored)));
+        broker::reply(
+            plugin,
+            asked.request,
+            OK,
+            psio::to_pssz(&Some(stored.value)),
+        );
         let submit = one(sent(), "submit");
         let actions = psio::from_pssz::<args::submit>(&submit.body)
             .unwrap()

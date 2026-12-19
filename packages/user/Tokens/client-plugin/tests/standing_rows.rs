@@ -5,6 +5,8 @@
 //! host is told of it. No node and no broker: a host is played here (its
 //! storage for the persistent tables).
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::{self, testing as broker};
@@ -38,7 +40,7 @@ impl Host {
     /// Signs alice in and answers the wallet query.
     fn start() -> Host {
         broker::reset();
-        broker::play_accounts(plugin);
+        played::reset();
         let mut host = Host::default();
         broker::login(plugin, "alice", "tokens", "c0ffee");
         host.serve(None);
@@ -59,7 +61,7 @@ impl Host {
     fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
         let mut reply = None;
         for _ in 0..200 {
-            let out = broker::sent();
+            let out = played::sent_where_every_name_is_registered(plugin);
             if out.is_empty() {
                 return reply;
             }

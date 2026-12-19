@@ -517,11 +517,14 @@ pub fn typed_tag(typed: &str, kind: u8, own_pocket: bool) -> std::result::Result
 /// account's is the same as nothing.
 pub fn same_account(a: impl AsRef<str>, b: impl AsRef<str>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
-    let (x, y) = (
-        psibase_client_plugin::account_number_of(a),
-        psibase_client_plugin::account_number_of(b),
-    );
-    x == y && (x.value != 0 || (a.is_empty() && b.is_empty()))
+    // (The number of a text: of a spelling, or of the `#` text of a number.)
+    match (
+        psibase_client_plugin::AccountNumber::from_text(a),
+        psibase_client_plugin::AccountNumber::from_text(b),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.is_empty() && b.is_empty(),
+    }
 }
 
 /// A tokens address, as text: the trustee holds for the beneficiary; an

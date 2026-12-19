@@ -2,6 +2,8 @@
 //! messages are delivered by hand (`rt::testing`) and what the plugin sends
 //! is read back.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
@@ -40,7 +42,7 @@ const SNAPSHOT: &str = r#"{"data":{
 /// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
     // (Nor the wait for a silence, which is the liveness's: its own tests.)
-    broker::sent()
+    played::sent_where_every_name_is_registered(plugin)
         .into_iter()
         .filter(|e| !(e.to == HOST && (e.method == "card_changed" || silence_wait(e))))
         .collect()
@@ -73,7 +75,7 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 /// the subscription's request.
 fn start() -> u64 {
     broker::reset();
-    broker::play_accounts(plugin);
+    played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
     let range = one(sent(), "table_range");
@@ -935,7 +937,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
             .count()
     };
     assert_eq!(
-        said(broker::sent()),
+        said(played::sent_where_every_name_is_registered(plugin)),
         1,
         "the tables were written: whoever shows a summary is told"
     );
@@ -950,7 +952,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         assert_eq!(
-            said(broker::sent()),
+            said(played::sent_where_every_name_is_registered(plugin)),
             0,
             "block {block}: nothing of alice's changed"
         );
@@ -976,7 +978,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         events: vec![body(paid)],
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
-    assert_eq!(said(broker::sent()), 1);
+    assert_eq!(said(played::sent_where_every_name_is_registered(plugin)), 1);
 }
 
 #[test]
@@ -2077,7 +2079,7 @@ fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     // The wallet is entered as bob, on a host that keeps one storage for
     // the device: alice's row is there, and is not bob's.
     broker::reset();
-    broker::play_accounts(plugin);
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     assert!(
@@ -2205,7 +2207,7 @@ fn a_request_asked_of_another_account_is_refused_as_an_id_nothing_is_under() {
     let id = shop_asks(&mut store);
     // The wallet is entered as bob, on a host that keeps one storage.
     broker::reset();
-    broker::play_accounts(plugin);
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     // Nothing says whose it is, or that it is there at all: the refusal
@@ -2846,7 +2848,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert_eq!(
         out.iter()
             .filter(|e| e.to == HOST && silence_wait(e))
@@ -2875,7 +2877,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(
         out.iter()
             .all(|e| e.method != "liveness_changed" && e.method != "sleep"),
@@ -3045,7 +3047,7 @@ fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it
     let body = psio::to_pssz(&(link.draft,));
 
     // The host is asked whose the typed name is before anything is signed
-    // (here every spelling is an account: `play_accounts`; a name nothing
+    // (here every typed name is registered: tests/played; a name nothing
     // is stored under is tests/long_names.rs), and the transfer is to the
     // account it answers: the name's hashed number.
     assert!(psibase::AccountNumber::new(account(name)).is_hashed());
@@ -4648,7 +4650,7 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let first = sleeps(&broker::sent());
+    let first = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(first.len(), 1, "the first news starts the one wait");
     // News during the wait starts none beside it.
     broker::advance(1_000);
@@ -4662,16 +4664,16 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    assert!(sleeps(&broker::sent()).is_empty());
+    assert!(sleeps(&played::sent_where_every_name_is_registered(plugin)).is_empty());
     // The wait ends and news HAD come during it: one wait more, for that news.
     broker::advance(4_200);
     broker::reply(plugin, first[0].request, OK, Vec::new());
-    let second = sleeps(&broker::sent());
+    let second = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(second.len(), 1);
     // That wait ends and NOTHING came: silence is told once, and nothing waits any more.
     broker::advance(4_200);
     broker::reply(plugin, second[0].request, OK, Vec::new());
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(sleeps(&out).is_empty(), "no sleep without news: {out:?}");
     let (live,): (api::Liveness,) = psio::from_pssz(&one(out, "liveness_changed").body).unwrap();
     assert_eq!(live.state, api::live::SILENT);
@@ -4679,7 +4681,7 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     broker::advance(60_000);
     broker::tick();
     let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
-    assert!(broker::sent().iter().all(|e| e.method != "sleep"));
+    assert!(played::sent_where_every_name_is_registered(plugin).iter().all(|e| e.method != "sleep"));
     // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
     broker::reply(
         plugin,
@@ -4691,11 +4693,11 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let third = sleeps(&broker::sent());
+    let third = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(third.len(), 1, "the next news starts the one wait again");
     broker::reply(plugin, third[0].request, OK, Vec::new());
     assert!(
-        broker::sent().iter().all(|e| e.method != "sleep"),
+        played::sent_where_every_name_is_registered(plugin).iter().all(|e| e.method != "sleep"),
         "no news came: the wait is over, whatever the clock says"
     );
 }

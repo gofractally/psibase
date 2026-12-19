@@ -28,6 +28,7 @@
 //! - [`table`]: tables, transient or persistent, with one async API.
 //! - [`page`]: every list is a connection.
 //! - [`host`]: the broker's services.
+//! - [`names`]: an account's number, and what every host does to name one.
 //! - [`command`]: a method made for one line of a command line.
 //! - [`term`]: a terminal view's side of the screen.
 //! - [`message`]: an app's message schema: the types it sends app to app
@@ -36,12 +37,6 @@
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
-// The chain's coder of account names (`psibase_names`), compiled in by
-// path as the vault compiles it: this crate takes no dependency for it.
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/account_number.rs"]
-mod account_number;
-mod accounts;
 pub mod apps;
 pub mod call;
 pub mod card;
@@ -52,9 +47,7 @@ pub mod live;
 mod macros;
 pub mod message;
 pub mod message_calls;
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/name_encoder.rs"]
-mod name_encoder;
+pub mod names;
 pub mod page;
 pub mod rt;
 pub mod stamp;
@@ -62,9 +55,20 @@ pub mod store;
 pub mod table;
 pub mod term;
 
-pub use accounts::{account_number_of, AccountNumber};
 pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
+pub use names::AccountNumber;
+
+/// An account's name as its number and back, as `psibase_names` computes
+/// them: its two modules, by path. (The crate itself cannot be linked: it
+/// takes the workspace's shared dependencies, which the broker's wasm build
+/// refuses. `psibase_vault` does the same.)
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/account_number.rs"]
+mod account_number;
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/name_encoder.rs"]
+mod name_encoder;
 
 /// The version of the contract between a module (a client plugin, a view)
 /// and the client that runs it: the envelope, the host's services, a

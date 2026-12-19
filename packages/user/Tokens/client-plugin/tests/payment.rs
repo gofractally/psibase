@@ -3,6 +3,8 @@
 //! `decide_standing`): the rules, without a node and without a host. The
 //! broker's messages are delivered by hand; the host's storage is a map.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args, Allowed};
 use psibase_client_plugin::rt::testing as broker;
@@ -20,7 +22,7 @@ const SNAPSHOT: &str = r#"{"data":{
   "tokens":[]}}"#;
 
 fn sent() -> Vec<Envelope> {
-    broker::sent()
+    played::sent_where_every_name_is_registered(plugin)
         .into_iter()
         .filter(|e| !(e.to == HOST && e.method == "card_changed"))
         .collect()
@@ -71,7 +73,7 @@ fn enter(user: &str, store: &mut Store) {
 
 fn wallet_of_alice() -> Store {
     broker::reset();
-    broker::play_accounts(plugin);
+    played::reset();
     let mut store = Store::new();
     enter("alice", &mut store);
     store
@@ -536,7 +538,7 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     // one storage for both.
     let hers = recorded(&mut store, "shop", &buy("3", "carol"));
     broker::reset();
-    broker::play_accounts(plugin);
+    played::reset();
     enter("bob", &mut store);
     assert_eq!(request(&mut store, &hers).unwrap_err(), NO_REQUEST);
     assert_eq!(decide(&mut store, &hers, true).unwrap_err(), NO_REQUEST);
