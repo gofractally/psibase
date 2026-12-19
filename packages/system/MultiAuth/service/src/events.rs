@@ -27,8 +27,9 @@ pub enum Event {
         account: Account,
         actor: Account,
     },
-    /// The actions were sent as the account; the actor is whoever sent
-    /// it and was billed for the send: the account itself, or a member.
+    /// The actions were sent as the account. Sent by the account itself
+    /// (its own send, which it is billed for): no actor (0). Sent by a
+    /// member, who was billed for the send: the actor is that member.
     Sent {
         id: u64,
         account: Account,

@@ -608,7 +608,8 @@ fn view_and_propose_members_do_not_authorize(chain: psibase::Chain) -> Result<()
 // billed and no separate send exists); or the send needs a signature; or
 // the actions run as somebody other than the account; or a sent
 // proposal can be sent again, by the account or by a member; or how it
-// ended does not say that the account sent it.
+// ended names somebody for the account's own send (it names nobody: the
+// account itself, the proposer and whoever approved last are not named).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn a_proposal_is_sent_once_as_the_account_by_an_unsigned_transaction(
     chain: psibase::Chain,
@@ -655,9 +656,10 @@ fn a_proposal_is_sent_once_as_the_account_by_an_unsigned_transaction(
     assert_eq!(issuer_of(&chain, 701), Some(BOARD));
     assert_eq!(issuer_of(&chain, 702), Some(BOARD));
     assert!(stored(&chain, id).is_none());
-    // How it ended says who sent it: the account itself.
+    // How it ended names nobody: the account's own send, as it always
+    // was (a member who sends it and pays is named: further down).
     let ended = closed(&chain, BOARD, id).unwrap();
-    assert_eq!((ended.outcome, ended.by), (EXECUTED, BOARD));
+    assert_eq!((ended.outcome, ended.by), (EXECUTED, AccountNumber::new(0)));
     assert_eq!(
         ended.approvals.iter().map(|a| a.member).collect::<Vec<_>>(),
         vec![ALICE, BOB]
@@ -1356,7 +1358,8 @@ fn a_sent_action_that_calls_back_into_the_service_gains_nothing(
     ok(trace);
     assert_eq!(issuer_of(&chain, 792), Some(BOARD));
     for id in [other, pushes] {
-        assert_eq!(closed(&chain, BOARD, id).unwrap().by, BOARD);
+        // (Each was sent by the account itself: nobody is named.)
+        assert_eq!(closed(&chain, BOARD, id).unwrap().by, AccountNumber::new(0));
         refused(send(&chain, BOARD, id), &no_authority(BOARD));
         for who in [BOB, CAROL] {
             refused(send(&chain, who, id), "no such proposal");
@@ -2576,7 +2579,7 @@ fn a_proposals_events_go_to_the_members_and_nobody_else(
             Event::Sent {
                 id,
                 account,
-                actor: account
+                actor: 0
             },
             Event::Proposed {
                 id: second,

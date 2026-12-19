@@ -316,7 +316,10 @@ fn the_account_pays_for_its_send_and_where_it_has_no_fuel_a_member_who_sends_it_
     );
     assert_eq!(after[..4], before[..4], "no person paid for the send");
     assert_eq!(issuer_of(&chain, 952), Some(BOARD));
-    assert_eq!(closed(&chain, BOARD, id).unwrap().by, BOARD);
+    // (The account's own send names nobody, as it always has; the member
+    // who paid above is named.)
+    let nobody = AccountNumber::new(0);
+    assert_eq!(closed(&chain, BOARD, id).unwrap().by, nobody);
     // Once: what the account sent, no member sends again, and the
     // account's fuel is not touched by the try.
     let left = fuel_of(&chain, BOARD);
@@ -324,6 +327,6 @@ fn the_account_pays_for_its_send_and_where_it_has_no_fuel_a_member_who_sends_it_
         refused(send(&chain, who, id), "no such proposal");
     }
     assert_eq!(fuel_of(&chain, BOARD), left);
-    assert_eq!(closed(&chain, BOARD, id).unwrap().by, BOARD);
+    assert_eq!(closed(&chain, BOARD, id).unwrap().by, nobody);
     Ok(())
 }

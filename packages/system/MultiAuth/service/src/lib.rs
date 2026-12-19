@@ -672,8 +672,8 @@ pub mod tables {
         /// 1 executed, 2 rejected, 3 expired, 4 withdrawn.
         pub outcome: u8,
         /// Who ended it: the last to reject, the proposer who withdrew,
-        /// whoever sent it and was billed for the send (the account
-        /// itself, or a member); for an expiry, nobody (0).
+        /// the member who sent it and was billed for the send; for an
+        /// expiry and for the account's own send, nobody (0).
         pub by: AccountNumber,
         /// Block time, seconds.
         pub when: u32,
@@ -2205,12 +2205,21 @@ pub mod service {
                 have, needed
             ));
         }
-        close(&proposal, EXECUTED, sender, String::new());
+        // WHO SENT IT, as the history and the event say it: the account's
+        // own send names nobody, as it always has (what a chain holds from
+        // before reads the same); a member who sent it, and paid for it, is
+        // named.
+        let named = if by_the_account {
+            AccountNumber::new(0)
+        } else {
+            sender
+        };
+        close(&proposal, EXECUTED, named, String::new());
         tell(
             Event::Sent {
                 id,
                 account: proposal.account.value,
-                actor: sender.value,
+                actor: named.value,
             },
             &set,
             &proposal,

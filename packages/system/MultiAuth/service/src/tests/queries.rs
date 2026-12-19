@@ -392,7 +392,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
     assert_eq!(view["complete"], false);
     Wrapper::push_from(&chain, ERIN).approve(id).get()?;
     assert_eq!(proposal(&chain, ALICE, id)["complete"], true);
-    // (The board's own send: the history says that the board sent it.)
+    // (The board's own send: the history names nobody for it.)
     ok(send(&chain, BOARD, id));
     assert_eq!(proposals_of(&chain, ALICE, BOARD), json!([]));
 
@@ -438,7 +438,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
         {"id": rejected, "outcome": "rejected", "by": "erin", "proposer": "alice",
          "reason": "because", "closeReason": "not this month", "approved": [{"member": "alice"}],
          "methods": [{"service": "nft", "method": "mint"}]},
-        {"id": id, "outcome": "executed", "by": "board", "proposer": "bob",
+        {"id": id, "outcome": "executed", "by": null, "proposer": "bob",
          "reason": "pay the printer", "closeReason": "",
          "approved": [{"member": "alice"}, {"member": "erin"}],
          "methods": [{"service": "nft", "method": "mint"}]},
