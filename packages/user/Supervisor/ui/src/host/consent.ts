@@ -270,6 +270,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { OwnKeys } from "./app-keys";
 import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
@@ -1072,7 +1073,9 @@ export const readAutoFill = async (
     // (The page is the account's oldest entries of the token: the FIRST of them that is into its fuel.)
     const intoFuel = (transfer: any): boolean => {
         const to = transfer?.to;
-        return !!transfer && transfer.tokenId === config.token && !!to && to.trustee === FUEL_APP && to.beneficiary === user && to.kind === KIND_FUEL && to.tag === "0";
+        // (Accounts by NUMBER: the service answers one as the text of its number, `#...` for a hashed name; the user is known by its spelling.)
+        const is = (answered: unknown, account: bigint | undefined) => typeof answered === "string" && account !== undefined && accountNumberFromString(answered) === account;
+        return !!transfer && transfer.tokenId === config.token && !!to && is(to.trustee, number(FUEL_APP)) && is(to.beneficiary, number(user)) && to.kind === KIND_FUEL && to.tag === "0";
     };
     const first = edges.map((edge: any) => edge?.node?.transfer).find(intoFuel);
     if (!first) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");

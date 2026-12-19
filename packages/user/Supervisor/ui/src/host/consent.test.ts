@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENIED, DENIED_PREFIX, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { accountName as hashedText, accountNumber as encodeAccountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
@@ -936,6 +937,15 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
             data: { history: { edges: [into("5", { trustee: "alice", kind: 0 }), { node: { transfer: null } }, into("1000000"), into("77")] } },
         };
         expect(await readAutoFill("alice", node({ first: page }).ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+    });
+    it("finds the first fuel of an account whose name is hashed: the history names it by the text of its number, and accounts are compared by number", async () => {
+        const hashed = hashedText(encodeAccountName("tkbznonku"));
+        expect(hashed).toMatch(/^#/);
+        const read = await readAutoFill("tkbznonku", node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(read).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        // Another account's fuel, under either text, is not this one's.
+        const other = await readAutoFill("alice", node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(!other.ok && other.why).toMatch(/keeps no first fuel for this account/);
     });
     it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
         // (And an entry that is no transfer at all: a change of a token, a sweep.)
