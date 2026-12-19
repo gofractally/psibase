@@ -568,7 +568,10 @@ namespace
       f.add<SystemService::Response>(
           "Response",
           {SystemService::Response{},
-           SystemService::Response{7, AccountNumber{"alice"}, 0x0102030405060708, true}});
+           SystemService::Response{
+               7, AccountNumber{"alice"}, 0x0102030405060708, true,
+               {SystemService::Backer{AccountNumber{"bob"}, 3},
+                SystemService::Backer{AccountNumber{"carol"}, 0x0807060504030201}}}});
 
       // Enums that are their name in JSON, and the types that are one string
       // there (a PEM key, an address, an endpoint).
