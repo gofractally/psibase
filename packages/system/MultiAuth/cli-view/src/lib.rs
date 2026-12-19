@@ -10,7 +10,10 @@
 //! where that approval is the last the proposal needs, the approval AND the
 //! send in one transaction (the screen says so under the proposal, before
 //! the key is pressed); and the send of a proposal that has its approvals
-//! (`s`). Whoever sends pays for it: the screen says that too.
+//! (`s`). Whoever sends pays for it: the screen says that too. WHO MAY
+//! SEND IS WHO MAY PROPOSE (the service's rule): `s` and its line are for
+//! an account the person proposes or approves in, by the level the screen
+//! already shows; where the person may only look, nothing is sent.
 //!
 //! WORDS: shared account, people, proposal, approve. The plumbing's own are
 //! behind `d`, Details, as on the page.
@@ -115,6 +118,22 @@ pub fn what(p: &Proposal) -> String {
             rest.len()
         ),
     }
+}
+
+/// Whether somebody at `level` in an account may send what it has
+/// approved: the service's rule, who may propose.
+pub fn may_send(level: &str) -> bool {
+    matches!(level, "propose" | "approve")
+}
+
+/// The level of the signed-in person in the account `name`, as the screen
+/// holds it; empty: the account is not on the screen.
+fn level_in<'a>(m: &'a Model, name: &str) -> &'a str {
+    m.accounts
+        .iter()
+        .flatten()
+        .find(|a| a.name == name)
+        .map_or("", |a| a.level.as_str())
 }
 
 fn level_words(level: &str) -> &'static str {
@@ -223,7 +242,8 @@ pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
             }
             *at += 1;
         }
-        if which == Group::Ready {
+        // (Only where `s` would send: who may only look is shown what is ready and no key for it.)
+        if which == Group::Ready && may_send(&a.level) {
             out.push(SEND_HINT.to_string());
         }
     }
@@ -307,7 +327,15 @@ pub fn to_send(m: &Model) -> std::result::Result<u64, String> {
         return Err("There is no proposal to send.".to_string());
     };
     match group(p, &m.user) {
-        Group::Ready => Ok(p.id),
+        Group::Ready if may_send(level_in(m, &p.account)) => Ok(p.id),
+        // (Nothing is sent for the chain to refuse, and the person to pay for.)
+        Group::Ready => Err(match level_in(m, &p.account) {
+            "view" => format!(
+                "Proposal {} is not yours to send: you can view {} but not act for it.",
+                p.id, p.account
+            ),
+            _ => format!("Proposal {} is not yours to send.", p.id),
+        }),
         _ => Err(format!(
             "Proposal {} does not have the approvals it needs yet: {} of {}.",
             p.id, p.approvals, p.approvals_needed

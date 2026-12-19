@@ -293,3 +293,60 @@ fn s_sends_only_what_is_ready_and_what_became_of_an_approval_with_its_send_is_sa
         "You approved proposal 9. It still needs others."
     );
 }
+
+// FAULT: `s` sends for somebody who may only look (a transaction they pay for and the chain refuses), or
+// the screen offers them the key; or it is kept from a member who may propose but not approve, or from
+// one who has not approved: who may send is who may propose, whoever approved.
+#[test]
+fn s_and_its_line_are_for_who_may_propose_or_approve_and_not_for_who_may_only_look() {
+    // 8 is ready (alice and carol approved). Bob approves in the account and has not approved 8.
+    let ready = || vec![proposal(8, "alice", &["alice", "carol"], &[], true)];
+    let at = |level: &str| {
+        let mut m = model(ready());
+        m.accounts.as_mut().unwrap()[0].level = level.to_string();
+        m
+    };
+    for level in ["approve", "propose"] {
+        let m = at(level);
+        assert_eq!(to_send(&m), Ok(8), "{level}");
+        assert_eq!(text(&m).matches(SEND_HINT).count(), 1, "{level}");
+        assert!(may_send(level));
+    }
+    // Who may only look sees that it is ready, is offered no key for it, and `s` sends nothing.
+    for (level, why) in [
+        (
+            "view",
+            "Proposal 8 is not yours to send: you can view larimerllc but not act for it.",
+        ),
+        ("none", "Proposal 8 is not yours to send."),
+        ("", "Proposal 8 is not yours to send."),
+    ] {
+        let m = at(level);
+        assert_eq!(to_send(&m).unwrap_err(), why, "{level:?}");
+        let all = text(&m);
+        assert!(all.contains("Ready to send"), "{level:?}\n{all}");
+        assert!(all.contains("    8  union-vote · vote"), "{level:?}\n{all}");
+        assert!(!all.contains(SEND_HINT), "{level:?}\n{all}");
+        assert!(!may_send(level));
+    }
+    // The level is the one of the proposal's OWN account: another account the person approves in,
+    // before it on the screen or after it, lends nothing to this one.
+    let partners = || Account {
+        name: "partners".to_string(),
+        level: "approve".to_string(),
+        via: String::new(),
+        record: None,
+        open: Ok(vec![]),
+    };
+    let mut before = at("view");
+    before.accounts.as_mut().unwrap().insert(0, partners());
+    let mut after = at("view");
+    after.accounts.as_mut().unwrap().push(partners());
+    for two in [before, after] {
+        assert_eq!(
+            to_send(&two).unwrap_err(),
+            "Proposal 8 is not yours to send: you can view larimerllc but not act for it."
+        );
+        assert_eq!(text(&two).matches(SEND_HINT).count(), 0);
+    }
+}
