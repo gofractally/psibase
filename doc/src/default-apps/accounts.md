@@ -26,13 +26,17 @@ An account with no owner is its own: its manager names the first owner with `off
 | `declineOwner(account)` | the account the offer names | removes the offer |
 | `withdrawOffer(account)` | the owner, or the account while it has no owner | removes the offer |
 
-Nothing changes until the receiver accepts. An ownership offered to the account itself and accepted by it leaves the account with no owner. An ownership is never dropped any other way: an owner that can no longer act leaves the account with its manager and with nothing else changed.
+Nothing changes until the receiver accepts.
+
+An offer is its giver's of the moment it was made. It is kept with the giver's auth sequence, and it is void once that has changed: the giver's keys or its auth service were replaced, or the giver was frozen. `acceptOwner` refuses a void offer; the giver, as it is now, makes it again. So whoever could send as the giver once leaves nothing that is taken later.
+
+The ownership of a frozen account does not move: `acceptOwner` is refused while the account, or the giver of the offer, is frozen. A frozen account's owner may still offer its ownership, and the offer is taken once the account is unfrozen. An ownership offered to the account itself and accepted by it leaves the account with no owner. An ownership is never dropped any other way: an owner that can no longer act leaves the account with its manager and with nothing else changed.
 
 `getOwner(account)` and `getOwnerOffer(account)` report the owner and the offer that stands.
 
 Auth services that keep a stronger level for changes of control count `offerOwner` and `setManagerOf` at that level: `auth-sig` asks for the owner key, `auth-multi` for the `control` number of approvals. That is the level of the account that sends them, so it covers both an account offering its own ownership and an owner acting on an account it owns. `acceptOwner` is an ordinary action.
 
-A frozen account's manager is not replaced by its owner.
+A frozen account's manager is not replaced by its owner, and its manager comes back, when it is unfrozen, under the owner it had.
 
 ### Events
 

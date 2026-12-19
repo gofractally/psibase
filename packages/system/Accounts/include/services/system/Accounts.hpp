@@ -77,12 +77,21 @@ namespace SystemService
    /// An ownership on offer: it moves only when `to` accepts it
    /// ([Accounts::acceptOwner]). One offer per account; a new one replaces
    /// the one that stood.
+   ///
+   /// An offer is kept with its giver (the owner, or the account itself
+   /// where it had none) and the giver's authSequence when it was made. It
+   /// is void once that has changed (the giver's keys or its auth service
+   /// were replaced, it was frozen), as a response to a staged transaction
+   /// is: whoever could send as the giver once leaves nothing to be taken
+   /// later.
    struct OwnerOffer
    {
       psibase::AccountNumber account;
       psibase::AccountNumber to;
+      psibase::AccountNumber giver;
+      std::uint64_t          giverSequence = 0;
    };
-   PSIO_REFLECT(OwnerOffer, account, to)
+   PSIO_REFLECT(OwnerOffer, account, to, giver, giverSequence)
    using OwnerOfferTable = psibase::Table<OwnerOffer, &OwnerOffer::account>;
    PSIO_REFLECT_TYPENAME(OwnerOfferTable)
 

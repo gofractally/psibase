@@ -192,7 +192,12 @@ namespace SystemService
          abortMessage("only the owner of " + account.str() + " changes its owner");
       check(exists(to), "account " + to.str() + " does not exist");
       check(to != holder, to.str() + " is the owner of " + account.str() + " already");
-      open<OwnerOfferTable>().put(OwnerOffer{.account = account, .to = to});
+      open<OwnerOfferTable>().put(OwnerOffer{
+          .account       = account,
+          .to            = to,
+          .giver         = holder,
+          .giverSequence = open<AccountTable>(KvMode::read).getIndex<0>().get(holder)->authSequence,
+      });
       tell(OwnerOffered{.account = account, .holder = holder, .to = to}, {account, holder, to});
    }
 
@@ -205,6 +210,21 @@ namespace SystemService
                       getSender().str());
       auto owners   = open<OwnershipTable>();
       auto previous = ownerOrSelf(account);
+      // An ownership does not move while the account, or whoever gave the
+      // offer, is frozen: nobody could take the offer back, and the
+      // account's manager would come back under an owner that was not
+      // there.
+      for (auto name : {account, offer->giver})
+         check(!open<FrozenTable>(KvMode::read).get(name).has_value(),
+               "account " + name.str() + " is frozen");
+      // The offer is its giver's of the day it was made.
+      {
+         auto giver = open<AccountTable>(KvMode::read).getIndex<0>().get(offer->giver);
+         if (offer->giver != previous || !giver || giver->authSequence != offer->giverSequence)
+            abortMessage("the offer of the ownership of " + account.str() +
+                         " is void: the authorization of " + offer->giver.str() +
+                         " changed after it was made");
+      }
       if (offer->to == account)
       {
          // Given back to the account: it has no owner

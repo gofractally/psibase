@@ -111,6 +111,11 @@ pub mod tables {
     pub struct OwnerOffer {
         pub account: AccountNumber,
         pub to: AccountNumber,
+        /// Who made the offer (the owner, or the account itself where it
+        /// had none), and its authSequence then: the offer is void once
+        /// that has changed.
+        pub giver: AccountNumber,
+        pub giverSequence: u64,
     }
     impl OwnerOffer {
         #[primary_key]
@@ -379,8 +384,18 @@ pub mod service {
         if to == holder {
             abort_message(&format!("{} is the owner of {} already", to, account));
         }
+        let giver_sequence = AccountTable::read()
+            .get_index_pk()
+            .get(&holder)
+            .unwrap()
+            .authSequence;
         OwnerOfferTable::read_write()
-            .put(&OwnerOffer { account, to })
+            .put(&OwnerOffer {
+                account,
+                to,
+                giver: holder,
+                giverSequence: giver_sequence,
+            })
             .unwrap();
         tell(OWNER_OFFERED, [account, holder, to]);
     }
@@ -396,6 +411,26 @@ pub mod service {
         }
         let owners = OwnershipTable::read_write();
         let previous = owner_or_self(account);
+        // An ownership does not move while the account, or whoever gave
+        // the offer, is frozen: nobody could take the offer back, and the
+        // account's manager would come back under an owner that was not
+        // there.
+        for name in [account, offer.giver] {
+            if FrozenTable::read().get_index_pk().get(&name).is_some() {
+                abort_message(&format!("account {} is frozen", name));
+            }
+        }
+        // The offer is its giver's of the day it was made.
+        let giver_sequence = AccountTable::read()
+            .get_index_pk()
+            .get(&offer.giver)
+            .map(|row| row.authSequence);
+        if offer.giver != previous || giver_sequence != Some(offer.giverSequence) {
+            abort_message(&format!(
+                "the offer of the ownership of {} is void: the authorization of {} changed after it was made",
+                account, offer.giver
+            ));
+        }
         if offer.to == account {
             // Given back to the account: it has no owner
             if let Some(row) = owners.get_index_pk().get(&account) {
