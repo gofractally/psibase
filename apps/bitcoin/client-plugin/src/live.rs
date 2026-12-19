@@ -28,8 +28,10 @@
 //! - `Request` (to the account alone): its withdrawal as it is now, whole
 //!   (asked, in a batch, set aside); one that is paid or cancelled leaves
 //!   the list.
-//! - `Signed` (to the accounts a batch pays): how many signatures the
-//!   batch's transaction has.
+//! - `Signed` (to the accounts a batch pays): the batch's Bitcoin
+//!   transaction (its id) and how many signatures it has. The transaction
+//!   itself, whole once two have signed, is too large to be said: a view
+//!   that selects it (`payout`) has it read, and read again at this word.
 //! - `Terms` (to everybody): the bridge's own figures, and whether it is
 //!   stopped.
 //! An event of a block that what is kept was read at or after says
@@ -132,6 +134,8 @@ pub enum Need {
     Mine,
     /// Whether each of these outputs (`<txid>:<index>`) is credited.
     Credited(Vec<String>),
+    /// This batch's Bitcoin transaction, whole, once two have signed.
+    Payout(u32),
 }
 
 /// What a read answered.
@@ -140,6 +144,7 @@ pub enum Value {
     Bridge(Bridge),
     Mine(Mine),
     Credited(Vec<bool>),
+    Payout(Option<String>),
 }
 
 /// A read as it is kept: the count of changes and the block it is as of,
@@ -274,7 +279,7 @@ impl Kept {
             + match need {
                 Need::Mine => self.mine,
                 Need::Bridge => self.bridge,
-                Need::Credited(_) => 0,
+                Need::Credited(_) | Need::Payout(_) => 0,
             }
     }
 
@@ -520,6 +525,12 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                             .map(|at| &mine.withdrawals[at])
                             .filter(|was| was.batch == batch)
                             .map_or(0, |was| was.signed),
+                        // (The batch's transaction is `Signed`'s to say:
+                        // said next, where the batch was just made.)
+                        txid: at
+                            .map(|at| &mine.withdrawals[at])
+                            .filter(|was| was.batch == batch)
+                            .map_or_else(String::new, |was| was.txid.clone()),
                         can_cancel: can_cancel(state),
                     };
                     match at {
@@ -548,13 +559,39 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 }
                 changed || moves
             }
-            BridgeUi::Signed { batch, signed } => mine(k, &|mine| {
-                let mut changed = false;
-                for w in mine.withdrawals.iter_mut().filter(|w| w.batch == batch) {
-                    changed |= std::mem::replace(&mut w.signed, signed) != signed;
-                }
-                changed
-            }),
+            BridgeUi::Signed {
+                batch,
+                signed,
+                txid,
+            } => {
+                // The batch's transaction as it was read, where it was
+                // read before this block: it may be whole now, or (a
+                // raised fee) another. Read again by who selects it.
+                let was = k
+                    .reads
+                    .get(&Need::Payout(batch))
+                    .filter(|read| read.block < block)
+                    .map(|read| read.value.clone());
+                let whole = match (was, signed) {
+                    (None, _) => false,
+                    // (Not whole before two have signed; and once whole, a
+                    // third signature changes nothing of it.)
+                    (Some(Ok(Value::Payout(None))), 0 | 1) => false,
+                    (Some(Ok(Value::Payout(Some(_)))), 1..) => false,
+                    _ => k.reads.remove(&Need::Payout(batch)).is_some(),
+                };
+                mine(k, &|mine| {
+                    let mut changed = false;
+                    for w in mine.withdrawals.iter_mut().filter(|w| w.batch == batch) {
+                        changed |= std::mem::replace(&mut w.signed, signed) != signed;
+                        if w.txid != txid.as_str() {
+                            w.txid = txid.as_str().to_string();
+                            changed = true;
+                        }
+                    }
+                    changed
+                }) || whole
+            }
             _ => false,
         }
     })
@@ -1064,6 +1101,20 @@ impl Root {
         // (Noted; or, if the read of them failed, the field's failure.)
         self.get(Need::Credited(missing))?;
         Ok(None)
+    }
+
+    /// The Bitcoin transaction of the bridge's batch `batch` as it is
+    /// now, whole (hex), once two of the three signers have signed it:
+    /// what anybody may send to Bitcoin, and what pays every withdrawal
+    /// in the batch. Null until then, and for no batch. Anybody's to
+    /// see: it is public on Bitcoin once sent. Read when a view selects
+    /// it, and again when the bridge says the batch was signed or its
+    /// fee raised (to the accounts the batch pays).
+    fn payout(&self, batch: u32) -> std::result::Result<Option<String>, String> {
+        Ok(match self.get(Need::Payout(batch))? {
+            Some(Value::Payout(raw)) => raw,
+            _ => None,
+        })
     }
 }
 

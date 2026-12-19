@@ -84,13 +84,31 @@ export const depositsInProgress = (payments: DepositPayment[], credited: readonl
 export const depositProgressText = (confirmations: number, required: number, proof = "waiting for its proof here") =>
     confirmations >= required ? `${required} of ${required} confirmations, ${proof}` : `${confirmations} of ${required} confirmations`;
 
-/** "batch 12, signed 2 of 3": how far a withdrawal is. */
-export const withdrawalProgressText = (w: Pick<Withdrawal, "status" | "batch" | "signed">) =>
+/**
+ * "batch 12, signed 2 of 3": how far a withdrawal is. Once two have
+ * signed, what is left is the account's own to do: `payout` says how far
+ * that is (lib/proofs.ts `payoutStateText`).
+ */
+export const withdrawalProgressText = (w: Pick<Withdrawal, "status" | "batch" | "signed">, payout?: string) =>
     w.status === 1
-        ? `batch ${w.batch}, signed ${Math.min(w.signed, 3)} of 3`
+        ? `batch ${w.batch}, signed ${Math.min(w.signed, 3)} of 3${payout && w.signed >= 2 ? `, ${payout}` : ""}`
         : w.status === 0
             ? "waiting for the next batch"
             : "waiting until the bridge can pay it";
+
+/** A batch's payment that two of the three signers have signed: whole, and anybody's to send to Bitcoin. */
+export interface SignedPayout {
+    batch: number;
+    /** The payment's id as Bitcoin shows it. */
+    txid: string;
+}
+
+/** The account's payments out that are signed and not settled, one for each batch, the oldest batch first. */
+export const signedPayouts = (withdrawals: readonly Pick<Withdrawal, "status" | "batch" | "signed" | "txid">[]): SignedPayout[] => {
+    const byBatch = new Map<number, SignedPayout>();
+    for (const w of withdrawals) if (w.status === 1 && w.signed >= 2 && w.txid) byBatch.set(w.batch, { batch: w.batch, txid: w.txid });
+    return [...byBatch.values()].sort((a, b) => a.batch - b.batch);
+};
 
 /** "Bitcoin block 91,204, 4 minutes ago" */
 export const relayText = (bridge: Pick<Bridge, "relayHeight" | "relayTime">, ago: (seconds: number) => string) =>

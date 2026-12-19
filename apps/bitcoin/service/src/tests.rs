@@ -897,9 +897,36 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
     let batch = Wrapper::push_from(&chain, world.publisher)
         .makeBatch()
         .get()?;
+    // The batch's Bitcoin transaction is fixed from here on: its id is
+    // said with it, to the accounts it pays, before anybody signed.
+    let plan: btc::Plan = serde_json::from_str(
+        &chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .get(&(batch, 0))
+            .unwrap()
+            .plan,
+    )
+    .unwrap();
+    let signed_said = |signed| {
+        (
+            Some(vec![world.alice]),
+            BridgeUi::Signed {
+                batch,
+                signed,
+                txid: text(&plan.txid),
+            },
+        )
+    };
     assert_eq!(
         ui_events(&chain),
-        [request(second, status::IN_BATCH, batch, "")]
+        [request(second, status::IN_BATCH, batch, ""), signed_said(0)]
+    );
+    // (And nobody can send it to Bitcoin yet: it is not whole.)
+    let payout_asked = format!("query {{ payout(batch: {batch}) }}");
+    assert_eq!(
+        read_as_the_plugin(&ask(&chain, None, &payout_asked)).payout,
+        Some(None)
     );
     // What the client plugin READS of it (its own words) is the row the
     // event said: a plugin that starts now shows what one that was
@@ -923,8 +950,8 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         "{read}"
     );
     assert_eq!(
-        (w.status, w.batch, w.signed),
-        (status::IN_BATCH, batch, 0),
+        (w.status, w.batch, w.signed, w.txid.as_str()),
+        (status::IN_BATCH, batch, 0, plan.txid.as_str()),
         "{read}"
     );
     assert_eq!(mine.held, held(&chain, token, world.alice), "{read}");
@@ -959,16 +986,7 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         Wrapper::push_from(&chain, world.publisher)
             .gather(batch, 0, signer)
             .get()?;
-        assert_eq!(
-            ui_events(&chain),
-            [(
-                Some(vec![world.alice]),
-                BridgeUi::Signed {
-                    batch,
-                    signed: signer + 1
-                }
-            )]
-        );
+        assert_eq!(ui_events(&chain), [signed_said(signer + 1)]);
     }
 
     // Bitcoin confirms the payment, and its proof settles the request.
@@ -978,6 +996,13 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         .get(&(batch, 0))
         .unwrap();
     let signed: Transaction = btc::decode(&revision.raw, 400_000).unwrap();
+    // Two have signed: the transaction is whole, it is the one whose id
+    // was said, and ANYBODY reads it here to send it to Bitcoin.
+    assert_eq!(signed.compute_txid().to_string(), plan.txid);
+    assert_eq!(
+        read_as_the_plugin(&ask(&chain, None, &payout_asked)).payout,
+        Some(Some(revision.raw.clone()))
+    );
     let (block, siblings) = world.bitcoin.block_holding(&signed);
     let on_top = world.bitcoin.block();
     headers(&chain, &world, &[block, on_top])?;

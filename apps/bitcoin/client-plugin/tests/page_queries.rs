@@ -16,6 +16,7 @@ use psibase_client_plugin::envelope::ERROR;
 const BRIDGE: &str = include_str!("../../site/src/queries/bridge.graphql");
 const CREDITED: &str = include_str!("../../site/src/queries/credited.graphql");
 const RELAY: &str = include_str!("../../site/src/queries/relay.graphql");
+const PAYOUT: &str = include_str!("../../site/src/queries/payout.graphql");
 
 const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
@@ -38,10 +39,16 @@ fn node(query: &str) -> Result<String, String> {
         r#""bridge":{"ready":true,"network":"regtest","token":7,"paused":false,"reason":"","required":2,"relayHeight":14,"relayTime":1700000000,"relayPaused":false,"minDeposit":1000,"minWithdrawal":10000,"serviceFee":100,"depositFeeBps":10,"nextFeeBps":10,"nextFeeAt":0}"#.to_string()
     } else if query.contains("mine(owner") {
         format!(
-            r#""mine":{{"held":999000,"addresses":[{{"index":3,"address":"bcrt1qmine"}}],"withdrawals":[{{"id":9,"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":1,"batch":3,"signed":1}}]}}"#
+            r#""mine":{{"held":999000,"addresses":[{{"index":3,"address":"bcrt1qmine"}}],"withdrawals":[{{"id":9,"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":1,"batch":3,"signed":1,"txid":"{}"}}]}}"#,
+            "cd".repeat(32)
         )
     } else if query.contains("credited(") {
         r#""credited":[false,true]"#.to_string()
+    // (Batch 3 is whole once two have signed; batch 4 is not yet.)
+    } else if query.contains("payout(batch: 3)") {
+        format!(r#""payout":"02000000{}""#, "ab".repeat(60))
+    } else if query.contains("payout(") {
+        r#""payout":null"#.to_string()
     } else {
         return Err("the node is not answering".to_string());
     })
@@ -78,7 +85,15 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let wallet = wallet_queries()[0].0;
     wallet_says(wallet, 40, true, 7, "0.00999000");
     items(b);
-    block(subscription, 42, vec![event(BridgeUi::Signed { batch: 3, signed: 2 })]);
+    block(
+        subscription,
+        42,
+        vec![event(BridgeUi::Signed {
+            batch: 3,
+            signed: 2,
+            txid: text(&"cd".repeat(32)),
+        })],
+    );
     kept("bridge.signed.answer", &items(b).pop().expect("signed twice").answer);
     // Paid: nothing is on its way, and the unused fee allowance is held again.
     block(
@@ -98,6 +113,19 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     );
     wallet_says(wallet, 43, true, 7, "0.01007800");
     kept("bridge.paid.answer", &items(b).pop().expect("paid").answer);
+
+    // A batch's whole Bitcoin transaction, for whoever it pays to send to
+    // Bitcoin: none while it is being signed, then its hex.
+    let payout = Prepared::new(PAYOUT);
+    kept("payout.request", &payout.request(r#"{"batch":3}"#));
+    let (unsigned, whole) = (open(10, payout.request(r#"{"batch":4}"#)), open(11, payout.request(r#"{"batch":3}"#)));
+    serve_with(&node);
+    kept("payout.waiting.answer", &items(unsigned).pop().expect("not whole yet").answer);
+    let item = items(whole).pop().expect("the whole transaction");
+    let read = payout.read(&item.answer);
+    assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
+    assert!(read["data"]["payout"].as_str().is_some_and(|raw| raw.starts_with("02000000")), "{read}");
+    kept("payout.answer", &item.answer);
 
     // The Relay screen: nothing until the relay's app has answered, then
     // its blocks, each with whether a proof may name it yet.

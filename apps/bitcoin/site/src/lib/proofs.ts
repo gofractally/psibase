@@ -3,7 +3,13 @@
 // needed for either: this puts together, from the wallet's own Bitcoin
 // server, the headers the relay lacks and the proof of one payment, for
 // the app's plugin to send as the signed-in account (`prove_deposit`,
-// `bring_headers`).
+// `prove_payout`, `bring_headers`).
+//
+// A PAYMENT OUT is the same from the other side: once two of the three
+// signers have signed a batch's Bitcoin transaction, it is whole and
+// public on this network. Whoever it pays sends it to Bitcoin (their own
+// server), and when Bitcoin has confirmed it brings its proof, which
+// settles the withdrawal here. Nobody else's relayer is waited for.
 //
 // NOTHING THE SERVER SAYS IS BELIEVED HERE OR ON THE CHAIN: the relay
 // checks every header by its proof of work, and the bridge checks the
@@ -18,7 +24,7 @@ import type { Relay } from "./relay";
 /** The most headers one transaction brings: the relay's own bound. */
 export const MAX_HEADERS = 32;
 
-/** What `prove_deposit` is handed, beside the output's index. */
+/** What `prove_deposit` is handed, beside the output's index; and `prove_payout`, whole. */
 export interface DepositProof {
     /** The headers the relay lacks, oldest first; none where it has them. */
     headers: string[];
@@ -86,14 +92,16 @@ export const missingHeaders = async (
 };
 
 /**
- * The next step toward proving the payment `txid` to the bridge: the
- * proof with the headers the relay lacks, or the headers that must be
- * brought first, or why nothing can be done yet.
+ * The proof that the transaction `txid` is in a Bitcoin block deep enough
+ * to count, with the headers the relay lacks; or the headers that must be
+ * brought first; or why nothing can be done yet. `unconfirmed`: Bitcoin
+ * has it in no block. `raw`: the transaction, where it is at hand (the
+ * server is asked otherwise).
  */
-export const depositStep = async (source: ProofSource, relay: RelaySeen, txid: string): Promise<Step> => {
+const placed = async (source: ProofSource, relay: RelaySeen, txid: string, raw?: string): Promise<Step | { kind: "unconfirmed" }> => {
     if (relay.paused) return { kind: "wait", why: "The relay is stopped." };
     const where = await source.merkleProof(txid);
-    if (!where) return { kind: "wait", why: "Bitcoin has not confirmed it yet." };
+    if (!where) return { kind: "unconfirmed" };
     if (where.blockHeight < relay.first) return { kind: "wait", why: `It is in block ${n(where.blockHeight)}, before the relay's trusted block ${n(relay.first)}: no proof may name it.` };
     // The block that makes it deep enough: the relay must have it.
     const needed = where.blockHeight + Math.max(relay.required, 1) - 1;
@@ -104,8 +112,37 @@ export const depositStep = async (source: ProofSource, relay: RelaySeen, txid: s
     if (block === undefined) return { kind: "wait", why: `Your Bitcoin server has no block ${n(where.blockHeight)}.` };
     return {
         kind: "prove",
-        proof: { headers: missing.headers, raw: await source.txHex(txid), block, siblings: where.merkle, position: where.pos },
+        proof: { headers: missing.headers, raw: raw ?? (await source.txHex(txid)), block, siblings: where.merkle, position: where.pos },
     };
+};
+
+/**
+ * The next step toward proving the payment `txid` to the bridge: the
+ * proof with the headers the relay lacks, or the headers that must be
+ * brought first, or why nothing can be done yet.
+ */
+export const depositStep = async (source: ProofSource, relay: RelaySeen, txid: string): Promise<Step> => {
+    const step = await placed(source, relay, txid);
+    return step.kind === "unconfirmed" ? { kind: "wait", why: "Bitcoin has not confirmed it yet." } : step;
+};
+
+/** The next thing to do toward a payment out being settled. */
+export type PayoutStep =
+    | Step
+    /** Bitcoin does not have the transaction: it is sent there (this is it, whole). */
+    | { kind: "send"; raw: string };
+
+/**
+ * The next step toward settling a batch's payment `txid`, which two
+ * signers have signed: send it to Bitcoin where Bitcoin does not have it
+ * (`raw`: the whole transaction as the bridge has it; undefined: not at
+ * hand yet), then its proof as for a deposit.
+ */
+export const payoutStep = async (source: ProofSource, relay: RelaySeen, txid: string, raw: string | undefined): Promise<PayoutStep> => {
+    const step = await placed(source, relay, txid, raw);
+    if (step.kind !== "unconfirmed") return step;
+    if (await source.hasTx(txid)) return { kind: "wait", why: "Bitcoin has not confirmed it yet." };
+    return raw === undefined ? { kind: "wait", why: "The signed transaction is being read." } : { kind: "send", raw };
 };
 
 /** How far a person's own proof of one payment is, as the Bridge screen says it. */
@@ -113,6 +150,21 @@ export type ProofState =
     | { kind: "working"; what: string }
     | { kind: "waiting"; why: string }
     | { kind: "failed"; why: string };
+
+/** How a payment out that is signed is named among the proofs' states: by its batch. */
+export const payoutKey = (batch: number) => `payout:${batch}`;
+
+/** How far a signed payment out is on its way to Bitcoin and back, as the Bridge screen says it. */
+export const payoutStateText = (state: ProofState | undefined, own: boolean) =>
+    state?.kind === "working"
+        ? state.what
+        : state?.kind === "waiting"
+          ? state.why.replace(/\.$/, "")
+          : state?.kind === "failed"
+            ? `it failed: ${state.why}`
+            : own
+              ? "sending it to Bitcoin is next"
+              : "ready to send to Bitcoin";
 
 /** "proving it here…", or why it waits, or why it failed. */
 export const proofStateText = (state: ProofState | undefined, own: boolean) =>

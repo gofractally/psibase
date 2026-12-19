@@ -11,7 +11,8 @@ import { describe, expect, it } from "vitest";
 
 import { bridgeQuery } from "../generated/bridge.pql";
 import { creditedQuery } from "../generated/credited.pql";
-import { depositFeeText, depositsInProgress, withdrawalProgressText } from "./bridge";
+import { payoutQuery } from "../generated/payout.pql";
+import { depositFeeText, depositsInProgress, signedPayouts, withdrawalProgressText } from "./bridge";
 import type { LiveItem, LivePlugin } from "./bridge-plugin";
 import { watchLive } from "./live";
 
@@ -40,6 +41,21 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
     it("makes the request bytes the plugin's tests make for the same query", () => {
         expect(hex(bridgeQuery.request({}))).toBe(hex(fixture("bridge.request")));
         expect(hex(creditedQuery.request({ outpoints }))).toBe(hex(fixture("credited.request")));
+        expect(hex(payoutQuery.request({ batch: 3 }))).toBe(hex(fixture("payout.request")));
+    });
+
+    // THE FAULTS THIS CATCHES: a payment that is being signed read as whole (nothing to send is sent, and fails); a
+    // signed payment the page never has whole, so that it waits for somebody else to send it to Bitcoin.
+    it("reads a batch's payment as none while it is being signed, and whole once two have signed", () => {
+        const { plugin, opened } = stub();
+        const waiting = watchLive(plugin, "payout", payoutQuery, { batch: 4 }, null, () => undefined, 0);
+        opened[0].onItem(item("payout.waiting.answer"));
+        expect([waiting.read().data?.payout, waiting.read().error]).toEqual([null, undefined]);
+        waiting.stop();
+        const whole = watchLive(plugin, "payout", payoutQuery, { batch: 3 }, null, () => undefined, 0);
+        opened[1].onItem(item("payout.answer"));
+        expect(whole.read().data?.payout).toBe(`02000000${"ab".repeat(60)}`);
+        whole.stop();
     });
 
     // THE FAULT THIS CATCHES: an answer read as another record than the plugin packed (the page would draw another
@@ -83,6 +99,7 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
                 status: 1,
                 batch: 3,
                 signed: 1,
+                txid: "cd".repeat(32),
                 canCancel: false,
             },
         ]);
@@ -93,6 +110,9 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         opened[0].onItem(item("bridge.signed.answer", 42));
         const signed = bridge.read().data;
         expect(withdrawalProgressText(signed!.mine!.withdrawals[0])).toBe("batch 3, signed 2 of 3");
+        // (Whole now: the account's own to send to Bitcoin and to prove.)
+        expect(signedPayouts(first!.mine!.withdrawals)).toEqual([]);
+        expect(signedPayouts(signed!.mine!.withdrawals)).toEqual([{ batch: 3, txid: "cd".repeat(32) }]);
         expect(signed?.mine?.held).toBe(999000n);
         expect(bridge.read().block).toBe(42);
 

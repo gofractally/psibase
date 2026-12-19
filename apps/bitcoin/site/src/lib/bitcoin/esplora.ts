@@ -67,6 +67,8 @@ export interface ProofSource {
     blockHeader(hash: string): Promise<string>;
     /** A transaction, whole, as hex. */
     txHex(txid: string): Promise<string>;
+    /** The server has the transaction: in a block, or waiting for one. */
+    hasTx(txid: string): Promise<boolean>;
     /** Where a transaction is in its block; undefined: it is in none yet. */
     merkleProof(txid: string): Promise<MerkleProof | undefined>;
 }
@@ -177,6 +179,9 @@ export class Esplora implements ChainSource, ProofSource {
     }
     txHex(id: string) {
         return this.text(`/tx/${txid.parse(id)}/hex`, rawTx);
+    }
+    async hasTx(id: string) {
+        return (await this.found(this.txHex(id))) !== undefined;
     }
     async merkleProof(id: string) {
         const proof = await this.found(this.json(`/tx/${txid.parse(id)}/merkle-proof`, merkleProof));

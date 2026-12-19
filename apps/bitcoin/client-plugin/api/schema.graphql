@@ -55,6 +55,16 @@ type Query {
   to the account; no read).
   """
   credited(outpoints: [String!]!): [Boolean!]
+  """
+  The Bitcoin transaction of the bridge's batch `batch` as it is
+  now, whole (hex), once two of the three signers have signed it:
+  what anybody may send to Bitcoin, and what pays every withdrawal
+  in the batch. Null until then, and for no batch. Anybody's to
+  see: it is public on Bitcoin once sent. Read when a view selects
+  it, and again when the bridge says the batch was signed or its
+  fee raised (to the accounts the batch pays).
+  """
+  payout(batch: Int!): String
 }
 
 "The bridge, and the Bitcoin relay it reads."
@@ -160,6 +170,13 @@ type Withdrawal {
   transaction (two are enough).
   """
   signed: Int!
+  """
+  The id of the Bitcoin transaction that pays it, as Bitcoin shows
+  it, once it is in a batch (a raised fee makes it another).
+  Empty: in no batch yet. With two signatures the transaction is
+  whole (`payout`), and anybody may send it to Bitcoin.
+  """
+  txid: String!
   "The signed-in account may still cancel it: it is in no batch."
   canCancel: Boolean!
 }

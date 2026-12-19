@@ -11,10 +11,12 @@
 //! account and to nobody else.
 //! `credited(outpoints)`: whether the bridge has credited a Bitcoin output.
 //! The bridge's outputs are public on Bitcoin; it says nothing of whose.
+//! `payout(batch)`: a batch's Bitcoin transaction, whole, once two signers
+//! have signed it: anybody's to read and to send to Bitcoin.
 //!
 //! Every list is bounded: the newest rows, at most the stated number.
 use btcbridge::{
-    AddressTable, BatchTable, ConfigTable, RequestTable, SignatureTable, UtxoTable,
+    AddressTable, BatchTable, ConfigTable, RequestTable, RevisionTable, SignatureTable, UtxoTable,
 };
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
@@ -32,6 +34,17 @@ pub struct Query {
 
 /// What a resolver answers: its value, or why not, in words.
 type Answer<T> = Result<T, String>;
+
+/// The id of the Bitcoin transaction a batch's revision plans, as Bitcoin
+/// shows it (the plan's own word: no signature changes it).
+fn planned_txid(batch: u32, revision: u32) -> Option<String> {
+    let r = RevisionTable::read().get_index_pk().get(&(batch, revision))?;
+    serde_json::from_str::<serde_json::Value>(&r.plan)
+        .ok()?
+        .get("txid")?
+        .as_str()
+        .map(str::to_string)
+}
 
 /// The bridge and the Bitcoin relay it reads.
 #[derive(psio::GraphqlObject, Default)]
@@ -87,7 +100,9 @@ pub struct MyWithdrawal {
     /// How many of the three signers' signatures the bridge has for that
     /// batch's transaction.
     pub signed: u32,
-    /// The Bitcoin transaction that pays it, once the bridge fixed one.
+    /// The id of the Bitcoin transaction that pays it, once it is in a
+    /// batch (the batch's transaction as it is now: a raised fee makes it
+    /// another). Empty: in no batch yet.
     pub txid: String,
 }
 
@@ -177,21 +192,19 @@ impl Query {
             .filter(|r| r.status != PAID)
             .take(MAX_ROWS)
             .map(|r| {
-                let signed = if r.batch == 0 {
-                    0
-                } else {
-                    BatchTable::read()
+                let batch = (r.batch != 0)
+                    .then(|| BatchTable::read().get_index_pk().get(&r.batch))
+                    .flatten();
+                let signed = batch.as_ref().map_or(0, |b| {
+                    SignatureTable::read()
                         .get_index_pk()
-                        .get(&r.batch)
-                        .map_or(0, |b| {
-                            SignatureTable::read()
-                                .get_index_pk()
-                                .range(
-                                    (b.id, b.current_revision, 0)..=(b.id, b.current_revision, 2),
-                                )
-                                .count() as u32
-                        })
-                };
+                        .range((b.id, b.current_revision, 0)..=(b.id, b.current_revision, 2))
+                        .count() as u32
+                });
+                let txid = batch
+                    .as_ref()
+                    .and_then(|b| planned_txid(b.id, b.current_revision))
+                    .unwrap_or_default();
                 MyWithdrawal {
                     id: r.id,
                     address: r.address,
@@ -201,7 +214,7 @@ impl Query {
                     status: r.status,
                     batch: r.batch,
                     signed,
-                    txid: r.txid,
+                    txid,
                 }
             })
             .collect();
@@ -210,6 +223,19 @@ impl Query {
             addresses,
             withdrawals,
         })
+    }
+
+    /// The Bitcoin transaction of `batch` as it is now, whole (hex), once
+    /// two of the three signers have signed it: what anybody may send to
+    /// Bitcoin. None before that, and for no batch. Anybody's to read: it
+    /// is public on Bitcoin as soon as it is sent.
+    fn payout(&self, batch: u32) -> Option<String> {
+        let b = BatchTable::read().get_index_pk().get(&batch)?;
+        RevisionTable::read()
+            .get_index_pk()
+            .get(&(b.id, b.current_revision))
+            .map(|r| r.raw)
+            .filter(|raw| !raw.is_empty())
     }
 
     /// For each output (`<txid>:<index>`, the id as Bitcoin shows it):

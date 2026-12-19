@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MerkleProof, ProofSource } from "./bitcoin/esplora";
-import { depositStep, lastShared, missingHeaders, proofStateText } from "./proofs";
+import { depositStep, lastShared, missingHeaders, payoutStateText, payoutStep, proofStateText } from "./proofs";
 import type { Relay } from "./relay";
 
 const id = (height: number, fork = "") => `${fork}${height}`.padStart(64, "0");
@@ -9,7 +9,7 @@ const header = (height: number, fork = "") => `${fork}${height}`.padStart(160, "
 const TXID = "ee".repeat(32);
 
 /** A Bitcoin server with the blocks 0..tip (those from `forkAt` on are another branch's), and one payment in the block `paidAt`. */
-const server = (tip: number, paidAt?: number, forkAt = Infinity) => {
+const server = (tip: number, paidAt?: number, forkAt = Infinity, known = paidAt !== undefined) => {
     const asked: string[] = [];
     const fork = (height: number) => (height >= forkAt ? "f" : "");
     const source: ProofSource = {
@@ -21,6 +21,7 @@ const server = (tip: number, paidAt?: number, forkAt = Infinity) => {
             return header(height, fork(height));
         },
         txHex: async () => "0200beef",
+        hasTx: async () => known,
         merkleProof: async (): Promise<MerkleProof | undefined> => (paidAt === undefined ? undefined : { blockHeight: paidAt, merkle: ["ab".repeat(32)], pos: 1 }),
     };
     return { source, asked };
@@ -100,5 +101,42 @@ describe("a person's own proof of a payment", () => {
         expect(proofStateText(undefined, false)).toBe("waiting for its proof here");
         expect(proofStateText({ kind: "working", what: "proving it here…" }, true)).toBe("proving it here…");
         expect(proofStateText({ kind: "failed", why: "Merkle proof does not match header" }, true)).toBe("its proof failed: Merkle proof does not match header");
+    });
+});
+
+describe("a person's own payment out, once two have signed it", () => {
+    const RAW = "02000000feed";
+
+    // THE FAULT THIS CATCHES: a signed payment that sits on this network until somebody else sends it to Bitcoin.
+    it("is sent to Bitcoin where Bitcoin does not have it", async () => {
+        expect(await payoutStep(server(20).source, relay(20), TXID, RAW)).toEqual({ kind: "send", raw: RAW });
+        // The whole transaction is not at hand yet: nothing is sent, and nothing fails.
+        expect(await payoutStep(server(20).source, relay(20), TXID, undefined)).toEqual({ kind: "wait", why: "The signed transaction is being read." });
+    });
+
+    // THE FAULT THIS CATCHES: a transaction sent again at every look while it waits for a block.
+    it("waits while Bitcoin has it and has not confirmed it", async () => {
+        expect(await payoutStep(server(20, undefined, Infinity, true).source, relay(20), TXID, RAW)).toEqual({ kind: "wait", why: "Bitcoin has not confirmed it yet." });
+    });
+
+    // THE FAULT THIS CATCHES: a paid withdrawal that stays "on its way" here until somebody else proves it; the
+    // proof made of the server's copy of the transaction where the bridge's own is at hand.
+    it("is proven with the headers the relay lacks once Bitcoin has confirmed it", async () => {
+        const step = await payoutStep(server(25, 19).source, relay(17), TXID, RAW);
+        expect(step).toEqual({
+            kind: "prove",
+            proof: { headers: [header(18), header(19), header(20)], raw: RAW, block: id(19), siblings: ["ab".repeat(32)], position: 1 },
+        });
+        // (The transaction as the server has it, where the bridge's was not read.)
+        const fromServer = await payoutStep(server(25, 19).source, relay(20), TXID, undefined);
+        expect(fromServer.kind === "prove" && fromServer.proof.raw).toBe("0200beef");
+        expect(await payoutStep(server(21, 21).source, relay(20), TXID, RAW)).toEqual({ kind: "wait", why: "Bitcoin is at block 21. Block 22 is needed." });
+    });
+
+    it("says how far it is", () => {
+        expect(payoutStateText(undefined, true)).toBe("sending it to Bitcoin is next");
+        expect(payoutStateText(undefined, false)).toBe("ready to send to Bitcoin");
+        expect(payoutStateText({ kind: "waiting", why: "Sent to Bitcoin, waiting for a block." }, true)).toBe("Sent to Bitcoin, waiting for a block");
+        expect(payoutStateText({ kind: "failed", why: "bad-txns-inputs-missingorspent" }, true)).toBe("it failed: bad-txns-inputs-missingorspent");
     });
 });

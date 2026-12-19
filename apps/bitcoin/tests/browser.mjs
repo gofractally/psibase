@@ -18,8 +18,10 @@
 //     this script: the wallet's requests are answered below from that same
 //     chain, the coin this script says the wallet was paid, and what the
 //     wallet broadcasts.
-//   - WHOEVER PUBLISHES PROOFS AND MAKES BATCHES (anyone may) is side.sh, as
-//     the account `publisher`.
+//   - WHOEVER MAKES THE BATCH AND GATHERS THE SIGNERS' SIGNATURES (anyone
+//     may) is side.sh, as the account `publisher`. NOBODY brings a header
+//     or a proof for the person, and nobody sends the signed payment to
+//     Bitcoin: the page does each itself.
 // What is NOT played: the chain (a real node), the relay's check of every
 // header, the bridge's check of every proof, the three providers (their
 // real daemons, each with a secret of its own), the vault (it signs the
@@ -221,7 +223,8 @@ const esplora = (net) => async (route, p) => {
         const block = net.headers().find((b) => b.id === m[1]);
         if (block) return text(block.raw);
     }
-    if ((m = /^\/tx\/([0-9a-f]{64})\/hex$/.exec(p)) && raws.has(m[1])) return text(raws.get(m[1]));
+    // (A transaction the server does not have is an answer too: the page asks before it sends a signed payment out.)
+    if ((m = /^\/tx\/([0-9a-f]{64})\/hex$/.exec(p))) return raws.has(m[1]) ? text(raws.get(m[1])) : route.fulfill({ status: 404, headers: cors, body: "Transaction not found" });
     if ((m = /^\/tx\/([0-9a-f]{64})\/merkle-proof$/.exec(p))) {
         const t = net.txs.find((x) => x.txid === m[1]);
         if (t?.status.confirmed) return json({ block_height: t.status.block_height, merkle: [OTHER], pos: 1 });
@@ -556,31 +559,45 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} btc`);
 });
 
-await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3", then "2 of 3" when two providers have signed', async () => {
+await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, THE PAGE ITSELF SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
     const { batch } = side("batch");
     // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
     // signing REQUESTS, which is 2 as soon as they are asked for).
     await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
+    const sentBefore = posted.length;
     const gathered = side("gather");
     payout.raw = gathered.raw;
+    payout.txid = txidOf(btc.Transaction.fromRaw(hex.decode(gathered.raw), PARSE));
     // (What the payout spends that this run never saw: the bridge's, by its plan.)
     for (const input of gathered.inputs) if (!coinAt(input.txid, input.vout)) before.set(`${input.txid}:${input.vout}`, { ...someone, value: input.value });
-    await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`], false);
+    // FAULT CAUGHT: a signed payment sits on this network until somebody else sends it to Bitcoin (nobody in this
+    // walk does: the row would say "signed 2 of 3" for ever); the page sends something other than the transaction
+    // the signers signed; it is sent again at every look. NOTHING IS PRESSED: the bridge's word that two have signed
+    // is what has the page read the whole transaction and send it to its own Bitcoin server.
+    await progressIs("signed, and sent to Bitcoin by the page", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, Sent to Bitcoin, waiting for a block`], false);
+    const sent = posted.slice(sentBefore);
+    check(sent.length === 1 && sent[0] === payout.raw, `the page sent ${sent.length} transactions to Bitcoin${sent.length ? `, the first ${sent[0] === payout.raw ? "being" : "NOT being"} the batch's` : ""}`);
+    check(txs.some((t) => t.txid === payout.txid), `the server does not have ${payout.txid}`);
     await shot("08-withdraw-signed");
 });
 
-await step(a, "when the signed transaction is confirmed and proven, nothing is in progress, the unused fee is back, and the bitcoin is in the wallet: one more line of activity", async () => {
+await step(a, "EACH PERSON BRINGS THEIR OWN PROOF, OUT AS IN: Bitcoin confirms the payment in blocks NOBODY brings to the relay; the page brings the headers and the payment's proof in one transaction; nothing is in progress, the unused fee is back, and the bitcoin is in the wallet", async () => {
     const tx = btc.Transaction.fromRaw(hex.decode(payout.raw), PARSE);
     const paid = Array.from({ length: tx.outputsLength }, (_, i) => ({ to: addressOf(hex.encode(tx.getOutput(i).script)), sats: tx.getOutput(i).amount }));
     check(paid[0].to === payout.to && paid[0].sats === 500000n, `the bridge's transaction pays ${paid.map((o) => `${o.to}=${o.sats}`).join(", ")}`);
-    const first = side("mine", payout.raw);
-    // The wallet's server learns of it as Bitcoin does: in that block.
-    txs.push(esploraTx(tx, confirmedAt(first.height), coinAt));
-    side("mine");
-    side("complete", payout.raw, first.id);
-    await progressIs("settled", [], false);
+    const relayWas = side("height").height;
+    // (No relayer and no publisher from here to the settlement: `quiet` mines a block and tells the relay nothing.)
+    const first = side("quiet", payout.raw);
+    confirm(payout.txid, first.height);
+    const second = side("quiet");
+    // FAULT CAUGHT: the page waits for somebody else to prove the payment (the row would stay for ever: nobody in
+    // this walk brings a header or calls `complete`); the proof is sent without the headers it stands on.
+    // (The wallet looks at Bitcoin again, which is how it learns the payment is two deep; nothing else is pressed.)
+    await progressIs("settled by the page's own proof", []);
+    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
+    check(second.height > relayWas, `the relay was at ${relayWas} and Bitcoin is at ${second.height}`);
     // FAULT CAUGHT: what is held does not follow the bridge settling (it would still say what it said).
     const now = await shows("what the bridge holds", held, (have) => {
         const m = /^0\.(\d+) btc$/.exec(have);

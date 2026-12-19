@@ -10,7 +10,8 @@ One app, the account `btc`, with two holdings that are never shown as one
   and payment proven through the Bitcoin relay.
 - **Relay**: the Bitcoin block headers this network has, as they arrive,
   and which of them a proof may name. A person brings their own proof:
-  the page does it for the account's own deposits.
+  the page does it for the account's own deposits, and for a payment out
+  it also sends the signed transaction to Bitcoin itself.
 
 They were two apps (`apps/btc-wallet`, pages only, and `apps/btc-bridge`,
 services only). They are one because a deposit IS a payment from the
@@ -139,8 +140,24 @@ where the relay's headers and a person's part in it were. Since then:
   the relay said another block, once for each such state. "Bring N
   headers" brings the relay the blocks it lacks, for whoever wants it
   current (`bring_headers`). Not on Signet, where a header needs its
-  block's signature. A PAYOUT's steps (make the batch, ask for and gather
-  the signatures, broadcast, prove) are not the page's yet.
+  block's signature.
+- **A payment out, once signed, is the person's own too.** With two of
+  the three signatures a batch's Bitcoin transaction is whole and public
+  on this network. The bridge says the transaction's id with each count
+  of signatures (`Signed`, to the accounts the batch pays); the page then
+  reads the whole transaction (its `payout` query: one read, at that
+  word), SENDS IT TO BITCOIN through the wallet's own server where
+  Bitcoin does not have it, and when Bitcoin has confirmed it brings the
+  headers the relay lacks and the payment's proof as ONE transaction
+  (`prove_payout`: `relayHeaders`, then `complete`), which settles every
+  withdrawal of the batch. The withdrawal's line says each step ("Sent
+  to Bitcoin, waiting for a block") and has "Send it now", "Look again"
+  or "Try again" where the page is not doing it by itself. It is looked
+  for again when the wallet saw another Bitcoin block, the relay said
+  one, or the bridge said the payment was signed: no clock. The page
+  works on the account's oldest signed batch first. WHAT IS STILL
+  SOMEBODY ELSE'S: making the batch (`makeBatch`), asking the signers
+  (`requestSigs`) and gathering their signatures (`gather`).
 
 What else was chosen (each is small to change):
 
@@ -217,9 +234,13 @@ What else was chosen (each is small to change):
   what the service SAYS (`service/src/lib.rs`, `ui::BridgeUi`): `Terms`
   to everybody (set up, stopped, a figure changed), and to the account
   concerned `Address`, `Credited`, `Request` (a withdrawal's whole row at
-  each step: asked for, in a batch, paid, cancelled) and `Signed` (how
-  many of the three have signed its batch). An event is folded into what
-  is kept with no read. Two things on the page are ANOTHER APP'S TO SAY,
+  each step: asked for, in a batch, paid, cancelled) and `Signed` (its
+  batch's Bitcoin transaction, by id, and how many of the three have
+  signed it; said when the batch is made, too). An event is folded into
+  what is kept with no read. (The one thing an event is too small for is
+  a batch's whole signed transaction: a view that selects `payout` has it
+  read once, and again when `Signed` says two have signed or the fee was
+  raised.) Two things on the page are ANOTHER APP'S TO SAY,
   and the plugin watches that app's plugin for each (a live query of its
   own, kept open; it follows no events but its own service's): what the
   bridge HOLDS for the account is the wallet's (`tokens`, `heldBy`), and
@@ -247,10 +268,10 @@ What else was chosen (each is small to change):
   the token. A withdrawal's allowance is taken out of what is held. Nothing
   is minted to, credited to or debited from an account's balance.
 - **A Bitcoin server each person chooses** (the wallet's own, in
-  Settings), from which the page brings the headers and the proof of the
-  account's own deposits. For a PAYOUT, somebody must still make the
-  batch, ask for and gather the signatures, broadcast the transaction and
-  prove it. Anyone can.
+  Settings), from which the page brings the headers and the proofs of the
+  account's own deposits and payments out, and to which it sends a signed
+  payment out. For a payment out, somebody must still make the batch and
+  ask for and gather the signatures. Anyone can.
 
 ## Custody and signing
 
@@ -325,10 +346,20 @@ held for the owner, and the service fee to what is held for the treasury.
   of any account (`/snapshot?owner=`), as it did; the page no longer uses
   it. The pql door answers an account its own rows only.
 - **The relay's `protect` is called by this account by name.**
-- **A payout still needs somebody else.** The page brings the headers and
-  the proof of the account's own deposit; the steps of a payout (batch,
-  signatures, broadcast, proof) are nobody's in the page, and nobody is
-  paid for them.
+- **A payment out still needs somebody else for its first half.** Once
+  two have signed, the page sends the payment to Bitcoin and proves it.
+  Before that, making the batch, asking the signers and gathering their
+  signatures are nobody's in the page, and nobody is paid for them. All
+  three are open actions, so a page could send them; what is missing is
+  that THE BRIDGE DOES NOT LEARN WHEN A SIGNER HAS SIGNED: a signature is
+  published at the signing app (`signhash.publishSig`), and the bridge
+  has it only when somebody calls `gather`, which fails until every input
+  is signed. A page could only ask again and again. Proposed, not built:
+  the signing app tells the key's owner when a signature is published
+  (the bridge then gathers in the signer's own transaction), and
+  `makeBatch` asks the signers itself; then the person's page makes the
+  batch when it is due and everything after follows from the signers'
+  own transactions.
 - **The Move-in screen does not say the proof's share.** Who proves a
   deposit is paid the proof's share of the deposit fee; a person whose
   page proves their own deposit is charged less than the fee the screen

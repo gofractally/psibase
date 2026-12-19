@@ -26,7 +26,8 @@ const headingClass = "text-muted-foreground text-xs font-semibold uppercase trac
 
 /**
  * YOUR PART: what the signed-in account brings here itself. Its own
- * deposits' proofs, by the page, unless turned off (hooks/use-own-proofs);
+ * deposits' proofs and its signed payments out (sent to Bitcoin, then
+ * proven), by the page, unless turned off (hooks/use-own-proofs);
  * and, for whoever wants the relay current, the Bitcoin headers it lacks,
  * at a press. Bitcoin's newest block is asked of the wallet's own server,
  * as the wallet asks it everything else of Bitcoin.
@@ -72,7 +73,8 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                 <InfoNote label="About your part" more="/about#relay" testId="your-part-info">
                     <p>
                         When a deposit of yours is deep enough on Bitcoin, this page proves it here itself, with any headers
-                        the relay lacks, in one transaction signed as you. Nothing waits for anybody else.
+                        the relay lacks, in one transaction signed as you. A payment out that two signers have signed it
+                        sends to Bitcoin and proves the same way. Neither waits for anybody&apos;s relayer.
                     </p>
                     <p>Headers and proofs are read from your wallet&apos;s Bitcoin servers, and every one is checked on the chain.</p>
                 </InfoNote>

@@ -155,11 +155,19 @@ pub mod ui {
             txid: BoundedString<TXID>,
         },
         /// THE BRIDGE NOW HAS `signed` OF THE THREE SIGNERS' SIGNATURES
-        /// for the transaction of `batch` (`gather`); 0: its fee was
-        /// raised, which is a new transaction to sign (`bump`). To the
-        /// accounts whose withdrawals the batch pays.
+        /// for `batch`'s Bitcoin transaction `txid` (`gather`); 0: the
+        /// batch was made (`makeBatch`), or its fee was raised, which is
+        /// a new transaction to sign (`bump`). To the accounts whose
+        /// withdrawals the batch pays. `txid` is the transaction's id as
+        /// Bitcoin shows it, which no signature changes: with two
+        /// signatures the transaction is whole (`findRevision`), and
+        /// anybody may send it to Bitcoin and prove it here (`complete`).
         #[bit(4)]
-        Signed { batch: u32, signed: u8 },
+        Signed {
+            batch: u32,
+            signed: u8,
+            txid: BoundedString<TXID>,
+        },
     }
 }
 use ui::BridgeUi;
@@ -203,9 +211,10 @@ fn say_request(r: &Withdrawal, status: u8) {
     }
     .emit(&[r.owner]);
 }
-/// Says how many signatures the bridge has for a batch's transaction, to
-/// the accounts whose withdrawals it pays (a batch pays at most 32).
-fn say_signed(b: &Batch, signed: u8) {
+/// Says how many signatures the bridge has for a batch's transaction
+/// `txid`, to the accounts whose withdrawals it pays (a batch pays at most
+/// 32).
+fn say_signed(b: &Batch, signed: u8, txid: &str) {
     let mut owners: Vec<AccountNumber> = b
         .requests
         .iter()
@@ -217,6 +226,7 @@ fn say_signed(b: &Batch, signed: u8) {
     BridgeUi::Signed {
         batch: b.id,
         signed,
+        txid: said(txid),
     }
     .emit(&owners);
 }
@@ -1018,17 +1028,19 @@ pub mod service {
             RequestTable::read_write().put(&r).unwrap();
             say_request(&r, r.status);
         }
-        BatchTable::read_write()
-            .put(&Batch {
-                id,
-                status: 0,
-                created: now(),
-                current_revision: 0,
-                requests: requests.iter().map(|r| r.id).collect(),
-                txid: String::new(),
-            })
-            .unwrap();
+        let batch = Batch {
+            id,
+            status: 0,
+            created: now(),
+            current_revision: 0,
+            requests: requests.iter().map(|r| r.id).collect(),
+            txid: String::new(),
+        };
+        BatchTable::read_write().put(&batch).unwrap();
         store_revision(&c, id, 0, &plan, &p);
+        // (The transaction is fixed, and nobody has signed it yet: whoever
+        // it pays knows its id from here on.)
+        say_signed(&batch, 0, &plan.txid);
         c.next_batch = c.next_batch.checked_add(1).expect("Batch IDs exhausted");
         save(&c);
         id
@@ -1075,7 +1087,7 @@ pub mod service {
         store_revision(&c, batch, b.current_revision, &plan, &p);
         BatchTable::read_write().put(&b).unwrap();
         // (A new transaction: nobody has signed it yet.)
-        say_signed(&b, 0);
+        say_signed(&b, 0, &plan.txid);
     }
     fn sign(batch: u32, rev: u32, signer: u8, signatures: Vec<String>) {
         let _c = live();
@@ -1114,7 +1126,7 @@ pub mod service {
             .range((batch, rev, 0)..=(batch, rev, 2))
             .map(|s| (s.signer, s.signatures))
             .collect();
-        say_signed(&b, responses.len() as u8);
+        say_signed(&b, responses.len() as u8, &plan.txid);
         if responses.len() >= 2 && r.raw.is_empty() {
             r.raw = must(btc::finalize(&p, &plan, &responses));
             RevisionTable::read_write().put(&r).unwrap();

@@ -9,6 +9,7 @@ import {
     onBridgeNetwork,
     outpointOf,
     relayText,
+    signedPayouts,
     withdrawalProgressText,
 } from "./bridge";
 
@@ -61,6 +62,22 @@ describe("a withdrawal's progress", () => {
         expect(withdrawalProgressText({ status: 1, batch: 12, signed: 2 })).toBe("batch 12, signed 2 of 3");
         expect(withdrawalProgressText({ status: 0, batch: 0, signed: 0 })).toBe("waiting for the next batch");
         expect(withdrawalProgressText({ status: 5, batch: 0, signed: 0 })).toBe("waiting until the bridge can pay it");
+    });
+
+    // THE FAULT THIS CATCHES: "sending it to Bitcoin" said of a payment nobody can send yet (one signature).
+    it("says the account's own part once two have signed, and not before", () => {
+        expect(withdrawalProgressText({ status: 1, batch: 12, signed: 2 }, "sending it to Bitcoin…")).toBe("batch 12, signed 2 of 3, sending it to Bitcoin…");
+        expect(withdrawalProgressText({ status: 1, batch: 12, signed: 1 }, "sending it to Bitcoin…")).toBe("batch 12, signed 1 of 3");
+    });
+
+    // THE FAULTS THIS CATCHES: one batch's payment sent once for each withdrawal it pays; a payment that lacks a
+    // signature, or that the page was not told the id of, taken as ready.
+    it("lists the signed payments, one for each batch, the oldest first", () => {
+        const w = (batch: number, signed: number, txid = `${batch}`.padStart(64, "0"), status = 1) => ({ status, batch, signed, txid });
+        expect(signedPayouts([w(7, 2), w(5, 3), w(7, 2), w(6, 1), w(8, 2, ""), w(0, 0, "", 0)])).toEqual([
+            { batch: 5, txid: "5".padStart(64, "0") },
+            { batch: 7, txid: "7".padStart(64, "0") },
+        ]);
     });
 });
 

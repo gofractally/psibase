@@ -15,7 +15,7 @@ pub const BRIDGE_QUERY: &str = "query { bridge { ready network token paused reas
 
 /// What is asked of an account's own (`mine(owner: "<account>")`),
 /// answered to that account only.
-pub const MINE_FIELDS: &str = "{ held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed } }";
+pub const MINE_FIELDS: &str = "{ held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid } }";
 
 /// A 64-bit number of an answer. The text door writes one as a JSON
 /// number or as its digits in a string, by who compiled the query: both
@@ -78,6 +78,7 @@ pub struct RawWithdrawal {
     pub status: u8,
     pub batch: u32,
     pub signed: u8,
+    pub txid: String,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +94,15 @@ pub struct Data {
     pub bridge: Option<RawBridge>,
     pub mine: Option<RawMine>,
     pub credited: Option<Vec<bool>>,
+    /// Asked: the batch's whole transaction, or none yet. Not asked: absent.
+    #[serde(default, deserialize_with = "asked")]
+    pub payout: Option<Option<String>>,
+}
+
+/// A field that may be null where it was asked: `Some(None)`, and `None`
+/// only where the answer has no such field.
+fn asked<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(from).map(Some)
 }
 
 #[derive(Deserialize)]

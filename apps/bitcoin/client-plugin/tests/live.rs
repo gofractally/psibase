@@ -21,7 +21,8 @@ use psibase_client_plugin::live::Live;
 use serde_json::json;
 
 const BRIDGE: &str = "{ bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt } }";
-const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed canCancel } } }";
+const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid canCancel } } }";
+const PAYOUT: &str = "query($batch: Int!) { payout(batch: $batch) }";
 const HELD: &str = "{ user mine { held } }";
 const CREDITED: &str = "query($outpoints: [String!]!) { credited(outpoints: $outpoints) }";
 const RELAY_SHOWN: &str = "{ relay { current network height time required first paused reason blocks { height id time confirmations provable } } }";
@@ -35,9 +36,19 @@ fn bridge_says(ready: bool) -> String {
     )
 }
 
+/// The id of a batch's Bitcoin transaction in these tests; none for no batch.
+fn txid_of(batch: u32) -> String {
+    if batch == 0 {
+        String::new()
+    } else {
+        format!("{batch:064x}")
+    }
+}
+
 fn withdrawal_says(id: u64, state: u8, batch: u32, signed: u8) -> String {
     format!(
-        r#"{{"id":{id},"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":{state},"batch":{batch},"signed":{signed}}}"#
+        r#"{{"id":{id},"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":{state},"batch":{batch},"signed":{signed},"txid":"{}"}}"#,
+        txid_of(batch)
     )
 }
 
@@ -79,6 +90,15 @@ fn last(request: u64) -> Option<Live> {
 
 fn request(id: u64, state: u8, batch: u32) -> Vec<u8> {
     request_of("alice", id, state, batch)
+}
+
+/// The bridge's word that it has `signed` signatures for `batch`'s transaction.
+fn signed_said(batch: u32, signed: u8) -> Vec<u8> {
+    event(BridgeUi::Signed {
+        batch,
+        signed,
+        txid: text(&txid_of(batch)),
+    })
 }
 
 fn request_of(owner: &str, id: u64, state: u8, batch: u32) -> Vec<u8> {
@@ -162,25 +182,24 @@ fn a_withdrawal_is_followed_from_asked_to_paid_with_no_read_and_a_block_going_by
     block(subscription, 43, vec![request(9, status::QUEUED, 0)]);
     assert!(items(m).is_empty(), "an event taken twice says nothing new");
 
-    // Into a batch, which is then signed by one provider and by two.
-    block(subscription, 44, vec![request(9, status::IN_BATCH, 3)]);
+    // Into a batch (the service says the row, and then the batch's
+    // Bitcoin transaction, which nobody has signed yet), which is then
+    // signed by one provider and by two.
+    block(subscription, 44, vec![request(9, status::IN_BATCH, 3), signed_said(3, 0)]);
     let said = rows(&last(m).expect("in a batch"));
     assert_eq!(
         (&said[0]["status"], &said[0]["batch"], &said[0]["signed"], &said[0]["canCancel"]),
         (&json!(1), &json!(3), &json!(0), &json!(false)),
         "{said}"
     );
+    assert_eq!(said[0]["txid"], json!(txid_of(3)), "the transaction that will pay it: {said}");
     for signed in 1..=2u8 {
-        block(
-            subscription,
-            44 + signed as u32,
-            vec![event(BridgeUi::Signed { batch: 3, signed })],
-        );
+        block(subscription, 44 + signed as u32, vec![signed_said(3, signed)]);
         let said = rows(&last(m).expect("signed"));
-        assert_eq!(said[0]["signed"], json!(signed), "{said}");
+        assert_eq!((&said[0]["signed"], &said[0]["txid"]), (&json!(signed), &json!(txid_of(3))), "{said}");
     }
     // Another batch's signatures are not this one's.
-    block(subscription, 47, vec![event(BridgeUi::Signed { batch: 4, signed: 3 })]);
+    block(subscription, 47, vec![signed_said(4, 3)]);
     assert!(items(m).is_empty(), "the signatures of a batch alice is not in");
 
     // Paid: settled, and no longer on its way.
@@ -363,7 +382,7 @@ fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
     block(subscription, 50, vec![request(9, status::IN_BATCH, 3)]);
     assert!(items(m).is_empty(), "what was read is newer");
     // Block 51 is news.
-    block(subscription, 51, vec![event(BridgeUi::Signed { batch: 3, signed: 2 })]);
+    block(subscription, 51, vec![signed_said(3, 2)]);
     assert_eq!(rows(&last(m).expect("signed twice"))[0]["signed"], json!(2));
     assert!(queries().is_empty());
 }
@@ -617,6 +636,86 @@ fn a_persons_own_proof_is_one_transaction_with_the_headers_the_relay_lacks_first
     call(35, "prove_deposit", proof(vec![]));
     assert!(answered(35).is_some_and(|said| said.is_err()));
     assert!(submitted().is_empty());
+}
+
+/// The faults this catches: a person whose payment is signed waiting for
+/// somebody else to send it to Bitcoin (the page never has the whole
+/// transaction); the transaction read at every word of the bridge, or
+/// never again once it was read as not whole; a payment's proof that
+/// needs two transactions.
+#[test]
+fn a_batchs_whole_transaction_is_read_when_two_have_signed_and_its_proof_is_one_transaction() {
+    start("alice");
+    let payout = Prepared::new(PAYOUT);
+    let p = open(9, payout.request(r#"{"batch":3}"#));
+    let subscription = subscription();
+    let whole = std::cell::Cell::new(false);
+    let raw = "02000000".to_string() + &"ab".repeat(60);
+    let node_now = |query: &str| {
+        if query.contains("payout(batch: 3)") {
+            Ok(if whole.get() {
+                format!(r#""payout":"{raw}""#)
+            } else {
+                r#""payout":null"#.to_string()
+            })
+        } else {
+            node(query)
+        }
+    };
+    let reads = |asked: Vec<String>| asked.iter().filter(|q| q.contains("payout(")).count();
+    let said = |item: &Live| payout.read(&item.answer);
+    assert_eq!(reads(serve_with(&node_now)), 1, "read once, when the view selected it");
+    block(subscription, 40, vec![]);
+    let first = said(&last(p).expect("an answer"));
+    assert_eq!((&first["data"]["payout"], &first["errors"]), (&json!(null), &json!(null)), "{first}");
+
+    // One signature: not whole, and nothing is read for it.
+    block(subscription, 41, vec![signed_said(3, 1)]);
+    assert_eq!(reads(serve_with(&node_now)), 0, "one signature does not make it whole");
+    // Another batch's is not this one's.
+    whole.set(true);
+    block(subscription, 42, vec![signed_said(4, 2)]);
+    assert_eq!(reads(serve_with(&node_now)), 0, "another batch was signed");
+    assert!(items(p).is_empty());
+
+    // Two: it is whole, and read ONCE.
+    block(subscription, 43, vec![signed_said(3, 2)]);
+    assert_eq!(reads(serve_with(&node_now)), 1, "read again at the bridge's word that two have signed");
+    let now = said(&last(p).expect("whole"));
+    assert_eq!(now["data"]["payout"], json!(raw), "{now}");
+    // The third signature changes nothing of it.
+    block(subscription, 44, vec![signed_said(3, 3)]);
+    assert_eq!(reads(serve_with(&node_now)), 0);
+    assert!(items(p).is_empty());
+    // A raised fee is another transaction, which nobody has signed.
+    whole.set(false);
+    block(subscription, 45, vec![signed_said(3, 0)]);
+    assert_eq!(reads(serve_with(&node_now)), 1);
+    assert_eq!(said(&last(p).expect("another transaction"))["data"]["payout"], json!(null));
+
+    // Mined: its proof, with the headers the relay lacks, is ONE transaction.
+    let header = "0a".repeat(80);
+    let proof = |headers: Vec<String>| {
+        psio::to_pssz(&args::prove_payout {
+            headers,
+            raw: raw.clone(),
+            block: "cd".repeat(32),
+            siblings: vec!["ef".repeat(32)],
+            position: 1,
+        })
+    };
+    call_as(30, "other", "other", "prove_payout", proof(vec![]));
+    assert!(answered(30).is_some_and(|said| said.is_err()));
+    assert!(submitted().is_empty());
+    call(31, "prove_payout", proof(vec![header]));
+    let sent = submitted();
+    assert_eq!(sent.len(), 1, "one transaction");
+    assert_eq!(sent[0].1, ["relayheaders", "complete"]);
+    applied(sent[0].0);
+    let did: String = psio::from_pssz(&answered(31).expect("an answer").expect("applied")).unwrap();
+    assert_eq!(did, "Brought 1 Bitcoin block header to the relay and proved the payment");
+    call(32, "prove_payout", proof(vec![]));
+    assert_eq!(submitted()[0].1, ["complete"]);
 }
 
 /// The faults this catches: another app's plugin, or its page, reading

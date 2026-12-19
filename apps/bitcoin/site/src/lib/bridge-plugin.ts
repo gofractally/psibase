@@ -22,6 +22,7 @@ type Methods = {
     // A person's own proof (lib/proofs.ts puts it together): hex text, as a Bitcoin server gives it.
     prove_deposit: { args: { headers: string[]; raw: string; block: string; siblings: string[]; position: number; vout: number }; result: string };
     bring_headers: { args: { headers: string[] }; result: string };
+    prove_payout: { args: { headers: string[]; raw: string; block: string; siblings: string[]; position: number }; result: string };
     // The wallet's keys (bytes are hex text here).
     wallet_status: { args: Record<string, never>; result: number };
     wallet_xpub: { args: { key: VaultKey }; result: string };

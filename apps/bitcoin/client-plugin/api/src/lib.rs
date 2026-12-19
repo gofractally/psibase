@@ -104,6 +104,11 @@ pub struct Withdrawal {
     /// How many of the three signers have signed that batch's
     /// transaction (two are enough).
     pub signed: u8,
+    /// The id of the Bitcoin transaction that pays it, as Bitcoin shows
+    /// it, once it is in a batch (a raised fee makes it another).
+    /// Empty: in no batch yet. With two signatures the transaction is
+    /// whole (`payout`), and anybody may send it to Bitcoin.
+    pub txid: String,
     /// The signed-in account may still cancel it: it is in no batch.
     pub can_cancel: bool,
 }
@@ -237,6 +242,14 @@ interface! {
         /// passes over one it already has. Answers a sentence saying what
         /// was done.
         fn bring_headers(headers: Vec<String>) -> String;
+        /// PROVES THAT A BATCH'S PAYMENT IS IN A BITCOIN BLOCK, which
+        /// settles every withdrawal the batch pays. ONE transaction: the
+        /// headers the relay lacks (`headers`, as above), then the proof
+        /// that the batch's transaction `raw` (hex, as Bitcoin has it) is
+        /// in the block `block` at `position`, by its Merkle branch
+        /// `siblings`. Anybody may prove it. Answers a sentence saying
+        /// what was done.
+        fn prove_payout(headers: Vec<String>, raw: String, block: String, siblings: Vec<String>, position: u32) -> String;
 
         // THE WALLET'S KEYS: this app's own sub-seeds in the account's
         // vault (`psibase_client_plugin::host::vault_sign` says what they

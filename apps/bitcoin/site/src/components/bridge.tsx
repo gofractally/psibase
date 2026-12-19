@@ -16,7 +16,7 @@ import {
     withdrawalProgressText,
 } from "@/lib/bridge";
 import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
-import { proofStateText } from "@/lib/proofs";
+import { payoutKey, payoutStateText, proofStateText } from "@/lib/proofs";
 import { relativeTime } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
@@ -204,25 +204,46 @@ export const BridgeSection = () => {
                                     </li>
                                 );
                             })}
-                            {overview.mine.withdrawals.map((w) => (
-                                <li key={w.id.toString()} className="flex flex-wrap items-baseline gap-x-4 py-2.5 text-sm" data-kind="withdraw">
-                                    <span className="w-20 font-medium">Withdraw</span>
-                                    <span className="figures w-28">{formatBtc(w.amount)}</span>
-                                    <span className="text-muted-foreground">{withdrawalProgressText(w)}</span>
-                                    {w.canCancel && (
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            className="ml-auto h-7 rounded-lg"
-                                            disabled={cancelling !== undefined}
-                                            onClick={() => void cancel(w.id)}
-                                            data-testid="cancel-withdrawal"
-                                        >
-                                            {cancelling === w.id ? "Cancelling…" : "Cancel"}
-                                        </Button>
-                                    )}
-                                </li>
-                            ))}
+                            {overview.mine.withdrawals.map((w) => {
+                                // Signed by two: the payment is whole. This page sends it to Bitcoin and
+                                // proves it (hooks/use-own-proofs.tsx), the oldest batch first, unless the
+                                // person turned that off.
+                                const mine = w.status === 1 && w.signed >= 2 && proofs.payout?.batch === w.batch;
+                                const payout = mine ? proofs.states[payoutKey(w.batch)] : undefined;
+                                return (
+                                    <li key={w.id.toString()} className="flex flex-wrap items-baseline gap-x-4 py-2.5 text-sm" data-kind="withdraw">
+                                        <span className="w-20 font-medium">Withdraw</span>
+                                        <span className="figures w-28">{formatBtc(w.amount)}</span>
+                                        <span className="text-muted-foreground" data-testid="withdraw-progress">
+                                            {withdrawalProgressText(w, mine ? payoutStateText(payout, proofs.own) : undefined)}
+                                        </span>
+                                        {w.canCancel && (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                className="ml-auto h-7 rounded-lg"
+                                                disabled={cancelling !== undefined}
+                                                onClick={() => void cancel(w.id)}
+                                                data-testid="cancel-withdrawal"
+                                            >
+                                                {cancelling === w.id ? "Cancelling…" : "Cancel"}
+                                            </Button>
+                                        )}
+                                        {mine && bridge.sameNetwork && payout?.kind !== "working" && (!proofs.own || payout !== undefined) && (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                className="ml-auto h-7 rounded-lg"
+                                                disabled={proofs.busy}
+                                                onClick={proofs.settle}
+                                                data-testid="settle-payout"
+                                            >
+                                                {payout?.kind === "failed" ? "Try again" : payout?.kind === "waiting" ? "Look again" : "Send it now"}
+                                            </Button>
+                                        )}
+                                    </li>
+                                );
+                            })}
                         </ul>
                     )}
 

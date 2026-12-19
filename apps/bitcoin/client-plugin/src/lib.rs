@@ -121,6 +121,7 @@ pub fn query_of(need: &Need, user: &str) -> Result<String> {
             }
             Ok(format!("query {{ mine(owner: \"{user}\") {MINE_FIELDS} }}"))
         }
+        Need::Payout(batch) => Ok(format!("query {{ payout(batch: {batch}) }}")),
         Need::Credited(outpoints) => {
             let mut list = Vec::new();
             for outpoint in outpoints {
@@ -189,11 +190,13 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
                         status: w.status,
                         batch: w.batch,
                         signed: w.signed,
+                        txid: w.txid,
                         can_cancel: live::can_cancel(w.status),
                     })
                     .collect(),
             }))
         }
+        Need::Payout(_) => Ok(Value::Payout(data.payout.ok_or_else(unreadable)?)),
         Need::Credited(outpoints) => {
             let credited = data.credited.ok_or_else(unreadable)?;
             if credited.len() != outpoints.len() {
@@ -306,6 +309,47 @@ fn brought(count: usize) -> String {
     )
 }
 
+/// What a proof names, checked as far as this side can: the headers the
+/// relay lacks, the transaction, its block, and its Merkle branch.
+struct Proof {
+    headers: Vec<String>,
+    raw: String,
+    block: String,
+    siblings: Vec<String>,
+}
+
+fn proof_checked(headers: &[String], raw: &str, block: &str, siblings: &[String]) -> Result<Proof> {
+    let headers = headers_checked(headers)?;
+    let raw = hex_of(raw, 0, "a Bitcoin transaction")?;
+    let block = hex_of(block, 32, "a Bitcoin block's hash")?;
+    if siblings.len() > MAX_SIBLINGS {
+        return Err(Error::new("That is not a Merkle branch of a Bitcoin block."));
+    }
+    let siblings = siblings
+        .iter()
+        .map(|s| hex_of(s, 32, "a Merkle branch of a Bitcoin block"))
+        .collect::<Result<Vec<String>>>()?;
+    Ok(Proof {
+        headers,
+        raw,
+        block,
+        siblings,
+    })
+}
+
+/// The headers the relay lacks first (if any), then `proof`: and the
+/// sentence that says what was done (`what`: "the deposit").
+fn headers_then(headers: Vec<String>, proof: psibase::Action, what: &str) -> (Vec<psibase::Action>, String) {
+    let mut actions = Vec::new();
+    let mut said = format!("Proved {what}");
+    if !headers.is_empty() {
+        said = format!("{} and proved {what}", brought(headers.len()));
+        actions.push(Service::pack().relayHeaders(headers));
+    }
+    actions.push(proof);
+    (actions, said)
+}
+
 /// The actions that prove a payment to a deposit address, checked as far
 /// as this side can: the headers the relay lacks first (if any), then the
 /// proof. And the sentence that says what was done.
@@ -317,24 +361,30 @@ pub fn proving(
     position: u32,
     vout: u32,
 ) -> Result<(Vec<psibase::Action>, String)> {
-    let headers = headers_checked(headers)?;
-    let raw = hex_of(raw, 0, "a Bitcoin transaction")?;
-    let block = hex_of(block, 32, "a Bitcoin block's hash")?;
-    if siblings.len() > MAX_SIBLINGS {
-        return Err(Error::new("That is not a Merkle branch of a Bitcoin block."));
-    }
-    let siblings = siblings
-        .iter()
-        .map(|s| hex_of(s, 32, "a Merkle branch of a Bitcoin block"))
-        .collect::<Result<Vec<String>>>()?;
-    let mut actions = Vec::new();
-    let mut said = "Proved the deposit".to_string();
-    if !headers.is_empty() {
-        said = format!("{} and proved the deposit", brought(headers.len()));
-        actions.push(Service::pack().relayHeaders(headers));
-    }
-    actions.push(Service::pack().deposit(raw, block, siblings, position, vout));
-    Ok((actions, said))
+    let p = proof_checked(headers, raw, block, siblings)?;
+    Ok(headers_then(
+        p.headers,
+        Service::pack().deposit(p.raw, p.block, p.siblings, position, vout),
+        "the deposit",
+    ))
+}
+
+/// The actions that prove a batch's payment is in a Bitcoin block: the
+/// headers the relay lacks first (if any), then the proof. And the
+/// sentence that says what was done.
+pub fn proving_payout(
+    headers: &[String],
+    raw: &str,
+    block: &str,
+    siblings: &[String],
+    position: u32,
+) -> Result<(Vec<psibase::Action>, String)> {
+    let p = proof_checked(headers, raw, block, siblings)?;
+    Ok(headers_then(
+        p.headers,
+        Service::pack().complete(p.raw, p.block, p.siblings, position),
+        "the payment",
+    ))
 }
 
 /// A withdrawal as asked, checked as far as this side can: the action,
@@ -437,6 +487,24 @@ impl ApiHandler for Bitcoin {
         own_view_only()?;
         signed_in()?;
         let (actions, did) = bringing(&headers)?;
+        send_all(actions).await?;
+        Ok(did)
+    }
+
+    async fn prove_payout(
+        &self,
+        headers: Vec<String>,
+        raw: String,
+        block: String,
+        siblings: Vec<String>,
+        position: u32,
+    ) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        let (actions, did) = proving_payout(&headers, &raw, &block, &siblings, position)?;
+        // (The withdrawals it settles leave the account's list by the
+        // service's own word, or, where no events are sent, by the read
+        // `send_all` asks for.)
         send_all(actions).await?;
         Ok(did)
     }
@@ -599,13 +667,31 @@ mod tests {
         assert!(proving(&[], "abc", &block, &[], 0, 0).is_err());
         assert!(proving(&[], &raw, "cd", &[], 0, 0).is_err());
         assert!(proving(&[], &raw, &block, &["ef".to_string()], 0, 0).is_err());
-        assert!(proving(&[], &raw, &block, &vec![sibling; MAX_SIBLINGS + 1], 0, 0).is_err());
+        assert!(proving(&[], &raw, &block, &vec![sibling.clone(); MAX_SIBLINGS + 1], 0, 0).is_err());
+
+        // A batch's payment is proven the same way: headers first.
+        let (actions, did) = proving_payout(&[header.clone()], &raw, &block, &[sibling.clone()], 1).unwrap();
+        let methods: Vec<String> = actions.iter().map(|a| a.method.to_string()).collect();
+        assert_eq!(methods, ["relayheaders", "complete"]);
+        assert_eq!(
+            actions[1].rawData.to_vec(),
+            Service::pack()
+                .complete(raw.clone(), "cd".repeat(32), vec![sibling.clone()], 1)
+                .rawData
+                .to_vec()
+        );
+        assert_eq!(did, "Brought 1 Bitcoin block header to the relay and proved the payment");
+        let (actions, did) = proving_payout(&[], &raw, &block, &[sibling], 1).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(did, "Proved the payment");
+        assert!(proving_payout(&many, &raw, &block, &[], 0).is_err());
+        assert!(proving_payout(&[], "abc", &block, &[], 0).is_err());
     }
 
     #[test]
     fn what_is_an_accounts_own_is_read_from_the_query_services_answer() {
         let text = r#"{"data":{"mine":{"held":999000,"addresses":[{"index":3,"address":"bcrt1qnew"},{"index":1,"address":"bcrt1qold"}],
-            "withdrawals":[{"id":2,"address":"bcrt1qto","amount":500000,"maxFee":10000,"serviceFee":100,"status":1,"batch":1,"signed":2},{"id":1,"address":"bcrt1qto","amount":1,"maxFee":1,"serviceFee":1,"status":0,"batch":0,"signed":0}]}}}"#;
+            "withdrawals":[{"id":2,"address":"bcrt1qto","amount":500000,"maxFee":10000,"serviceFee":100,"status":1,"batch":1,"signed":2,"txid":"00ab"},{"id":1,"address":"bcrt1qto","amount":1,"maxFee":1,"serviceFee":1,"status":0,"batch":0,"signed":0,"txid":""}]}}}"#;
         let Value::Mine(mine) = value_of(&Need::Mine, text).unwrap() else {
             panic!("what is the account's own");
         };
