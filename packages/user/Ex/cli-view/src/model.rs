@@ -14,6 +14,7 @@
 use crate::queries::{entry, history, list, market, mine, price, quote};
 use ex_client_api::{state, OrderInput, RatioInput, Receipt};
 use psibase_client_plugin::live::Live;
+use psibase_client_plugin::AccountNumber;
 
 /// The plugin was replaced by one with another schema while the view was open.
 pub const UPDATED: &str = "Exchange was updated: open it again.";
@@ -496,7 +497,10 @@ pub fn failed(kind: &str, text: &str) -> String {
 
 #[derive(Debug, Clone, Default)]
 pub struct Model {
-    pub user: String,
+    /// Who is signed in: the account's NUMBER (an account is compared by
+    /// its number, never by its letters: a hashed name has two texts);
+    /// 0: nobody.
+    pub user: u64,
     pub screen: Screen,
     pub markets: Vec<MarketRow>,
     pub markets_known: bool,
@@ -640,7 +644,7 @@ impl Model {
             }
         };
         want(Slot::List, list::Variables {}.request());
-        if !self.user.is_empty() {
+        if self.user != 0 {
             want(Slot::Mine, mine::Variables {}.request());
             if self.screen == Screen::History {
                 want(Slot::History, history::Variables {}.request());
@@ -917,11 +921,15 @@ impl Model {
         }
     }
 
-    /// Another account signed in (or nobody): nothing of the one before stays.
+    /// Who the host says is signed in, as text (a spelling, or the `#` text
+    /// of a number; empty: nobody). Another account signed in (or nobody):
+    /// nothing of the one before stays. The same account under another
+    /// text of its number is the same.
     pub fn signed_in(&mut self, user: &str) {
+        let user = AccountNumber::from_text(user).map_or(0, |account| account.value);
         if self.user != user {
             *self = Model {
-                user: user.to_string(),
+                user,
                 markets: std::mem::take(&mut self.markets),
                 markets_known: self.markets_known,
                 screen: self.screen,
@@ -1156,7 +1164,7 @@ impl Model {
     }
 
     fn ask(&mut self, ask: Ask) -> Vec<Ask> {
-        if self.user.is_empty() {
+        if self.user == 0 {
             self.say(Err("Sign in".into()));
             return Vec::new();
         }
@@ -1175,7 +1183,7 @@ impl Model {
         let f = self.order.clone();
         let amount = atoms(&f.amount, bp);
         let refused = match (&f.parsed, &f.quoted) {
-            _ if self.user.is_empty() => Some("Sign in".to_string()),
+            _ if self.user == 0 => Some("Sign in".to_string()),
             _ if amount == 0 => Some("Enter an amount".to_string()),
             (None, _) => Some(
                 if f.market {
@@ -1444,7 +1452,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             }
         }
         Screen::Orders => {
-            if model.user.is_empty() {
+            if model.user == 0 {
                 out.push("  Sign in".into());
             } else if model.orders.is_empty() && model.mine_known {
                 out.push("  No open orders".into());
@@ -1523,7 +1531,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             }
         }
         Screen::Balances => {
-            if model.user.is_empty() {
+            if model.user == 0 {
                 out.push("  Sign in".into());
             } else {
                 out.push(format!(
@@ -1583,7 +1591,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             ));
         }
         Screen::History => {
-            if model.user.is_empty() {
+            if model.user == 0 {
                 out.push("  Sign in".into());
             } else if model.history.is_empty() && model.history_known {
                 out.push("  No history yet".into());
@@ -1637,7 +1645,7 @@ pub fn lines(model: &Model) -> Vec<String> {
         .unread
         .iter()
         .find(|(screen, _)| *screen == model.screen)
-        .filter(|_| !model.user.is_empty())
+        .filter(|_| model.user != 0)
     {
         out.push(String::new());
         if *screen == Screen::History {
@@ -1774,7 +1782,7 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     } else {
         model.spot(m.row.quote.id)
     };
-    let have = match (model.user.is_empty(), f.sell) {
+    let have = match (model.user == 0, f.sell) {
         (true, _) => "—".to_string(),
         (_, true) => format!("{} {base}", amount(have, px.bp, px.bp)),
         (_, false) => format!("{} {quote}", amount(have, px.qp, px.qp)),
@@ -1866,7 +1874,7 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(format!(
         "  {:<12} {}",
         "Your shares",
-        if model.user.is_empty() {
+        if model.user == 0 {
             "—".to_string()
         } else {
             grouped(&mine.to_string())

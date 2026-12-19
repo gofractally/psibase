@@ -1498,3 +1498,36 @@ fn the_words_are_the_pages() {
     }
     let _ = state::APPLIED;
 }
+
+/// AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a
+/// name the coding does not hold is hashed, and the text of its number
+/// (`#` and 13 characters) is another text of the same account. The view
+/// is told who is signed in as text and holds the NUMBER: the same person
+/// under the other text keeps what the view held of them; another account
+/// keeps nothing of the one before; nobody is nobody.
+#[test]
+fn the_same_account_under_the_other_text_of_its_number_is_the_same_person_to_the_view() {
+    let mut model = Model::default();
+    model.signed_in("tkbznonku");
+    model.message = "Placed".into();
+    model.history_known = true;
+    // The same number, as its text: nothing of the person's is dropped.
+    model.signed_in("#lahl5g6q6hxia");
+    assert_eq!(
+        (model.message.as_str(), model.history_known),
+        ("Placed", true),
+        "the same account"
+    );
+    model.signed_in("tkbznonku");
+    assert_eq!(
+        (model.message.as_str(), model.history_known),
+        ("Placed", true)
+    );
+    // Another account: nothing of the one before stays.
+    model.signed_in("bob");
+    assert_eq!((model.message.as_str(), model.history_known), ("", false));
+    // Nobody: what was bob's is nobody's.
+    model.message = "Placed".into();
+    model.signed_in("");
+    assert_eq!((model.message.as_str(), model.user), ("", 0));
+}
