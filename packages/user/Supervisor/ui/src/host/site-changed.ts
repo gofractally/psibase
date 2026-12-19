@@ -16,6 +16,11 @@
 // An event says that a site changed, NOT that its client plugin did: nothing
 // here fetches, and what is read out of an event is the account alone.
 //
+// The host REGISTERS these as listeners on its event socket (events.ts
+// `register`): they are sent in each service's one filter, with whatever
+// else listens to that service, and the socket hands a listener the events
+// of its own kind and bit and no others.
+//
 // NOT NARROWED AT THE NODE: a filter is a service and a mask of its events
 // (services/local/XEvents: no account, no key), so a host that listens is
 // told of every such change on the network, whoever's site it is. Anybody
@@ -24,7 +29,7 @@
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { accountNumber } from "../sign-in/account-keys";
-import { eventOf } from "./codec";
+import { KIND_UI, eventOf } from "./codec";
 
 const { record, fixedBytes, utf8, u64 } = psio;
 
@@ -38,10 +43,10 @@ const FILES_SITE_CHANGED = 1n << 1n;
 /** `sites`' `SiteFileChanged::eventBit`. */
 const SITES_FILE_CHANGED = 1n;
 
-/** The host's own filters (events.ts `own`): the two events above, and nothing else of either service. */
-export const SITE_FILTERS: { service: string; mask: bigint }[] = [
-    { service: FILES, mask: FILES_SITE_CHANGED },
-    { service: SITES, mask: SITES_FILE_CHANGED },
+/** What the host listens for (events.ts `Listener`): the two UI events above, and nothing else of either service. */
+export const SITE_FILTERS: { service: string; bits: bigint; kinds: number }[] = [
+    { service: FILES, bits: FILES_SITE_CHANGED, kinds: KIND_UI },
+    { service: SITES, bits: SITES_FILE_CHANGED, kinds: KIND_UI },
 ];
 
 const filesService = accountNumber(FILES);
@@ -53,7 +58,8 @@ const SiteFileChanged = record("SiteFileChanged", { site: u64, path: utf8, conte
 /**
  * The account whose client plugin file MAY be another, if that is what the event `body` says: its site changed
  * (`ipfs`), or the file at the plugin's path of its site did, or a file whose path the event could not carry
- * (`sites`). None: any other event, any other file, or bytes that are neither.
+ * (`sites`). None: any other event, any other file, or bytes that are neither. (Of which KIND an event is, is not
+ * looked at here: the socket hands a listener the events of its kinds only.)
  */
 export const pluginMayHaveChanged = (body: Uint8Array): string | undefined => {
     const event = eventOf(body);

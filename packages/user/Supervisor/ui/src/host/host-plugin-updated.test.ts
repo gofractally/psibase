@@ -396,6 +396,29 @@ describe("the node tells of a changed site: the host notes it, tells the app's o
         expect(h.node.asked).toEqual([]);
     });
 
+    it("THE FILES APP IS OPEN and its plugin follows `ipfs`: its subscription is the socket's ONE filter for `ipfs` (the node keeps one for a service), so another app's changed site is told under ITS number: the host hears it all the same, and the Files plugin is told of it too", async () => {
+        const { h } = await running();
+        h.node.serves.set("ipfs", 1);
+        await h.page("ipfs").connect();
+        h.subscribes("ipfs", 41);
+        await until(() => h.sent().some((r) => r.query), "the Files plugin's subscription is on the socket");
+        const sub = h.sent().find((r) => r.query)!.query!.sub;
+        h.socket.answer(sub, 11);
+        h.node.asked.length = 0;
+        const answered = h.broker.answered.length;
+        // shop is upgraded in block 12; the node tells of it under the number of the subscription that is its filter for `ipfs` now.
+        h.node.serves.set("shop", 2);
+        h.node.head = 12;
+        h.socket.events(12, [filesSite("shop")], sub);
+        const next = h.page("shop");
+        await next.connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(await next.call()).toBe('1 ok "v2"');
+        // The Files plugin was told of the event of block 12, as its subscription asked.
+        const said = h.broker.answered.slice(answered).filter((line) => line.startsWith("41 next "));
+        expect(said.map((line) => JSON.parse(line.slice("41 next ".length)).block)).toEqual([12]);
+    });
+
     it("A GUEST'S HOST asks the node for no such events (the node tells a guest of blocks only, and closes the socket of one that asks more); a user's asks for these two and no other", async () => {
         const guest = made("");
         guest.socket.open(10);
@@ -738,6 +761,29 @@ describe("what the host could not hear it does not assume", () => {
     });
 });
 
+describe("the two stores are heard apart", () => {
+    it("ONE OF THEM IS NOT HEARD (the node no longer keeps the blocks for the `sites` app's own subscription, which was the socket's filter for `sites`): the host hears of changed sites only while BOTH are heard, also after a fork switch from which the other is heard again: every page that connects asks", async () => {
+        const { h } = await running();
+        h.socket.head(10);
+        h.node.serves.set("sites", 1);
+        await h.page("sites").connect();
+        h.subscribes("sites", 41);
+        await until(() => h.sent().some((r) => r.query), "the subscription is on the socket");
+        h.socket.gap(h.sent().find((r) => r.query)!.query!.sub);
+        h.node.asked.length = 0;
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 0']);
+        // The chain switches forks: `ipfs` is heard from block 11 on; `sites` is still not heard on this connection.
+        h.socket.reset(11);
+        h.node.head = 12;
+        h.socket.head(12);
+        h.node.asked.length = 0;
+        await h.page("shop").connect();
+        await h.page("shop").connect();
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 0', 'shop if not "file-1" at 0']);
+    });
+});
+
 describe("an app that had no client plugin has one now; an app whose plugin runs has none any more", () => {
     it("NONE BEFORE: the node said `not there`, the app's site changed, a page connects: the file is asked for plainly, started, and the page is answered by it; the page that was told `no client plugin` is told to load again", async () => {
         const h = made();
@@ -824,11 +870,17 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         upgraded(h, "tokens", 12);
         h.host.detach(open.channel);
         const again = h.page("exchange");
+        // Which plugin of the wallet runs AT THE MOMENT the exchange's page is told it is live: what the page then asks must reach the new one.
+        const wallet: (number | undefined)[] = [];
+        const send = again.channel.send;
+        again.channel.send = (payload) => {
+            if (payload.kind === "state" && payload.state.status === "live") wallet.push(h.runs.get("tokens"));
+            send(payload);
+        };
         await again.connect();
+        expect(wallet).toEqual([2]);
         expect(h.node.asked).toEqual(['tokens if not "file-1" at 12']);
         expect(h.starts).toEqual(["exchange v1", "tokens v1", "tokens v2"]);
-        // (Started before the page was told it is live: what the page then asks reaches the new one.)
-        expect(h.runs.get("tokens")).toBe(2);
         expect(again.states()).toEqual(["starting", "live"]);
         expect(await again.call()).toBe('1 ok "v1"');
     });

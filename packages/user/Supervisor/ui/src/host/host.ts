@@ -536,11 +536,13 @@ export class ClientHost {
     /** The block of the last change of its site that the node told, for each app this host asked for (`siteChanged`). */
     private changed = new Map<string, number>();
     /**
-     * FROM WHICH BLOCK ON THIS HOST HEARS OF CHANGED SITES (events.ts `hearing`): what the node tells of a later
-     * block reaches it. Undefined: it hears of none now (it has no event connection, or that has not spoken yet;
-     * a guest's host never hears).
+     * FROM WHICH BLOCK ON THIS HOST HEARS OF CHANGED SITES (`heard`): what the node tells of a later block reaches
+     * it. Undefined: it hears of none now (it has no event connection, or that has not spoken yet; a guest's host
+     * never hears).
      */
     private heardFrom: number | undefined;
+    /** The services that tell of changed sites and are heard now (events.ts `heard`). */
+    private heardOf = new Set<string>();
     /** The apps whose file is being asked for again (`fresh`); for a page, the one of its own app that its connect waits for; and everything its connect waits for. */
     private checks = new Map<string, Check>();
     private checked = new Map<Channel, Check>();
@@ -2573,12 +2575,34 @@ export class ClientHost {
     }
 
     private events(): EventSocket {
-        return (this.socket ??= createEventSocket(
-            // (Of changed sites a signed-in user's host is told, and no other: the node tells a guest of blocks only.)
-            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout, ...(this.deps.user ? { own: SITE_FILTERS } : {}) },
+        if (this.socket) return this.socket;
+        const socket = (this.socket = this.eventSocket());
+        // WHAT THE HOST ITSELF LISTENS FOR is registered here, before the socket has a connection, and goes with
+        // each connection's first request (events.ts `register`: one filter for a service, whoever listens to
+        // it). Of changed sites a signed-in user's host is told, and no other: the node tells a guest of blocks
+        // only.
+        if (this.deps.user)
+            for (const filter of SITE_FILTERS)
+                socket.register({ ...filter, event: (block, body) => this.siteChanged(block, body), heard: (block) => this.heard(filter.service, block) });
+        return socket;
+    }
+
+    /**
+     * One of the services that tell of changed sites is heard from `block` on (undefined: not now). THE HOST HEARS
+     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD: an app's plugin is served by either store, and what
+     * one of them could not tell is not assumed because the other is heard. (All that are heard on a connection
+     * are heard from the same block: the node's first answer on it, or the block a fork switch names.)
+     */
+    private heard(service: string, block: number | undefined) {
+        if (block === undefined) this.heardOf.delete(service);
+        else this.heardOf.add(service);
+        this.heardFrom = this.heardOf.size === SITE_FILTERS.length ? block : undefined;
+    }
+
+    private eventSocket(): EventSocket {
+        return createEventSocket(
+            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
             {
-                own: (block, body) => this.siteChanged(block, body),
-                hearing: (block) => void (this.heardFrom = block),
                 state: (state) => {
                     // The socket was lost and is being made again: the name is asked again by whoever asks next.
                     if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
@@ -2674,7 +2698,7 @@ export class ClientHost {
                     this.fail(sub.call, reason);
                 },
             },
-        ));
+        );
     }
 
     /**

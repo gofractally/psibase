@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
-import { eventOf } from "./codec";
+import { KIND_HISTORY, KIND_UI, eventOf } from "./codec";
 import { PLUGIN_PATH, SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
 
 const { record, field, bytes, fixedBytes, utf8, u64 } = psio;
@@ -27,18 +27,22 @@ const SiteFileChanged = record("SiteFileChanged", { site: u64, path: utf8, conte
 const sitesData = (site: string, path: string, hash = 7) => SiteFileChanged.encodeChecked({ site: accountNumber(site), path, contentHash: new Uint8Array(32).fill(hash) }) as Uint8Array;
 
 describe("an event's body", () => {
-    it("is read as whose it is, which of the service's events (without the kind) and its data; bytes that are none are none", () => {
-        expect(eventOf(body("ipfs", UI | 2n, Uint8Array.of(1, 2)))).toEqual({ service: accountNumber("ipfs"), event: 2n, data: Uint8Array.of(1, 2) });
+    it("is read as whose it is, of which kind (its kind bit, as a filter names kinds), which of the service's events (its event bit) and its data; bytes that are none are none", () => {
+        expect(eventOf(body("ipfs", UI | 2n, Uint8Array.of(1, 2)))).toEqual({ service: accountNumber("ipfs"), kinds: 1, event: 2n, data: Uint8Array.of(1, 2) });
+        // (psibase::eventKindBit(EventKind::history), and the block event's bit, the highest there is.)
+        expect(eventOf(body("transact", (1n << 57n) | (1n << 55n), Uint8Array.of()))).toEqual({ service: accountNumber("transact"), kinds: 2, event: 1n << 55n, data: Uint8Array.of() });
+        // (psibase::EventKind: ui = 0, history = 1; a kind's bit in a filter's `kinds`.)
+        expect([KIND_UI, KIND_HISTORY]).toEqual([1, 2]);
         expect(eventOf(Uint8Array.of(1, 2, 3))).toBeUndefined();
         expect(eventOf("text" as unknown as Uint8Array)).toBeUndefined();
     });
 });
 
-describe("the host's own filters", () => {
-    it("are `ipfs`' event of index 1 and `sites`' event bit 1, and nothing else of either", () => {
+describe("what the host listens for", () => {
+    it("is `ipfs`' UI event of index 1 and `sites`' UI event bit 1, and nothing else of either", () => {
         expect(SITE_FILTERS).toEqual([
-            { service: "ipfs", mask: 2n },
-            { service: "sites", mask: 1n },
+            { service: "ipfs", bits: 2n, kinds: 1 },
+            { service: "sites", bits: 1n, kinds: 1 },
         ]);
         expect(PLUGIN_PATH).toBe("/client/client-plugin.wasm");
     });
