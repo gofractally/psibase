@@ -109,6 +109,7 @@ FAULTS_2AB = [
  ('SO4', 'setOpen: the same value again says nothing', [(TW, '    }\n    c.open = bits;\n', '    }\n    if c.open == bits {\n        return Ok(());\n    }\n    c.open = bits;\n')], 'set_open_is_exs'),
  ('SO5', 'openChanged says every part is built', [(TW, '        built: part::BUILT,\n', '        built: 1023,\n')], 'set_open_is_exs'),
  ('SO5v', 'the same, against a vector', [(TW, '        built: part::BUILT,\n', '        built: 1023,\n')], 'stage2_m_credit_deposits'),
+ ('SO5b', "`built` falls behind the model's: LEND is not among the parts this build says it has (the vectors' own `built`, 63, is what the final `config { open built }` and event 17 are held to; a driver that holds them to the build's own constant is green here)", [(P, '    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | LEND | QUEUE;\n', '    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | QUEUE;\n')], 'stage2_band_speed_zero'),
  ('SO6', 'the query marginOpen is the constant false', [(Q, '                margin_open: ex::tables::Config2Table::with_service(EX)\n                    .get_index_pk()\n                    .get(&())\n                    .is_some_and(|c| c.open & ex::params::part::MARGIN != 0),\n', '                margin_open: false,\n')], 'set_open_is_exs'),
  ('SO7', 'the margin account\'s actions do not ask whether MARGIN is open', [(TW, '    if open & part::MARGIN == 0 {\n', '    if false {\n')], 'stage2_open_bits_closed_texts'),
  # ---- the upgrade from stage 1

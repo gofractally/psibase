@@ -35,9 +35,9 @@
 //! tester writes by hand ([`defaults_by_hand`]); the model runs the
 //! service's own rule there (a position K1 cannot cover in full is left
 //! outside). Every other vector is played AS IT IS WRITTEN: no step is
-//! passed over and no expectation is read as another, but ONE FIGURE:
-//! `built` (in event 17 and in the final `config { open built }`) is each
-//! build's own, held to what this build has and not to the model's.
+//! passed over and no expectation is read as another. `built` too (in
+//! event 17 and in the final `config { open built }`) is the vector's: a
+//! build that falls behind the model's figure is red there.
 //!
 //! NOT COMPARED, said once per vector: the final queries only the query
 //! service of stage 2 answers. Those that are a stored figure (`config {
@@ -1556,21 +1556,7 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
                 .get("events")
                 .and_then(|e| e.as_array())
                 .unwrap_or(&none);
-            let mut got: Vec<Value> = mine.iter().map(|e| unshifted(&run, e, &blocks)).collect();
-            let mut want: Vec<Value> = want.clone();
-            for (w, g) in want.iter_mut().zip(got.iter_mut()) {
-                if w["name"] == "openChanged" && g["name"] == "openChanged" {
-                    // `built` is each build's own: this build's must be what it has, and is not compared with the model's.
-                    if num(&g["fields"][1]) != part::BUILT as u64 {
-                        return Err(words(&format!(
-                            "openChanged says built {}, this build has {}",
-                            g["fields"][1],
-                            part::BUILT
-                        )));
-                    }
-                    w["fields"][1] = g["fields"][1].clone();
-                }
-            }
+            let got: Vec<Value> = mine.iter().map(|e| unshifted(&run, e, &blocks)).collect();
             if want.len() != got.len() || want.iter().zip(&got).any(|(w, g)| !same(w, g)) {
                 let show = |list: &[Value]| {
                     list.iter()
@@ -1659,11 +1645,7 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
             )
             .map_err(|e| format!("final: the query {query}: {e}"))?,
         };
-        let mut want = q["answer"].clone();
-        if query == "public { config { open built } }" {
-            // `built` is each build's own.
-            want["public"]["config"]["built"] = json!(part::BUILT);
-        }
+        let want = q["answer"].clone();
         if !same(&want, &got) {
             return Err(format!(
                 "final: the query {query} answers {got}, expected {want}"

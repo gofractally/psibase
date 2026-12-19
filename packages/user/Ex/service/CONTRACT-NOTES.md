@@ -591,9 +591,11 @@ last section) 63 (`service/src/params.rs`).
   (`ex_model::clock`), one copy for the model, the service and the plugin, like `px_of_pool`. What C2
   and 9b make of it (`math::slow_after`, `math::ref_reserves`, `math::Band`) is written in the service
   from the text, not taken from the model.
-- `built` IS EACH BUILD'S OWN. Event 17 says this build's. The vectors were written by a model whose
-  `built` is larger: the driver checks that the event says this build's `BUILT` and does not compare it
-  with the vector's.
+- `built` IS THE VECTOR'S (since the model's 4e1d285ec9 says 63, what this build has). Event 17 and
+  the final `config { open built }` are compared with the vector as it is written: a build that falls
+  behind the model's figure is red there (planted fault SO5b: `BUILT` without LEND, red under a
+  vector that opens no lend order). Until then the vectors were written by a model whose `built`
+  was larger, and the driver held the figure to this build's own.
 - RULE 20's ORDER (`not owner`; `not built`; `missing part`) makes a part this build lacks answer `not
   built`, also where the same bits would miss a needed part.
 - DECLARED NOW, BUILT LATER: `payBack` and `cover` are actions of this build so that their shapes are
@@ -1019,9 +1021,9 @@ three stop-gaps of 2e are gone and every vector is played as it is written.
 3. Stage 1's `place-refusals`, STEPS 4 AND 5, send kind 3 in the vector itself (they sent 2). The
    driver no longer changes a step's kind.
 
-ONE FIGURE is still each build's own, as before 2e: `built`, in event 17 and in the final `config
-{ open built }`, is held to what this build has (63) and not to the vector's. The vectors say 63
-too since this merge.
+`built` TOO, from the commit after the merge (the coordinator's answer of 19 Dec): event 17 and the
+final `config { open built }` are compared with the vector as written (63). At the merge's own
+commit the driver still held the figure to this build's constant.
 
 ### The driver and the package's own vectors, for 2e
 
