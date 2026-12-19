@@ -18,8 +18,12 @@
 //! - [`debit_margin`] is the ONE function that takes from a margin row
 //!   (rule S2, the wall I10).
 //! - 9b, the band, bounds every pool leg ([`Act::band`]).
+//! - 18, the exit queue, is in [`queue`]. Its slice is a step of C1
+//!   (18s) and of `enterPool` (4n); behind the bit QUEUE `exitPool` joins
+//!   the queue in place of rule 5.
 //! Stage 2's own actions are in [`two`].
 
+pub mod queue;
 pub mod two;
 
 use crate::math::{self, Band, Bound, Price, Ratio, ASK, BID};
@@ -48,6 +52,8 @@ pub const KIND_SPOT: u8 = 16;
 pub const KIND_MARGIN: u8 = 17;
 pub const KIND_POOL: u8 = 18;
 pub const KIND_LEVEL: u8 = 19;
+/// QUEUE(M), of a market's share token (rule 18, I5').
+pub const KIND_QUEUE: u8 = 21;
 pub const KIND_PAID: u8 = 22;
 pub const TERMS_SPOT: u8 = 0x23;
 /// D14: only the trustee withdraws, anybody deposits, the row is kept at zero.
@@ -55,6 +61,7 @@ pub const TERMS_MARGIN: u8 = 0x25;
 pub const TERMS_POOL: u8 = 0x21;
 pub const TERMS_LEVEL: u8 = 0x01;
 pub const TERMS_PAID: u8 = 0x21;
+pub const TERMS_QUEUE: u8 = 0x21;
 /// The issuer's own balance states no terms.
 pub const TERMS_OWN: u8 = 0;
 
@@ -78,6 +85,11 @@ pub fn level_row(ex: AccountNumber, market: u32, side: u8, rank: u32) -> Address
 }
 pub fn paid_row(ex: AccountNumber, market: u32) -> Address {
     Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_PAID), tag: Tag(market as u64) }
+}
+/// QUEUE(M): the shares waiting to leave a market's pool, and those a
+/// slice retired that are not yet burnt.
+pub fn queue_row(ex: AccountNumber, market: u32) -> Address {
+    Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_QUEUE), tag: Tag(market as u64) }
 }
 
 /// What a row of the token service holds, as `ex` reads it.
@@ -151,6 +163,12 @@ pub enum Event {
     ParamsChanged(u32, MarginParams),
     /// 17.
     OpenChanged { open: u32, built: u32, borrow_since: u32 },
+    /// 12: a generation of a market's exit queue as the action left it
+    /// (`acc`: base, quote), with the market's `retired` and `paid_at`.
+    QueueChanged { market: u32, g: u32, qr: u64, qs: u128, acc: [psio::pssz::Uint256; 2], retired: u64, paid_at: u32, open: bool },
+    /// 14, to the account only: its request to leave (all zero but the
+    /// generation: gone).
+    ExitChanged(ExitRow),
 }
 
 pub trait World {
@@ -204,6 +222,17 @@ pub trait World {
     fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow>;
     fn put_position(&mut self, p: &PositionRow);
     fn del_position(&mut self, account: AccountNumber, market: u32);
+    /// The exit queue of a market; None: nobody ever asked to leave it.
+    fn queue(&mut self, market: u32) -> Option<QueueRow>;
+    fn put_queue(&mut self, q: &QueueRow);
+    fn qgen(&mut self, market: u32, g: u32) -> Option<QGenRow>;
+    fn put_qgen(&mut self, g: &QGenRow);
+    fn del_qgen(&mut self, g: &QGenRow);
+    /// The highest number of a generation of the market that has a row.
+    fn newest_qgen(&mut self, market: u32) -> Option<u32>;
+    fn exit(&mut self, account: AccountNumber, market: u32) -> Option<ExitRow>;
+    fn put_exit(&mut self, e: &ExitRow);
+    fn del_exit(&mut self, e: &ExitRow);
 
     // The token service, asked as `ex`.
     fn token(&mut self, id: u32) -> Option<TokenInfo>;
@@ -563,13 +592,15 @@ pub struct Act<'a, W: World> {
     position: Option<(Position, Position)>,
     /// Rule 23: event 10 is sent whether the position changed or not.
     said: bool,
+    /// The exit queue's rows the action read, and as it leaves them ([`queue`]).
+    q: queue::Held,
 }
 
 impl<'a, W: World> Act<'a, W> {
     /// An action that names a market: `no market`, then C1 FIRST.
     pub fn new(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
         let mut act = Act::quiet(w, market)?;
-        act.clock_step();
+        act.clock_step()?;
         Ok(act)
     }
 
@@ -603,6 +634,7 @@ impl<'a, W: World> Act<'a, W> {
             margin: false,
             position: None,
             said: false,
+            q: queue::Held::default(),
         })
     }
 
@@ -615,7 +647,7 @@ impl<'a, W: World> Act<'a, W> {
     ///
     /// It is also where an action reads the parts that are open, the
     /// market's parameters and its clock: once.
-    fn clock_step(&mut self) {
+    fn clock_step(&mut self) -> R<()> {
         let id = self.id();
         let config = self.w.config2();
         self.open = config.open;
@@ -633,7 +665,7 @@ impl<'a, W: World> Act<'a, W> {
         match self.w.clock(id) {
             Some(c) if now <= c.time => {
                 self.clock = c;
-                return;
+                return Ok(());
             }
             Some(c) => {
                 // C2: the average moves toward the pool's price as the
@@ -646,9 +678,13 @@ impl<'a, W: World> Act<'a, W> {
             // pool's price, as a new market's does at `createMarket`.
             None => self.clock = ClockRow { market: id, time: now, slow: math::slow_at(x, y) },
         }
-        // (For each token C4 then C3: 2c. C5, the exit slice: 2f. C6: 2e.)
+        // (For each token C4 then C3: 2c. C6: 2e.)
         self.w.put_clock(&self.clock);
         self.stepped = true;
+        // C5: the exit queue's slice of this clock step (18s). Figures
+        // only; the average above was taken from the pool before it.
+        self.slice(None)?;
+        Ok(())
     }
 
     /// 9b: what bounds a pool leg beside rule 9's own bounds, read from
@@ -859,8 +895,8 @@ impl<'a, W: World> Act<'a, W> {
 
     /// The action is done: the pool's row and `poolChanged` if it
     /// changed, the levels' events, and E4. With stage 2's events in the
-    /// fixed order (`actions-2.md` section 5): 16, 8, then 1, 2, 4, the
-    /// action's 3, then 10.
+    /// fixed order (`actions-2.md` section 5): 16, 8, 12, then 1, 2, 4,
+    /// the action's 3, then 10, 14.
     pub fn done(mut self) -> R<()> {
         if self.params_said {
             self.w.emit(Event::ParamsChanged(self.m.id, self.params));
@@ -868,6 +904,9 @@ impl<'a, W: World> Act<'a, W> {
         if self.stepped {
             self.w.emit(Event::ClockChanged(self.clock.clone()));
         }
+        // The exit queue's rows, and 12 for each generation that changed;
+        // 14, the sender's own request, goes after 10.
+        let exit_said = self.queue_done();
         let mut pool_changed = false;
         // A record goes to the index service when the action traded or
         // changed the pool's figures: counted in the row before it is written.
@@ -915,6 +954,9 @@ impl<'a, W: World> Act<'a, W> {
             if now != stored || self.said {
                 self.w.emit(Event::PositionChanged(now.row(account, market)));
             }
+        }
+        if let Some(e) = exit_said {
+            self.w.emit(e);
         }
         if self.paid_touched && !self.dry {
             // E4: PAID holds exactly what is unclaimed, or the action is refused.
@@ -1708,6 +1750,11 @@ impl<'a, W: World> Act<'a, W> {
         }
         self.w.mint(self.m.share_token, sh);
         pay_person(self.w, self.m.share_token, &Address::own(self.ex), self.sender, sh, &leg);
+        // 4n: NEW MONEY NETS FIRST. After the minting, one more slice of
+        // the exit queue, of at most the shares minted and without the
+        // rate: those waiting are paid for at once, at the pool's figures
+        // as the entry left them. No transfer.
+        self.slice(Some(sh))?;
         Ok(out)
     }
 
@@ -1756,12 +1803,19 @@ pub fn enter_pool<W: World>(w: &mut W, market: u32, base: u64, quote: u64, at_le
     Ok(out)
 }
 
-/// Rule 5.
+/// Rule 5; behind the bit QUEUE, rule 18 in its place: the shares join
+/// the exit queue and nothing is paid yet (`at_least` is not read; the
+/// answer is then (0, 0)).
 pub fn exit_pool<W: World>(w: &mut W, market: u32, shares: u64, at_least: (u64, u64)) -> R<(u64, u64)> {
     let mut act = Act::new(w, market)?;
     let mine = spot(act.ex, act.sender);
     if shares == 0 || act.w.look(act.m.share_token, &mine).amount < shares {
         return Err("insufficient shares");
+    }
+    if act.open & part::QUEUE != 0 {
+        act.exit_queued(shares)?;
+        act.done()?;
+        return Ok((0, 0));
     }
     let out = act.exit(shares, at_least)?;
     act.done()?;
@@ -1919,6 +1973,15 @@ mod tests {
         fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { unimplemented!() }
         fn put_position(&mut self, _: &PositionRow) { unimplemented!() }
         fn del_position(&mut self, _: AccountNumber, _: u32) { unimplemented!() }
+        fn queue(&mut self, _: u32) -> Option<QueueRow> { unimplemented!() }
+        fn put_queue(&mut self, _: &QueueRow) { unimplemented!() }
+        fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { unimplemented!() }
+        fn put_qgen(&mut self, _: &QGenRow) { unimplemented!() }
+        fn del_qgen(&mut self, _: &QGenRow) { unimplemented!() }
+        fn newest_qgen(&mut self, _: u32) -> Option<u32> { unimplemented!() }
+        fn exit(&mut self, _: AccountNumber, _: u32) -> Option<ExitRow> { unimplemented!() }
+        fn put_exit(&mut self, _: &ExitRow) { unimplemented!() }
+        fn del_exit(&mut self, _: &ExitRow) { unimplemented!() }
         fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
         fn accept(&mut self, _: u32) { unimplemented!() }
         fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }

@@ -4,8 +4,9 @@
 //!
 //! The actions of sub-stages this build does not have are DECLARED, so
 //! that their shapes are fixed, and answer the text the rules give while
-//! their part is closed or nothing is owed: 14 (`cover`), 15 (`payBack`),
-//! 18b and 18c (`claimExit`, `cancelExit`).
+//! their part is closed or nothing is owed: 14 (`cover`), 15 (`payBack`).
+//! (Rule 18's own actions, `claimExit` and `cancelExit`, are in
+//! [`super::queue`].)
 //!
 //! What stage 2 changes of stage 1's actions (C1, 9b, 9m, 6m, rule 3) is
 //! in the parent module, in stage 1's own code.
@@ -157,6 +158,10 @@ pub fn set_params<W: World>(w: &mut W, market: u32, params: MarginParams) -> R<(
     if !params.valid(act.max_levels) {
         return Err("bad params");
     }
+    if act.params.exitDay != params.exitDay {
+        // The part of a share the queue carries is counted in the old `exit_day` (I12).
+        act.drop_carry();
+    }
     act.set_params(params);
     act.done()
 }
@@ -178,13 +183,6 @@ pub fn pay_back<W: World>(w: &mut W, market: u32, _amount: u64, worst: Ratio) ->
 /// Rule 14 (2d). `no market`; `not open`: COVER is not a part of this
 /// build, so it is never open.
 pub fn cover<W: World>(w: &mut W, market: u32, _max: u32) -> R<u32> {
-    w.market(market).ok_or(NO_MARKET)?;
-    Err(NOT_OPEN)
-}
-
-/// Rules 18b and 18c (2f). `no market`; `not open`: QUEUE is not a part
-/// of this build, so it is never open.
-pub fn claim_exit<W: World>(w: &mut W, market: u32, _cancel: bool) -> R<()> {
     w.market(market).ok_or(NO_MARKET)?;
     Err(NOT_OPEN)
 }

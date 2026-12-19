@@ -147,6 +147,29 @@ impl World for Reader {
     fn put_position(&mut self, _: &PositionRow) {}
     fn del_position(&mut self, _: AccountNumber, _: u32) {}
 
+    // THE EXIT QUEUE IS NOT READ HERE: a dry run steps no clock, so it
+    // makes no slice (18s); 4n's slice comes after everything a dry
+    // `enterPool` answers; and no dry run is of rule 18. A query that
+    // answers the queue reads `QueueTable`, `QGenTable` and `ExitTable`
+    // itself.
+    fn queue(&mut self, _: u32) -> Option<QueueRow> {
+        None
+    }
+    fn put_queue(&mut self, _: &QueueRow) {}
+    fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> {
+        None
+    }
+    fn put_qgen(&mut self, _: &QGenRow) {}
+    fn del_qgen(&mut self, _: &QGenRow) {}
+    fn newest_qgen(&mut self, _: u32) -> Option<u32> {
+        None
+    }
+    fn exit(&mut self, _: AccountNumber, _: u32) -> Option<ExitRow> {
+        None
+    }
+    fn put_exit(&mut self, _: &ExitRow) {}
+    fn del_exit(&mut self, _: &ExitRow) {}
+
     // The token service is not asked: a dry run reads no funds and sends nothing.
     fn token(&mut self, _: u32) -> Option<TokenInfo> {
         None

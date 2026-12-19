@@ -3,8 +3,9 @@
 //! the orders of a price are pooled and filled in proportion.
 //!
 //! STAGE 2 (`mocks/trade/build2/actions-2.md`), the sub-stages this build
-//! has ([`params::part::BUILT`]): 2a, the margin account without debt, and
-//! 2b, the clock and the band. Each is behind its bit of rule 20.
+//! has ([`params::part::BUILT`]): 2a, the margin account without debt, 2b,
+//! the clock and the band, and 2f, the exit queue. Each is behind its bit
+//! of rule 20.
 //!
 //! - [`math`]: the numbers, exact, with every rounding direction.
 //! - [`params`]: stage 2's numbers (`MarginParams`) and the parts of rule 20.
@@ -20,7 +21,9 @@
 //! rank}`, unclaimed proceeds in PAID `{ex, ex, 22, market}`. The figures
 //! in the tables below are `ex`'s own count of those rows (I1 to I3).
 //! Stage 2 adds a person's margin account of a market, MARGIN `{ex, person,
-//! 17, market}`, a row per token of the pair.
+//! 17, market}`, a row per token of the pair; and QUEUE `{ex, ex, 21,
+//! market}` of a market's share token: the shares waiting to leave the pool
+//! and those retired and not yet burnt (I5').
 #![allow(non_snake_case)]
 
 pub mod chain;
@@ -134,9 +137,11 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    // Stage 2 (`actions-2.md` section 5). 7, 9, 11 to 15 are later sub-stages'.
+    // Stage 2 (`actions-2.md` section 5). 7, 9, 11, 13 and 15 are later sub-stages'.
     pub const CLOCK_CHANGED: u8 = 8;
     pub const POSITION_CHANGED: u8 = 10;
+    pub const QUEUE_CHANGED: u8 = 12;
+    pub const EXIT_CHANGED: u8 = 14;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
 
@@ -175,6 +180,41 @@ pub mod ui {
         pub open: u32,
         pub built: u32,
         pub borrowSince: u32,
+    }
+
+    /// 12: one generation of a market's exit queue (rule 18), with the
+    /// market's `retired` and `paidAt`. `QR`: shares waiting; `QS`: stake
+    /// units; `acc*`: put aside per stake unit, in 2^-160 of an atom;
+    /// `open`: `QR > 0`. `QR = 0`, `QS = 0`: the generation is gone.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct QueueChanged {
+        pub market: u32,
+        pub generation: u32,
+        pub QR: u64,
+        pub QS: u128,
+        pub accBase: psio::pssz::Uint256,
+        pub accQuote: psio::pssz::Uint256,
+        pub retired: u64,
+        pub paidAt: u32,
+        pub open: bool,
+    }
+
+    /// 14, to the account only: its request to leave a market's pool.
+    /// `stake = 0` and nothing owed: the row is gone.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ExitChanged {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub generation: u32,
+        pub stake: u128,
+        pub acc0Base: psio::pssz::Uint256,
+        pub acc0Quote: psio::pssz::Uint256,
+        pub takenBase: u64,
+        pub takenQuote: u64,
+        pub owedBase: u64,
+        pub owedQuote: u64,
+        pub sharesIn: u64,
+        pub burnt: u64,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -506,6 +546,91 @@ pub mod tables {
             (self.account, self.market)
         }
     }
+
+    /// THE EXIT QUEUE of a market (rule 18): `qg`, the number of its
+    /// newest generation (0: there never was one); `retired`, the shares
+    /// slices took out of `T` that are not yet burnt; `paid_at` and
+    /// `qcarry`, the time of the last slice of a clock step and the part
+    /// of a share it did not pay; `rows`, the market's EXIT rows;
+    /// `due_*`, EXITDUE (I1': what the pool's row holds for leavers);
+    /// `live`, the numbers of the generations with shares waiting, oldest
+    /// first, at most `exit_generations_max`: the slice reads exactly
+    /// those generations by their key and no query looks for them. A
+    /// market nobody ever asked to leave has no row.
+    #[table(name = "QueueTable", index = 13)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct QueueRow {
+        #[primary_key]
+        pub market: u32,
+        pub qg: u32,
+        pub retired: u64,
+        pub paid_at: u32,
+        pub qcarry: u64,
+        pub rows: u32,
+        pub due_base: u64,
+        pub due_quote: u64,
+        pub live: Vec<u32>,
+    }
+
+    /// One generation of a market's exit queue, kept while it has an EXIT
+    /// row. `qr`: shares waiting (`QR`); `qs`: stake units, the sum of its
+    /// rows' stakes (`QS`, under 2^112); `acc_*`: put aside per stake
+    /// unit, in 2^-160 of an atom (`qacc`); `rem_*`: what was put aside
+    /// and `acc` does not state, in 2^-160 of an atom (`qrem`); `n`: its
+    /// EXIT rows; `due_*`: what its slices put aside and its rows have
+    /// not been paid. The key is the one index: a generation, and a
+    /// market's generations in the order of their numbers.
+    #[table(name = "QGenTable", index = 14)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct QGenRow {
+        pub market: u32,
+        pub g: u32,
+        pub qr: u64,
+        pub qs: u128,
+        pub acc_base: psio::pssz::Uint256,
+        pub acc_quote: psio::pssz::Uint256,
+        pub rem_base: psio::pssz::Uint256,
+        pub rem_quote: psio::pssz::Uint256,
+        pub n: u32,
+        pub due_base: u64,
+        pub due_quote: u64,
+    }
+    impl QGenRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.market, self.g)
+        }
+    }
+
+    /// An EXIT: a person's request to leave a market's pool (rule 18).
+    /// `g`: its generation; `stake`: its stake units there; `acc0_*`: the
+    /// generation's `acc` when its earnings were last written down;
+    /// `taken_*`: paid of what it earned since; `owed_*`: earned before
+    /// and not yet paid; `shares_in`: the shares it put in and did not
+    /// get back; `burnt`: those of them burnt. The key is the one index:
+    /// one person's exit of a market, and one person's exits.
+    #[table(name = "ExitTable", index = 15)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ExitRow {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub g: u32,
+        pub stake: u128,
+        pub acc0_base: psio::pssz::Uint256,
+        pub acc0_quote: psio::pssz::Uint256,
+        pub taken_base: u64,
+        pub taken_quote: u64,
+        pub owed_base: u64,
+        pub owed_quote: u64,
+        pub shares_in: u64,
+        pub burnt: u64,
+    }
+    impl ExitRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.market)
+        }
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -557,7 +682,9 @@ pub mod service {
         EnterResult { shares: o.shares, sold: pair(o.sold), bought: pair(o.bought), fee: o.fee, paidIn: pair(o.paid_in), returned: pair(o.returned), levels: o.levels }
     }
 
-    /// Rule 5. Sells `shares` of the pool, paid at once.
+    /// Rule 5. Sells `shares` of the pool, paid at once. While the part
+    /// QUEUE is open, rule 18 in its place: the shares join the market's
+    /// exit queue, nothing is paid yet, and `atLeast` is not read.
     #[action]
     fn exitPool(market: u32, shares: u64, atLeast: Pair) {
         done(rules::exit_pool(&mut OnChain::new(), market, shares, (atLeast.base, atLeast.quote)));
@@ -679,15 +806,16 @@ pub mod service {
         done(two::cover(&mut OnChain::new(), market, max))
     }
 
-    /// Rule 18b: sub-stage 2f. The shape exists; its part is not open.
+    /// Rule 18b. Pays the sender what its request to leave has earned and
+    /// burns its retired shares; the request goes when nothing of it waits.
     #[action]
     fn claimExit(market: u32) {
-        done(two::claim_exit(&mut OnChain::new(), market, false))
+        done(rules::queue::claim_exit(&mut OnChain::new(), market, false))
     }
 
-    /// Rule 18c: sub-stage 2f. The shape exists; its part is not open.
+    /// Rule 18c. 18b's payment, and the shares still waiting come back.
     #[action]
     fn cancelExit(market: u32) {
-        done(two::claim_exit(&mut OnChain::new(), market, true))
+        done(rules::queue::claim_exit(&mut OnChain::new(), market, true))
     }
 }
