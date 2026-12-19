@@ -9,9 +9,10 @@
 //!   actions of `auth-multi`: `approve`, `reject`, `withdraw`,
 //!   `propose_set_record`, `propose_invite_members`, `create`,
 //!   `accept_invite`, `decline_invite`, and THE SEND OF AN APPROVED
-//!   PROPOSAL, which whoever asks for it sends as themselves and pays
-//!   for: `send`, and `approve_and_send` for the approval that completes
-//!   a proposal (the approval and the send, one transaction);
+//!   PROPOSAL, which a member who may propose or approve sends as
+//!   themselves and pays for: `send`, and `approve_and_send` for the
+//!   approval that completes a proposal (the approval and the send, one
+//!   transaction);
 //! - THE AUTH PLUGIN CONTRACT (notes/roles/auth-plugin-contract.md):
 //!   `wrap`, `render`, `working_on`, `page`, `level`.
 //!
@@ -333,7 +334,9 @@ interface! {
         /// The send of a proposal that has its approvals: the person's own
         /// transaction, `sendPreApproved(id)`, which they pay for. Its
         /// actions run as the proposal's account; who sends brings no
-        /// authority.
+        /// authority. The service takes it from a member of that account
+        /// who may propose or approve (whether or not they approved it),
+        /// and refuses it to anybody else: a view offers it to those.
         fn send(id: u64);
         fn reject(id: u64, reason: String);
         fn withdraw(id: u64);

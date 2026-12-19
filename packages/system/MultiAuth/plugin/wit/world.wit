@@ -122,6 +122,7 @@ interface api {
     /// The current user sends proposal `id`, which has the approvals it needs: their own
     /// transaction, `sendPreApproved(id)`, signed and paid for like any other of theirs. Its actions
     /// run as the proposal's account; the sender brings no authority (the approvals are the
-    /// authority), and the account needs no fuel.
+    /// authority), and the account needs no fuel. The service takes it from a member of that
+    /// account who may propose or approve, whether or not they approved it, and from nobody else.
     send-pre-approved: func(id: u64) -> result<_, error>;
 }

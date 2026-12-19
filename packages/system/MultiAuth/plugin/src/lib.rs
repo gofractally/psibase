@@ -11,9 +11,10 @@
 //!   about its actions and accounts.
 //! - `api`: what the service's own pages do as the current user (approve,
 //!   reject, withdraw, propose a new record, send an approved proposal).
-//!   EVERY ONE IS THE PERSON'S OWN TRANSACTION, the send too: whoever
-//!   presses sends it as themselves and pays for it, and the approval that
-//!   completes a proposal carries the send in the same transaction
+//!   EVERY ONE IS THE PERSON'S OWN TRANSACTION, the send too: the member
+//!   who presses sends it as themselves and pays for it (the service takes
+//!   a send from a member who may propose or approve), and the approval
+//!   that completes a proposal carries the send in the same transaction
 //!   (`approve-and-send`). Nothing here is sent as the account.
 #[allow(warnings)]
 mod bindings;
