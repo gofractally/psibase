@@ -20,7 +20,10 @@
 //   and sends; dave votes and sends; tradeunion has its name. (The payment of part 2 would go the same way from the
 //   Wallet, which does not open for a role account yet.)
 // PART 5, the same service on both rungs: lholdings (2 of larimerllc and carol). carol proposes its name; alice, as
-//   larimerllc, presses Approve on lholdings' page: a proposal at larimerllc; bob approves and sends; carol sends.
+//   larimerllc, presses "Approve and send" on lholdings' page (larimerllc's approval is the last it needs): ONE
+//   proposal at larimerllc, its approval at lholdings and with it the send. bob approves and sends at larimerllc:
+//   in his one transaction larimerllc approves lholdings' proposal and sends it (larimerllc is a member of lholdings,
+//   and a member who may propose or approve may send). lholdings has its name; nobody comes back to press "Send".
 // PART 2, the owner's story: tradeunion (a union that votes) pays the printer 500 psi, carried by larimerllc's vote.
 //   dave's motion is pushed from the command line (a payment is moved from the Wallet opened as tradeunion, and the
 //   Wallet does not open for a role account yet: the one step of the walk that is not pressed on a page);
@@ -131,7 +134,7 @@ const writeStory = (ended) => {
 <p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; Bob, who pressed, paid the fee.</p>
 <p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 psi. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 psi more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
-<p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
+<p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc: its approval and, because that is the last one lholdings needs, the send with it. Bob approves that and sends it; in the same transaction lholdings has its two approvals and acts, and nobody has to come back to press Send. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
 <p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. Alice is acting as larimerllc with the Profile form open when she is taken out: she presses nothing, and her screen says "You are no longer acting as larimerllc. You are now yourself, alice." and waits for her OK. The union does the same when its votes change: Erin's open union page shows her new votes and the new total by itself.</p>
 <p style="margin:0 0 16px"><b>6. Making an account public.</b> A public account is one anyone signed in can look into: everything a member with View sees, in every app. Bob turns the switch on for larimerllc and the page says so at once, and again when he presses Save, before anything is proposed; he cancels. When it is proposed all the same, Alice reads the same words on the proposal she is asked to approve. It is withdrawn: no account of the demo is public.</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
@@ -644,6 +647,8 @@ try {
     const openAt = (account, who) => asPerson(who, "auth-multi", "proposals_of", { account });
     const holdPage = async (p, id) => frame(p, "auth-multi", async (f) => (await f.locator('#tab[data-tab="waiting"]').count()) > 0 && (await f.locator('[data-do="approve"], [data-do="send"], [data-do="withdraw"]').count()) > 0, `${HOLD}'s Waiting (proposal ${id})`);
     let carol, held, llcHad, inner, label;
+    /** larimerllc's proposal is the approval of lholdings' proposal and, with it, the send: both larimerllc's own actions, in that order. */
+    const isThePair = (p) => p.actions.length === 2 && p.actions.every((x) => x.sender === "larimerllc" && x.service === "auth-multi") && p.actions[0].method === "approve" && p.actions[1].method === "sendPreApproved";
     carol = await castMember("carol");
     people.push(carol);
     await step(carol, "carol-proposes-holdings", "carol, one of the two approvers of lholdings (the other is larimerllc), enters it and saves its Profile: lholdings asks why, and her proposal waits for larimerllc", "page", async () => {
@@ -675,7 +680,7 @@ try {
     // it on the pages all the same (it stops at the first of them until the node answers as the account); without
     // it, larimerllc's approval is proposed at larimerllc by alice from the command line.
     if (process.env.SAME_SERVICE_NESTED === "1") {
-        await step(alice, "holdings-three-deep", "alice › larimerllc › lholdings opens lholdings' Waiting page: the page is larimerllc's, alice's name nowhere on it; Approve brings larimerllc's own ask page", "page", async () => {
+        await step(alice, "holdings-three-deep", "alice › larimerllc › lholdings opens lholdings' Waiting page: the page is larimerllc's, alice's name nowhere on it; \"Approve and send\" (larimerllc's approval is the last it needs) brings larimerllc's own ask page, showing both", "page", async () => {
             const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
             const row = rows.find((r) => r.account === HOLD);
             check(row && row.via === "larimerllc" && row.level === "approve", `the registry's row for ${HOLD}: ${JSON.stringify(row)}`);
@@ -693,28 +698,32 @@ try {
             const button = f.locator('[data-do="approve"]');
             check((await button.count()) === 1, `the page offers larimerllc no Approve: ${body.slice(0, 400)}`);
             label = await text(button);
+            // (carol's is one of the two it needs: larimerllc's is the last, so the one press is the approval and the send.)
+            check(label === "Approve and send", `the button says "${label}"`);
             llcHad = open().map((p) => p.id);
             await button.click();
             ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
             const head = await text(ask.locator("h1"));
             const whole = await ask.locator("[data-whole] li").evaluateAll((items) => items.map((li) => `${li.dataset.action}: ${li.querySelector("b").textContent}`));
             check(head === "larimerllc sends by proposal", `the ask page's head: ${head}`);
-            check(whole.length === 1 && whole[0].startsWith("auth-multi/approve"), `the whole of it: ${JSON.stringify(whole)}`);
-            // (auth-multi's own word for its action. It names the proposal by number only: `approve` carries no account.)
-            check(new RegExp(`Approve proposal ${held.id}\\b`).test(whole[0]), `the headline is not auth-multi's own word for it: ${whole[0]}`);
+            // THE WHOLE OF WHAT LARIMERLLC WOULD SEND: its approval at lholdings, then the send of lholdings' proposal.
+            check(whole.length === 2 && whole[0].startsWith("auth-multi/approve") && whole[1].startsWith("auth-multi/sendPreApproved"), `the whole of it: ${JSON.stringify(whole)}`);
+            // (auth-multi's own words for its actions. They name the proposal by number only: neither carries an account.)
+            check(new RegExp(`Approve proposal ${held.id}\\b`).test(whole[0]), `the first headline is not auth-multi's own word for it: ${whole[0]}`);
+            check(new RegExp(`Send approved proposal ${held.id}\\b`).test(whole[1]), `the second headline is not auth-multi's own word for it: ${whole[1]}`);
             check(alice.page.frames().filter((x) => x.url().startsWith(`https://auth-multi.${root}/ask.html`)).length === 1, "more than one ask page is up");
             check(open().every((p) => llcHad.includes(p.id)) && openAt(HOLD, "carol").find((p) => p.id === held.id).approvals === 1, "something was sent before alice answered");
-            return `the registry gives alice ${HOLD} through larimerllc; the page is told "${toldAs}"; the word alice is not on it; its button says "${label}". After it: larimerllc's ask page alone, showing "${whole[0]}"; nothing sent yet`;
+            return `the registry gives alice ${HOLD} through larimerllc; the page is told "${toldAs}"; the word alice is not on it; its button says "${label}". After it: larimerllc's ask page alone, showing "${whole[0]}" and "${whole[1]}"; nothing sent yet`;
         });
 
-        await step(alice, "holdings-approval-proposed", "alice says why: one proposal at larimerllc, signed by alice, to approve at lholdings; the page says it waits, not that it is approved", "page", async () => {
+        await step(alice, "holdings-approval-proposed", "alice says why: one proposal at larimerllc, signed by alice, to approve at lholdings and send; the page says it waits, not that it is approved or sent", "page", async () => {
             await ask.fill("#reason", "Carol's name for it is right");
             await ask.click('[data-do="continue"]');
             const made = await until("the proposal at larimerllc", open, (all) => all.some((p) => !llcHad.includes(p.id)), 45000);
             const fresh = made.filter((p) => !llcHad.includes(p.id));
             check(fresh.length === 1, `${fresh.length} proposals were made at larimerllc: ${JSON.stringify(fresh.map((p) => p.id))}`);
             inner = fresh[0];
-            check(inner.proposer === "alice" && inner.actions.length === 1 && inner.actions[0].sender === "larimerllc" && inner.actions[0].service === "auth-multi" && inner.actions[0].method === "approve", `the proposal: ${JSON.stringify(inner).slice(0, 400)}`);
+            check(inner.proposer === "alice" && isThePair(inner), `the proposal: ${JSON.stringify(inner).slice(0, 400)}`);
             const f = await frame(alice, "auth-multi", async (f) => (await f.locator("#said").count()) > 0, `${HOLD}'s page saying what became of the approval`);
             const notice = await text(f.locator("#said"));
             const kind = await f.locator("#said").getAttribute("data-kind");
@@ -723,48 +732,60 @@ try {
             check(!/Approved\.|Approved and sent|Not done|Not sent|proposed:/.test(body), `the page says "${/Approved\.|Approved and sent|Not done[^.]*|Not sent[^.]*|proposed:/.exec(body)?.[0]}" after an approval that was only proposed`);
             const now = openAt(HOLD, "carol").find((p) => p.id === held.id);
             check(now && now.approvals === 1 && !now.complete, `${HOLD}'s proposal changed: ${JSON.stringify(now).slice(0, 200)}`);
-            return `proposal ${inner.id} at larimerllc by alice: larimerllc → auth-multi::approve(${held.id}); 1 of 2 approvals. ${HOLD}'s page says "${notice}"; its proposal ${held.id} still has 1 of 2`;
+            return `proposal ${inner.id} at larimerllc by alice: larimerllc → auth-multi::approve(${held.id}), then larimerllc → auth-multi::sendPreApproved(${held.id}); 1 of 2 approvals. ${HOLD}'s page says "${notice}"; its proposal ${held.id} still has 1 of 2`;
         });
 
     } else {
-        await step(null, "", "alice proposes, at larimerllc, that larimerllc approve carol's proposal at lholdings", "command line", async () => {
+        await step(null, "", "alice proposes, at larimerllc, that larimerllc approve carol's proposal at lholdings and send it (what \"Approve and send\" on lholdings' page would propose)", "command line", async () => {
             const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
             const row = rows.find((r) => r.account === HOLD);
             check(row && row.via === "larimerllc" && row.level === "approve", `the registry's row for ${HOLD}: ${JSON.stringify(row)}`);
             llcHad = open().map((p) => p.id);
-            push("alice", { sender: "alice", service: "auth-multi", method: "propose", data: { account: "larimerllc", actions: [{ sender: "larimerllc", service: "auth-multi", method: "approve", rawData: pack("id", String(held.id)) }], reason: "Carol's name for it is right", lifetime: null } });
+            // (Both of larimerllc's actions carry the proposal's number and nothing else.)
+            const number = pack("id", String(held.id));
+            push("alice", { sender: "alice", service: "auth-multi", method: "propose", data: { account: "larimerllc", actions: ["approve", "sendPreApproved"].map((method) => ({ sender: "larimerllc", service: "auth-multi", method, rawData: number })), reason: "Carol's name for it is right", lifetime: null } });
             inner = (await until("the proposal at larimerllc", open, (all) => all.some((p) => !llcHad.includes(p.id)), 45000)).find((p) => !llcHad.includes(p.id));
-            check(inner.proposer === "alice" && inner.actions.length === 1 && inner.actions[0].sender === "larimerllc" && inner.actions[0].service === "auth-multi" && inner.actions[0].method === "approve", `the proposal: ${JSON.stringify(inner).slice(0, 400)}`);
+            check(inner.proposer === "alice" && isThePair(inner), `the proposal: ${JSON.stringify(inner).slice(0, 400)}`);
             const now = openAt(HOLD, "carol").find((p) => p.id === held.id);
             check(now && now.approvals === 1 && !now.complete, `${HOLD}'s proposal changed: ${JSON.stringify(now).slice(0, 200)}`);
-            return `the registry gives alice ${HOLD} through larimerllc. Proposal ${inner.id} at larimerllc by alice: larimerllc → auth-multi::approve(${held.id}); 1 of 2 approvals; ${HOLD}'s proposal ${held.id} still has 1 of 2. Signed by alice with her key file: entering ${HOLD} through larimerllc does not work in the browser yet (the node still answers a page as the person, and ${HOLD} knows only larimerllc and carol)`;
+            return `the registry gives alice ${HOLD} through larimerllc. Proposal ${inner.id} at larimerllc by alice: larimerllc → auth-multi::approve(${held.id}), then larimerllc → auth-multi::sendPreApproved(${held.id}); 1 of 2 approvals; ${HOLD}'s proposal ${held.id} still has 1 of 2. Signed by alice with her key file: entering ${HOLD} through larimerllc does not work in the browser yet (the node still answers a page as the person, and ${HOLD} knows only larimerllc and carol)`;
         });
     }
 
-    await step(bob, "bob-approves-for-llc", 'bob presses "Approve and send" at larimerllc: larimerllc\'s approval lands at lholdings, whose proposal now has its two', "page", async () => {
+    await step(bob, "bob-approves-for-llc", 'bob presses "Approve and send" at larimerllc: ONE transaction of his own, in which larimerllc approves lholdings\' proposal and sends it; lholdings has the name carol typed', "page", async () => {
         const f = await waitingPage(bob, inner.id);
-        const says = await text(f.locator(".says"));
+        // (Both of larimerllc's actions are described, each in its service's own words.)
+        const says = (await f.locator(".says").allInnerTexts()).map((one) => one.replace(/\s+/g, " ").trim());
+        check(says.length === 2, `bob's page describes ${says.length} action(s) of proposal ${inner.id}, not its two`);
+        const before = asks("profiles", `{ profile(account: "${HOLD}") { displayName } }`).profile;
+        check(before?.displayName !== HNAME, "the name is on the chain before anybody sent it");
         await approveAndSend(bob, inner.id);
-        await until(`proposal ${inner.id} in larimerllc's history`, history, (all) => all.some((h) => h.id === inner.id && h.outcome === "executed"), 60000);
-        const now = await until(`${HOLD}'s proposal with two approvals`, () => openAt(HOLD, "carol").find((p) => p.id === held.id), (p) => p && p.approvals === 2, 30000);
-        check(now.complete && now.approved.map((a) => a.member).sort().join(",") === "carol,larimerllc", `${HOLD}'s proposal: ${JSON.stringify(now).slice(0, 300)}`);
-        const profile = asks("profiles", `{ profile(account: "${HOLD}") { displayName } }`).profile;
-        check(profile?.displayName !== HNAME, "the name is on the chain before anybody sent it");
-        return `bob read: "${says.slice(0, 160)}". Proposal ${inner.id} at larimerllc: executed. Proposal ${held.id} at ${HOLD}: approved by carol and larimerllc, 2 of 2, ready, not sent yet`;
+        // larimerllc's proposal ended as sent, BY BOB (who pressed, and paid);
+        const mine = (await until(`proposal ${inner.id} in larimerllc's history`, history, (all) => all.some((h) => h.id === inner.id && h.outcome === "executed"), 60000)).find((h) => h.id === inner.id);
+        check(mine.by === "bob", `proposal ${inner.id} at larimerllc was sent by ${mine.by}`);
+        // and in the same transaction lholdings' own: approved by carol and larimerllc, sent BY LARIMERLLC, which is
+        // one of lholdings' people (bob is not, and could not have sent it himself).
+        const theirs = (await until(`proposal ${held.id} in ${HOLD}'s history`, () => asPerson("carol", "auth-multi", "history", { account: HOLD }), (all) => all.some((h) => h.id === held.id), 60000)).find((h) => h.id === held.id);
+        check(theirs.outcome === "executed" && theirs.by === "larimerllc", `${HOLD}'s proposal ended as ${theirs.outcome}, by ${theirs.by}`);
+        check(theirs.approved.map((a) => a.member ?? a).sort().join(",") === "carol,larimerllc", `${HOLD}'s proposal was approved by ${JSON.stringify(theirs.approved)}`);
+        check(!openAt(HOLD, "carol").some((p) => p.id === held.id), `${HOLD}'s proposal ${held.id} is still open`);
+        const profile = await until(`${HOLD}'s profile`, () => asks("profiles", `{ profile(account: "${HOLD}") { displayName bio } }`).profile, (x) => x?.displayName === HNAME, 60000);
+        return `bob read: "${says.map((one) => one.slice(0, 120)).join('" and "')}". Proposal ${inner.id} at larimerllc: executed, sent by bob. Proposal ${held.id} at ${HOLD}: approved by carol and larimerllc, executed, sent by larimerllc in bob's transaction. ${HOLD}'s profile on the chain: "${profile.displayName}"`;
     });
 
-    await step(carol, "holdings-sent", "carol presses Send: her own transaction, which she pays for; lholdings has the name she typed", "page", async () => {
+    await step(carol, "holdings-sent", "carol opens lholdings' Waiting page: her proposal is under Done as sent, and nothing is left for her to press", "page", async () => {
         await homeAsSelf(carol);
-        await carol.page.goto(`${HOME}/@auth-multi/#/${HOLD}/waiting/${held.id}`);
-        const f = await holdPage(carol, held.id);
-        const send = f.locator('[data-do="send"]');
-        check((await send.count()) === 1, `the page offers no Send: ${(await text(f.locator("body"))).slice(0, 300)}`);
-        await send.click();
-        const profile = await until(`${HOLD}'s profile`, () => asks("profiles", `{ profile(account: "${HOLD}") { displayName bio } }`).profile, (x) => x?.displayName === HNAME, 60000);
+        await carol.page.goto(`${HOME}/@auth-multi/#/${HOLD}/waiting`);
+        const f = await frame(carol, "auth-multi", async (f) => (await f.locator(`.prow[data-closed="${held.id}"]`).count()) > 0, `${HOLD}'s Waiting, with proposal ${held.id} under Done`);
+        const done = f.locator(`.prow[data-closed="${held.id}"]`);
+        const line = await text(done.locator(".nm b"));
+        check((await done.getAttribute("data-outcome")) === "executed" && /^Sent\b/.test(line), `under Done the page says of proposal ${held.id}: "${line}" (${await done.getAttribute("data-outcome")})`);
+        const left = await f.locator(`[data-proposal="${held.id}"], [data-do="send"], [data-do="approve"]`).count();
+        check(left === 0, `the page still offers something for proposal ${held.id}`);
         const closed = asPerson("carol", "auth-multi", "history", { account: HOLD }).find((h) => h.id === held.id);
         check(closed?.outcome === "executed", `it ended as ${closed?.outcome}`);
         await carol.page.waitForTimeout(2000);
-        return `${HOLD}'s profile on the chain: "${profile.displayName}"; proposal ${held.id}: executed, approved by ${closed.approved.map((a) => a.member ?? a).join(" and ")}`;
+        return `${HOLD}'s page, as carol: "${line}"; proposal ${held.id}: executed, approved by ${closed.approved.map((a) => a.member ?? a).sort().join(" and ")}`;
     });
     // ---------------------------------------------------------------- part 6: the people of an account change
     // auth-multi's client plugin tells its views `roles_members_changed` {account} for every member change it is
