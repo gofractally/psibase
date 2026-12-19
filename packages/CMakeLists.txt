@@ -164,6 +164,12 @@ if(DEFINED IS_WASM)
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.
     add_usr_cargo_psibase_test(Exchange)
+    # Ex, the new exchange: the shared vectors played on a chain with the
+    # real token service, the direct tests (who may do what, custody, the
+    # queries) and the index service's (tape, candles, the worst record
+    # within its gas). The vector tests are listed when the crate is built
+    # (Ex/service/build.rs reads Ex/vectors).
+    add_usr_cargo_psibase_test(Ex)
 endif()
 
 if(DEFINED IS_WASM)

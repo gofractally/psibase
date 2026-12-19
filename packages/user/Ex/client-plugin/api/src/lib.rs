@@ -1,0 +1,163 @@
+//! The interface of the exchange's client plugin (`ex`'s
+//! `/client/client-plugin.wasm`).
+//!
+//! ONE-WAY FLOW. A view OPENS A LIVE QUERY ([`live`]: a request prepared
+//! against the published schema, answered now and again whenever what it
+//! selects changes) and SENDS INTENTS (each answers a [`Receipt`]). THE
+//! CONTRACT HAS NO CALL THAT READS: nothing below hands a view data but
+//! `live`.
+//!
+//! Only the exchange's own view may call it. The plugin never signs: every
+//! intent is one transaction built here and signed through Home's frame.
+//!
+//! An intent changes NOTHING in what the queries answer by itself: the
+//! service's event does, when the transaction is in a block.
+
+pub mod live;
+
+use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub const SERVICE: &str = "ex";
+/// The wallet: the token service's app.
+pub const WALLET: &str = "tokens";
+
+/// A field or an intent of this app's own view, asked by another.
+pub const NOT_YOURS: &str = "this is for the exchange's own view";
+
+/// The kind of a spot row in the token service (tokens-contract.md A3).
+pub const SPOT_KIND: u8 = 16;
+
+pub mod state {
+    pub const APPLIED: &str = "APPLIED";
+    pub const REFUSED: &str = "REFUSED";
+}
+
+/// What the service answers to every margin action in stage 1.
+pub const MARGIN_NOT_OPEN: &str = "margin not open";
+/// An expiration that is already past.
+pub const EXPIRED: &str = "expired";
+
+/// What became of an intent. APPLIED: in a block (`id`: its transaction).
+/// REFUSED: `refused` is the service's or the wallet's text.
+///
+/// WHERE THE WALLET MUST ASK THE PERSON FIRST there is no receipt: the
+/// intent's call ENDS in the wallet's own failure (`needs-user: tokens
+/// <request>: <its sentence>`), as the wallet said it. That is the form a
+/// host acts on (`Supervisor/DOCK-APPS.md` 5): where it can show the
+/// wallet's view over this one the plugin's call to the wallet simply
+/// waits and no failure is seen; where it cannot, the view is handed the
+/// failure with the way to the wallet's page, and sends the intent again
+/// after.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Receipt {
+    pub state: String,
+    pub id: Option<String>,
+    pub refused: Option<String>,
+}
+
+impl Receipt {
+    pub fn applied(id: impl Into<String>) -> Receipt {
+        Receipt {
+            state: state::APPLIED.into(),
+            id: Some(id.into()),
+            ..Receipt::default()
+        }
+    }
+    pub fn refused(text: impl Into<String>) -> Receipt {
+        Receipt {
+            state: state::REFUSED.into(),
+            refused: Some(text.into()),
+            ..Receipt::default()
+        }
+    }
+}
+
+/// An exact price: quote atoms per base atom as a fraction.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
+pub struct RatioInput {
+    pub quote: u64,
+    pub base: u64,
+}
+
+/// An order as the person enters it. `side`: BUY or SELL. `kind`: STANDARD
+/// or POST_ONLY. `mode`: SPOT. `amount`: base atoms. `expires` and `auto`
+/// are the CLIENT's: not sent to the service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OrderInput {
+    pub market: u32,
+    pub mode: String,
+    pub side: String,
+    pub amount: u64,
+    pub limit: RatioInput,
+    pub kind: String,
+    pub expires: Option<u32>,
+    pub auto: bool,
+}
+
+/// A stop as the person arms it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StopInput {
+    pub market: u32,
+    pub side: String,
+    pub trigger: RatioInput,
+    pub amount: u64,
+    pub worst_price: RatioInput,
+    pub at_least: u64,
+    pub auto: bool,
+}
+
+interface! {
+    pub trait Api = "ex" {
+        fn login(user: String, service: String, chain: String);
+        /// THE VIEW'S LIVE QUERY: `query` is a request prepared against the
+        /// schema this plugin publishes ([`live::SCHEMA`]); it is answered
+        /// now and again whenever what it selects changes. Naming a market
+        /// (or a page of history) in it is the navigation that has the
+        /// plugin hold it. The exchange's own view only, as everything below.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        /// Asks the wallet's plugin for the read grant.
+        fn request_read() -> Receipt;
+        /// ONE transaction: `ex.open(token)`, the wallet's payment from the
+        /// person's balance into their exchange balance, `ex.report(token)`.
+        /// `target`: SPOT (MARGIN: stage 2, refused).
+        fn deposit(token: u32, amount: u64, target: String, market: Option<u32>, standing: bool) -> Receipt;
+        /// The person's own transfer out of the exchange balance, asked of
+        /// the wallet's plugin, then `ex.report(token)`.
+        fn withdraw(token: u32, amount: u64) -> Receipt;
+        /// ONE transaction: a new market of two tokens with its first
+        /// liquidity (`ex.createMarket`), paid from the person's exchange
+        /// balance; for what that lacks of either token, first
+        /// `ex.open(token)` and the wallet's payment of the rest from the
+        /// person's balance into their exchange balance (each asked of the
+        /// wallet's plugin: the person approves it there). A payment
+        /// declined, or the market refused: nothing has moved.
+        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Receipt;
+        fn place_limit(order: OrderInput) -> Receipt;
+        fn take(market: u32, side: String, amount: u64, worst_price: RatioInput, at_least: u64) -> Receipt;
+        fn cancel(order: u64) -> Receipt;
+        fn cancel_all(market: u32) -> Receipt;
+        fn claim(order: u64) -> Receipt;
+        /// Sets, changes or clears (none) this device's expiration of a
+        /// resting order. No transaction.
+        fn set_expiry(order: u64, expires: Option<u32>, auto: bool) -> Receipt;
+        /// Arms a stop on this device. No transaction.
+        fn place_stop(stop: StopInput) -> Receipt;
+        fn cancel_stop(id: String) -> Receipt;
+        /// The one wake-up: does what is due. Reads nothing from the node.
+        fn tick() -> bool;
+        fn enter_pool(market: u32, base: u64, quote: u64, at_least: u64) -> Receipt;
+        fn exit_pool(market: u32, shares: u64, at_least_base: u64, at_least_quote: u64) -> Receipt;
+        /// Erases the device's cached history, trades, candles and pool points.
+        fn forget_history() -> bool;
+        /// THE PERSON ASKS for the picture to be read again (the button of
+        /// a view that is not live). It answers nothing to draw.
+        fn refresh() -> bool;
+        /// STAGE 2: each answers REFUSED `margin not open`.
+        fn to_margin(market: u32, token: u32, amount: u64) -> Receipt;
+        fn to_spot(market: u32, token: u32, amount: u64) -> Receipt;
+        fn withdraw_margin(market: u32, token: u32, amount: u64) -> Receipt;
+    }
+}

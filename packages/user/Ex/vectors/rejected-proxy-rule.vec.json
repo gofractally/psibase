@@ -1,0 +1,100 @@
+{
+  "v": 1,
+  "name": "rejected-proxy-rule",
+  "rules": ["3", "tokens C3"],
+  "note": "MODEL ONLY. Rule 3's proxy clause by itself: a token with all three settings that may proxy ACCEPT (5) or TRANSFER (6) is `token not listable`; another proxy bit (10) does not matter. Tokens creates no such token (a proxied token keeps take, freeze and cancel), so no chain can play this; the clause stays in the rule as a second lock.",
+  "config": { "max_levels": 32 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true },
+    { "id": 5, "precision": 4, "flags": 7, "mayProxy": 2 },
+    { "id": 6, "precision": 4, "flags": 7, "mayProxy": 1 },
+    { "id": 10, "precision": 4, "flags": 7, "mayProxy": 4 }
+  ],
+  "accounts": ["alice", "bob", "carol", "dave"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "10000000000000" },
+    { "account": "carol", "token": 1, "spot": "10000000000000" },
+    { "account": "carol", "token": 2, "spot": "10000000000000" },
+    { "account": "dave", "token": 1, "spot": "10000000000000" },
+    { "account": "dave", "token": 2, "spot": "10000000000000" },
+    { "account": "alice", "token": 5, "spot": "10000000" },
+    { "account": "alice", "token": 6, "spot": "10000000" },
+    { "account": "alice", "token": 10, "spot": "10000000" }
+  ],
+  "steps": [
+    { "time": 1000, "sender": "alice", "action": "createMarket", "args": { "base": 5, "quote": 2, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "token not listable" } },
+    { "time": 1001, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 6, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "token not listable" } },
+    {
+      "time": 1002,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 10, "quote": 2, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 1000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 10, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000", "q": "1000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000", "q": "1000000" } },
+          { "token": 11, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000", "q": "1000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 10, 2, 1000, 11, 4, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000000", "1000000", "1000000", "0", "0", 1002]
+          }
+        ]
+      }
+    }
+  ],
+  "modelOnly": "Tokens does not create a proxied token with the three settings",
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9999999000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 5, "amount": "10000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 6, "amount": "10000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 10, "amount": "9000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 11, "amount": "1000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "1000000", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 10, "amount": "1000000", "terms": 33 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "1000000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": { "market": { "last": null } }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
+          }
+        }
+      }
+    ]
+  }
+}

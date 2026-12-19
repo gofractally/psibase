@@ -1,0 +1,1544 @@
+{
+  "v": 1,
+  "name": "adv-first-inflation",
+  "rules": ["3", "4", "5", "I6"],
+  "note": "adv-first: mallory creates a pool at twice the floor (two whole base units, 4,096 quote; at the floor itself nothing can trade), cannot gift to the pool's row (`NoDeposits`), and swells the pot by trading with herself; victor then enters. With `atLeast` from the figures he saw he is refused (`too few shares`); without it his shares, sold at once, give back what he paid less rounding of a few atoms: the first entrant took nothing from him.",
+  "config": { "max_levels": 32 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["mallory", "victor"],
+  "funds": [
+    { "account": "mallory", "token": 1, "spot": "10000000000000" },
+    { "account": "mallory", "token": 2, "spot": "10000000000000" },
+    { "account": "mallory", "token": 1, "wallet": "1000000" },
+    { "account": "victor", "token": 1, "spot": "10000000000000" },
+    { "account": "victor", "token": 2, "spot": "10000000000000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "mallory",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "20000", "quoteAmount": "4096", "feePpm": 100000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "20000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20000", "q": "4096" } },
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "4096", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20000", "q": "4096" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.mallory.16.0", "amount": "20000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20000", "q": "4096" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 100000, 3, 4, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "20000", "4096", "20000", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    { "time": 1001, "sender": "mallory", "action": "tokens.transfer", "args": { "token": 1, "from": "mallory.mallory.0.0", "to": "ex.ex.18.1", "amount": "1000000" }, "expect": { "refused": "NoDeposits" } },
+    {
+      "time": 1002,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "20000", "quote": "2048", "fee": "2000", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "22000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "20000", "q": "2048", "f": "2000", "t": "12884901888" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "2048", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "20000", "q": "2048", "t": "12884901888" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40000", "2048", "20000", "2000", "0", 1002]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "20000",
+              "2048",
+              "2000",
+              "20000",
+              0,
+              { "m": 3518437208, "x": -36 },
+              1002,
+              "12884901888"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1003,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "683", "fee": "69", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "752", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "683", "f": "69", "t": "17179869184" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "683", "t": "17179869184" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30000", "2731", "20000", "2000", "69", 1003]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "683",
+              "69",
+              "10000",
+              0,
+              { "m": 3127881516, "x": -35 },
+              1003,
+              "17179869184"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1004,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10024", "quote": "683", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11027", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10024", "q": "683", "f": "1003", "t": "21474836480" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "683", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10024", "q": "683", "t": "21474836480" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40024", "2048", "20000", "3003", "69", 1004]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10024",
+              "683",
+              "1003",
+              "10024",
+              0,
+              { "m": 3516327412, "x": -36 },
+              1004,
+              "21474836480"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1005,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "683", "fee": "69", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "752", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "683", "f": "69", "t": "25769803776" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "683", "t": "25769803776" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30024", "2731", "20000", "3003", "138", 1005]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "683",
+              "69",
+              "10000",
+              0,
+              { "m": 3125381211, "x": -35 },
+              1005,
+              "25769803776"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1006,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10032", "quote": "683", "fee": "1004", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11036", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10032", "q": "683", "f": "1004", "t": "30064771072" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "683", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10032", "q": "683", "t": "30064771072" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40056", "2048", "20000", "4007", "138", 1006]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10032",
+              "683",
+              "1004",
+              "10032",
+              0,
+              { "m": 3513518283, "x": -36 },
+              1006,
+              "30064771072"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1007,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "682", "fee": "69", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "751", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "682", "f": "69", "t": "34359738368" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "682", "t": "34359738368" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30056", "2730", "20000", "4007", "207", 1007]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "682",
+              "69",
+              "10000",
+              0,
+              { "m": 3120910491, "x": -35 },
+              1007,
+              "34359738368"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1008,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10028", "quote": "682", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11031", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10028", "q": "682", "f": "1003", "t": "38654705664" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "682", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10028", "q": "682", "t": "38654705664" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40084", "2048", "20000", "5010", "207", 1008]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10028",
+              "682",
+              "1003",
+              "10028",
+              0,
+              { "m": 3511063974, "x": -36 },
+              1008,
+              "38654705664"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1009,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "681", "fee": "69", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "750", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "681", "f": "69", "t": "42949672960" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "681", "t": "42949672960" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30084", "2729", "20000", "5010", "276", 1009]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "681",
+              "69",
+              "10000",
+              0,
+              { "m": 3116863648, "x": -35 },
+              1009,
+              "42949672960"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1010,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10023", "quote": "681", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11026", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10023", "q": "681", "f": "1003", "t": "47244640256" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "681", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10023", "q": "681", "t": "47244640256" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40107", "2048", "20000", "6013", "276", 1010]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10023",
+              "681",
+              "1003",
+              "10023",
+              0,
+              { "m": 3509050498, "x": -36 },
+              1010,
+              "47244640256"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1011,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "681", "fee": "69", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "750", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "681", "f": "69", "t": "51539607552" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "681", "t": "51539607552" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30107", "2729", "20000", "6013", "345", 1011]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "681",
+              "69",
+              "10000",
+              0,
+              { "m": 3114482545, "x": -35 },
+              1011,
+              "51539607552"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1012,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10030", "quote": "681", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11033", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10030", "q": "681", "f": "1003", "t": "55834574848" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "681", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10030", "q": "681", "t": "55834574848" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40137", "2048", "20000", "7016", "345", 1012]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10030",
+              "681",
+              "1003",
+              "10030",
+              0,
+              { "m": 3506427694, "x": -36 },
+              1012,
+              "55834574848"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1013,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "680", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "748", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "680", "f": "68", "t": "60129542144" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "680", "t": "60129542144" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30137", "2728", "20000", "7016", "413", 1013]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "680",
+              "68",
+              "10000",
+              0,
+              { "m": 3110242103, "x": -35 },
+              1013,
+              "60129542144"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1014,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10026", "quote": "680", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11029", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "680", "f": "1003", "t": "64424509440" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "680", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "680", "t": "64424509440" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40163", "2048", "20000", "8019", "413", 1014]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10026",
+              "680",
+              "1003",
+              "10026",
+              0,
+              { "m": 3504157765, "x": -36 },
+              1014,
+              "64424509440"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1015,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "679", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "747", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "679", "f": "68", "t": "68719476736" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "679", "t": "68719476736" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30163", "2727", "20000", "8019", "481", 1015]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "679",
+              "68",
+              "10000",
+              0,
+              { "m": 3106421991, "x": -35 },
+              1015,
+              "68719476736"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1016,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10019", "quote": "679", "fee": "1002", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11021", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10019", "q": "679", "f": "1002", "t": "73014444032" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "679", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10019", "q": "679", "t": "73014444032" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40182", "2048", "20000", "9021", "481", 1016]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10019",
+              "679",
+              "1002",
+              "10019",
+              0,
+              { "m": 3502500830, "x": -36 },
+              1016,
+              "73014444032"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "679", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "747", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "679", "f": "68", "t": "77309411328" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "679", "t": "77309411328" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30182", "2727", "20000", "9021", "549", 1017]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "679",
+              "68",
+              "10000",
+              0,
+              { "m": 3104466454, "x": -35 },
+              1017,
+              "77309411328"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1018,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10026", "quote": "679", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11029", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "679", "f": "1003", "t": "81604378624" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "679", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "679", "t": "81604378624" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40208", "2048", "20000", "10024", "549", 1018]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10026",
+              "679",
+              "1003",
+              "10026",
+              0,
+              { "m": 3500235981, "x": -36 },
+              1018,
+              "81604378624"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1019,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "678", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "746", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "678", "f": "68", "t": "85899345920" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "678", "t": "85899345920" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30208", "2726", "20000", "10024", "617", 1019]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "678",
+              "68",
+              "10000",
+              0,
+              { "m": 3100657004, "x": -35 },
+              1019,
+              "85899345920"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1020,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10020", "quote": "678", "fee": "1002", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11022", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10020", "q": "678", "f": "1002", "t": "90194313216" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "678", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10020", "q": "678", "t": "90194313216" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40228", "2048", "20000", "11026", "617", 1020]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10020",
+              "678",
+              "1002",
+              "10020",
+              0,
+              { "m": 3498495782, "x": -36 },
+              1020,
+              "90194313216"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1021,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "678", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "746", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "678", "f": "68", "t": "94489280512" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "678", "t": "94489280512" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30228", "2726", "20000", "11026", "685", 1021]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "678",
+              "68",
+              "10000",
+              0,
+              { "m": 3098605491, "x": -35 },
+              1021,
+              "94489280512"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1022,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10026", "quote": "678", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11029", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "678", "f": "1003", "t": "98784247808" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "678", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10026", "q": "678", "t": "98784247808" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40254", "2048", "20000", "12029", "685", 1022]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10026",
+              "678",
+              "1003",
+              "10026",
+              0,
+              { "m": 3496236109, "x": -36 },
+              1022,
+              "98784247808"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1023,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "677", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "745", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "677", "f": "68", "t": "103079215104" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "677", "t": "103079215104" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30254", "2725", "20000", "12029", "753", 1023]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "677",
+              "68",
+              "10000",
+              0,
+              { "m": 3094806870, "x": -35 },
+              1023,
+              "103079215104"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1024,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10020", "quote": "677", "fee": "1002", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11022", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10020", "q": "677", "f": "1002", "t": "107374182400" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "677", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10020", "q": "677", "t": "107374182400" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40274", "2048", "20000", "13031", "753", 1024]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10020",
+              "677",
+              "1002",
+              "10020",
+              0,
+              { "m": 3494499884, "x": -36 },
+              1024,
+              "107374182400"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1025,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "677", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "745", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "677", "f": "68", "t": "111669149696" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "677", "t": "111669149696" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30274", "2725", "20000", "13031", "821", 1025]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "677",
+              "68",
+              "10000",
+              0,
+              { "m": 3092762339, "x": -35 },
+              1025,
+              "111669149696"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1026,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10027", "quote": "677", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11030", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10027", "q": "677", "f": "1003", "t": "115964116992" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "677", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10027", "q": "677", "t": "115964116992" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40301", "2048", "20000", "14034", "821", 1026]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10027",
+              "677",
+              "1003",
+              "10027",
+              0,
+              { "m": 3492158714, "x": -36 },
+              1026,
+              "115964116992"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1027,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "676", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "744", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "676", "f": "68", "t": "120259084288" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "676", "t": "120259084288" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30301", "2724", "20000", "14034", "889", 1027]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "676",
+              "68",
+              "10000",
+              0,
+              { "m": 3088872555, "x": -35 },
+              1027,
+              "120259084288"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1028,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10021", "quote": "676", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11024", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10021", "q": "676", "f": "1003", "t": "124554051584" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "676", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10021", "q": "676", "t": "124554051584" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40322", "2048", "20000", "15037", "889", 1028]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10021",
+              "676",
+              "1003",
+              "10021",
+              0,
+              { "m": 3490339972, "x": -36 },
+              1028,
+              "124554051584"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1029,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "676", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "744", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "676", "f": "68", "t": "128849018880" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "676", "t": "128849018880" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30322", "2724", "20000", "15037", "957", 1029]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "676",
+              "68",
+              "10000",
+              0,
+              { "m": 3086733306, "x": -35 },
+              1029,
+              "128849018880"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1030,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10028", "quote": "676", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11031", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10028", "q": "676", "f": "1003", "t": "133143986176" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "676", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10028", "q": "676", "t": "133143986176" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40350", "2048", "20000", "16040", "957", 1030]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10028",
+              "676",
+              "1003",
+              "10028",
+              0,
+              { "m": 3487917927, "x": -36 },
+              1030,
+              "133143986176"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1031,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "675", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "743", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "675", "f": "68", "t": "137438953472" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "675", "t": "137438953472" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30350", "2723", "20000", "16040", "1025", 1031]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "675",
+              "68",
+              "10000",
+              0,
+              { "m": 3082753462, "x": -35 },
+              1031,
+              "137438953472"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1032,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10022", "quote": "675", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11025", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10022", "q": "675", "f": "1003", "t": "141733920768" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "675", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10022", "q": "675", "t": "141733920768" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40372", "2048", "20000", "17043", "1025", 1032]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10022",
+              "675",
+              "1003",
+              "10022",
+              0,
+              { "m": 3486017248, "x": -36 },
+              1032,
+              "141733920768"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1033,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "675", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "743", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "675", "f": "68", "t": "146028888064" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "675", "t": "146028888064" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30372", "2723", "20000", "17043", "1093", 1033]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "675",
+              "68",
+              "10000",
+              0,
+              { "m": 3080520465, "x": -35 },
+              1033,
+              "146028888064"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1034,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10030", "quote": "675", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11033", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10030", "q": "675", "f": "1003", "t": "150323855360" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "675", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10030", "q": "675", "t": "150323855360" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40402", "2048", "20000", "18046", "1093", 1034]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10030",
+              "675",
+              "1003",
+              "10030",
+              0,
+              { "m": 3483428749, "x": -36 },
+              1034,
+              "150323855360"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1035,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "674", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "742", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "674", "f": "68", "t": "154618822656" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "674", "t": "154618822656" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30402", "2722", "20000", "18046", "1161", 1035]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "674",
+              "68",
+              "10000",
+              0,
+              { "m": 3076350497, "x": -35 },
+              1035,
+              "154618822656"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1036,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10025", "quote": "674", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11028", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10025", "q": "674", "f": "1003", "t": "158913789952" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "674", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10025", "q": "674", "t": "158913789952" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40427", "2048", "20000", "19049", "1161", 1036]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10025",
+              "674",
+              "1003",
+              "10025",
+              0,
+              { "m": 3481274602, "x": -36 },
+              1036,
+              "158913789952"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1037,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "674", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "742", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "674", "f": "68", "t": "163208757248" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "674", "t": "163208757248" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30427", "2722", "20000", "19049", "1229", 1037]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "674",
+              "68",
+              "10000",
+              0,
+              { "m": 3073822849, "x": -35 },
+              1037,
+              "163208757248"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1038,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10033", "quote": "674", "fee": "1004", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11037", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10033", "q": "674", "f": "1004", "t": "167503724544" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "674", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10033", "q": "674", "t": "167503724544" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40460", "2048", "20000", "20053", "1229", 1038]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10033",
+              "674",
+              "1004",
+              "10033",
+              0,
+              { "m": 3478435204, "x": -36 },
+              1038,
+              "167503724544"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1039,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "673", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "741", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "673", "f": "68", "t": "171798691840" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "673", "t": "171798691840" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30460", "2721", "20000", "20053", "1297", 1039]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "673",
+              "68",
+              "10000",
+              0,
+              { "m": 3069364678, "x": -35 },
+              1039,
+              "171798691840"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1040,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "20000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10029", "quote": "673", "fee": "1003", "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "11032", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10029", "q": "673", "f": "1003", "t": "176093659136" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "673", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "10029", "q": "673", "t": "176093659136" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "40489", "2048", "20000", "21056", "1297", 1040]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "10029",
+              "673",
+              "1003",
+              "10029",
+              0,
+              { "m": 3475943795, "x": -36 },
+              1040,
+              "176093659136"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1041,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000", "quote": "672", "fee": "68", "levels": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "740", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "672", "f": "68", "t": "180388626432" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.mallory.16.0", "amount": "10000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "672", "t": "180388626432" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "30489", "2720", "20000", "21056", "1365", 1041]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000",
+              "672",
+              "68",
+              "10000",
+              0,
+              { "m": 3065318257, "x": -35 },
+              1041,
+              "180388626432"
+            ]
+          }
+        ]
+      }
+    },
+    { "time": 1042, "sender": "victor", "action": "enterPool", "args": { "market": 1, "base": "1000000", "quote": "204800", "atLeast": "1000000" }, "expect": { "refused": "too few shares" } },
+    {
+      "time": 1043,
+      "sender": "victor",
+      "action": "enterPool",
+      "args": { "market": 1, "base": "1000000", "quote": "204800", "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "shares": "562896", "sold": { "base": "0", "quote": "2800" }, "bought": { "base": "15465", "quote": "0" }, "fee": "280", "paidIn": { "base": "1015465", "quote": "201659" }, "returned": { "base": "0", "quote": "61" }, "levels": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1015465", "q": "201659", "f": "280", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "204739", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1015465", "q": "201659", "f": "280", "t": "188978561024" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.victor.16.0", "amount": "562896", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1015465", "q": "201659", "f": "280", "t": "188978561024" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "437872", "160880", "582896", "613673", "47944", 1043]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "15465",
+              "2800",
+              "280",
+              "15465",
+              0,
+              { "m": 3156046255, "x": -33 },
+              1043,
+              "188978561024"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1044,
+      "sender": "victor",
+      "action": "exitPool",
+      "args": { "market": 1, "shares": "562896", "atLeast": { "base": "0", "quote": "0" } },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 3, "from": "ex.victor.16.0", "to": "ex.ex.0.0", "amount": "562896", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1015463", "q": "201657" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "1015463", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1015463", "q": "201657" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "201657", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1015463", "q": "201657" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "15025", "5521", "20000", "21057", "1646", 1044]
+          }
+        ]
+      }
+    }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.ex.18.1", "token": 1, "amount": "36082", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "7167", "terms": 33 },
+      { "address": "ex.mallory.16.0", "token": 1, "amount": "9999999948455", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 2, "amount": "9999999995915", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 3, "amount": "20000", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 1, "amount": "10000000015463", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 2, "amount": "9999999996918", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 3, "amount": "0", "terms": 35 },
+      { "address": "mallory.mallory.0.0", "token": 1, "amount": "1000000", "terms": 35 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "15025", "quote": "5521", "feeBase": "21057", "feeQuote": "1646", "shares": "20000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "m": 3156046255, "x": -33 } }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,811 @@
+# The exchange's client plugin: contract notes
+
+Where `mocks/trade/build` (plugin.schema, live.md, service.schema, actions.md,
+tokens-contract.md) was ambiguous, or this tree's platform cannot do what
+plugin.schema assumes, the simplest thing was chosen. Each choice is here.
+Contract as of actions.md list (17): (i) a trade named in every transfer of
+it, (ii) one subscription a service; list (16) (iii) (the tape is the
+index's ring); list (15) LIMIT (ii) (the permission in advance). On the
+real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
+
+## 1. What differs from plugin.schema, and why
+
+| # | Point | What was built |
+|---|---|---|
+| 1 | `followed` on every live item | The library has it (`psibase_client_plugin::live::Live { block, pending, followed, answer }`) and every answer carries it: true while every part held is followed by the one subscription's events AND, where a view selected balances, the wallet's query stands and is followed. `Stamp.live` is GONE from the schema (`stamp { block }`): the views say "not live" from `followed` (the terminal's model per answer; the page's `stamp` hook builds its `live` from it). |
+| 2 | Names | The published schema (`api/schema.graphql`, `api/schema.bin`) is camelCase, as psio writes it; enums are their words as `String` (`BUY`, `SELL`, `STANDARD`, `POST_ONLY`, `SPOT`, `NONE`/`ARMED`/`ASK`/`DUE`, …); an order's input in `quote(...)` is flat arguments (`limitQuote`, `limitBase`). The page gets plugin.schema's snake_case names and bigint amounts from `ui/src/plugin-live.ts` (`shape`). |
+| 3 | Printed prices (lists 13, 14) | `Market.last`, `prevClose`, a candle's `open/high/low/close` and `Trade.px` are `Px { m x text }`. `text` is the decimal price in quote units per base unit, made in ONE function (`preview::px_text`): ROUNDED to 9 significant digits, never cut. A view rounds that text to the places it shows (`cli-view` `places`; the page gets the exact fraction `m * 2^x` as its `Ratio` of bigints and rounds when drawing). |
+| 4 | Extra queries | `depth(market)`, `poolCurve(market, points)`, `parsePrice(market, side, text)`: derived fields the views need, worked out from the picture. |
+| 5 | Extra intents | `refresh()`: the Refresh button of a view that is not live (the person's own action; it reads the parts that are not followed, once). `tick()`: see 3 below. |
+| 6 | `book(first)` | Clamped to 100 a side at load (paged from the index); events remove and add levels; when levels held run under `maxLevels` and the load said there were more, ONE deeper page is read. |
+| 7 | `markets` | The first page (100, by id) is the list's subscription; further pages are read when a view asks (`after`). The handover read (live.md 2.4) is of the first page only. A market created later arrives whole by event 0 where the pages held reach the end of the list. |
+| 8 | `balances(tokens: null)` | "The tokens of the open markets and any held": nobody lists "the tokens an app holds for a person", so the wallet is asked about the tokens of the markets held (base, quote, share token; the open ones first; at most 100, the wallet's limit a query) and any token a view named. ONE live query on the wallet for all of them (5). |
+| 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
+| 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
+| 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
+| 12 | `Entry` (lists 16, 17) | One line a TRADE (the transfers that name it by `t`), with `avg` and `legs`; any other transfer a line alone. What was read where the lists are short is in 4. |
+| 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
+
+## 2. How each part is kept live
+
+One read per opening of the subscription (the load), then only the service's events, folded
+in the contract's order (live.md 1). The node is read again only: once per
+part for the handover (live.md 2.4: `tradesAfter` for the open market,
+`markets` for the list rows' `last/prevClose/day`), both when the first block
+AFTER the load is heard; a page a view navigates to (older trades, candles,
+pool points, history, a deeper book page); and, for a part whose
+subscription ended, on the person's Refresh, their own applied action or a
+view opening a query (next point).
+
+- **NO TIMER ASKS AGAIN (the owner's rule, 2026-12-18).** A subscription
+  that ends, for whatever reason (`no-place`, `reset`, `lost`, `too-slow`,
+  `refused`, an end without a reason), leaves its part as it is, NOT
+  followed: the answers' `followed` is false and the views say "Not live"
+  with Refresh; a part that ended before it said anything fails in the words it
+  ended with. NOTHING leaves the plugin for it: no pause, no retry, no
+  second subscription (`lib.rs::follow` ends; the 2 s `host::sleep` retry
+  that was here is gone, and it had repeated every 2 s for as long as the
+  node refused, not once as this file said). It is subscribed to again,
+  once, ONLY by `lib.rs::again`: the person's press (`refresh`),
+  their next applied action, or a view opening a query. On the press and
+  the action each part not followed is also read once (`read_again`, live.md
+  R-F): a host may hold the new subscription until the node has a place.
+  THIS DEPARTS from live.md 2.2 ("the plugin subscribes again" after a gap
+  or a reset) and from the platform runtime's own words
+  (`rust/psibase_client_plugin/src/host.rs`, `Update`: "subscribes again AT
+  ONCE ... the host holds the subscription"): after a fork or a dropped
+  socket the views are not live until the person does something. To
+  subscribe again at once after a subscription that HAD been followed, one
+  line in `follow` does it (`if heard { start(&parts); }` after `freed`);
+  the test `after_a_subscription_ended_nothing_is_asked_until_the_person_presses`
+  is the one that then changes.
+
+- The channel carries no block time on this tree (`host::subscribe` gives
+  `{ block, answer, events }`). So: `poolChanged` and `traded` carry `time`
+  (list 11), and a pool point or candle is filed under the event's own time.
+  The device's clock is used for nothing but the client-side expiry and stop.
+- The turn of the day (`prevClose`, `day`) is worked out from the chain time
+  of the events heard, and when a view is answered (the newest chain time
+  heard). A list row can therefore stay on yesterday's `day` until the first
+  event after midnight reaches this plugin; nothing is re-read for it.
+- `orderChanged` with `open = false` means the order is gone; the model and
+  the service send its last `s` with it (the text of live.md says `s = 0`).
+- A maker's `remaining` and `claimable` come from `levelChanged` of its
+  generation (live.md 3), also for a market that is not open. A swept
+  generation (R 0, S 0, open false) removes that generation only: the event
+  of an old generation never touches the level's new one (list 13).
+- A subscription that the host holds (the node has no place) is assumed not
+  to time out (the harness answers `HELD`). The plugin asks the host for ONE
+  pause at a time only: the wake-up of 3, which reads nothing.
+- ONE SUBSCRIPTION A SERVICE (list (17)(ii); built, H2 2026-12-18). Both
+  real hosts keep one subscription per service on a socket, and a new one
+  ends the old with `host: replaced by a newer subscription`
+  (`Supervisor/ui/src/host/events.ts` `subscribe`, `rust/clpsi/src/events.rs`
+  `Command::Subscribe`). The played hosts of the tests do the same now;
+  under them the plugin as it was (a subscription a part) kept only its
+  newest part live. The plugin holds ONE (`lib.rs`: `Subs`, `start`,
+  `follow`): its text is one query with every part in use under a name of
+  its own (`wire::union_query`: `base: public { .. } m<id>: public { .. }
+  mine: me(user: "..") { .. }`), each part's text being that part's own
+  query, and the answer is split by those names (`wire::parts`).
+  READINGS TAKEN, each recorded here because the list's sentence is short:
+  - OPENED ANEW WHEN A PART COMES INTO USE that the standing subscription
+    does not name. The answer has every part and EACH IS REPLACED by it, so
+    each owes its handover read again where the index is behind (the list's
+    `markets`, an open market's `tradesAfter`). The parts ONE query wants
+    come into use together: one opening. A page that opens its views one
+    after another still opens the subscription once a view that brings a
+    new part (three at the load of the list, a market and the person).
+  - A PART LET GO OF OPENS NOTHING: no read is spent to forget a part. Its
+    events are no longer folded, and the next opening does not name it.
+    (The literal reading, anew on every change of the set, costs a read of
+    every part to drop one; it is one line in `let_go` if wanted.)
+  - A refusal of the whole query (the person's part asked with a session
+    that is not theirs) fails every part of that opening: the service
+    answers one query. Before, only the person's part failed.
+  - When it ends, every part is not followed; `again` opens ONE.
+  - The history's walk after the person's events is started beside the
+    subscription's task (not awaited in it), so the other parts' events do
+    not wait for its pages.
+
+## 3. Expiration and stops (client side)
+
+THE PERMISSION IN ADVANCE IS BUILT (plugin.schema change (15), LIMIT (ii);
+confirmed by the owner 2026-12-18). What changed here on that day:
+
+- `autoPermission` answers true (`auto::PERMISSION`). The test-only door
+  (`auto::grant_for_tests`, the `permission` argument of the pure rules) is
+  gone: there is no switch left, in or out of an interface.
+- THE PERMISSION IS PER RECORD and the person's own: the `auto` of the
+  `Expiry` (through `Unbound`) or `StopRec` they made when placing, or when
+  setting a time on a resting order. It is `Expiry::permitted()` = `auto`
+  and not yet used (`sent == 0`); a stop's is its state `ARMED`.
+- USED ONCE. At the time, with the order in the picture, the plugin sends
+  ONE `ex.cancel(order)` as a transaction of its own, UNDER THE PERMISSION
+  (`host::transaction().submit_under(words)`: "a transaction the user
+  approved beforehand with this plugin", which the plugin is the one to
+  check; the words are "cancel order <id> at the time you set" and "your
+  stop: sell|buy when the price is reached"). `sent` is written to the
+  device BEFORE the transaction leaves, so no restart, wake-up, `tick` or
+  refusal sends a second. A stop is `SENT` on the device before its ONE take
+  leaves, the same way.
+- USED BY WHAT LEFT THE DEVICE, not by what the host did not send. The
+  answer is read by its kind: applied, or refused by the chain, out of fuel,
+  outcome unknown, key replaced: USED (the transaction left). Any other
+  failure (no view's call to send it in, a locked key, no connection):
+  NOTHING LEFT, so the record is put back as it was and the order is marked
+  in memory (`World::unsent`); the plugin does not ask the host again of its
+  own accord, and the next view's call (`tick`) sends the ONE cancel. A stop
+  the host did not send becomes `ASK` (reached, the row asks): the plugin
+  never sends a stop's take a second time by itself.
+- GONE when used; when the order is gone (the record is dropped as soon as
+  the picture shows it, before or after the time); when the person
+  withdraws it: `set_expiry(order, expires, auto = false)` (the record
+  stays, state `ASK`, and the row asks at the time, B26), `set_expiry(order,
+  null)`, `cancel_stop`. A new `set_expiry(.., auto = true)` is a new
+  permission, by the person's own press.
+- NOTHING IS SENT for a record without the permission, for an order already
+  gone, or WITHOUT THE PICTURE OF THE PERSON'S ORDERS (a subscription that
+  was never answered): then nothing is decided, and the record is kept.
+- A cancel refused `no order` (another device's came first) is harmless:
+  nothing else is sent; the record goes when the picture says the order is
+  gone.
+- THE PLUGIN'S OWN WATCH (`keep_watch`; a builder's reading of LIMIT (i),
+  "while this app is open on one of your devices" / "on this device"):
+  while it holds an expiration with the permission it keeps the picture of
+  the person's orders subscribed, and while it holds an ARMED stop of this
+  device it keeps that market open, WHATEVER PAGE THE VIEWS SHOW. So an
+  overdue cancel is sent when the app next opens (on any page), and a stop
+  is watched on any page. It is started where a record is read (the app's
+  opening), made, used or ended; it is no timer. Placing an order with a
+  time also pictures the person's orders first (the record is bound by the
+  order's own event).
+- The record is the plugin's own saved state on the device (tables
+  `Expiry`, `Unbound`, `StopRec`); nothing of it is in the supervisor. The
+  SHARED bucket of plugin.schema is not built on the platform: until it is,
+  another device of the person shows the order without a time, and a stop
+  only on its arming device. (`Stop.device` is kept and checked, and tested
+  with a second device that holds the first one's records.)
+- A cancel the plugin sent this way is followed by what follows any applied
+  action of the person: nothing if the picture is live (its event says it);
+  ONE read of the parts that are not followed otherwise (2, R-F).
+- ONE wake-up is asked of the host (`host::sleep`) for the earliest time
+  ahead; when it comes the plugin runs what `tick()` runs. `tick()` exists
+  as the receiver of that one wake-up for a view that was told the time (the
+  page calls it at its one wake-up, and once more when it sees an order
+  due; no page may call it on an interval). It reads nothing from the node.
+- THE HOSTS' LONGEST SLEEP IS A MINUTE (found 2026-12-18 in both hosts'
+  code: `Math.min(60_000, ms)` in `Supervisor/ui/src/host/host.ts`,
+  `a.ms.min(60_000)` in `rust/clpsi/src/driver.rs`; `host::sleep` is "for
+  the pause before trying again what just failed"). The platform has no
+  wake-up at a time. So for a time further than a minute the plugin's
+  wake-up is NOT one sleep: it is the host's minutes one after another, ONE
+  pending at a time (`wake`), each of which looks at the clock and at
+  nothing else: nothing is read, and what is due is looked at only when the
+  time has come. An hour ahead is about sixty sleeps. Tests: one sleep for a
+  time within the minute; for an hour, one pending at any time, none after
+  the time, zero reads (the played hosts keep the same cap). A wake-up at a
+  time would be a platform change; none was made.
+- An expiration is bound to its order by the plugin's own `orderChanged`
+  (market, side, rank) of the transaction it sent, because a submit returns
+  no result. The record is written BEFORE the transaction is sent.
+- A stop fires at most once and only on the device that armed it, and only
+  while that device has a live picture of the market; it compares
+  `poolChanged`'s X and Y exactly, never `px`. It is NOT checked against a
+  snapshot (a read, a first answer): only a `poolChanged` event fires it.
+- WHAT THE TWO HOSTS DO WITH IT ON THIS TREE (read in their code, and
+  played by the tests' hosts as `Gate`; plugin.schema LIMIT (ii) leaves the
+  signing "open in that write-up"):
+  - a call of the app's OWN PAGE is at its root (the page's one wake-up at
+    the time calls `tick`; so does its seeing a row due): the broker says it
+    needs no question (own view, own service's actions; `under` is not even
+    passed on) and both hosts sign it. This is how the cancel leaves in the
+    browser.
+  - NO view's call is at its root (the plugin's own wake-up, an event of the
+    picture, the app's opening): the TERMINAL signs it under the permission,
+    with no prompt, if the key is unlocked (`rust/clpsi/src/driver.rs`); the
+    BROWSER's host refuses it whatever it is under (`pageThatAsked`,
+    `Supervisor/ui/src/host/host.ts`: "no page asked for this transaction").
+    So in the browser a stop's take cannot leave without a press on this
+    tree (the row asks), and the cancel waits for the page's call.
+  - No host draws a question about it, counts it against a budget of the
+    app, or asks for the passkey again: none of that exists on this tree
+    (a transaction is refused `out-of-fuel` by the chain when the person's
+    own fuel is gone). Nothing here was changed in the platform.
+
+## 4. History
+
+ONE LINE AN ACTION (plugin.schema change (16), parts (i) and (ii)). The
+person's own history is an `Entry` a MATCH: the transfers ONE action of
+theirs made, with the deal's `base`, `quote`, `fee`, the average `avg` and
+the count `legs`.
+
+- THE DEVICE KEEPS TRANSFERS, keyed by Tokens' `seq`, as before; a line is
+  made of them when a view asks (`history::select`). The kept row is
+  `{ seq, entry, step }`: `step` (where rule 9 puts the transfer in its
+  action) is new, and `entry` has the two new fields. No second shape is
+  read; the app was never installed, so no device holds the old one.
+- A transfer is final (kept, never read again) when it was seen again
+  unchanged or is older than 1 h by the device's clock
+  (`history::FINAL_AGE_S`); A LINE IS FINAL WHEN ALL ITS TRANSFERS ARE. The
+  walk back resumes from `resume` after an interruption and loops on `more`,
+  never on a page's length.
+- The decoding of memo text and transfer data is ONE module (`memo.rs`:
+  memo-format.md is a proposal); it also says each transfer's `step`.
+- GROUPING IS BY THE TRADE'S NUMBER (list (17)(i)). Every transfer of a
+  trade (a take; a placing that crossed; an entry's conversion) carries
+  `t`, the trade's `seq`, in its data (`memo::decode` reads it; the kept
+  row is `{ seq, entry, step, t }`). The person's transfers that name the
+  same `(mk, t)` are ONE line, exactly; `history::continues` and the rule
+  of adjacency are gone. A TRANSFER THAT NAMES NO TRADE IS A LINE ALONE,
+  with `avg` null: a deposit, a withdrawal, a placing that only rests, a
+  claim (a line a token), a cancel's returns (a line each), a pool entry
+  that converted nothing and a pool exit (a line a transfer), the dust of
+  a sweep. READINGS TAKEN: an entry that converted carries `t` on ALL its
+  transfers and is one ENTER line (said by the shares, no average: it is no
+  trade of the person's at a price); the trades of one action that makes
+  several (none does today) would be a line each.
+- A LINE (`history::matched`): `seq` and `time` are its FIRST transfer's
+  (the lowest), so a page asked `before` a line never cuts one. `what` is
+  FILL when something traded: a placing that traded is the TRADE's line,
+  `order` the order that rests and `price` where it rests. `token`,
+  `amount`, `incoming` are what the person GOT (a trade: the sum that came
+  in of the token received; a pool entry: the shares); else the first
+  transfer's.
+- `avg` IS `quote / base` OF THE DEAL, exactly (the two integers), and only
+  for a TRADE of the person's (a take, a placing that traded) with `base`
+  not 0. READING TAKEN: the list says "null when base is 0 or the entry is
+  no deal"; a claim's and a pool entry's or exit's `b`, `q` are two amounts
+  of one action and not the two sides of a trade at a price, so `avg` is
+  null for them, as for a cancel, a placing that did not trade, a deposit
+  and a withdrawal. No interface changes with the other reading.
+- `price` IS A DETAIL: given only from a transfer that names ONE level
+  (the rest placed, a claim, a cancel), never a level a take went through.
+  The views show the average through their one text function (the page's
+  `px.text`, the terminal's `Px::text`); the page says an order's own price
+  as the cell's title. The tape and the market keep `px`.
+- NEVER A PART OF A LINE: the oldest line held is withheld while older
+  transfers may be its own (the walk back is unfinished below it, or an
+  interrupted walk left a gap). A line of one transfer is never withheld.
+- ONLY `t` MAKES A TRADE'S LINE. A transfer whose data says `fill` and
+  names no trade is a line alone, without an average (`history::matched`).
+  The data of a transfer is read WHOEVER SENT IT: a person may send their
+  own row anything (nobody else can pay into it but `ex`), so a line made
+  up that way misleads only its own sender. Not changed: reading only the
+  transfers `ex` sent (`by`) would be the stricter rule.
+- THE HOLE IS CLOSED (it was: in a market with no fee, a take wholly from
+  the levels and then, in the same second, an equal take wholly from the
+  pool read as one action). It is the vector
+  `history-two-takes-one-second` and the test
+  `in_a_market_without_a_fee_an_equal_take_from_a_level_and_then_from_the_pool_are_two_lines`.
+- The live tail: newer history is due when an `orderChanged` of the person
+  is heard, and when the wallet says an exchange balance moved (`heldBy`,
+  whatever device moved it); it is walked while a view shows the history.
+  That walk runs BESIDE what began it (`lib.rs::walk_beside`), and when it
+  ends the views are answered again: a walk that could not read is the
+  history's failure, said once, and a history that held nothing does not
+  go on saying "nothing". (Found red on the chain: the join's page test
+  answered `history: []` where the token service had refused the read.)
+- OVER A REAL CHAIN THE HISTORY FAILS TODAY, in the token service's words.
+  `ex+1` answers `me.transfers` with the token service's own range read of
+  the pair (`transfersIn(ex, token?, the person, before, limit)`), and
+  step 3's token service refuses every read that names a counterparty
+  ("ex has not turned on its counterparty index": the links are not built
+  and nothing turns them on). The node answers that request 500; a host
+  fails the plugin's read with "the node refused the query (500): ..."
+  and the field `history` fails in those words. The terminal says them on
+  the History screen; THE PAGE SHOWS A FAILED LIST AS AN EMPTY ONE
+  ("No history": `ui/src/plugin-live.ts` hands on the hook's `nobody` for
+  a field that failed; not changed this round). The walk over pages, and
+  every line, are tested on the mock's token log, whose records the join
+  holds to the real token service's (the party's own read, without a
+  counterparty).
+
+## 5. The balances: the wallet's live `heldBy` (switched, H2 2026-12-18)
+
+WHICH PATH GIVES EACH FIGURE:
+
+| Figure | From |
+|---|---|
+| Exchange balance (`Balance.spot`, the forms' "Available") | The wallet plugin's live `heldBy(tokens)`: the row whose trustee is `ex`, kind 16, tag 0 (`seam_held.rs`: a query prepared against the wallet's own `Tokens/client-plugin/api/schema.bin`). ONE live query on the wallet's plugin (`lib.rs::held_watch`), opened anew when the tokens to ask about change. |
+| In orders, to collect (`inOrders`, `claimable`) | The person's orders on `ex+1` (the person's part of the one subscription) and the levels' events. |
+| Wallet balance (`Balance.wallet`, "In wallet") | The wallet plugin's live `userBalances(tokens)` under the read grant (`seam_purse.rs`: a query prepared against the wallet's own `Tokens/client-plugin/api/schema.bin`). ONE live query on the wallet's plugin beside `heldBy` (`lib.rs::purse_watch`), kept in the picture (`World.purse`). No call reads a figure (section 11). |
+| A token's name and places | The wallet's `token(id)`. |
+
+The old path is deleted with no second one left: `seam_balance.rs`, `ex`'s
+action `report`, event 5 (`balanceChanged`), step E8, `ex+1`'s `me.spot`
+and `me.opened`, the `report` appended to a deposit and a withdrawal.
+
+- NOT SAID IS NOT 0. Until the wallet has read the rows (`heldBy` null) a
+  query that wants a balance waits. If the wallet cannot say (a field
+  error, a query that ended before it said anything), `balances` FAILS in
+  the wallet's words; the forms' `funds` are null.
+- A wallet query that ENDED leaves what was said standing, not followed
+  (the answers' `followed` is false: "Not live"), and is opened again only
+  by `again`/`refresh` (the person's press, their applied action, a
+  navigation). A field error on a query that stands also says not live;
+  the wallet's next rows mend it by themselves.
+- Balances and orders come by two streams (the wallet's plugin, `ex+1`'s
+  events): a view can show the order of a block and the balance of the
+  block before until the other arrives. Nothing is read to align them.
+- COST ON THE WALLET'S SIDE (its code, not ours): one node query a token
+  for each opening of the query (`Tokens/client-plugin/src/plugin.rs`
+  `held_by`), so a new market re-reads every token asked.
+- `hasPermission.deposit` is always false: the wallet tells an app only of
+  its `pay` permission (to the app's own balance, `my_permission`); a
+  standing permission for a destination is the wallet's own view's to
+  list. Both views ask each deposit (`standing: false`).
+
+## 6. Test-only entry points
+
+`held()` (the picture, for comparing with a fresh read),
+`start_again_for_tests()` (a new session in one process).
+All `#[doc(hidden)]`; none is in the
+interface (`api`), which has no method that reads.
+
+## 7. The mocks, and what they do NOT reproduce
+
+`mock-backends`: `MockEx` (the service `ex` and its queries, DRIVEN BY THE
+MODEL `ex-model`; an index `ex+2` one block late; events packed as the
+service packs them) and `MockTokens` (`transfers_in` as the real `transfersIn`: a `limit` above
+100 is 100, descending walk, `last`, `more`, a walk cap, the refusal of a
+read that names a counterparty for a party without the index, which on the
+real service is every party; precision <= 8; and the wallet plugin's
+`heldBy`, `userBalances`, `tokens`). A refusal of a service the query
+called is answered as a node answers it: status 500 and the refusal's JSON
+(`MockEx::answered`).
+`client-plugin/tests/common`: the played host. It keeps ONE subscription a
+service and ends the older in the real hosts' words; a query the node did
+not answer with 200 fails the plugin's call ("the node refused the query
+(<status>): <words>", the browser host's words; clpsi's read says
+"<service>: query refused (<status> <reason>): <words>"); the two real
+hosts' rule for a transaction is `Gate` (3, last point); their longest
+sleep is a minute. THE WALLET'S PLUGIN IS PLAYED AS THE REAL ONE ANSWERS
+ANOTHER APP (`wallet_answer`, from `Tokens/client-plugin/src/plugin.rs`):
+`request_payment` with its refusals in the wallet's words, the request on
+record (`needs-user: tokens <id>: Wallet needs your OK: ...`), the same
+request allowed covers it once, declined says so once, a standing
+permission by (token, destination) from the person's own balance only, at
+most 8 waiting, 15 minutes; `my_permission` (the `pay` permission only);
+and its live query's `heldBy` behind a stand-in root that holds the
+wallet's own field signature (a wallet that moves or changes `heldBy` is
+answered "other definitions" and the tests are red).
+
+HELD TO THE REAL SERVICES by the join (`tests/src/join`, on a tester
+chain; what it changed in the mock): the mock types a query's arguments as
+the real query service does (a u64 is a plain number; in quotes it is
+refused); an event's type carries the kind bits the node writes
+(`1 << 56`); `indexBlock` is the block of the last record indexed; another
+person's `me` is refused in the service's words; the tape is the index's
+ring (`TAPE_KEPT` = 194, held to `ex_index::tape::TAPE` by a test). Every
+query text of `wire.rs` and every event's bytes are equal on both along a
+seeded stream, `me.transfers` included (both refuse it in the token
+service's words) and the one subscription's text too. In the join the
+played wallet's `heldBy` rows are read from the REAL token service by the
+query the wallet's plugin sends (`rig.rs::held_of`).
+
+Not reproduced: signatures, authorisation and the transaction envelope;
+forks and reorganisations (a `reset` is played, a real fork is not);
+resource limits, billing and timeouts of the node; the real GraphQL engine
+(the mock's reader has no variables, fragments or directives, and refuses a
+field it does not know); the queries `quote`, `entry`, `audit`, `marketsOf`,
+`sidePoolsOf` of the real query service (the plugin does not use them); the
+real action encoding (the harness unpacks the plugin's actions with its own
+structs and hands them to the model); the wallet's own page and approval
+sheets; several devices of one person; the wallet plugin itself (its
+callers' rule that a payment's chain of calls begins in the app's own page,
+its reads of the node, its `changed`); `heldBy`'s liveness itself (the
+played wallet answers again after each block).
+
+## 8. Before this runs on a node, in a browser or in clpsi
+
+(Written before the walk of 2026-12-18. What was then met, point by
+point, and what this section says that no longer holds: section 9.)
+
+Settled on tester chains and mocks (H and H2; `tests/src/join`, README.md):
+the real `ex+1` answers every text of `wire.rs` as the mock does, the one
+subscription's text included; the plugin's picture over the real chain's
+events equals a fresh read, and the balances a view is shown are the real
+token service's rows (read by the wallet's own query) at every step;
+every intent's bytes are accepted by the real service and do what the
+intent means; the service's `quote` equals the plugin's own; the package
+installs and `ex+1` serves the page, the plugin and the terminal view from
+Files; a person trades through the terminal view's keys on a tester chain.
+ONE subscription a service, `Live.followed`, the real `transfersIn`, the
+wallet's `heldBy` and `request_payment` as its code has them: done in the
+plugin and played in the tests as the real ones answer.
+
+WHAT STANDS BEFORE A BROWSER WALK WITH A PASSKEY ON A REAL NODE, in the
+order it would be met:
+
+1. THE WALLET'S PLUGIN, REAL, FOR THE FIRST TIME. Everything of it here is
+   played from its code. Not met yet: its callers' rule (`live` may be
+   asked by another app's plugin with any chain of calls; `request_payment`,
+   `sources_of_user`, `request_read` only where the chain of calls began in
+   the app's OWN page: `Tokens/client-plugin/src/callers.rs`); its field
+   signature against our prepared `heldBy` request (held by a stand-in
+   here); its reads of the node.
+2. THE READ GRANT. `Balance.wallet` and the deposit form's "In wallet" need
+   `request_read` allowed once in the wallet's page. Until then they are
+   null ("—"); nothing else waits on it.
+3. A PAYMENT THE PERSON HAS NOT ALLOWED YET (every deposit and withdrawal
+   until a standing permission exists). The wallet records the request and
+   fails its call `needs-user: tokens <id>: <its sentence>`. What a person
+   meets then is the HOST's doing (`Supervisor/DOCK-APPS.md` 5), read in
+   its code and walked in neither place:
+   - IN HOME'S FRAME, and in a terminal that shows views, the wallet's own
+     view is shown over ours, the broker holds our plugin's call to the
+     wallet and delivers it again after the decision: ONE press of Deposit,
+     the wallet's sheet, and the intent's answer (applied, or `declined`).
+     The tests play this as the wallet answering `true` or `false`.
+   - WHERE NO VIEW CAN BE SHOWN OVER OURS (a host that does not hold the
+     call) the intent's call ENDS IN THE WALLET'S FAILURE, as the wallet
+     said it (table, 13). The terminal view says the wallet's sentence.
+     THE PAGE IS NEVER THERE: it is used in Home only (10), and what it
+     had for this at its own address ("Open wallet", the draft kept
+     across the visit, the read asked again after it) is taken out.
+4. A PLUGIN-STARTED TRANSACTION IS NOT SIGNED by the browser's host (3
+   above): the cancel at an order's time leaves in the page's own call; a
+   stop's take cannot leave without a press. And after a transaction the
+   plugin started, its refresh of the wallet's figures (`sources_of_user`)
+   has no page call behind it: the wallet would refuse it and
+   `Balance.wallet` would go null until the next press (seen in the
+   wallet's rule, not met, not fixed).
+5. THE HISTORY FAILS, in the token service's words (4, last point): Tokens
+   answers no read of a pair. THE PAGE SHOWS THAT AS "No history". Tokens'
+   to build (the links per pair, or a way to turn them on), then nothing
+   here changes but the mock's switch.
+6. `ex` OPENS ROWS WITHOUT A COUNTERPARTY TERMS BIT: there is none on the
+   branch (service/CONTRACT-NOTES.md). If one is added and must be set
+   when a row is opened, rows opened before it cannot get it.
+7. A wake-up at a time: the hosts' longest sleep is a minute (3).
+8. How a page's JSON arguments carry a u64: `ui/src/hooks-live.ts` sends
+   decimal text; the supervisor's argument check against the plugin's
+   published interface was not run.
+9. Nothing ran in a browser, in clpsi, on a node, or with a key: the
+   tester signs nothing. The page's content policy is in the package and
+   was not checked by a browser. `cli-view/src/module.rs` and the plugin's
+   exports build to wasm and are served; the tests run the same code built
+   natively, not those two files.
+
+## 9. Met on a node, in a browser (H3, 2026-12-18)
+
+One scratch chain on psinode-rs, the node's identity gate on (no test
+flag), two people with passkeys, the page under Home's dock and at the
+app's own address, headless Chromium and Playwright's WebKit
+(`ui/e2e/ex-walk.mjs`; what was and was not walked: README.md). What 8
+said would be met, as it was met:
+
+- 8.1, THE WALLET'S PLUGIN, REAL. Its callers' rule lets our plugin's
+  `request_read`, `sources_of_user` and `request_payment` through where
+  the chain of calls begins in our own page, in Home's frame and at our
+  own address. The prepared `heldBy` request is answered by the real
+  wallet (the balances a page shows are its rows).
+- 8.2 and 8.3, IN HOME'S FRAME: ONE press (Show; Deposit), the wallet's
+  page over ours under Home's line `@ex ("Exchange") wants to act through
+  @tokens ("Wallet")`, the wallet's button, and the intent's answer. No
+  passkey prompt; a deposit is one transaction.
+- 8.3, AT OUR OWN ADDRESS: the wallet's sentence and "Open wallet". After
+  the read grant the wallet says what was allowed and offers "Back to
+  @ex"; after a payment's Approve it goes back by itself. Back, THE PAGE
+  IS LOADED ANEW. After the read it asks the wallet again by itself,
+  once, as the dock's rule is for an app at its own address
+  (Supervisor/DOCK-APPS.md 5; `ui/src/view.ts`, `keepRead`: marked for the
+  tab when "Open wallet" is pressed for the read, taken once), and the
+  figures show with no second press. After a payment the sheet is opened
+  again as it stood (`keepDraft`) and the person presses Deposit again: a
+  page load sends no payment. So it is in Chromium.
+- 8.3, IN PLAYWRIGHT'S WEBKIT THE HOP ENDS AT A WALLET THAT DOES NOT KNOW
+  THE REQUEST (the supervisor's and the wallet's; not patched). On the way
+  the vault asks, on a page of its own, whether the wallet's address may
+  use the account ("Let tokens.<network> use <name>?", one more press);
+  then the wallet's page says "This request is not known here" and has no
+  way back. The wallet's plugin keeps a request in a table of its own
+  (`Tokens/client-plugin/src/plugin.rs`, `found`), the supervisor keeps
+  plugins' tables in IndexedDB (`Supervisor/ui/src/host/tables.ts`, whose
+  note says Safari keeps it for each top-level address), and the walk
+  measured that with a mark of its own on names of ONE registrable domain:
+  what the supervisor's frame stored under Home's page was there in
+  localStorage and NOT in IndexedDB under ours. So at our own address in
+  that browser no read can be allowed and no deposit made; under Home's
+  dock both work as in Chromium, and the walk's second person deposits
+  and goes on there.
+- 8.5, THE HISTORY: the page and the terminal view now say "Not available"
+  with Refresh where the read failed, whatever failed it, and "No history"
+  only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
+  `cli-view/src/model.rs`, `NOT_AVAILABLE`). The node's words are behind
+  Details.
+- 8.8, A u64 AS DECIMAL TEXT: taken by the supervisor's argument check; a
+  deposit of 10^16 + 1 atoms arrived to the atom. The page itself lost
+  atoms past 2^53 when it printed an amount (`ui/src/lib/num.ts`): fixed.
+- 8.9, THE CONTENT POLICY: the header the node serves names
+  `home.<root>` for `frame-ancestors` (`{{root}}` replaced) and the page
+  loads in Home's frame.
+
+MET, AND NOT IN 8:
+
+- A VIEW LETS GO OF A LIVE QUERY WHILE ITS READ IS OUT. A page opens its
+  queries anew when the session is said, a moment after it opened them
+  (`ui/src/plugin-live.ts`, `onSession`), and the library drops a query's
+  task where it waits. Three things were held across such a wait and never
+  given back: the name of what was being read (every later query that
+  wanted the same waited for ever: the balances stayed empty, the wallet's
+  figures were never asked for, and the page at its own address stayed
+  blank), the history's page under way (no walk ever again), and the mark
+  that the device's records were read (set before they were). Each is
+  given back now however the task ends (`Reading`, `PageOut`, `Restoring`
+  in `src/lib.rs`; `tests/live.rs`). On the loaded machine of the walk the
+  balances stayed empty in about one run in three before this, and the
+  page at its own address stayed blank in most; neither was met in a run
+  since.
+- AN ORDER'S TIME, IN THE BROWSER (8.4): the plugin's own wake-up and
+  the page's call (`tick`) arrive together. The host refuses what the
+  plugin starts by itself; the page's call looked while that attempt was
+  out, found the cancel "sent" and did nothing, and nothing called again:
+  the order stayed, its row saying "Expired: cancel?". A view's call now
+  waits for a cancel that is out and then looks (`Sending`, `due` in
+  `src/lib.rs`; `tests/auto.rs`).
+- THE HISTORY SAID "NONE" FOR A MOMENT after every movement of a
+  balance: while the walk begun beside the views had its page out, the
+  query answered with the rows held (none). A walk under way is waited
+  for now (`query.rs`, `history`; `hold` in `src/lib.rs`;
+  `tests/history.rs`). A planted fault that takes the wait out makes the
+  plugin evaluate without end: the test then does not finish.
+- THE PACKAGE MADE `ex` A PUBLIC HOST (`http.setPublic`): on a node whose
+  gate is on, the page was then served to a visitor without a session and
+  stayed blank (no supervisor answers nobody). Taken out: `ex` is entered
+  like the wallet.
+- NARROW (700 px and less), DETAILS WAS UNDER THE CHART TAB ONLY: a
+  person at "Not available" in Account had no Details in sight. It is
+  under Account too (`ui/src/ex.css`; the walk at 390 presses it there).
+- SIGNED OUT IN HOME, `ex.<network>` STAYS ENTERED AS THE PERSON WHO LEFT
+  (the supervisor's, not patched: its sign-out acts for the dock's own
+  host, `Supervisor/ui/src/host/sign-out.ts`, `signOutOf`). The page at
+  the app's own address, left open or loaded again, still shows their
+  figures; and with ANOTHER PERSON signed in at Home in the same browser
+  it opens with no question and shows the figures of the one who left.
+  Under Home's dock the other person was shown nothing of theirs (no
+  balance, no order; the history was not looked at). The page shows whom
+  the supervisor says: nothing here decides who is signed in.
+- ALONE IN THE BROWSER, AVAILABLE STANDS STILL (OPEN: whose it is was not
+  settled; nothing is changed for it). With no page of Home's open, the
+  page at our own address is the only page of the person's host, and the
+  wallet's plugin in it was started by ours. After the person's own
+  deposit, order or take the page says it was done and Available does not
+  move (60 s seen). The wallet's own page, opened beside it, says "Live"
+  and has the figure, and ours still does not move; loading our page
+  again shows it, and so did choosing another market (seen once, in
+  Chromium; why that reads again was not looked into). Beside a page of
+  Home's (in Chromium one host serves all
+  the person's tabs, and the wallet's own view has asked in it) the same
+  presses move it at once: every other step of the walk. In Playwright's
+  WebKit each address has a host of its own, so there it is always so at
+  our own address. One of two: the wallet's plugin does not follow the
+  rows for another app's plugin in a host where no view of its own has
+  asked and says it does (`Tokens/client-plugin/src/live.rs`, `evaluate`,
+  `followed`); or our reading again after an applied action
+  (`src/lib.rs`, `read_again`, `held_watch(true)`) gets no fresh answer
+  from the real host, which `tests/live.rs` holds on the mock only. The
+  walk's last step for its second person shows it, red.
+- "ENTER A PRICE" WITH THE PRICE TYPED (ours, the page's; not mended).
+  The form has its price from the plugin's answer to what is typed
+  (`ui/src/components/form.tsx`, `parsed`, `limit`). On a page just
+  loaded alone in the browser the button, pressed before that answer
+  (before the form's "Rests at" line shows), said "Enter a price" and
+  sent nothing (read in Playwright's WebKit). In Chromium the first
+  order after such a load placed nothing twice, and the same press a
+  moment later placed one; the form's word was not read then. The walk
+  reads the "Rests at" line before it presses.
+- NO MARKET YET: the page was blank. It says "No markets" and offers "New
+  market" now. A FIRST MARKET CANNOT BE MADE FROM THE PAGE, though: the
+  sheet takes what is deposited, and a token no market lists cannot be
+  deposited from the page (the Balances tab offers the first market's
+  quote token only). Not built: a choice among the wallet's tokens.
+
+## 10. Used in Home only; the first market; places; an answer's bound (H4, 2026-12-18)
+
+USED IN HOME ONLY (the owner's rule: every app is used in Home, none at
+its own address). The page's first act is the shared library's
+`onlyInHome()` (`ui/src/main.tsx`): at the top of a tab it replaces the
+tab's address with Home's for this app at this place
+(`https://home.<network>/@ex<path>?<query>#<hash>`) and does nothing
+else: no plugin is made, no supervisor framed, nothing drawn, nobody
+asked. What 9 met AT OUR OWN ADDRESS is therefore gone, not mended: the
+wallet's sentence with "Open wallet", the page loaded anew after the
+visit, the wallet at its own address not knowing the request in
+Playwright's WebKit, the figures of the person who left shown there after
+Home's sign-out, and Available standing still with no page of Home's
+open. The mock is on no network and has an entry of its own
+(`ui/src/main-mock.tsx`).
+
+"ENTER A PRICE" WITH THE PRICE TYPED (9) IS MENDED. A press of Buy or
+Sell made before the plugin has answered what is typed waits for that
+answer and sends the order typed, or the form says why not; it never
+does nothing (`ui/src/components/form.tsx`, `submit`; `ui/src/app.test.tsx`).
+The walk types a price and an amount and presses at once.
+
+"NO MARKET YET" (9) IS BUILT: THE FIRST MARKET IS MADE FROM THE PAGE.
+
+- THE TOKENS. `walletTokens` (`src/query.rs`; `Want::WalletList`) is the
+  wallet's own list for the person, `balances_of_user`, its first hundred
+  lines, in ONE call, under the read grant; null while the wallet has not
+  let this app read (never an empty list). It is read once for each view
+  that opens it, when the wallet's live answer says a figure moved while
+  such a view is open, and when the read grant is given (11); never at
+  a block. No list of tokens is kept by the exchange and nothing is
+  scanned. The sheet's tokens are what the exchange holds for the person,
+  then what the wallet lists; what there is of one is both together.
+- ONE TRANSACTION. `create_market` asks first what the exchange holds of
+  each token (`Want::Held`), and for what that lacks adds `ex.open` and
+  the wallet's transfer (`request_payment`), base then quote, before
+  `createMarket`: nothing is paid in that the market does not take, and
+  a market the exchange balance covers asks the wallet nothing.
+- WHAT THE WALLET LACKS: ONE APPROVAL FOR SEVERAL PAYMENTS. It approves
+  one payment a call, so a first market is the read grant and TWO of the
+  wallet's pages. In a host that does not hold the call (no view shown
+  over ours) the first approval is used up by the call that ends at the
+  second payment, and is asked again (`tests/intents.rs`, the declined
+  market). The service lacks nothing: `open` takes any token.
+
+TWO TOKENS OF DIFFERENT PLACES AND WORTH (a token of 4 places priced in
+one of 8 that is worth 100,000 of it: prices near 0.00001). The plugin and
+the model were right on it; the two views were not. Every price under 1
+was written with five places (0.00001 for every price near it), and
+amounts of the quote token with two or four (what was paid, held or came
+back read 0, or lost its end). Now: an amount has its own token's places;
+a price, and a worked-out figure, as many as leave four digits that say
+something; a price is typed with those places whatever the quote token's
+own (`ui/src/lib/num.ts`, `ui/src/view.ts`; `cli-view/src/model.rs`).
+
+AN ANSWER CANNOT SPIN ON WHAT IT CANNOT HOLD. `evaluate` (`src/lib.rs`)
+goes round while the resolvers want something: each round holds what is
+wanted and resolves again. Every `hold` either sets what its resolver
+looks at or records a failure (the history waits for the page that is
+out and then walks until nothing is due; the wallet's list, its figures,
+a token and a held row set theirs), so on the mock and the real host the
+rounds end. A fault that broke that (9: the history's wait taken out)
+made the plugin go round without end and a test hang. Now a want that
+was held in EVERY one of the rounds allowed (12) and is still wanted is
+failed with "could not be read", and the answer is given: a fault of
+that kind ends red. A long chain of different wants (page after page of
+a list) is not that and is not failed (`tests/live.rs`, 1,350 markets).
+
+### 10.1 Met on a node (H4, 2026-12-18; `ui/e2e/ex-walk.mjs`, Chromium and Playwright's WebKit, which is not Safari)
+
+THE EXCHANGE'S OWN ADDRESS, signed in at Home. The node does not serve an
+app's page to a tab that has no session of that host: the load is sent to
+the node's entering page at the same host (`/common/enter?path=...`, which
+frames the vault's `enter.html`), from there to the network's sign-in page
+(`supervisor/sign-in.html`, one button "Continue as <name>": ONE press; in
+WebKit, where each address keeps its own storage, also the vault's pages
+and ONE passkey), back through the entering page, and only then is the
+exchange's page served. It draws nothing, frames nothing and asks nothing,
+and hands the tab to Home, which opens the exchange at the same market and
+tab. With a session of that host already there (the same browser later):
+`ex/` then `home/@ex/`, no press. What stands at the app's address before
+the app's page is the node's and the network's, not this package's.
+
+AFTER HOME'S SIGN-OUT the node still serves the exchange's page at its own
+address (that host's session outlives the sign-out); the page hands the tab
+to Home, which knows nobody, and Home shows the exchange for nobody. The
+supervisor in that tab STILL NAMES THE ACCOUNT THAT SIGNED OUT to the
+exchange's plugin, so the page is drawn for the person who left (their
+Available, their rows). The page knows who is signed in from the supervisor
+alone. Red in both engines, outside this package. Another person who then
+signs up in that browser is shown their own (nothing), never the first
+person's, under the dock and from the exchange's own address.
+
+UNDER THE DOCK IN WEBKIT the wallet knows every request (the read grant, a
+deposit at 390 wide and dark, a market's payment, a withdrawal): "This
+request is not known here" was a state of the app's own address and is not
+met.
+
+THE FIRST MARKET, on a chain with none: New market, Show wallet, the
+wallet's Let @ex read these, the two tokens chosen (the sheet first names
+the first two the wallet lists), the two amounts, Create, the wallet's
+Approve twice. One transaction, no passkey. THE TWO APPROVALS FOLLOW EACH
+OTHER AT ONCE, and Home's rule for an app that asks again within two
+seconds puts up its bar, "Block @ex ("Exchange") from making requests?",
+over the top of the page: Not now is one press more. One approval for the
+two payments (the wallet's to offer) would leave no second request.
+
+WHAT IS LEFT IN THE WALLET was the figure of before in some runs after a
+NEW MARKET paid in from the wallet (two of five, then two of eight). The
+figures were one-shot reads of the wallet's tables. Cause and mend: 11.
+
+THE DEVICE'S ZONE. Chromium under Playwright does not give the app's frame
+under the dock the zone the walk asks for (the frame has the machine's);
+WebKit does. The walk types an order's time as the PAGE's zone has it, read
+from the page: America/Chicago in Chromium, Pacific/Kiritimati in WebKit.
+Neither is UTC.
+
+## 11. "In wallet" is the wallet's live answer (H5, 2026-12-18)
+
+THE CAUSE OF THE FIGURE OF BEFORE (10.1), PROVEN on the played host, not
+only reasoned. After a new market the plugin opens `heldBy` anew for the
+market's share token; the wallet answers a newly opened `heldBy` by reading
+the NODE, so that answer can come before the WALLET's own tables have the
+block. The plugin then read the person's own figures by a call
+(`sources_of_user`), which the wallet answers from those tables: the
+figures of before. When the tables then had the block, the rows of
+`heldBy` did not change, the wallet said nothing, and nothing read again.
+The test that orders the two that way
+(`tests/purse.rs`, `a_market_paid_in_from_the_wallet_is_seen_in_the_wallets_figure_though_the_wallet_hears_the_block_last`)
+was red on the plugin as it was (500 and 500 shown where 490 and 498 were
+left) and is green now.
+
+THE MEND: NO CALL READS A FIGURE. The plugin keeps ONE more live query on
+the wallet's plugin, `userBalances(tokens) { units }` (`seam_purse.rs`,
+prepared against the wallet's schema; `lib.rs::purse_watch`,
+`purse_said`), and `Balance.wallet` and `hasPermission.read` are drawn
+from what it last said (`query.rs`, `Purse`). The calls `sources_of_user`,
+and every re-read after an action or at the wallet's word of `heldBy`, are
+taken out; no second path is left. The plugin has no timer for it and the
+page none: the wallet says a figure when its tables move.
+
+- THE READ GRANT IS THE SAME ONE. The wallet answers `userBalances` to
+  another app's plugin under the grant the page already asks for ("Let
+  @ex read these"); a live query asks the person nothing. Without the
+  grant the field fails in the wallet's words (`not-granted: ...`): the
+  figure is null ("—") and `hasPermission.read` false, and the query
+  STANDS, so the grant given in the wallet's page brings the figures by
+  itself, and a grant taken back takes them away.
+- A LIVE QUERY NEEDS NO PAGE CALL BEHIND IT (the wallet's callers' rule,
+  8.1): what 8.4 said of the figure after a transaction the plugin started
+  no longer holds.
+- NOT SAID IS NOT 0 AND NOT "MAY NOT READ". Until the wallet's first
+  answer a query that wants the figure waits. A figure of nothing is a
+  figure (0, drawn as 0). A token that is no token of the wallet's is null.
+- THE ORDER OF THE TWO ANSWERS DOES NOT MATTER: the wallet's answer that
+  comes after the action's own answer, before it, or with no action of the
+  exchange at all (a payment from another device) ends on the wallet's
+  figure, with no press.
+- ANOTHER PERSON, OR NOBODY. At a sign-in of another account, and at
+  sign-out, the query is withdrawn and the picture's figures dropped
+  before anything is answered; an answer for the person before that
+  arrives late is not taken.
+- A QUERY THAT ENDED, or a field failure that is not the grant's, leaves
+  the answers not followed ("Not live") and is opened again only by the
+  person's action or a navigation (`again`, `refresh`), as `heldBy` is.
+- ONE QUERY FOR EVERY TOKEN IN VIEW, at most 100 (the wallet's bound);
+  a view of more fails in words. The query is withdrawn and opened anew
+  when a token comes into view (a new market's shares the person holds),
+  and only then: each opening names more tokens than the one before
+  (the join: four openings for five tokens over its whole stream). Cost
+  on the wallet's side: one read of its own table a token for each
+  opening and each change it hears.
+- WHICH TOKENS THE WALLET LISTS (`walletTokens`) IS STILL A CALL
+  (`balances_of_user`, membership only: no figure is taken from it). The
+  wallet has no live list. It is read when a view opens it, when the
+  live answer says a figure moved while such a view is open, and when the
+  grant is given. A token that comes into a wallet row the plugin never
+  asked about, with no figure in view moving, is listed at the next of
+  those.
+
+TESTS (`tests/purse.rs`, `tests/intents.rs`, `tests/seam.rs`; the join's
+`fold.rs` holds the figure to the real token service's row at every step
+of a seeded stream). Twenty-one faults were planted in the implementation
+alone, one at a time, and each went red: `build/runs/h5-purse-faults.log`.
+
+MET ON A NODE (H5, 2026-12-18; `ui/e2e/ex-walk.mjs`, one scratch chain on
+psinode-rs with the package of this change; Playwright's WebKit is not
+Safari).
+
+- THE WALLET ANSWERS THE LIVE READ UNDER THE GRANT GIVEN ONCE ("Let @ex
+  read these"): no other page of the wallet's is shown for it, no passkey,
+  and nothing is asked again after a market, a deposit or a withdrawal.
+- THE NETWORK'S FIRST MARKET, made on the page in Chromium: both wallet
+  figures on the page are the wallet's own after it. Eleven presses (New
+  market, Show wallet, the wallet's Let @ex read these, the two tokens
+  chosen in four, Create, the wallet's Approve twice, Not now to Home's
+  bar), no passkey, one transaction.
+- A NEW MARKET PAID IN FROM THE WALLET, the step that showed the figure of
+  before: the page's figure was the wallet's own, with nothing pressed
+  after the wallet's Approve, in 8 of 8 runs in Chromium and 3 of 3 in
+  Playwright's WebKit (it was there at the walk's first look in most, and
+  0.4 s later at the latest). Four presses (the market's name, New market,
+  Create, the wallet's Approve once), no passkey, one transaction.
+- The walk looks at the Balances rows as they are drawn (`walletFigure`)
+  and presses nothing between the market and the look; at the first
+  market the Balances tab is pressed once to have the rows drawn, which
+  asks the plugin nothing. `STOP=figure` ends a run there.

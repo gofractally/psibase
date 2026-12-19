@@ -1,0 +1,402 @@
+scalar UInt64
+
+type Query {
+  """
+  The markets by id, at most 100 a page; `after`: the id the page
+  before ended with. The view may sort what it holds.
+  """
+  markets(first: Int, after: String): [Market!]
+  """
+  One market. Selecting it opens it: its pool, its best prices and
+  its last trade are then live.
+  """
+  market(id: Int!): Market
+  """
+  The markets one of whose tokens is `market`'s share token, among
+  the markets held.
+  """
+  sidePoolsOf(market: Int!, first: Int, after: String): [Market!]
+  "The open market's price levels, at most 100 a side, best first."
+  book(market: Int!): [Level!]
+  """
+  The open market's trades, newest first, at most 100; `before`: a
+  trade's seq, for the page of older ones.
+  """
+  trades(market: Int!, last: Int, before: UInt64): [Trade!]
+  """
+  The open market's candles of one interval (60, 300, 900, 3600,
+  14400 or 86400 seconds), newest first, at most 500. Closed
+  candles never change; the open one follows the trades.
+  """
+  candles(market: Int!, interval: Int!, last: Int, before: Int): [Candle!]
+  """
+  The open market's pool over one interval, newest first, at most
+  500: its size, the fees taken, a share's value. A point exists only
+  for an interval in which the pool changed.
+  """
+  poolHistory(market: Int!, interval: Int!, last: Int, before: Int): [PoolPoint!]
+  "STAGE 2: always empty."
+  rateHistory(market: Int!, token: Int!, interval: Int!, last: Int, before: Int): [RatePoint!]!
+  "The block the picture is as of. (Whether it is live: `followed` of the answer.)"
+  stamp: Stamp!
+  "The person's open orders, of one market or of all, at most 256."
+  orders(market: Int): [Order!]
+  "The person's stops on this device, newest first, at most 100."
+  stops(market: Int): [Stop!]
+  """
+  True: this build sends an order's cancel at its time, and a stop's
+  take at its price, by itself, for a record that carries the person's
+  permission (plugin.schema LIMIT (ii)).
+  """
+  autoPermission: Boolean!
+  """
+  The person's funds per token, at most 100; `tokens` null: the
+  tokens of the open markets and any held.
+  """
+  balances(tokens: [Int!]): [Balance!]
+  """
+  The person's tokens AS THE WALLET LISTS THEM (the wallet's own
+  list: its first hundred lines, a line that holds nothing included),
+  each as `balances` has it. What a new market can be made of: its
+  first liquidity is paid from the exchange balance and, for what
+  that lacks, from the wallet (`create_market`). Null: the wallet has
+  not let this app read (`request_read`).
+  """
+  walletTokens: [Balance!]
+  """
+  The person's history with the exchange, ONE LINE AN ACTION (a
+  match: the transfers one action made, with the deal's average
+  price), newest first, at most 100 a page; `before`: an entry's seq,
+  for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
+  CLAIM, CANCEL, ENTER, EXIT, OTHER.
+  """
+  history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
+  """
+  `read`: the wallet lets this app read the person's balances, as
+  the wallet last said on the live query this plugin keeps open on
+  it (it says again, by itself, when the person lets it). `deposit`:
+  false. (The wallet tells an app nothing of a standing permission
+  for a destination: whether a deposit is asked each time is seen
+  when it is made.)
+  """
+  hasPermission(token: Int): Permission
+  """
+  What an order would do now, worked out from the picture with the
+  service's arithmetic. `atLeast` null: a limit order; a number: a
+  market order (0: fill what fits; the amount: all or nothing).
+  `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
+  `amount`: base atoms. The limit is `limitQuote / limitBase`.
+  """
+  quote(market: Int!, mode: String, side: String!, amount: UInt64!, limitQuote: UInt64!, limitBase: UInt64!, kind: String, atLeast: UInt64): Quote
+  """
+  What entering the pool with these amounts (one token or both)
+  would do now.
+  """
+  poolEntry(market: Int!, base: UInt64!, quote: UInt64!): PoolEntry
+  """
+  A typed decimal price as the exact fraction and where it would
+  rest. Null: not a price.
+  """
+  parsePrice(market: Int!, side: String!, text: String!): ParsedPrice
+  """
+  The open market's depth: the levels best first with the running
+  total, in base atoms.
+  """
+  depth(market: Int!): [Depth!]
+  "Points of the open market's pool curve around where it stands."
+  poolCurve(market: Int!, points: Int): [CurvePoint!]
+}
+
+"""
+A market. `bestBid`, `bestAsk` are live for the market whose book is
+open; in a list row they are the values of the load. `last`,
+`prevClose` (the last price before today 00:00 UTC) and `day`
+(today's candle) follow the trades.
+"""
+type Market {
+  id: Int!
+  base: TokenInfo!
+  quote: TokenInfo!
+  feePpm: Int!
+  shareToken: Int!
+  sidePoolOf: Int
+  pool: Pool!
+  bestBid: Price
+  bestAsk: Price
+  last: Px
+  prevClose: Px
+  day: Candle
+}
+
+"A token as the wallet names it. `name` null: not known to this app."
+type TokenInfo {
+  id: Int!
+  name: String
+  precision: Int!
+  listable: Boolean!
+}
+
+"""
+A market's pool: the reserves the curve trades on, the fees beside
+them (owned by the shares), and the shares outstanding.
+"""
+type Pool {
+  base: UInt64!
+  quote: UInt64!
+  feeBase: UInt64!
+  feeQuote: UInt64!
+  shares: UInt64!
+}
+
+"""
+A price of the market's grid: m * 2^x quote atoms per base atom,
+512 <= m <= 1023. Where an order rests.
+"""
+type Price {
+  m: Int!
+  x: Int!
+}
+
+"""
+A printed price, the price a trade reached: m * 2^x quote atoms
+per base atom, 2^31 <= m < 2^32. `text`: the same as a decimal in
+quote units per base unit, rounded to 9 significant digits; a view
+rounds it to the places it shows.
+"""
+type Px {
+  m: Int!
+  x: Int!
+  text: String!
+}
+
+"""
+One interval of trades: open, high, low, close as the price reached
+by the trade that set each; `base`, `quote`: the volume.
+"""
+type Candle {
+  start: Int!
+  open: Px!
+  high: Px!
+  low: Px!
+  close: Px!
+  base: UInt64!
+  quote: UInt64!
+}
+
+"""
+All limit orders of one price and side. `remaining`: in the token
+the side offers (a bid: quote; an ask: base).
+"""
+type Level {
+  side: String!
+  price: Price!
+  remaining: UInt64!
+}
+
+"A public trade. `px`: the price it reached."
+type Trade {
+  seq: UInt64!
+  side: String!
+  base: UInt64!
+  quote: UInt64!
+  px: Px!
+  time: Int!
+}
+
+"""
+One interval of a market's pool with what the charts draw worked
+out: `sizeQuote` = 2 * quote (decimal digits); a share's value as
+exact ratios (the amount over the shares).
+"""
+type PoolPoint {
+  start: Int!
+  base: UInt64!
+  quote: UInt64!
+  shares: UInt64!
+  feeBase: UInt64!
+  feeQuote: UInt64!
+  sizeQuote: String!
+  shareQuote: Ratio!
+  shareBase: Ratio!
+}
+
+"Any exact price: quote atoms per base atom as a fraction."
+type Ratio {
+  quote: UInt64!
+  base: UInt64!
+}
+
+"STAGE 2: the borrowing rate of one token over one interval."
+type RatePoint {
+  start: Int!
+  token: Int!
+  ratePpm: Int!
+  borrowed: UInt64!
+  lendable: UInt64!
+}
+
+"""
+The block the picture is as of. (Whether it is live is no field of
+the schema: it is `followed` of every answer, the library's word.
+False: "not live"; the picture is read again only on the person's
+own action or a navigation.)
+"""
+type Stamp {
+  block: Int!
+}
+
+"""
+One of the person's orders. `remaining`, `claimable`, `open` follow
+the public figures of its price level. `expires` and `auto` are this
+device's own record, not the service's: NONE, ARMED, ASK or DUE.
+"""
+type Order {
+  id: UInt64!
+  market: Int!
+  side: String!
+  kind: String!
+  price: Price!
+  remaining: UInt64!
+  claimable: UInt64!
+  open: Boolean!
+  expires: Int
+  auto: String!
+}
+
+"""
+A stop kept on this device. Nothing of it is on the chain until it
+fires. `state`: ARMED, ASK, SENT, DONE, FAILED or CANCELLED.
+`here`: this device armed it and alone may fire it. `watching`: this
+device has a live picture of the market and would act on it.
+"""
+type Stop {
+  id: String!
+  market: Int!
+  side: String!
+  trigger: Ratio!
+  amount: UInt64!
+  worstPrice: Ratio!
+  atLeast: UInt64!
+  state: String!
+  made: Int!
+  device: String!
+  here: Boolean!
+  watching: Boolean!
+  tx: String
+  refused: String
+}
+
+"""
+The person's funds for one token. `spot`: the exchange balance.
+`wallet`: what is in the person's wallet, as the wallet says it
+(live); null: this app may not read it.
+"""
+type Balance {
+  token: TokenInfo!
+  wallet: UInt64
+  spot: UInt64!
+  inOrders: UInt64!
+  claimable: UInt64!
+}
+
+"""
+One line of the person's history: the transfers between the person
+and the exchange that ONE action made (a match), decoded. `what`:
+DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
+or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
+price of a trade, quote/base of the deal; null where the line is no
+trade. `price`: one level's, a detail. `legs`: the transfers in the
+line. `final` false: shown, not yet kept on the device.
+"""
+type Entry {
+  seq: UInt64!
+  time: Int!
+  what: String!
+  market: Int
+  side: String
+  price: Price
+  order: UInt64
+  token: Int!
+  amount: UInt64!
+  incoming: Boolean!
+  base: UInt64
+  quote: UInt64
+  fee: UInt64
+  avg: Ratio
+  legs: Int!
+  memo: String!
+  final: Boolean!
+}
+
+"""
+`read`: the wallet's read grant for this app. `deposit`: false (the
+wallet tells an app nothing of a standing permission for a
+destination).
+"""
+type Permission {
+  read: Boolean!
+  deposit: Boolean!
+}
+
+"What an order would do now."
+type Quote {
+  base: UInt64!
+  quote: UInt64!
+  fee: UInt64!
+  atMost: UInt64!
+  levels: Int!
+  restsAt: Price
+  rests: UInt64!
+  returned: UInt64!
+  minimum: UInt64!
+  reach: Price
+  refused: String
+}
+
+"What entering a pool would do now."
+type PoolEntry {
+  shares: UInt64!
+  sold: Pair!
+  bought: Pair!
+  fee: UInt64!
+  paidIn: Pair!
+  returned: Pair!
+  priceBefore: Ratio!
+  priceAfter: Ratio!
+  levels: Int!
+  whole: Boolean!
+  refused: String
+}
+
+"An amount of each of a market's two tokens, in atoms."
+type Pair {
+  base: UInt64!
+  quote: UInt64!
+}
+
+"A typed decimal price as the exact fraction, and where it would rest."
+type ParsedPrice {
+  limit: Ratio!
+  restsAt: Price!
+  shown: String!
+}
+
+"""
+One step of the depth chart: everything offered up to `price`,
+levels and the pool together, in base atoms.
+"""
+type Depth {
+  side: String!
+  price: Price!
+  base: UInt64!
+  total: UInt64!
+}
+
+"""
+One point of a pool's curve: the price the pool would be at after
+`base` atoms were bought from it (negative: sold to it).
+"""
+type CurvePoint {
+  base: UInt64!
+  quote: UInt64!
+}

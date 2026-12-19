@@ -1,0 +1,1930 @@
+//! THE EXCHANGE'S VIEW WITHOUT A TERMINAL: what is shown, as lines of
+//! text, and what each key does. The page's words (packages/user/Ex/ui),
+//! screen for screen; only the rendering differs.
+//!
+//! WHAT IS SHOWN comes as the answers of the view's live queries on its own
+//! app's plugin ([`Model::item`]: each is handed every answer, now and
+//! whenever what it selects changes). [`Model::wanted`] says which queries
+//! the screen shown needs open; the model reads nothing and asks for
+//! nothing to be read again, except where the person presses Refresh on a
+//! view that is not live. WHAT THE PERSON DOES is an [`Ask`], and what
+//! became of it a [`Heard`]: an intent changes nothing on the screen but
+//! the word said of it; the lists change when the plugin's answers do.
+
+use crate::queries::{entry, history, list, market, mine, price, quote};
+use ex_client_api::{state, OrderInput, RatioInput, Receipt};
+use psibase_client_plugin::live::Live;
+
+/// The plugin was replaced by one with another schema while the view was open.
+pub const UPDATED: &str = "Exchange was updated: open it again.";
+pub const NOT_LIVE: &str = "Not live";
+/// The history could not be read just now: the page's words for it (components/account.tsx).
+pub const NOT_AVAILABLE: &str = "Not available";
+pub const TABS: [&str; 4] = ["Markets", "Orders", "Balances", "History"];
+pub const BOOK_ROWS: usize = 8;
+
+/// The service's words of refusal in a person's: the page's table (ui/src/view.ts).
+pub fn words(refused: &str) -> String {
+    let said = match refused {
+        "not signed in" => "Sign in",
+        "no market" => "No such market",
+        "no token" => "No such token",
+        "no order" => "This order is gone",
+        "bad price" => "Enter a price",
+        "zero amount" => "Enter an amount",
+        "expired" => "That time has passed",
+        "order too small" => "Amount too small",
+        "would cross" => "This price would trade now",
+        "insufficient funds" => "Not enough balance",
+        "insufficient shares" => "More than your shares",
+        "too few shares" => "Fewer shares than expected",
+        "too little" => "Less than expected",
+        "filled too little" => "Not filled whole at that price",
+        "nothing done" => "Nothing to trade at this price",
+        "too many orders" => "Order limit reached",
+        "pool too small" => "Amounts too small for a pool",
+        other => {
+            let mut c = other.chars();
+            return c
+                .next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default();
+        }
+    };
+    said.to_string()
+}
+
+/// What a kind of history entry is called: the page's table (components/account.tsx).
+pub fn what_word(what: &str) -> &str {
+    match what {
+        "DEPOSIT" => "Deposit",
+        "WITHDRAW" => "Withdraw",
+        "PLACE" => "Order placed",
+        "FILL" => "Trade",
+        "PAY" => "Paid",
+        "FEE" => "Fee",
+        "CLAIM" => "Collected",
+        "CANCEL" => "Order cancelled",
+        "ENTER" => "Enter pool",
+        "EXIT" => "Exit pool",
+        "OTHER" => "Other",
+        other => other,
+    }
+}
+
+/// A line of the history: a trade is said by its side, as the page says it.
+fn traded_word(e: &HistoryRow) -> &str {
+    match (e.what.as_str(), e.avg, e.side.as_deref()) {
+        ("FILL", Some(_), Some("SELL")) => "Sold",
+        ("FILL", Some(_), Some(_)) => "Bought",
+        _ => what_word(&e.what),
+    }
+}
+
+// ------------------------------------------------------------------ numbers
+
+fn grouped(whole: &str) -> String {
+    let mut out = String::new();
+    for (at, c) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Atoms for reading: at most `places` decimals (cut), grouped, no trailing zeros.
+pub fn amount(atoms: u64, precision: u32, places: u32) -> String {
+    let unit = 10u64.pow(precision);
+    let part = format!("{:0width$}", atoms % unit, width = precision as usize);
+    let part = part[..places.min(precision) as usize].trim_end_matches('0');
+    let whole = grouped(&(atoms / unit).to_string());
+    if part.is_empty() {
+        whole
+    } else {
+        format!("{whole}.{part}")
+    }
+}
+
+/// A number with exactly `d` places, grouped.
+pub fn fixed(v: f64, d: usize) -> String {
+    let text = format!("{v:.d$}");
+    match text.split_once('.') {
+        Some((whole, part)) => format!("{}.{part}", grouped(whole)),
+        None => grouped(&text),
+    }
+}
+
+/// What was typed becomes a number as it is typed: digits and one point,
+/// at most `decimals` after it. Nothing to fix by hand.
+pub fn clean(text: &str, decimals: u32) -> String {
+    let mut out = String::new();
+    let mut after: Option<u32> = None;
+    for c in text.chars() {
+        match (c, after) {
+            ('0'..='9', None) => out.push(c),
+            ('0'..='9', Some(n)) if n < decimals => {
+                out.push(c);
+                after = Some(n + 1);
+            }
+            ('.', None) if decimals > 0 => {
+                if out.is_empty() {
+                    out.push('0');
+                }
+                out.push('.');
+                after = Some(0);
+            }
+            _ => {}
+        }
+    }
+    let trimmed = out.trim_start_matches('0');
+    match trimmed.is_empty() || trimmed.starts_with('.') {
+        true if out.is_empty() => out,
+        true => format!("0{trimmed}"),
+        false => trimmed.to_string(),
+    }
+}
+
+/// Typed text (already clean) as atoms.
+pub fn atoms(text: &str, precision: u32) -> u64 {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let part = format!("{part:0<width$}", width = precision as usize);
+    let whole: u128 = whole.parse().unwrap_or(0);
+    let total = whole * 10u128.pow(precision) + part.parse::<u128>().unwrap_or(0);
+    u64::try_from(total).unwrap_or(u64::MAX)
+}
+
+/// HH:MM:SS of a time, UTC.
+pub fn clock(t: u32) -> String {
+    let s = t % 86_400;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// MM-DD HH:MM of a time, UTC.
+pub fn short_stamp(t: u32) -> String {
+    // (Civil date from days: Howard Hinnant's algorithm.)
+    let z = (t / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
+    let _ = era;
+    format!("{m:02}-{d:02} {}", &clock(t)[..5])
+}
+
+// ------------------------------------------------------------------ what is held
+
+pub type P = (u32, i32);
+
+/// A printed price: m * 2^x quote atoms per base atom, and the plugin's
+/// decimal text of it (quote units per base unit).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Printed {
+    pub m: u32,
+    pub x: i32,
+    pub text: String,
+}
+
+impl Printed {
+    fn value(&self) -> f64 {
+        self.m as f64 * 2f64.powi(self.x)
+    }
+}
+
+/// The plugin's decimal text of a price ROUNDED (half up, never cut) to
+/// exactly `d` places, grouped.
+pub fn places(text: &str, d: usize) -> String {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let mut digits: Vec<u8> = whole
+        .bytes()
+        .chain(part.bytes().chain(std::iter::repeat(b'0')).take(d))
+        .map(|b| b - b'0')
+        .collect();
+    if part.as_bytes().get(d).is_some_and(|next| *next >= b'5') {
+        let mut at = digits.len();
+        loop {
+            if at == 0 {
+                digits.insert(0, 1);
+                break;
+            }
+            at -= 1;
+            if digits[at] == 9 {
+                digits[at] = 0;
+            } else {
+                digits[at] += 1;
+                break;
+            }
+        }
+    }
+    let text: String = digits.iter().map(|d| (b'0' + d) as char).collect();
+    let (whole, part) = text.split_at(text.len() - d);
+    if d == 0 {
+        grouped(whole)
+    } else {
+        format!("{}.{part}", grouped(whole))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Token {
+    pub id: u32,
+    pub name: Option<String>,
+    pub precision: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarketRow {
+    pub id: u32,
+    pub base: Token,
+    pub quote: Token,
+    pub fee_ppm: u32,
+    pub share_token: u32,
+    pub pool: (u64, u64),
+    pub last: Option<Printed>,
+    pub prev_close: Option<(u32, i32)>,
+    /// Today's volume: base, quote.
+    pub day: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenMarket {
+    pub row: MarketRow,
+    pub shares: u64,
+    pub fees: (u64, u64),
+    /// Today's high and low: the plugin's text.
+    pub high: Option<String>,
+    pub low: Option<String>,
+    /// Side word, price, remaining (in the token the side offers); best first.
+    pub book: Vec<(String, P, u64)>,
+    /// Side word, base, the price reached (the plugin's text), time; newest first.
+    pub trades: Vec<(String, u64, String, u32)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrderRow {
+    pub id: u64,
+    pub market: u32,
+    pub side: String,
+    pub price: P,
+    pub remaining: u64,
+    pub claimable: u64,
+    pub expires: Option<u32>,
+    pub auto: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BalanceRow {
+    pub token: Token,
+    pub wallet: Option<u64>,
+    pub spot: u64,
+    pub in_orders: u64,
+    pub claimable: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub time: u32,
+    pub what: String,
+    pub market: Option<u32>,
+    pub side: Option<String>,
+    pub token: u32,
+    pub amount: u64,
+    pub incoming: bool,
+    /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
+    pub avg: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Parsed {
+    pub limit: (u64, u64),
+    pub rests_at: P,
+    pub shown: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Quoted {
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub rests_at: Option<P>,
+    pub rests: u64,
+    pub returned: u64,
+    pub minimum: u64,
+    pub refused: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entered {
+    pub shares: u64,
+    pub paid_in: (u64, u64),
+    pub returned: (u64, u64),
+    pub fee: u64,
+    pub refused: Option<String>,
+}
+
+/// The live queries there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    List,
+    Market,
+    Mine,
+    History,
+    Price,
+    Quote,
+    Entry,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Screen {
+    #[default]
+    Markets,
+    Orders,
+    Balances,
+    History,
+    /// One market: its book, its tape, its last price.
+    Market,
+    /// Order entry in the open market.
+    Order,
+    /// The open market's pool; with a form, entering or leaving it.
+    Pool,
+    /// Deposit or withdraw of the token chosen in Balances.
+    Fund,
+}
+
+/// The order form.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrderForm {
+    pub sell: bool,
+    /// A market order (a worst price) and not a limit order (a price).
+    pub market: bool,
+    pub post_only: bool,
+    /// The field typed into: 0 the amount, 1 the price.
+    pub field: usize,
+    pub amount: String,
+    pub price: String,
+    pub parsed: Option<Parsed>,
+    pub quoted: Option<Quoted>,
+    /// When a limit order ends: the place in [`EXPIRES`] (0: until cancelled).
+    pub expires: usize,
+}
+
+/// The times a limit order may be given, as on the page (seconds from now; 0: until cancelled).
+/// (The page's "A date" is not here: this view has no field for a date.)
+pub const EXPIRES: [(u32, &str); 5] = [
+    (0, "Until cancelled"),
+    (3600, "1 hour"),
+    (86_400, "1 day"),
+    (604_800, "1 week"),
+    (2_592_000, "30 days"),
+];
+/// What this app does later with no key pressed, in the contract's words (plugin.schema, LIMIT (i)).
+pub const WHILE_ANY_DEVICE: &str = "while this app is open on one of your devices";
+
+/// An order's time on its row: the app cancels it then (the person's permission, given with
+/// the time), or asks then. And, where the app acts with no key pressed, while what (its second line).
+pub fn expiry_words(auto: &str, at: u32) -> (String, Option<&'static str>) {
+    match auto {
+        "DUE" => ("Expired: cancel?".to_string(), None),
+        "ARMED" => (
+            format!("cancels at {}", short_stamp(at)),
+            Some(WHILE_ANY_DEVICE),
+        ),
+        _ => (format!("asks at {}", short_stamp(at)), None),
+    }
+}
+
+/// The pool form: none, entering (two amounts), leaving (shares).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolForm {
+    pub entering: bool,
+    pub leaving: bool,
+    pub field: usize,
+    pub base: String,
+    pub quote: String,
+    pub shares: String,
+    pub entered: Option<Entered>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FundForm {
+    pub withdraw: bool,
+    pub token: Token,
+    pub amount: String,
+}
+
+/// What the view asks its plugin to DO. (Nothing here reads.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    PlaceLimit(OrderInput),
+    Take {
+        market: u32,
+        side: String,
+        amount: u64,
+        worst_price: RatioInput,
+        at_least: u64,
+    },
+    Cancel(u64),
+    /// The time of a resting order, and whether the app may cancel it then with no key pressed.
+    SetExpiry {
+        order: u64,
+        expires: Option<u32>,
+        auto: bool,
+    },
+    Claim(u64),
+    Deposit {
+        token: u32,
+        amount: u64,
+    },
+    Withdraw {
+        token: u32,
+        amount: u64,
+    },
+    EnterPool {
+        market: u32,
+        base: u64,
+        quote: u64,
+        at_least: u64,
+    },
+    ExitPool {
+        market: u32,
+        shares: u64,
+    },
+    /// The person asks for a view that is not live to be read again.
+    Refresh,
+    Leave,
+}
+
+impl Ask {
+    /// The word said when it is applied.
+    pub fn done(&self) -> &'static str {
+        match self {
+            Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
+            Ask::Cancel(_) => "Order cancelled",
+            Ask::SetExpiry { auto: true, .. } => "Cancels at that time",
+            Ask::SetExpiry { .. } => "Asks at that time",
+            Ask::Claim(_) => "Collected",
+            Ask::Deposit { .. } => "Deposited",
+            Ask::Withdraw { .. } => "Withdrawn",
+            Ask::EnterPool { .. } => "Entered",
+            Ask::ExitPool { .. } => "Exited",
+            Ask::Refresh | Ask::Leave => "",
+        }
+    }
+}
+
+/// What became of an [`Ask`]: the plugin's receipt, or why it could not be asked ([`failed`]).
+pub type Heard = Result<Receipt, String>;
+
+/// A failed call as a person reads it, from its kind and its text. Where ANOTHER APP NEEDS THE PERSON first
+/// (`needs-user: <app> <request>: <its sentence>`: the wallet, for a payment it has not been allowed) it is
+/// that app's own sentence. A terminal that can show that app's view never hears it: the call waits there
+/// until the person has decided. These are the words where it cannot.
+pub fn failed(kind: &str, text: &str) -> String {
+    match text.split_once(": ") {
+        Some((asked, sentence)) if kind == "needs-user" && asked.split(' ').count() == 2 => {
+            sentence.to_string()
+        }
+        _ => text.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Model {
+    pub user: String,
+    pub screen: Screen,
+    pub markets: Vec<MarketRow>,
+    pub markets_known: bool,
+    pub chosen: usize,
+    /// The market shown (Market, Order, Pool).
+    pub open: Option<u32>,
+    pub market: Option<OpenMarket>,
+    pub orders: Vec<OrderRow>,
+    pub balances: Vec<BalanceRow>,
+    pub mine_known: bool,
+    pub history: Vec<HistoryRow>,
+    pub history_known: bool,
+    pub order: OrderForm,
+    pub pool: PoolForm,
+    pub fund: FundForm,
+    /// A LIST THAT COULD NOT BE READ, by the screen that shows it (Orders, Balances, History), in the words
+    /// of whoever failed it (the wallet, the node): said on that screen until an answer brings the list, and
+    /// never shown as an empty one.
+    pub unread: Vec<(Screen, String)>,
+    /// By slot: its newest answer is not `followed` (the node does not send the plugin what changes).
+    pub not_live: Vec<Slot>,
+    pub message: String,
+    pub failed: bool,
+    pub sending: bool,
+    /// The word to say when what was asked is applied.
+    pub done: &'static str,
+    /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
+    pub now: u32,
+}
+
+/// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
+/// fields say is shown, and a list that failed is said so on its screen ([`Model::unread`]), never read
+/// as "nothing there".
+macro_rules! data {
+    ($q:ident, $item:expr, $failed:ident) => {
+        $item.and_then(|live: Live| match $q::read(&live.answer) {
+            Ok($q::Answer::Data {
+                data: Some(data),
+                errors,
+            }) => {
+                $failed = errors.first().map(|e| e.message.clone());
+                Ok(data)
+            }
+            Ok($q::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok($q::Answer::Refused(why)) => Err(why),
+            Ok($q::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        })
+    };
+}
+
+fn side_word(side: &str) -> &'static str {
+    if side == "SELL" {
+        "Sell"
+    } else {
+        "Buy"
+    }
+}
+
+impl Model {
+    // -------------------------------------------------------------- names and prices
+
+    /// What a person calls a token. A pool's share token is named by its market.
+    pub fn token_label(&self, token: &Token) -> String {
+        self.label_of(token.id, token.name.as_deref(), 0)
+    }
+
+    fn label_of(&self, id: u32, name: Option<&str>, depth: u32) -> String {
+        if let Some(name) = name {
+            return name.to_string();
+        }
+        match self
+            .markets
+            .iter()
+            .find(|m| m.share_token == id)
+            .filter(|_| depth < 4)
+        {
+            Some(of) => format!("{} Pool", self.pair_at(of, depth + 1)),
+            None => format!("Token {id}"),
+        }
+    }
+
+    fn pair_at(&self, m: &MarketRow, depth: u32) -> String {
+        format!(
+            "{}/{}",
+            self.label_of(m.base.id, m.base.name.as_deref(), depth),
+            self.label_of(m.quote.id, m.quote.name.as_deref(), depth)
+        )
+    }
+
+    pub fn pair(&self, m: &MarketRow) -> String {
+        self.pair_at(m, 0)
+    }
+
+    fn token(&self, id: u32) -> Token {
+        let known = self
+            .markets
+            .iter()
+            .flat_map(|m| [&m.base, &m.quote])
+            .chain(self.balances.iter().map(|b| &b.token))
+            .find(|t| t.id == id);
+        known.cloned().unwrap_or(Token {
+            id,
+            name: None,
+            precision: 0,
+        })
+    }
+
+    fn row(&self, id: u32) -> Option<&MarketRow> {
+        self.market
+            .as_ref()
+            .map(|m| &m.row)
+            .filter(|m| m.id == id)
+            .or_else(|| self.markets.iter().find(|m| m.id == id))
+    }
+
+    /// The market shown, once its answer came.
+    fn shown(&self) -> Option<&OpenMarket> {
+        self.market.as_ref().filter(|m| Some(m.row.id) == self.open)
+    }
+
+    fn spot(&self, token: u32) -> u64 {
+        self.balances
+            .iter()
+            .find(|b| b.token.id == token)
+            .map(|b| b.spot)
+            .unwrap_or(0)
+    }
+
+    // -------------------------------------------------------------- the queries
+
+    /// The live queries the screen shown needs open, each with its request.
+    pub fn wanted(&self) -> Vec<(Slot, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut want = |slot: Slot, request: Result<Vec<u8>, &'static str>| {
+            if let Ok(request) = request {
+                out.push((slot, request));
+            }
+        };
+        want(Slot::List, list::Variables {}.request());
+        if !self.user.is_empty() {
+            want(Slot::Mine, mine::Variables {}.request());
+            if self.screen == Screen::History {
+                want(Slot::History, history::Variables {}.request());
+            }
+        }
+        let Some(id) = self
+            .open
+            .filter(|_| matches!(self.screen, Screen::Market | Screen::Order | Screen::Pool))
+        else {
+            return out;
+        };
+        want(Slot::Market, market::Variables { id }.request());
+        let Some(m) = self.shown() else { return out };
+        if self.screen == Screen::Order {
+            let f = &self.order;
+            let side = if f.sell { "SELL" } else { "BUY" }.to_string();
+            if !f.price.is_empty() {
+                want(
+                    Slot::Price,
+                    price::Variables {
+                        market: id,
+                        side: side.clone(),
+                        text: f.price.clone(),
+                    }
+                    .request(),
+                );
+            }
+            let amount = atoms(&f.amount, m.row.base.precision);
+            if let Some(parsed) = f.parsed.as_ref().filter(|_| amount > 0) {
+                let kind = Some(
+                    if f.post_only && !f.market {
+                        "POST_ONLY"
+                    } else {
+                        "STANDARD"
+                    }
+                    .to_string(),
+                );
+                let at_least = f.market.then_some(0);
+                want(
+                    Slot::Quote,
+                    quote::Variables {
+                        market: id,
+                        side,
+                        amount,
+                        limit_quote: parsed.limit.0,
+                        limit_base: parsed.limit.1,
+                        kind,
+                        at_least,
+                    }
+                    .request(),
+                );
+            }
+        }
+        if self.screen == Screen::Pool && self.pool.entering {
+            let (base, quote) = (
+                atoms(&self.pool.base, m.row.base.precision),
+                atoms(&self.pool.quote, m.row.quote.precision),
+            );
+            if base > 0 || quote > 0 {
+                want(
+                    Slot::Entry,
+                    entry::Variables {
+                        market: id,
+                        base,
+                        quote,
+                    }
+                    .request(),
+                );
+            }
+        }
+        out
+    }
+
+    fn live(&mut self, slot: Slot, live: bool) {
+        self.not_live.retain(|s| *s != slot);
+        if !live {
+            self.not_live.push(slot);
+        }
+    }
+
+    fn say(&mut self, said: Result<String, String>) {
+        self.failed = said.is_err();
+        self.message = said.unwrap_or_else(|why| why);
+    }
+
+    /// AN ANSWER OF A LIVE QUERY: now, and whenever what it selects changes.
+    pub fn item(&mut self, slot: Slot, item: Result<Live, String>) {
+        let mut failed: Option<String> = None;
+        // NOT LIVE is the answer's own word (`followed`, the library's): the node does not send the plugin
+        // its events, and what is shown is read again only when the person says.
+        if let (Ok(live), Slot::List | Slot::Market | Slot::Mine) = (&item, slot) {
+            self.live(slot, live.followed);
+        }
+        let read = match slot {
+            Slot::List => data!(list, item, failed).map(|d| {
+                if let Some(rows) = d.markets {
+                    self.markets = rows
+                        .into_iter()
+                        .map(|m| MarketRow {
+                            id: m.id,
+                            base: Token {
+                                id: m.base.id,
+                                name: m.base.name,
+                                precision: m.base.precision,
+                            },
+                            quote: Token {
+                                id: m.quote.id,
+                                name: m.quote.name,
+                                precision: m.quote.precision,
+                            },
+                            fee_ppm: m.fee_ppm,
+                            share_token: m.share_token,
+                            pool: (m.pool.base, m.pool.quote),
+                            last: m.last.map(|p| Printed {
+                                m: p.m,
+                                x: p.x,
+                                text: p.text,
+                            }),
+                            prev_close: m.prev_close.map(|p| (p.m, p.x)),
+                            day: m.day.map(|d| (d.base, d.quote)),
+                        })
+                        .collect();
+                    self.markets_known = true;
+                    self.chosen = self.chosen.min(self.markets.len().saturating_sub(1));
+                }
+            }),
+            Slot::Market => data!(market, item, failed).map(|d| {
+                let Some(m) = d.market.flatten() else {
+                    self.market = None;
+                    return;
+                };
+                self.market = Some(OpenMarket {
+                    row: MarketRow {
+                        id: m.id,
+                        base: Token {
+                            id: m.base.id,
+                            name: m.base.name,
+                            precision: m.base.precision,
+                        },
+                        quote: Token {
+                            id: m.quote.id,
+                            name: m.quote.name,
+                            precision: m.quote.precision,
+                        },
+                        fee_ppm: m.fee_ppm,
+                        share_token: m.share_token,
+                        pool: (m.pool.base, m.pool.quote),
+                        last: m.last.map(|p| Printed {
+                            m: p.m,
+                            x: p.x,
+                            text: p.text,
+                        }),
+                        prev_close: m.prev_close.map(|p| (p.m, p.x)),
+                        day: m.day.as_ref().map(|d| (d.base, d.quote)),
+                    },
+                    shares: m.pool.shares,
+                    fees: (m.pool.fee_base, m.pool.fee_quote),
+                    high: m.day.as_ref().map(|d| d.high.text.clone()),
+                    low: m.day.as_ref().map(|d| d.low.text.clone()),
+                    book: d
+                        .book
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|l| (l.side, (l.price.m, l.price.x), l.remaining))
+                        .collect(),
+                    trades: d
+                        .trades
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|t| (t.side, t.base, t.px.text, t.time))
+                        .collect(),
+                });
+            }),
+            Slot::Mine => data!(mine, item, failed).map(|d| {
+                // (A list that failed stays as it was shown, and its screen says why.)
+                self.read(Screen::Orders, d.orders.is_some(), &failed);
+                if let Some(orders) = d.orders {
+                    self.orders = orders
+                        .into_iter()
+                        .map(|o| OrderRow {
+                            id: o.id,
+                            market: o.market,
+                            side: o.side,
+                            price: (o.price.m, o.price.x),
+                            remaining: o.remaining,
+                            claimable: o.claimable,
+                            expires: o.expires,
+                            auto: o.auto,
+                        })
+                        .collect();
+                    self.mine_known = true;
+                }
+                self.read(Screen::Balances, d.balances.is_some(), &failed);
+                if let Some(balances) = d.balances {
+                    self.balances = balances
+                        .into_iter()
+                        .map(|b| BalanceRow {
+                            token: Token {
+                                id: b.token.id,
+                                name: b.token.name,
+                                precision: b.token.precision,
+                            },
+                            wallet: b.wallet,
+                            spot: b.spot,
+                            in_orders: b.in_orders,
+                            claimable: b.claimable,
+                        })
+                        .collect();
+                }
+                self.chosen = self.chosen.min(self.rows().saturating_sub(1));
+            }),
+            Slot::History => data!(history, item, failed).map(|d| {
+                self.read(Screen::History, d.history.is_some(), &failed);
+                if let Some(rows) = d.history {
+                    self.history = rows
+                        .into_iter()
+                        .map(|e| HistoryRow {
+                            time: e.time,
+                            what: e.what,
+                            market: e.market,
+                            side: e.side,
+                            token: e.token,
+                            amount: e.amount,
+                            incoming: e.incoming,
+                            avg: e.avg.map(|a| (a.quote, a.base)),
+                        })
+                        .collect();
+                    self.history_known = true;
+                }
+            }),
+            Slot::Price => data!(price, item, failed).map(|d| {
+                self.order.parsed = d.parse_price.flatten().map(|p| Parsed {
+                    limit: (p.limit.quote, p.limit.base),
+                    rests_at: (p.rests_at.m, p.rests_at.x),
+                    shown: p.shown,
+                });
+                if self.order.parsed.is_none() {
+                    self.order.quoted = None;
+                }
+            }),
+            Slot::Quote => data!(quote, item, failed).map(|d| {
+                self.order.quoted = d.quote.map(|q| Quoted {
+                    base: q.base,
+                    quote: q.quote,
+                    fee: q.fee,
+                    rests_at: q.rests_at.map(|p| (p.m, p.x)),
+                    rests: q.rests,
+                    returned: q.returned,
+                    minimum: q.minimum,
+                    refused: q.refused,
+                });
+            }),
+            Slot::Entry => data!(entry, item, failed).map(|d| {
+                self.pool.entered = d.pool_entry.map(|e| Entered {
+                    shares: e.shares,
+                    paid_in: (e.paid_in.base, e.paid_in.quote),
+                    returned: (e.returned.base, e.returned.quote),
+                    fee: e.fee,
+                    refused: e.refused,
+                });
+            }),
+        };
+        if let Err(why) = read {
+            self.say(Err(why));
+        }
+    }
+
+    /// A list of `screen` came with an answer (`there`), or failed in it.
+    fn read(&mut self, screen: Screen, there: bool, failed: &Option<String>) {
+        self.unread.retain(|(s, _)| *s != screen);
+        if !there {
+            self.unread
+                .push((screen, failed.clone().unwrap_or_default()));
+        }
+    }
+
+    /// Another account signed in (or nobody): nothing of the one before stays.
+    pub fn signed_in(&mut self, user: &str) {
+        if self.user != user {
+            *self = Model {
+                user: user.to_string(),
+                markets: std::mem::take(&mut self.markets),
+                markets_known: self.markets_known,
+                screen: self.screen,
+                open: self.open,
+                market: self.market.take(),
+                ..Model::default()
+            };
+            if matches!(self.screen, Screen::Order | Screen::Pool | Screen::Fund) {
+                self.screen = Screen::Markets;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- the keys
+
+    /// The rows the cursor moves over on the screen shown.
+    fn rows(&self) -> usize {
+        match self.screen {
+            Screen::Markets => self.markets.len(),
+            Screen::Orders => self.orders.len(),
+            Screen::Balances => self.balances.len(),
+            _ => 0,
+        }
+    }
+
+    fn go(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.chosen = 0;
+        self.message.clear();
+        self.failed = false;
+    }
+
+    /// Typing into the field in front; true: the key was text.
+    fn typed(text: &mut String, key: &str, decimals: u32) -> bool {
+        match key {
+            "Backspace" => {
+                text.pop();
+            }
+            _ if key.len() == 1
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == ',') =>
+            {
+                *text = clean(&format!("{text}{key}"), decimals)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn press(&mut self, key: &str) -> Vec<Ask> {
+        if self.sending {
+            return Vec::new();
+        }
+        let listed = matches!(
+            self.screen,
+            Screen::Markets | Screen::Orders | Screen::Balances | Screen::History
+        );
+        match (self.screen, key) {
+            (_, "r") if !self.not_live.is_empty() => return vec![Ask::Refresh],
+            // (The history that could not be read is asked for again by the same key.)
+            (Screen::History, "r")
+                if self
+                    .unread
+                    .iter()
+                    .any(|(screen, _)| *screen == Screen::History) =>
+            {
+                return vec![Ask::Refresh]
+            }
+            (_, "1" | "2" | "3" | "4") if listed => {
+                let to = [
+                    Screen::Markets,
+                    Screen::Orders,
+                    Screen::Balances,
+                    Screen::History,
+                ][key.parse::<usize>().unwrap() - 1];
+                self.go(to);
+            }
+            (_, "q") if listed => return vec![Ask::Leave],
+            (_, "Esc") if listed => return vec![Ask::Leave],
+            (_, "Up") if listed => self.chosen = self.chosen.saturating_sub(1),
+            (_, "Down") if listed => {
+                self.chosen = (self.chosen + 1).min(self.rows().saturating_sub(1))
+            }
+            (Screen::Markets, "Enter") => {
+                if let Some(m) = self.markets.get(self.chosen) {
+                    self.open = Some(m.id);
+                    self.go(Screen::Market);
+                }
+            }
+            (Screen::Orders, "c" | "Enter" | "l" | "a") => {
+                let Some(o) = self.orders.get(self.chosen) else {
+                    return Vec::new();
+                };
+                let due = o.auto == "DUE";
+                return match key {
+                    "c" => self.ask(Ask::Cancel(o.id)),
+                    "Enter" if due => self.ask(Ask::Cancel(o.id)),
+                    // The permission for the one cancel at its time: the person's to withdraw, and to give again.
+                    "a" if o.auto == "ARMED" || o.auto == "ASK" => self.ask(Ask::SetExpiry {
+                        order: o.id,
+                        expires: o.expires,
+                        auto: o.auto == "ASK",
+                    }),
+                    "l" if o.claimable > 0 => self.ask(Ask::Claim(o.id)),
+                    _ => Vec::new(),
+                };
+            }
+            (Screen::Balances, "d" | "w") => {
+                if let Some(b) = self.balances.get(self.chosen) {
+                    self.fund = FundForm {
+                        withdraw: key == "w",
+                        token: b.token.clone(),
+                        amount: String::new(),
+                    };
+                    self.go(Screen::Fund);
+                }
+            }
+            (Screen::Fund, "Esc") => self.go(Screen::Balances),
+            (Screen::Fund, "Enter") => {
+                let amount = atoms(&self.fund.amount, self.fund.token.precision);
+                let have = if self.fund.withdraw {
+                    Some(self.spot(self.fund.token.id))
+                } else {
+                    self.balances
+                        .iter()
+                        .find(|b| b.token.id == self.fund.token.id)
+                        .and_then(|b| b.wallet)
+                };
+                if amount == 0 {
+                    self.say(Err("Enter an amount".into()));
+                } else if have.is_some_and(|have| amount > have) {
+                    self.say(Err("Not enough balance".into()));
+                } else {
+                    let token = self.fund.token.id;
+                    return self.ask(if self.fund.withdraw {
+                        Ask::Withdraw { token, amount }
+                    } else {
+                        Ask::Deposit { token, amount }
+                    });
+                }
+            }
+            (Screen::Fund, _) => {
+                let decimals = self.fund.token.precision;
+                Self::typed(&mut self.fund.amount, key, decimals);
+            }
+            (Screen::Market, "Esc") => self.go(Screen::Markets),
+            (Screen::Market, "b" | "s") => {
+                self.order = OrderForm {
+                    sell: key == "s",
+                    ..OrderForm::default()
+                };
+                self.go(Screen::Order);
+            }
+            (Screen::Market, "p") => {
+                self.pool = PoolForm::default();
+                self.go(Screen::Pool);
+            }
+            (Screen::Order, "Esc") => self.go(Screen::Market),
+            (Screen::Order, "Tab" | "Down" | "Up" | "BackTab") => {
+                self.order.field = 1 - self.order.field
+            }
+            (Screen::Order, "t") => {
+                self.order.market = !self.order.market;
+                self.order.quoted = None;
+            }
+            (Screen::Order, "k") if !self.order.market => {
+                self.order.post_only = !self.order.post_only;
+                self.order.quoted = None;
+            }
+            (Screen::Order, "e") if !self.order.market => {
+                self.order.expires = (self.order.expires + 1) % EXPIRES.len()
+            }
+            (Screen::Order, "Enter") => return self.send_order(),
+            (Screen::Order, _) => {
+                let Some(m) = self.shown() else {
+                    return Vec::new();
+                };
+                // (A price is typed with the places that say something at its size, whatever the quote token's own.)
+                let (bp, qp) = (
+                    m.row.base.precision,
+                    m.row
+                        .quote
+                        .precision
+                        .max(8)
+                        .max(Px::of(&m.row).decimals as u32),
+                );
+                let f = &mut self.order;
+                if f.field == 0 {
+                    if Self::typed(&mut f.amount, key, bp) {
+                        f.quoted = None;
+                    }
+                } else if Self::typed(&mut f.price, key, qp) {
+                    (f.parsed, f.quoted) = (None, None);
+                }
+                self.message.clear();
+            }
+            (Screen::Pool, "Esc") => match self.pool.entering || self.pool.leaving {
+                true => self.pool = PoolForm::default(),
+                false => self.go(Screen::Market),
+            },
+            (Screen::Pool, "e") if !self.pool.entering && !self.pool.leaving => {
+                self.pool.entering = true
+            }
+            (Screen::Pool, "x") if !self.pool.entering && !self.pool.leaving => {
+                self.pool.leaving = true
+            }
+            (Screen::Pool, "Tab" | "Down" | "Up" | "BackTab") if self.pool.entering => {
+                self.pool.field = 1 - self.pool.field
+            }
+            (Screen::Pool, "Enter") => return self.send_pool(),
+            (Screen::Pool, _) => {
+                let Some(m) = self.shown() else {
+                    return Vec::new();
+                };
+                let (bp, qp) = (m.row.base.precision, m.row.quote.precision);
+                let f = &mut self.pool;
+                let changed = match (f.entering, f.leaving, f.field) {
+                    (true, _, 0) => Self::typed(&mut f.base, key, bp),
+                    (true, _, _) => Self::typed(&mut f.quote, key, qp),
+                    (_, true, _) => Self::typed(&mut f.shares, key, 0),
+                    _ => false,
+                };
+                if changed {
+                    f.entered = None;
+                    self.message.clear();
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn ask(&mut self, ask: Ask) -> Vec<Ask> {
+        if self.user.is_empty() {
+            self.say(Err("Sign in".into()));
+            return Vec::new();
+        }
+        self.sending = true;
+        self.done = ask.done();
+        self.message.clear();
+        vec![ask]
+    }
+
+    /// The order form is sent: only what the plugin's preview does not refuse.
+    fn send_order(&mut self) -> Vec<Ask> {
+        let Some(m) = self.shown() else {
+            return Vec::new();
+        };
+        let (id, bp) = (m.row.id, m.row.base.precision);
+        let f = self.order.clone();
+        let amount = atoms(&f.amount, bp);
+        let refused = match (&f.parsed, &f.quoted) {
+            _ if self.user.is_empty() => Some("Sign in".to_string()),
+            _ if amount == 0 => Some("Enter an amount".to_string()),
+            (None, _) => Some(
+                if f.market {
+                    "Enter a worst price"
+                } else {
+                    "Enter a price"
+                }
+                .to_string(),
+            ),
+            (
+                _,
+                Some(Quoted {
+                    refused: Some(why), ..
+                }),
+            ) => Some(words(why)),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.say(Err(why));
+            return Vec::new();
+        }
+        let parsed = f.parsed.expect("checked");
+        let limit = RatioInput {
+            quote: parsed.limit.0,
+            base: parsed.limit.1,
+        };
+        let side = if f.sell { "SELL" } else { "BUY" }.to_string();
+        self.ask(match f.market {
+            true => Ask::Take {
+                market: id,
+                side,
+                amount,
+                worst_price: limit,
+                at_least: 0,
+            },
+            // A time chosen in this form carries the person's permission for the one cancel at that time.
+            false => Ask::PlaceLimit(OrderInput {
+                market: id,
+                mode: "SPOT".into(),
+                side,
+                amount,
+                limit,
+                kind: if f.post_only { "POST_ONLY" } else { "STANDARD" }.into(),
+                expires: Some(EXPIRES[f.expires].0)
+                    .filter(|s| *s != 0)
+                    .map(|s| self.now + s),
+                auto: true,
+            }),
+        })
+    }
+
+    fn send_pool(&mut self) -> Vec<Ask> {
+        let Some(m) = self.shown() else {
+            return Vec::new();
+        };
+        let (id, bp, qp, share) = (
+            m.row.id,
+            m.row.base.precision,
+            m.row.quote.precision,
+            m.row.share_token,
+        );
+        let f = self.pool.clone();
+        if f.entering {
+            let (base, quote) = (atoms(&f.base, bp), atoms(&f.quote, qp));
+            match &f.entered {
+                _ if base == 0 && quote == 0 => self.say(Err("Enter an amount".into())),
+                Some(Entered {
+                    refused: Some(why), ..
+                }) => self.say(Err(words(why))),
+                // (At least the shares the preview says: less is refused, never taken.)
+                Some(e) => {
+                    return self.ask(Ask::EnterPool {
+                        market: id,
+                        base,
+                        quote,
+                        at_least: e.shares,
+                    })
+                }
+                None => {}
+            }
+        } else if f.leaving {
+            let shares = atoms(&f.shares, 0);
+            if shares == 0 {
+                self.say(Err("Enter an amount".into()));
+            } else if shares > self.spot(share) {
+                self.say(Err("More than your shares".into()));
+            } else {
+                return self.ask(Ask::ExitPool { market: id, shares });
+            }
+        }
+        Vec::new()
+    }
+
+    /// What became of what was asked. Nothing shown changes by it but the
+    /// word said: the lists follow the plugin's answers.
+    pub fn heard(&mut self, heard: Heard) {
+        self.sending = false;
+        match heard {
+            Ok(r) if r.state == state::APPLIED => {
+                self.say(Ok(self.done.to_string()));
+                match self.screen {
+                    Screen::Order => {
+                        self.order = OrderForm {
+                            sell: self.order.sell,
+                            market: self.order.market,
+                            post_only: self.order.post_only,
+                            expires: self.order.expires,
+                            ..OrderForm::default()
+                        }
+                    }
+                    Screen::Pool => self.pool = PoolForm::default(),
+                    Screen::Fund => self.screen = Screen::Balances,
+                    _ => {}
+                }
+            }
+            Ok(r) => self.say(Err(words(&r.refused.unwrap_or_default()))),
+            Err(why) => self.say(Err(why)),
+        }
+    }
+
+    pub fn hint(&self) -> &'static str {
+        match self.screen {
+            Screen::Markets => "↑↓ choose · Enter open · 1-4 tabs · q leave",
+            Screen::Orders => "↑↓ choose · c cancel · l collect · a at its time · 1-4 tabs · q leave",
+            Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
+            Screen::History => "1-4 tabs · q leave",
+            Screen::Market => "b buy · s sell · p pool · Esc markets",
+            Screen::Order => "type · Tab next field · t limit/market · k post only · e expires · Enter send · Esc back",
+            Screen::Pool => "e enter · x exit · Enter send · Esc back",
+            Screen::Fund => "type · Enter send · Esc back",
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the lines
+
+/// A market's prices, for reading (the page's `prices`).
+struct Px {
+    bp: u32,
+    qp: u32,
+    decimals: usize,
+}
+
+impl Px {
+    fn of(m: &MarketRow) -> Px {
+        let mut px = Px {
+            bp: m.base.precision,
+            qp: m.quote.precision,
+            decimals: 5,
+        };
+        let at = m
+            .last
+            .as_ref()
+            .map(|p| p.value() / px.scale())
+            .filter(|v| *v > 0.0)
+            .unwrap_or_else(|| px.ratio((m.pool.1, m.pool.0)));
+        // (The page's `priceDecimals`: far under 1, as many places as leave four digits that say something.)
+        px.decimals = if at >= 100.0 {
+            2
+        } else if at >= 1.0 {
+            3
+        } else if at > 0.0 {
+            (3 - at.log10().floor() as i32).clamp(5, 18) as usize
+        } else {
+            5
+        };
+        px
+    }
+    fn scale(&self) -> f64 {
+        10f64.powi(self.qp as i32 - self.bp as i32)
+    }
+    /// (quote, base) atoms as quote units per base unit.
+    fn ratio(&self, r: (u64, u64)) -> f64 {
+        if r.1 == 0 {
+            0.0
+        } else {
+            r.0 as f64 / r.1 as f64 / self.scale()
+        }
+    }
+    fn grid(&self, p: P) -> String {
+        fixed(p.0 as f64 * 2f64.powi(p.1) / self.scale(), self.decimals)
+    }
+    fn text(&self, r: (u64, u64)) -> String {
+        fixed(self.ratio(r), self.decimals)
+    }
+}
+
+/// `base` atoms at a grid price, in quote atoms: rounded up or down.
+fn at_price(base: u64, p: P, up: bool) -> u64 {
+    let n = base as u128 * p.0 as u128;
+    let quote = match p.1 {
+        x if x >= 0 => n.checked_shl(x as u32).unwrap_or(u128::MAX),
+        x if x <= -127 => 0,
+        x => (n + if up { (1u128 << -x) - 1 } else { 0 }) >> -x,
+    };
+    u64::try_from(quote).unwrap_or(u64::MAX)
+}
+
+fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
+    format!(
+        "{} {label:<12} {}{} {unit}",
+        if front { "›" } else { " " },
+        text,
+        if front { "_" } else { "" }
+    )
+}
+
+/// The screen, as lines of text.
+pub fn lines(model: &Model) -> Vec<String> {
+    let mut out = Vec::new();
+    let tab = match model.screen {
+        Screen::Orders => 1,
+        Screen::Balances | Screen::Fund => 2,
+        Screen::History => 3,
+        _ => 0,
+    };
+    let tabs: Vec<String> = TABS
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            if at == tab {
+                format!("[{name}]")
+            } else {
+                format!(" {name} ")
+            }
+        })
+        .collect();
+    out.push(format!("Exchange   {}", tabs.join(" ")));
+    if !model.not_live.is_empty() {
+        out.push(format!("{NOT_LIVE}   r   Refresh"));
+    }
+    out.push(String::new());
+    let mark = |at: usize| if at == model.chosen { "›" } else { " " };
+    match model.screen {
+        Screen::Markets => {
+            out.push(format!(
+                "  {:<22} {:>14} {:>9} {:>18}",
+                "Market", "Price", "Today", "Volume"
+            ));
+            for (at, m) in model.markets.iter().enumerate() {
+                let px = Px::of(m);
+                let price = m
+                    .last
+                    .as_ref()
+                    .map(|p| places(&p.text, px.decimals))
+                    .unwrap_or_else(|| px.text((m.pool.1, m.pool.0)));
+                let today = match (&m.last, m.prev_close) {
+                    (Some(last), Some(prev)) => format!(
+                        "{:+.2}%",
+                        (last.value() / (prev.0 as f64 * 2f64.powi(prev.1)) - 1.0) * 100.0
+                    ),
+                    _ => "—".to_string(),
+                };
+                let volume = m
+                    .day
+                    .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.token_label(&m.base)))
+                    .unwrap_or_else(|| "—".into());
+                out.push(format!(
+                    "{} {:<22} {:>14} {:>9} {:>18}",
+                    mark(at),
+                    model.pair(m),
+                    price,
+                    today,
+                    volume
+                ));
+            }
+        }
+        Screen::Orders => {
+            if model.user.is_empty() {
+                out.push("  Sign in".into());
+            } else if model.orders.is_empty() && model.mine_known {
+                out.push("  No open orders".into());
+            }
+            if !model.orders.is_empty() {
+                out.push(format!(
+                    "  {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
+                    "Market", "Side", "Price", "Amount left", "To collect", "Expires"
+                ));
+            }
+            for (at, o) in model.orders.iter().enumerate() {
+                let Some(m) = model.row(o.market) else {
+                    continue;
+                };
+                let px = Px::of(m);
+                let sell = o.side == "SELL";
+                // (A bid's remaining is quote, an ask's base; what is to collect is the other.)
+                let (left, collect) = match sell {
+                    true => (
+                        format!(
+                            "{} {}",
+                            amount(o.remaining, px.bp, px.bp),
+                            model.token_label(&m.base)
+                        ),
+                        format!(
+                            "{} {}",
+                            amount(o.claimable, px.qp, px.qp),
+                            model.token_label(&m.quote)
+                        ),
+                    ),
+                    false => (
+                        format!(
+                            "{} {}",
+                            amount(o.remaining, px.qp, px.qp),
+                            model.token_label(&m.quote)
+                        ),
+                        format!(
+                            "{} {}",
+                            amount(o.claimable, px.bp, px.bp),
+                            model.token_label(&m.base)
+                        ),
+                    ),
+                };
+                let (ends, limit) = o
+                    .expires
+                    .map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
+                out.push(format!(
+                    "{} {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
+                    mark(at),
+                    model.pair(m),
+                    side_word(&o.side),
+                    px.grid(o.price),
+                    left,
+                    collect,
+                    ends
+                ));
+                if let Some(limit) = limit {
+                    out.push(format!("    {limit}"));
+                }
+            }
+            if let Some(o) = model.orders.get(model.chosen) {
+                out.push(String::new());
+                out.push(if o.auto == "DUE" {
+                    "  Enter   Cancel".into()
+                } else {
+                    "  c   Cancel".into()
+                });
+                match o.auto.as_str() {
+                    "ARMED" => out.push("  a   Ask me at that time".into()),
+                    "ASK" => out.push("  a   Cancel at that time".into()),
+                    _ => {}
+                }
+                if o.claimable > 0 {
+                    out.push("  l   Collect".into());
+                }
+            }
+        }
+        Screen::Balances => {
+            if model.user.is_empty() {
+                out.push("  Sign in".into());
+            } else {
+                out.push(format!(
+                    "  {:<20} {:>16} {:>16} {:>16} {:>16}",
+                    "Token", "Available", "In orders", "To collect", "In wallet"
+                ));
+                for (at, b) in model.balances.iter().enumerate() {
+                    let p = b.token.precision;
+                    let wallet = b
+                        .wallet
+                        .map(|w| amount(w, p, p))
+                        .unwrap_or_else(|| "—".into());
+                    out.push(format!(
+                        "{} {:<20} {:>16} {:>16} {:>16} {:>16}",
+                        mark(at),
+                        model.token_label(&b.token),
+                        amount(b.spot, p, p),
+                        amount(b.in_orders, p, p),
+                        amount(b.claimable, p, p),
+                        wallet
+                    ));
+                }
+                if !model.balances.is_empty() {
+                    out.push(String::new());
+                    out.push("  d   Deposit".into());
+                    out.push("  w   Withdraw".into());
+                }
+            }
+        }
+        Screen::Fund => {
+            let f = &model.fund;
+            let name = model.token_label(&f.token);
+            out.push(format!(
+                "  {} {name}",
+                if f.withdraw { "Withdraw" } else { "Deposit" }
+            ));
+            out.push(field("Amount", &f.amount, &name, true));
+            let have = if f.withdraw {
+                Some(model.spot(f.token.id))
+            } else {
+                model
+                    .balances
+                    .iter()
+                    .find(|b| b.token.id == f.token.id)
+                    .and_then(|b| b.wallet)
+            };
+            out.push(format!(
+                "  {:<12} {}",
+                if f.withdraw { "Available" } else { "In wallet" },
+                have.map(|h| format!("{} {name}", amount(h, f.token.precision, f.token.precision)))
+                    .unwrap_or_else(|| "—".into())
+            ));
+            out.push(String::new());
+            out.push(format!(
+                "  Enter   {}",
+                if f.withdraw { "Withdraw" } else { "Deposit" }
+            ));
+        }
+        Screen::History => {
+            if model.user.is_empty() {
+                out.push("  Sign in".into());
+            } else if model.history.is_empty() && model.history_known {
+                out.push("  No history yet".into());
+            }
+            if !model.history.is_empty() {
+                out.push(format!(
+                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
+                    "Time", "What", "Market", "Amount", "Price"
+                ));
+            }
+            for e in &model.history {
+                let token = model.token(e.token);
+                let market = e.market.and_then(|id| model.row(id));
+                let pair = market.map(|m| model.pair(m)).unwrap_or_default();
+                let signed = format!(
+                    "{}{} {}",
+                    if e.incoming { "+" } else { "−" },
+                    amount(e.amount, token.precision, token.precision),
+                    model.token_label(&token)
+                );
+                // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never
+                // the market's last price, never one level's. A line that is no trade has none.
+                let price = market
+                    .zip(e.avg)
+                    .map(|(m, avg)| Px::of(m).text(avg))
+                    .unwrap_or_else(|| "—".into());
+                out.push(format!(
+                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
+                    short_stamp(e.time),
+                    traded_word(e),
+                    pair,
+                    signed,
+                    price
+                ));
+            }
+        }
+        Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
+            None => out.push(if model.failed {
+                String::new()
+            } else {
+                "  …".into()
+            }),
+            Some(m) => match model.screen {
+                Screen::Market => market_lines(model, m, &mut out),
+                Screen::Order => order_lines(model, m, &mut out),
+                _ => pool_lines(model, m, &mut out),
+            },
+        },
+    }
+    if let Some((screen, why)) = model
+        .unread
+        .iter()
+        .find(|(screen, _)| *screen == model.screen)
+        .filter(|_| !model.user.is_empty())
+    {
+        out.push(String::new());
+        if *screen == Screen::History {
+            // THE HISTORY THAT COULD NOT BE READ, whatever failed the read: marked as a picture that is not
+            // live is, two words and the key that asks again, and never as an empty one. What the node said
+            // is not printed: it is no word of a person's, and the terminal has no place for details. (With
+            // "Not live" above, the key is said there.)
+            out.push(format!(
+                "  {NOT_AVAILABLE}{}",
+                if model.not_live.is_empty() {
+                    "   r   Refresh"
+                } else {
+                    ""
+                }
+            ));
+        } else {
+            out.push(format!("  {why}"));
+        }
+    }
+    if !model.message.is_empty() {
+        out.push(String::new());
+        out.push(format!("  {}", model.message));
+    }
+    out
+}
+
+fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
+    let px = Px::of(&m.row);
+    let (base, quote) = (
+        model.token_label(&m.row.base),
+        model.token_label(&m.row.quote),
+    );
+    out.push(format!("  {}", model.pair(&m.row)));
+    let last = m
+        .row
+        .last
+        .as_ref()
+        .map(|p| places(&p.text, px.decimals))
+        .unwrap_or_else(|| "—".into());
+    let mut top = format!("  Price {last} {quote}");
+    if let (Some(high), Some(low), Some(day)) = (&m.high, &m.low, m.row.day) {
+        top += &format!(
+            "   High {}   Low {}   Volume {} {base}",
+            places(high, px.decimals),
+            places(low, px.decimals),
+            amount(day.0, px.bp, 2)
+        );
+    }
+    out.push(top);
+    out.push(String::new());
+    out.push(format!("  Order book {:>14} {:>18}", "Price", "Amount"));
+    // Sellers above (the best nearest the middle), buyers below; an ask's remaining is base, a bid's quote.
+    let asks: Vec<&(String, P, u64)> = m
+        .book
+        .iter()
+        .filter(|l| l.0 == "SELL")
+        .take(BOOK_ROWS)
+        .collect();
+    let bids: Vec<&(String, P, u64)> = m
+        .book
+        .iter()
+        .filter(|l| l.0 == "BUY")
+        .take(BOOK_ROWS)
+        .collect();
+    out.push("  Sellers".into());
+    for l in asks.iter().rev() {
+        out.push(format!(
+            "             {:>14} {:>18}",
+            px.grid(l.1),
+            format!("{} {base}", amount(l.2, px.bp, px.bp))
+        ));
+    }
+    out.push("  Buyers".into());
+    for l in &bids {
+        out.push(format!(
+            "             {:>14} {:>18}",
+            px.grid(l.1),
+            format!("{} {quote}", amount(l.2, px.qp, px.qp))
+        ));
+    }
+    if m.book.is_empty() {
+        out.push("  No orders".into());
+    }
+    out.push(String::new());
+    out.push("  Trades".into());
+    if m.trades.is_empty() {
+        out.push("  No trades yet".into());
+    }
+    for (side, b, at, time) in &m.trades {
+        out.push(format!(
+            "    {}  {:<4} {:>14} {:>18}",
+            clock(*time),
+            side_word(side),
+            places(at, px.decimals),
+            amount(*b, px.bp, px.bp)
+        ));
+    }
+    out.push(String::new());
+    out.push("  b   Buy".into());
+    out.push("  s   Sell".into());
+    out.push("  p   Pool".into());
+}
+
+fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
+    let px = Px::of(&m.row);
+    let (base, quote) = (
+        model.token_label(&m.row.base),
+        model.token_label(&m.row.quote),
+    );
+    let f = &model.order;
+    out.push(format!(
+        "  {} {base}   {}   {}",
+        if f.sell { "Sell" } else { "Buy" },
+        if f.market {
+            " Limit  [Market]"
+        } else {
+            "[Limit]  Market "
+        },
+        match (f.market, f.post_only) {
+            (true, _) => "",
+            (false, true) => "Post only",
+            (false, false) => "Standard",
+        }
+    ));
+    out.push(field("Amount", &f.amount, &base, f.field == 0));
+    out.push(field(
+        if f.market { "Worst price" } else { "Price" },
+        &f.price,
+        &quote,
+        f.field == 1,
+    ));
+    let have = if f.sell {
+        model.spot(m.row.base.id)
+    } else {
+        model.spot(m.row.quote.id)
+    };
+    let have = match (model.user.is_empty(), f.sell) {
+        (true, _) => "—".to_string(),
+        (_, true) => format!("{} {base}", amount(have, px.bp, px.bp)),
+        (_, false) => format!("{} {quote}", amount(have, px.qp, px.qp)),
+    };
+    out.push(format!("  {:<12} {have}", "Available"));
+    if let Some(p) = f.parsed.as_ref().filter(|_| !f.market) {
+        out.push(format!("  {:<12} {}", "Rests at", p.shown));
+    }
+    if !f.market {
+        let (seconds, label) = EXPIRES[f.expires];
+        out.push(format!("  {:<12} {label}", "Expires"));
+        if seconds != 0 {
+            let (says, limit) = expiry_words("ARMED", model.now + seconds);
+            out.push(format!("  {:<12} {says} {}", "", limit.unwrap_or_default()));
+        }
+    }
+    if let Some(q) = &f.quoted {
+        // What trades now, and what the part that waits would trade for at its price
+        // (the page's sum: a buy pays it rounded up and the fee, a sell gets it rounded down).
+        let waits = q.rests_at.map_or(0, |p| at_price(q.rests, p, !f.sell));
+        let sum = if f.sell {
+            q.quote.saturating_add(waits)
+        } else {
+            q.quote.saturating_add(q.fee).saturating_add(waits)
+        };
+        if sum > 0 {
+            out.push(format!(
+                "  {:<12} {}{} {quote}",
+                if f.sell { "You get" } else { "You pay" },
+                if f.market { "≈ " } else { "" },
+                amount(sum, px.qp, px.qp)
+            ));
+        }
+        if q.fee > 0 {
+            out.push(format!(
+                "  {:<12} {}",
+                "Fee",
+                if f.sell {
+                    format!("{} {base}", amount(q.fee, px.bp, px.bp))
+                } else {
+                    format!("{} {quote}", amount(q.fee, px.qp, px.qp))
+                }
+            ));
+        }
+        if q.returned > 0 {
+            out.push(format!(
+                "  {:<12} {} {base}",
+                "Returned",
+                amount(q.returned, px.bp, px.bp)
+            ));
+        }
+        if let Some(why) = &q.refused {
+            out.push(format!("  {}", words(why)));
+        }
+    }
+    out.push(String::new());
+    out.push(format!("  Enter   {}", if f.sell { "Sell" } else { "Buy" }));
+    out.push(format!(
+        "  t   {}",
+        if f.market { "Limit" } else { "Market" }
+    ));
+    if !f.market {
+        out.push(format!(
+            "  k   {}",
+            if f.post_only { "Standard" } else { "Post only" }
+        ));
+        out.push(format!(
+            "  e   Expires: {}",
+            EXPIRES[(f.expires + 1) % EXPIRES.len()].1
+        ));
+    }
+}
+
+fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
+    let px = Px::of(&m.row);
+    let (base, quote) = (
+        model.token_label(&m.row.base),
+        model.token_label(&m.row.quote),
+    );
+    let f = &model.pool;
+    out.push(format!("  {}   Pool", model.pair(&m.row)));
+    out.push(format!(
+        "  {:<12} {} {base} + {} {quote}",
+        "Pool size",
+        amount(m.row.pool.0 + m.fees.0, px.bp, px.bp),
+        amount(m.row.pool.1 + m.fees.1, px.qp, px.qp)
+    ));
+    let mine = model.spot(m.row.share_token);
+    out.push(format!(
+        "  {:<12} {}",
+        "Your shares",
+        if model.user.is_empty() {
+            "—".to_string()
+        } else {
+            grouped(&mine.to_string())
+        }
+    ));
+    if mine > 0 && m.shares > 0 {
+        let part = |all: u64| ((all as u128) * (mine as u128) / (m.shares as u128)) as u64;
+        out.push(format!(
+            "  {:<12} {} {base} + {} {quote}",
+            "Your part",
+            amount(part(m.row.pool.0 + m.fees.0), px.bp, px.bp),
+            amount(part(m.row.pool.1 + m.fees.1), px.qp, px.qp)
+        ));
+    }
+    out.push(String::new());
+    if f.entering {
+        out.push("  Enter pool".into());
+        out.push(field("Amount", &f.base, &base, f.field == 0));
+        out.push(field("Amount", &f.quote, &quote, f.field == 1));
+        if let Some(e) = &f.entered {
+            out.push(format!(
+                "  {:<12} {}",
+                "Shares",
+                grouped(&e.shares.to_string())
+            ));
+            if e.returned != (0, 0) {
+                out.push(format!(
+                    "  {:<12} {} {base} + {} {quote}",
+                    "Returned",
+                    amount(e.returned.0, px.bp, px.bp),
+                    amount(e.returned.1, px.qp, px.qp)
+                ));
+            }
+            if let Some(why) = &e.refused {
+                out.push(format!("  {}", words(why)));
+            }
+        }
+        out.push(String::new());
+        out.push("  Enter   Enter pool".into());
+    } else if f.leaving {
+        out.push("  Exit pool".into());
+        out.push(field("Shares", &f.shares, "", true));
+        let shares = atoms(&f.shares, 0);
+        if shares > 0 && m.shares > 0 {
+            let part = |all: u64| {
+                ((all as u128) * (shares.min(m.shares) as u128) / (m.shares as u128)) as u64
+            };
+            out.push(format!(
+                "  {:<12} {} {base} + {} {quote}",
+                "You receive",
+                amount(part(m.row.pool.0 + m.fees.0), px.bp, px.bp),
+                amount(part(m.row.pool.1 + m.fees.1), px.qp, px.qp)
+            ));
+        }
+        out.push(String::new());
+        out.push("  Enter   Exit pool".into());
+    } else {
+        out.push("  e   Enter pool".into());
+        out.push("  x   Exit pool".into());
+    }
+}

@@ -1,0 +1,366 @@
+# `ex-model`: what the contract did not decide, and what the model does
+
+2026-12-18. Package A. The contract is `mocks/trade/build/` (`actions.md` with its change lists
+(2), (3) and (8), `live.md`, `STAGES.md`, `service.schema`, `tokens-contract.md`, `vectors/README.md`). Each entry
+below is a place where the text was silent or two readings were possible; the model takes the
+reading written here, the vectors hold it, and a build that reads otherwise differs at the vector
+named. Nothing here overrides the contract: if the contract is amended, the model and the vectors
+follow and the entry goes.
+
+## H2 2026-12-18: what below is no longer so (the old words are left where they stand)
+
+- **No `report`, no E8, no event 5.** Rule 13 (`report`), step E8 and `balanceChanged` are
+  removed from the model, the service and the vectors: a person's balance is the token
+  service's to say, read through the wallet's plugin. So in entries 6, 24, 25, 26 and in "The
+  event bound of `cancelAll`" every `balanceChanged`, E8 and `report` is gone: within an action
+  the model writes events 0, 1, 2, 4, 3, 6; `open` writes none; an action sends up to three
+  events fewer than the bounds say and `cancelAll` at most 65 (the bounds are left as upper
+  bounds, also in `tests/common/picture.rs`). The vector `events-report-config` of entry 28 is
+  `events-open-config`. "`report` is a step like any action of `ex`" in the vector format no
+  longer applies: there is no such step.
+- **`t` in `data`** (actions.md list (17)(i), added to entry 2): every transfer of an action
+  that trades carries `t`, the `seq` of its `traded`, numbered as entry 27 says; a transfer of
+  an action that does not trade has no `t`. The seq is taken before the action's first
+  transfer. Readings: a crossing `placeLimit` names the trade also in the placing of what
+  rests; an `enterPool` that converted names it in all its transfers. Planted fault
+  `TradeNotNamed` (family `history`); vector `history-two-takes-one-second` (a market with no
+  fee: a take wholly from a level, then in the same second an equal take wholly from the pool;
+  the two differ in nothing but `t`).
+- What event 5 held about balances is held by each vector's `final.rows` and by `sound()`
+  after every step of the stream.
+
+## Agreed with the service builder (through the coordinator)
+
+1. **Memo per kind of transfer** (`data.w`): place "Order placed", fill "Order filled", pay
+   "Payment for a trade", claim "Proceeds of an order", cancel "Order cancelled", enter "Pool
+   entry", exit "Pool exit", dust "Rounding to the pool". The memo is compared. `memo-format.md`
+   is a proposal (STAGES B27): when it is agreed, `Data::memo` and `vector::data` are the model's
+   one seam.
+2. **`data` of each transfer.** Integers are compared by value (a number or a decimal string).
+   `createMarket`: `w: enter` with `b`, `q` (the amounts) and no `f`. `enterPool`: `b`, `q` =
+   `paidIn`, and `f` always. Every leg of one take carries the take's TOTALS in `b`, `q`; the
+   payment to the pool carries `f` (all fees). In a `placeLimit`, `o` of every leg is the id of the
+   order that rests, `0` when none rests. `dust` has only `v`, `w`, `mk`. A claim's `b`, `q` are
+   what that claim paid (the proceeds, and the offered token returned when the order leaves).
+3. **`insufficient funds`** is decided by ONE read of SPOT(sender) before any transfer. A
+   standard `placeLimit` whose take part is funded but whose remainder cannot be funded is refused
+   whole (`place-refusals`).
+4. **`levels`** counts the level legs that traded, not pool legs. A level passed over (TS G1,
+   X2) counts toward `max_levels` and not in `levels` (`take-level-passed-over`,
+   `take-limit-passed-over`). `sold` / `bought` of `enterPool` are without the fee.
+5. **Closed generation.** `final_r`, `final_s` are frozen at the close; the figure that I2 sums is
+   the falling "left" figure (what the remaining orders can still take back).
+6. **UI events**, numbered 0 to 6 (list 8). Within one action the model writes: `marketCreated`,
+   `poolChanged`, every `levelChanged` (in the order the action first touched the generations),
+   every `orderChanged` (orders that remain by id, then orders that went), `traded`, then E8's
+   `balanceChanged` (base, quote, share token) and `configChanged`. Section 5 says only "the
+   order the builds already emit (TS)" for events 0 to 4: if the service emits them otherwise, a
+   driver compares the events of a step as a SET of events 0 to 4 followed by event 5 in order;
+   nothing in `live.md` depends on their order within an action (R-A).
+
+## The text did not decide
+
+7. **Order of the transfers of `claim` and `cancel`.** Claim: PAID to SPOT (proceeds), then LEVEL
+   to SPOT (what is left, only when the order leaves), then E5's dust. Cancel: LEVEL to SPOT, then
+   PAID to SPOT, then dust. `cancelAll`: the orders by ascending id, each as a cancel.
+   (`claim-bid-pinned`, `cancel-plain`, `cancel-all`.)
+8. **`fault: due` in `cancel` and `cancelAll`.** Rule 8 states the test for `claim`; a cancel pays
+   the same `claimable`, so the model tests it there too. Unreachable by actions; held by
+   `tests/hand.rs::a_claim_cannot_exceed_its_generations_due`.
+9. **`fault: spot`** is the refusal when a transfer would leave a spot row whose beneficiary is
+   not the sender (S1). ACCEPTED into the contract's reading (coordinator, list 8). Unreachable
+   by actions.
+10. **E5 only for a CLOSED generation** (ACCEPTED, list 8). When the last order leaves a closed generation, its `R`
+    and `due` left over go to the pot. An OPEN generation that becomes empty keeps the atoms of
+    `due` that rounding left (they are counted in `unclaimed` and in the PAID row) until that
+    generation closes and its last order leaves; a later joiner starts from the current `acc`, so
+    cannot claim them. They are never lost and never payable; I3 holds throughout. If the owner
+    wants them swept at once, E5 gains a case. (E5 itself: `paid-dust`, `claim-partial`.)
+11. **Unreachable branches kept.** "A remainder never crosses" (rule 6): after the take loop a
+    remainder at `back(limit)` cannot cross unless the level limit stopped the loop, and then
+    nothing rests (TS K1): `would cross` is reachable only for post only. TS 7's "open generation
+    with `S = 0` and `R > 0`": not reachable (the last order takes all of `R`). Both are coded,
+    neither has a vector.
+12. **A remainder that cannot join.** If joining would give 0 shares or overflow (TS A4, W6), the
+    open generation is closed and a new one opened (`place-nearly-empty`). If a NEW generation
+    cannot take it (amount under the minimum after the take): returned, not rested, `order = 0`
+    (`rest-under-minimum`).
+13. **Order of `take`'s end checks.** `filled too little` before `nothing done`: a take that did
+    nothing with `atLeast > 0` answers `filled too little` (`take-refusals` steps 10, 11).
+14. **`overflow` in post only** (the quote a bid must hold does not fit u64) is answered before
+    `insufficient funds` (`rounding-grid-top` step 4).
+15. **`enterPool` and `traded`** (list 8 overrides the earlier reading): an entry whose
+    conversion traded emits `traded` with `side` 0 when it bought base and 1 when it sold,
+    `base` = sold.base + bought.base, `quote` = sold.quote + bought.quote (without the fee),
+    `fee` the result's, `poolBase` the pool legs' base, `levels` the result's. An entry in the
+    pool's proportion emits none. (`events-enter-conversion`.)
+16. **`orderChanged`** is sent for the sender's order on place, claim, cancel; NOT for the makers
+    of a level that was traded with (their figures follow from `levelChanged`: T0, no work for
+    orders an action does not name).
+17. **Share token ids** are the next free token id of Tokens at `createMarket`; vectors with
+    several markets depend on it (`shares-market-on-share-token`).
+18. **`HolderRejected`.** Rule 3 says `createMarket` fails with Tokens' text when the issuer
+    denied `ex`. In the model that is met at `open` (rule 0), which is where `ex` first accepts
+    the token: a sender cannot hold a spot row of a token `ex` could not accept, so `createMarket`
+    never reaches the accept with funds behind it. The vector shows the refusal at `open`
+    (`rejected-listing` step 7). For a step whose refusal is Tokens' own
+    (`tokens.transfer`, and that one) a driver compares only THAT it was refused: the model's
+    Tokens texts (`NoDeposits`, `MayNotWithdraw`, `NotOpen`, `HolderRejected`) are placeholders.
+19. **A pool at the floor cannot trade.** With `X = MINX` exactly, every buy is `nothing done` and
+    the pool can only grow by a sell or an entry (`adv-first-inflation` starts at twice the floor
+    for that reason; `take-pool-minimum` holds the edge).
+20. **Share value.** `actions.md` states no case in which a share's value may fall, and the
+    model found none. What is checked after every action: `X * Y / T^2` on the RESERVES does not
+    fall, `FX / T` and `FY / T` do not fall, and `X * Y` does not fall while `T` is unchanged.
+    For the service's audit: the same product on the ROWS, `(X + FX) * (Y + FY) / T^2`, is not an
+    invariant (an entry mints on reserves and pot together and each is rounded apart); reserves
+    and pot are to be measured apart, as here.
+21. **`sidePoolOf`** (service.schema) is a query field; the model answers the queries the vectors
+    carry (`market.pool`, `book`, `audit`, `me.orders`) and has `Model::share_of` for it. No rule
+    of actions depends on it.
+22. **Twin markets.** Two vectors (`adv-sandwich-entry`, `adv-fee-enter-exit`) set "the same
+    pool, untouched" beside the attacked one. Rule 3 allows a second market on a pair with another
+    fee, so the twin has 1,001 ppm instead of 1,000; the tests compare only figures that the one
+    ppm cannot turn (and say so where it shows: the twin's fee on 4,985,069 is 4,991, not 4,986).
+
+## List (8), `live.md`: what the text did not decide
+
+23. **A closed generation's `R` and `S` in `levelChanged`.** `live.md` G8 says "a cancel changes
+    `R` and `S` of a closed generation and the other makers' remainders by rounding". In the
+    model (and in the Rust service: `order_figures` reads `r0`, `s`) the figures of a closed
+    generation are FROZEN at the close (TS A5): an order that leaves takes `floor(s * R / S)` of
+    the frozen figures and nobody else's remainder moves. So the event for a closed generation
+    carries the frozen `R`, `S`, the `acc`, and `open = false`; section 3's derivation holds with
+    exactly those (held for every maker after every step of the random stream: 50,562 figures,
+    13,769 of them in closed generations). The model still SENDS the event when an order leaves
+    a closed generation that remains (cancel, cancelAll, or a claim that removes the order), as
+    list (8) asks; it repeats the same values, which R-A allows. When the LAST order leaves, the
+    generation is swept (E5) and no `levelChanged` is sent: there is no generation to report, and
+    a pictured closed generation with no order of the person is not shown anywhere. If the owner
+    wants a closing "gone" event, it needs a value to carry (`R = 0, S = 0`?): not decided.
+24. **R-D's bound does not hold for `cancelAll`.** "One action emits at most `max_levels + 6`
+    events": `cancelAll` removes up to 32 orders, each with its `orderChanged` and its
+    generation's `levelChanged`, plus `poolChanged` and two `balanceChanged`: up to 67, whatever
+    `max_levels` is. Every other action is within the bound (checked on every step of the stream
+    and of every vector). The text wants "or `2 * CANCEL_ALL_MAX + 3` for `cancelAll`".
+25. **E8, "moved".** A token is reported when a transfer of the action went into or out of
+    SPOT(sender), even if the row ends where it began. Order: base, quote, share token of the
+    market the action names. A refused action emits nothing.
+26. **Rule 0 and E8 together.** `open` emits exactly one `balanceChanged` (rule 0), not a second
+    by E8 (it moves nothing). `report` for a row that is not open emits nothing and succeeds.
+27. **`seq` in the vectors.** The block is not in a vector. The model plays one block a step,
+    numbered from 1 (`Model::at_block`); the number within the block counts accepted actions that
+    emitted `traded`, over all markets. What a driver compares is in `vectors/README.md`.
+    Several trades in one block: `tests/live.rs::the_sequence_of_trades`.
+28. **`sidePoolOf`** in event 0: the market whose share token is this market's base, else the one
+    whose share token is its quote, else 0 (`events-report-config`).
+29. **Events 1 and 3 and list (9)'s aggregates.** `poolChanged` carries all of `X, Y, T, FX, FY`
+    after every action that changed any (pool size, share value and the pot follow from it);
+    `traded` carries `fee` in the asset paid (quote for side 0, base for side 1) with `side`, so
+    fees per interval can be summed per asset. Fees that do not come with a `traded` do not
+    exist: every fee is a take's, a placing's take part or an entry's conversion, and each emits
+    event 3 since list (8).
+
+## Tokens as it is on chain (from the service builder's run against the real Tokens)
+
+- A precision is at most 8; a token's whole supply fits a u64; a token that may be proxied keeps
+  take, freeze and cancel (none of the three settings). The model's ledger enforces all three
+  when a vector is set up (`Ledger::create`, `Ledger::issue`), so the writer cannot produce a
+  vector a chain cannot play. Restated for it: `create-precisions` (0, 6, 8),
+  `rounding-precision-8` (was `-18`), `rounding-grid-top` and `rounding-wide-product` (quote
+  precision 8; their edge is the size of the price and the width of N2's product, not the
+  precision), `rounding-wide-shares` (halved: supply 2^63 + 2^44), `rejected-listing` (the
+  proxied tokens have no settings).
+- Rule 3's proxy clause (`may_proxy & (TRANSFER | ACCEPT) = 0`) cannot be reached on chain by
+  itself. It is held in the model only: `rejected-proxy-rule` (marked `modelOnly`) and
+  `tests/live.rs::what_tokens_would_not_create`. N5 and N6 for precisions over 8 are dead text.
+
+## The vector format: additions to `vectors/README.md`
+
+- `note` (text, not compared): what the vector shows.
+- `modelOnly: "<why>"`: no chain driver plays the vector; see `vectors/README.md`.
+- `report` is a step like any action of `ex`.
+- Transfer: `memo` (compared), beside `data`.
+- `final.rows[]`: `terms` (the row's terms byte) beside `amount`.
+- Tokens of the setup: `flags` (1 unrecallable, 2 unfreezable, 4 uncancellable; `listable: true`
+  = 7, `false` = 0), `mayProxy` (1 transfer, 2 accept), `deniesEx` (the issuer denied `ex`).
+- Funds: `frozen: true` on a spot row.
+- Steps that are not actions of `ex`: `tokens.transfer` (`token`, `from`, `to`, `amount`; sent by
+  the step's sender) and `tokens.setReject` (`token`, `on`).
+- `final.queries` are written by the model for every market, level and account the vector
+  touched: a driver that has no query service skips them and compares `final.rows`.
+- A vector's family is the file name's prefix up to the first name part (`take-level-three` is of
+  `take-level`). The one file given by the contract, `pool-leg-pinned`, is of `take-pool`'s rule
+  and its own prefix.
+
+## Not modelled
+
+- Order expiry in any form (owner, list (3)): no `expires`, no time-driven work. `timeless` and
+  `adv-time` hold that no result depends on the block time.
+- Margin (mode 1): the three margin actions and `mode = 1` answer `margin not open`.
+- The query service beyond the four queries above; candles; transfer history.
+- `adv-rows` (a measurement of time against the number of rows) and `adv-paid` as a stream: they
+  are the stress driver's (package G). The model's part of `adv-paid` is `check_step`'s "an action
+  changes the rows of the one market it names".
+
+## Building
+
+The crate has no chain crate and no workspace of its own: it is excluded from `packages/user`,
+and cargo resolves it with that workspace's lock and target folder (member crates depend on it by
+path; the versions are those its own lock had; `model/Cargo.lock` is no longer read). The tree's `packages/.cargo/config.toml` builds for
+`wasm32-wasip1`, so host runs name the target:
+
+    cd packages/user/Ex/model
+    cargo test --offline --locked -p ex-model --target aarch64-apple-darwin
+    cargo run  --offline --locked -p ex-model --target aarch64-apple-darwin --bin ex-vec -- check ../vectors
+
+`ex-vec gen ../vectors` rewrites every file from `src/scenarios.rs`; `faults` and `coverage` are
+the two reports `vectors/README.md` asks of a driver. Without the default feature `vectors` the
+library has no dependency (the arithmetic of `math.rs` and `wide.rs` for a plugin's previews).
+
+## Contract list (11): `poolChanged.time`
+
+Event 1 is `poolChanged(market, X, Y, T, FX, FY, time)`; `time` is the block's time, the same
+value as `traded.time` of that block. In the model it is the step's `time`; a driver compares it
+as it compares `traded.time` (the time of the block the step was in). Planted fault
+`PoolEventNoTime` (family `events`): 71 of the 73 vectors fail with it. The contract's own example
+in `vectors/README.md` ("Format") still shows six fields.
+
+## Contract list (12): E5 for any generation, dust trades and `last`
+
+**(a) E5.** When the last order leaves a generation, OPEN or CLOSED, what is left of `R` and of
+`due` is swept to the fee pot and the generation is removed. Readings the text did not decide:
+
+- The generation NUMBER is not used again: the level keeps its counter, and the next order at
+  that level starts generation n + 1 (`claim-open-generation-swept`: 0, then 1). A build that
+  keeps the counter in a row it removes with the generation would start again at 0, and an event
+  of the old generation 0 applied late (R-A, "apply blind") would then overwrite the new one. The
+  contract should say where the counter lives; it is one small row a price level ever used.
+- The event of an emptied OPEN generation is `levelChanged(..., R = 0, S = 0, acc, open = false)`
+  with the generation's `acc` as it was. It takes the place of the generation's event in the
+  order first touched; no second event is sent for it. A CLOSED generation swept still sends none
+  (list 10), so a picture learns that an open generation is gone and does not learn it of a
+  closed one.
+- TS 7's "an open generation left with no share and something in R is closed" can no longer
+  happen: such a generation has no order and is swept.
+- A cancel that empties a generation now makes up to four transfers (the order's funds, its
+  proceeds, and the two sweeps), a `cancelAll` up to 128; its events are unchanged.
+- A claim cannot race the sweep: a generation is swept only when it has NO order, a claim of an
+  open generation never removes the order, and `claimable <= due` is tested before anything is
+  paid. Planted fault `OpenDustKept` (the rule before list 12; family `claim`).
+
+**(b) Dust trades.** `Market.last` is in the model (it is the index service's on a chain) and in
+`final.queries`. Reading of "under the N5 minimum": with `P` the grid price at or under
+`quote / base` of the trade, the trade is too small an order at `P` (`base < MINB(P)` or
+`quote_floor(base, P) = 0`); `math::trade_counts`. The candles are not in the model. Planted
+fault `DustSetsLast` (family `events`). What this does NOT close is in `stress/FINDINGS.md`: N5
+is a minimum in BASE units, so a trade of exactly the minimum still counts where the minimum is
+worth few quote atoms (20 base atoms at 1.0000 with base precision 4; ONE atom with base
+precision 0), and its rounding of up to 2 quote atoms still prints.
+
+**List (10) faults planted:** `ClosedEventNotFrozen` (a closed generation's event carrying what is
+left; `events-closed-generation` fails with it) and `EventsOutOfOrder` (`traded` before the
+levels and orders; 37 vectors fail with it).
+
+## Contract lists (13) and (14): `px`, the market's generation counter, the swept closed generation
+
+Parts of the list (12) section above are SUPERSEDED: (b) whole (`trade_counts` and the fault
+`DustSetsLast` are gone), "the level keeps its counter", and "a CLOSED generation swept still
+sends none".
+
+**(i) `px`.** `traded(market, side, base, quote, fee, poolBase, levels, px, time, seq)`;
+`Px { m: u32, x: i8 }`, `m * 2^x`, `2^31 <= m < 2^32`; `math::Px` with `floor(quote, base)`,
+`of_pool(X, Y)`, `of_grid(price)`, ordered by `x` then `m`. `Market.last: Option<Px>`.
+Planted fault `LastFromAmounts` (family `events`): `px` from the trade's quote / base.
+
+- **The exponent fits an i8.** A grid price has `x - 22`: -86 to 42. A pool of u64 reserves is
+  from just over 2^-64 to just under 2^64: -95 to 32. Typed in `tests/math.rs`
+  (`the_printed_price_by_hand`: 1/(2^64-1) is (2^31, -95); (2^64-1)/1 is (2^32-1, 32); the base
+  floor of precision 0 against all the quote is (2^32-1, 21)).
+- **The floor and the grid.** A grid price is exact, and a pool standing exactly on a grid price
+  prints that grid price's bytes (`a_grid_price_prints_exactly`). The floor alone therefore
+  never puts `last` a step from a grid price it equals. But a pool almost never stands ON a grid
+  price: a pool leg toward a limit stops at the last whole atom before it, so `px` after such a
+  leg is one or more steps of 2^-31 UNDER the grid price for a buy (and at or over it for a
+  sell, where the floor may then land exactly on it or a step under the true ratio). Seen in
+  `events-px-level-fill`: 100.2499999702 for a buy "to 100.25". A view must ROUND to its digits
+  (9 significant digits are safe: one step is 4.7e-10 of the price), never cut.
+- A decimal price that is no binary fraction is under itself by up to 2^-31: a pool of
+  105 : 100 prints m 2254857830 (1.05 * 2^31 = ...830.4). Same remedy.
+- Precision does not enter: `px` is in atoms per atom; a view scales by 10^(base precision -
+  quote precision).
+- **The text did not decide:** `market.poolPrice`, named by list 13, is not in `service.schema`;
+  the form is list 14's. For `enterPool` the pool's price is taken after the conversion, before
+  the entry's amounts are added. A take whose last filling leg is the pool prints the pool even
+  if it filled levels before.
+
+**(ii)** `Market.next_g`: one counter per market. Planted fault `GenerationPerLevel` (family
+`place`). No row is kept for an emptied level.
+
+**(iii)** A swept CLOSED generation sends one `levelChanged` R 0, S 0, open false. Planted fault
+`SweptClosedSilent` (family `events`).
+
+**The event bound of `cancelAll`, from the rules: 67.** It cancels at most 32 orders of one
+market (`CANCEL_ALL_MAX`). Each order: one `orderChanged` (32). Each generation an order was in:
+one `levelChanged`, whether it lives on or is swept, open or closed; at most one generation an
+order (32). One `poolChanged` if any sweep reached the fee pot (1). `balanceChanged` for the
+market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10. List 13 (iii)
+does not raise it: a swept closed generation now sends the one event an open one already sent.
+Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.
+
+## Rule 4b: the read `inProportion` (2026-12-19; numbered and worded in this tree)
+
+`actions.md` has no such rule. Another service enters a pool with both tokens "at the market's
+own ratio" in one transaction and must know the second amount before it pays in; rule 4 takes
+any proportion and SELLS an excess. The number 4b is this tree's (14 to 23 are stage 2's; 7b is
+the precedent), and so is the one new text, `not this market's token`, which is the text stage
+2's margin actions already refuse a token with.
+
+**`inProportion(market, token, amount) -> u64`**, by anybody, holding nothing:
+
+1. `no market`.
+2. `token` is neither the market's base nor its quote: `not this market's token`.
+3. `amount = 0`: `zero amount`.
+4. `G` and `O`: what the pool's ROWS hold of `token` and of the other token, reserve plus fee
+   pot (`Market::totals`, the one measure rule 4's conversion uses). The answer is
+   `ceil(amount * O / G)`, in 512 bits; `overflow` when it does not fit a u64.
+
+Nothing is written, sent or said (`check_step`: the state after it is the state before it).
+
+**What the answer is.** The least `other` with `amount * O <= other * G`: rule 4's first test
+read from the other side, "the GIVEN token is not in excess". The two are in proportion
+exactly, or the other token is over by less than one of its atoms.
+
+**No leg, whatever the book holds.** Rule 4 converts whole atoms of the token in excess and
+never past the proportion (`more` in `Run::enter`). With `E = other * G - amount * O < G`, a
+leg that gives up `s >= 1` atoms of the other token needs `E >= s * G` and more: none fits. So
+`enterPool(amount, answer)` (in the market's order) has `sold`, `bought`, `fee` and `levels`
+0, sends no `traded`, and its three transfers name no trade.
+
+**"The least amount that makes no leg" is NOT the rule, and would be no rule.** With one atom
+less the given token is in excess by at most what one atom of the other is worth; a leg must
+take in at least one whole atom of the other (a leg that is paid nothing is not made: the
+pool's `dy > 0`, a level's H2), which needs more than that excess. So one atom less makes no leg either, and
+"no leg" holds over a range of amounts whose lower end follows no formula. "Not in excess" is
+the statement rule 4 itself tests, and it has one answer.
+
+**What rule 4 does with the answer besides.** When `token` is the QUOTE and the answer is not
+exact, BASE is over by under an atom: rule 4 then looks at the bids, and a best bid that cannot
+buy an atom is closed and passed over (TS G1; one `levelChanged` each, `open = false`; they
+count toward `max_levels` and not in `levels`). From the base side the asks are looked at and
+nothing is touched. `proportion-at-a-level` holds both; `which_side_rule_4_finds_in_excess`
+(`tests/hand.rs`) uses such a bid to SEE on the real entry which side rule 4 found in excess,
+with the answer and with one atom less.
+
+**What comes back** (`returned`), with `T` shares before the entry and unless the shares reach
+the u64's end: of the given token less than `G / T + max(2, 2 * G / O)`, of the other less than
+`O / T + max(2, 1 + 2 * O / G)`. Under one share's price in that token, plus two atoms or what
+two atoms of the other token are worth in it. Each of the pool's four figures grows to exactly
+`ceil(old * (T + shares) / T)`: the price moves by that rounding and no more. An amount that
+does not pay for one share is rule 4's `too few shares` (`proportion-far-apart`: one atom of
+each while a pot holds something).
+
+**Held by:** `tests/proportion.rs` (the property against the model's own `enterPool` over
+states written down, with levels better than the pool on either side, and states reached by
+actions; the eight planted faults of family `proportion`, each found), `tests/hand.rs` (typed
+figures), the four `proportion-` vectors.

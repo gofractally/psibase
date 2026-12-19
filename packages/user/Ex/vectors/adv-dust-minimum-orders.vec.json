@@ -1,0 +1,1604 @@
+{
+  "v": 1,
+  "name": "adv-dust-minimum-orders",
+  "rules": ["6", "9", "N5", "N7"],
+  "note": "adv-dust: mallory puts a minimum order (13 atoms) on each of 40 grid positions above the pool to shorten takers' orders. A take is cut at max_levels = 32 levels, never fails, and fills each level at that level's own price and never past its limit; the rest of the order is returned, and a second take goes on from there. Mallory's orders fill at the prices she asked: no gain beyond that.",
+  "config": { "max_levels": 32 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["alice", "bob", "carol", "dave", "victor", "mallory"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "10000000000000" },
+    { "account": "carol", "token": 1, "spot": "10000000000000" },
+    { "account": "carol", "token": 2, "spot": "10000000000000" },
+    { "account": "dave", "token": 1, "spot": "10000000000000" },
+    { "account": "dave", "token": 2, "spot": "10000000000000" },
+    { "account": "victor", "token": 2, "spot": "10000000000000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" },
+    { "account": "mallory", "token": 1, "spot": "1000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "100000000000", "feePpm": 1000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "100000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 1000, 3, 4, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1001,
+      "sender": "victor",
+      "action": "open",
+      "args": { "token": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1002,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "801", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "1", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 801, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743009", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "1", 1, 1, 801, -3, 0, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1003,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "802", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "2", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 802, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743010", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 802, "x": -3, "o": "2" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 802, -3, 1, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "2", 1, 1, 802, -3, 1, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1004,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "803", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "3", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 803, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743011", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 803, "x": -3, "o": "3" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 803, -3, 2, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "3", 1, 1, 803, -3, 2, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1005,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "804", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "4", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 804, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743012", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 804, "x": -3, "o": "4" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 804, -3, 3, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "4", 1, 1, 804, -3, 3, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1006,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "805", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "5", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 805, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743013", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 805, "x": -3, "o": "5" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 805, -3, 4, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "5", 1, 1, 805, -3, 4, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1007,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "806", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "6", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 806, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743014", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 806, "x": -3, "o": "6" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 806, -3, 5, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "6", 1, 1, 806, -3, 5, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1008,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "807", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "7", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 807, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743015", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 807, "x": -3, "o": "7" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 807, -3, 6, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "7", 1, 1, 807, -3, 6, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1009,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "808", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "8", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 808, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743016", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 808, "x": -3, "o": "8" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 808, -3, 7, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "8", 1, 1, 808, -3, 7, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1010,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "809", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "9", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 809, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743017", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 809, "x": -3, "o": "9" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 809, -3, 8, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "9", 1, 1, 809, -3, 8, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1011,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "810", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "10", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 810, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743018", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 810, "x": -3, "o": "10" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 810, -3, 9, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "10", 1, 1, 810, -3, 9, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1012,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "811", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "11", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 811, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743019", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 811, "x": -3, "o": "11" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 811, -3, 10, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "11", 1, 1, 811, -3, 10, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1013,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "812", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "12", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 812, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743020", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 812, "x": -3, "o": "12" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 812, -3, 11, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "12", 1, 1, 812, -3, 11, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1014,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "813", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "13", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 813, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743021", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 813, "x": -3, "o": "13" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 813, -3, 12, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "13", 1, 1, 813, -3, 12, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1015,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "814", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "14", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 814, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743022", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 814, "x": -3, "o": "14" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 814, -3, 13, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "14", 1, 1, 814, -3, 13, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1016,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "815", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "15", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 815, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743023", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 815, "x": -3, "o": "15" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 815, -3, 14, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "15", 1, 1, 815, -3, 14, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "816", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "16", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 816, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743024", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 816, "x": -3, "o": "16" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 816, -3, 15, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "16", 1, 1, 816, -3, 15, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1018,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "817", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "17", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 817, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743025", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 817, "x": -3, "o": "17" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 817, -3, 16, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "17", 1, 1, 817, -3, 16, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1019,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "818", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "18", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 818, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743026", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 818, "x": -3, "o": "18" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 818, -3, 17, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "18", 1, 1, 818, -3, 17, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1020,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "819", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "19", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 819, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743027", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 819, "x": -3, "o": "19" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 819, -3, 18, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "19", 1, 1, 819, -3, 18, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1021,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "820", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "20", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 820, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743028", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 820, "x": -3, "o": "20" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 820, -3, 19, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "20", 1, 1, 820, -3, 19, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1022,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "821", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "21", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 821, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743029", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 821, "x": -3, "o": "21" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 821, -3, 20, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "21", 1, 1, 821, -3, 20, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1023,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "822", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "22", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 822, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743030", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 822, "x": -3, "o": "22" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 822, -3, 21, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "22", 1, 1, 822, -3, 21, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1024,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "823", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "23", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 823, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743031", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 823, "x": -3, "o": "23" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 823, -3, 22, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "23", 1, 1, 823, -3, 22, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1025,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "824", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "24", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 824, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743032", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 824, "x": -3, "o": "24" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 824, -3, 23, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "24", 1, 1, 824, -3, 23, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1026,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "825", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "25", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 825, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743033", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 825, "x": -3, "o": "25" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 825, -3, 24, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "25", 1, 1, 825, -3, 24, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1027,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "826", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "26", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 826, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743034", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 826, "x": -3, "o": "26" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 826, -3, 25, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "26", 1, 1, 826, -3, 25, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1028,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "827", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "27", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 827, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743035", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 827, "x": -3, "o": "27" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 827, -3, 26, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "27", 1, 1, 827, -3, 26, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1029,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "828", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "28", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 828, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743036", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 828, "x": -3, "o": "28" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 828, -3, 27, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "28", 1, 1, 828, -3, 27, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1030,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "829", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "29", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 829, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743037", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 829, "x": -3, "o": "29" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 829, -3, 28, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "29", 1, 1, 829, -3, 28, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1031,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "830", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "30", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 830, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743038", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 830, "x": -3, "o": "30" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 830, -3, 29, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "30", 1, 1, 830, -3, 29, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1032,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "831", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "31", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 831, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743039", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 831, "x": -3, "o": "31" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 831, -3, 30, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "31", 1, 1, 831, -3, 30, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1033,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "832", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "32", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 832, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743040", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 832, "x": -3, "o": "32" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 832, -3, 31, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "32", 1, 1, 832, -3, 31, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1034,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "833", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "33", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 833, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743041", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 833, "x": -3, "o": "33" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 833, -3, 32, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "33", 1, 1, 833, -3, 32, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1035,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "834", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "34", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 834, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743042", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 834, "x": -3, "o": "34" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 834, -3, 33, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "34", 1, 1, 834, -3, 33, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1036,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "835", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "35", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 835, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743043", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 835, "x": -3, "o": "35" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 835, -3, 34, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "35", 1, 1, 835, -3, 34, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1037,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "836", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "36", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 836, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743044", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 836, "x": -3, "o": "36" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 836, -3, 35, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "36", 1, 1, 836, -3, 35, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1038,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "837", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "37", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 837, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743045", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 837, "x": -3, "o": "37" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 837, -3, 36, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "37", 1, 1, 837, -3, 36, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1039,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "838", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "38", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 838, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743046", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 838, "x": -3, "o": "38" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 838, -3, 37, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "38", 1, 1, 838, -3, 37, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1040,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "839", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "39", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 839, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743047", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 839, "x": -3, "o": "39" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 839, -3, 38, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "39", 1, 1, 839, -3, 38, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1041,
+      "sender": "mallory",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "13", "limit": { "quote": "840", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "40", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 840, "x": -3 }, "rested": "13", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallory.16.0", "to": "ex.ex.19.4315743048", "amount": "13", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 840, "x": -3, "o": "40" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 840, -3, 39, "13", "13", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallory", "40", 1, 1, 840, -3, 39, "13", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1042,
+      "sender": "victor",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "19419740", "quote": "1980432731", "fee": "1980471", "levels": 32 },
+        "transfers": [
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982370730", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "f": "1980471", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "980580676", "101980390259", "1000000000", "0", "1980471", 1042]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "0", "13", "1847512367997679708002", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 802, -3, 1, "0", "13", "1850350328624404254404", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 803, -3, 2, "0", "13", "1851769308937766527606", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 804, -3, 3, "0", "13", "1854607269564491074008", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 805, -3, 4, "0", "13", "1857445230191215620411", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 806, -3, 5, "0", "13", "1858864210504577893612", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 807, -3, 6, "0", "13", "1861702171131302440014", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 808, -3, 7, "0", "13", "1863121151444664713216", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 809, -3, 8, "0", "13", "1865959112071389259618", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 810, -3, 9, "0", "13", "1868797072698113806020", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 811, -3, 10, "0", "13", "1870216053011476079222", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 812, -3, 11, "0", "13", "1873054013638200625624", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 813, -3, 12, "0", "13", "1875891974264925172027", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 814, -3, 13, "0", "13", "1877310954578287445228", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 815, -3, 14, "0", "13", "1880148915205011991630", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 816, -3, 15, "0", "13", "1881567895518374264832", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 817, -3, 16, "0", "13", "1884405856145098811234", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 818, -3, 17, "0", "13", "1887243816771823357636", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 819, -3, 18, "0", "13", "1888662797085185630838", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 820, -3, 19, "0", "13", "1891500757711910177240", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 821, -3, 20, "0", "13", "1894338718338634723643", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 822, -3, 21, "0", "13", "1895757698651996996844", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 823, -3, 22, "0", "13", "1898595659278721543246", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 824, -3, 23, "0", "13", "1900014639592083816448", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 825, -3, 24, "0", "13", "1902852600218808362850", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 826, -3, 25, "0", "13", "1905690560845532909252", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 827, -3, 26, "0", "13", "1907109541158895182454", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 828, -3, 27, "0", "13", "1909947501785619728856", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 829, -3, 28, "0", "13", "1912785462412344275259", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 830, -3, 29, "0", "13", "1914204442725706548460", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 831, -3, 30, "0", "13", "1917042403352431094862", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 832, -3, 31, "0", "13", "1918461383665793368064", false]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "19419740",
+              "1980432731",
+              "1980471",
+              "19419324",
+              32,
+              { "m": 3489660928, "x": -25 },
+              1042,
+              "184683593728"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1043,
+      "sender": "victor",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "37771738", "quote": "4085637775", "fee": "4085647", "levels": 8 },
+        "transfers": [
+          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089712544", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "f": "4085647", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "942809042", "106066017156", "1000000000", "0", "6066118", 1043]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 833, -3, 32, "0", "13", "1921299344292517914466", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 834, -3, 33, "0", "13", "1924137304919242460868", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 835, -3, 34, "0", "13", "1925556285232604734070", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 836, -3, 35, "0", "13", "1928394245859329280472", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 837, -3, 36, "0", "13", "1931232206486053826875", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 838, -3, 37, "0", "13", "1932651186799416100076", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 839, -3, 38, "0", "13", "1935489147426140646478", false]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 840, -3, 39, "0", "13", "1936908127739502919680", false]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "37771738",
+              "4085637775",
+              "4085647",
+              "37771634",
+              8,
+              { "m": 3774873597, "x": -25 },
+              1043,
+              "188978561024"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1044,
+      "sender": "victor",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "limit": { "quote": "900", "base": "8" }, "kind": 0 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "41", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 900, "x": -3 }, "rested": "400000000", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.19.4298965892", "amount": "45000000000", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 900, "x": -3, "o": "41" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 900, -3, 40, "45000000000", "45000000000", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["victor", "41", 1, 0, 900, -3, 40, "45000000000", "0", "0", 0, true]
+          }
+        ]
+      }
+    }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "942809042", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "106072083274", "terms": 33 },
+      { "address": "ex.ex.19.4298965892", "token": 2, "amount": "45000000000", "terms": 1 },
+      { "address": "ex.ex.22.1", "token": 2, "amount": "53350", "terms": 33 },
+      { "address": "ex.mallory.16.0", "token": 1, "amount": "39480", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 1, "amount": "57191478", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 2, "amount": "9948927863376", "terms": 35 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "942809042", "quote": "106066017156", "feeBase": "0", "feeQuote": "6066118", "shares": "1000000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "m": 3774873597, "x": -25 } }
+          }
+        }
+      },
+      {
+        "query": "public { book(market: 1, side: BUY) { edges { node { side price { m x } generation remaining shares acc } } } }",
+        "answer": {
+          "public": {
+            "book": {
+              "edges": [
+                {
+                  "node": { "side": "BUY", "price": { "m": 900, "x": -3 }, "generation": 40, "remaining": "45000000000", "shares": "45000000000", "acc": "0" }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "53350" }, "unclaimed": { "base": "0", "quote": "53350" }, "held": { "base": "0", "quote": "53350" }, "complete": true }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"mallory\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                {
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1301", "open": false }
+                },
+                {
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 1, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1303", "open": false }
+                },
+                {
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 2, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1304", "open": false }
+                },
+                {
+                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 3, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1306", "open": false }
+                },
+                {
+                  "node": { "id": "5", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 805, "x": -3 }, "generation": 4, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1308", "open": false }
+                },
+                {
+                  "node": { "id": "6", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 806, "x": -3 }, "generation": 5, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1309", "open": false }
+                },
+                {
+                  "node": { "id": "7", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 807, "x": -3 }, "generation": 6, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1311", "open": false }
+                },
+                {
+                  "node": { "id": "8", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 808, "x": -3 }, "generation": 7, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1313", "open": false }
+                },
+                {
+                  "node": { "id": "9", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 809, "x": -3 }, "generation": 8, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1314", "open": false }
+                },
+                {
+                  "node": { "id": "10", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 810, "x": -3 }, "generation": 9, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1316", "open": false }
+                },
+                {
+                  "node": { "id": "11", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 811, "x": -3 }, "generation": 10, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1317", "open": false }
+                },
+                {
+                  "node": { "id": "12", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 812, "x": -3 }, "generation": 11, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1319", "open": false }
+                },
+                {
+                  "node": { "id": "13", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 813, "x": -3 }, "generation": 12, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1321", "open": false }
+                },
+                {
+                  "node": { "id": "14", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 814, "x": -3 }, "generation": 13, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1322", "open": false }
+                },
+                {
+                  "node": { "id": "15", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 815, "x": -3 }, "generation": 14, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1324", "open": false }
+                },
+                {
+                  "node": { "id": "16", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 816, "x": -3 }, "generation": 15, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1326", "open": false }
+                },
+                {
+                  "node": { "id": "17", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 817, "x": -3 }, "generation": 16, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1327", "open": false }
+                },
+                {
+                  "node": { "id": "18", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 818, "x": -3 }, "generation": 17, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1329", "open": false }
+                },
+                {
+                  "node": { "id": "19", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 819, "x": -3 }, "generation": 18, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1330", "open": false }
+                },
+                {
+                  "node": { "id": "20", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 820, "x": -3 }, "generation": 19, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1332", "open": false }
+                },
+                {
+                  "node": { "id": "21", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 821, "x": -3 }, "generation": 20, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1334", "open": false }
+                },
+                {
+                  "node": { "id": "22", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 822, "x": -3 }, "generation": 21, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1335", "open": false }
+                },
+                {
+                  "node": { "id": "23", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 823, "x": -3 }, "generation": 22, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1337", "open": false }
+                },
+                {
+                  "node": { "id": "24", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 824, "x": -3 }, "generation": 23, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1339", "open": false }
+                },
+                {
+                  "node": { "id": "25", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 825, "x": -3 }, "generation": 24, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1340", "open": false }
+                },
+                {
+                  "node": { "id": "26", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 826, "x": -3 }, "generation": 25, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1342", "open": false }
+                },
+                {
+                  "node": { "id": "27", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 827, "x": -3 }, "generation": 26, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1343", "open": false }
+                },
+                {
+                  "node": { "id": "28", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 828, "x": -3 }, "generation": 27, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1345", "open": false }
+                },
+                {
+                  "node": { "id": "29", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 829, "x": -3 }, "generation": 28, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1347", "open": false }
+                },
+                {
+                  "node": { "id": "30", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 830, "x": -3 }, "generation": 29, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1348", "open": false }
+                },
+                {
+                  "node": { "id": "31", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 831, "x": -3 }, "generation": 30, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1350", "open": false }
+                },
+                {
+                  "node": { "id": "32", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 832, "x": -3 }, "generation": 31, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1352", "open": false }
+                },
+                {
+                  "node": { "id": "33", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 833, "x": -3 }, "generation": 32, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1353", "open": false }
+                },
+                {
+                  "node": { "id": "34", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 834, "x": -3 }, "generation": 33, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1355", "open": false }
+                },
+                {
+                  "node": { "id": "35", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 835, "x": -3 }, "generation": 34, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1356", "open": false }
+                },
+                {
+                  "node": { "id": "36", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 836, "x": -3 }, "generation": 35, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1358", "open": false }
+                },
+                {
+                  "node": { "id": "37", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 837, "x": -3 }, "generation": 36, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1360", "open": false }
+                },
+                {
+                  "node": { "id": "38", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 838, "x": -3 }, "generation": 37, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1361", "open": false }
+                },
+                {
+                  "node": { "id": "39", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 839, "x": -3 }, "generation": 38, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1363", "open": false }
+                },
+                {
+                  "node": { "id": "40", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 840, "x": -3 }, "generation": 39, "shares": "13", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "1365", "open": false }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"victor\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                {
+                  "node": { "id": "41", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 900, "x": -3 }, "generation": 40, "shares": "45000000000", "acc0": "0", "taken": "0", "remaining": "45000000000", "claimable": "0", "open": true }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}
