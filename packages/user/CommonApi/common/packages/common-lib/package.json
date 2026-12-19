@@ -53,7 +53,7 @@
         "prettier": "^3.2.5",
         "prettier-plugin-tailwindcss": "^0.5.13",
         "typescript": "^5.7.3",
-        "vite": "^5.4.1",
+        "vite": "^6.4.6",
         "vite-plugin-dts": "^4.5.0"
     },
     "dependencies": {
