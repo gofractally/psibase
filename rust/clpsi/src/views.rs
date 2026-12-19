@@ -119,7 +119,6 @@ impl Views {
         self.hand(seat, app, login);
     }
 
-    #[cfg(test)]
     pub fn has(&self, seat: SeatId, app: &str) -> bool {
         self.running
             .get(&(seat, app.to_string()))
