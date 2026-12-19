@@ -251,29 +251,7 @@ const u64le = (v) => {
     return b;
 };
 const H = (chainId, purpose, ...fields) => sha512(Buffer.from([3, 0, 0, 0, purpose]), chainId, ...fields);
-/** As psibase::AccountNumber. */
-const accountNumber = (name) => {
-    const tail = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < 10; ++i) {
-        const withoutSep = 36n * tail[i - 1].withSep;
-        tail.push({ withoutSep, withSep: tail[i - 1].withoutSep + withoutSep + 1n });
-    }
-    let result = 0n;
-    let maxlen = 10;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = ch === "-" ? 0n : ch <= "9" ? BigInt(ch.charCodeAt(0) - 48 + 1) : BigInt(ch.charCodeAt(0) - 97 + 11);
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    return result << 8n;
-};
+import { accountNumber } from "../../../shared-ui/lib/account-codec.ts";
 
 /** What the account's passkey gave when the account was made (hex). */
 let firstSecret = "";
@@ -287,7 +265,9 @@ const searchStorage = async () => {
     const account = u64le(accountNumber(A));
     const answer = Buffer.from(firstSecret, "hex");
     if (answer.length !== 32) throw new Error(`the passkey's answer is ${answer.length} bytes: it is 32`);
-    // (The secret everything is made of: the answer made 64 bytes. Vault ui/src/passkey/account-keys.ts `widened`.)
+    // (W, the passkey's secret: the answer made 64 bytes, of which this network's root is H(1, W). Vault
+    // ui/src/passkey/account-keys.ts `widened`, `rootFrom`. Only a passkey's root is made so: a secret key typed in a
+    // passkey's place, and a passkey's password, are the root as they are.)
     const secret = sha512(Buffer.from("psibase/vault/passkey-secret/v1\n"), answer);
     const rootKey = H(chainId, 1, secret);
     const guestSeed = H(chainId, 2, rootKey);
@@ -550,7 +530,7 @@ await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to
     const note = (f) => f === page.mainFrame() && been.push(f.url());
     page.on("framenavigated", note);
     // Entering an app as ${A} is a login, which ${A}'s key signs.
-    await continueAs("exchange", A);
+    await continueAs("profiles", A);
     await page.waitForURL((u) => u.origin === VAULT && u.pathname === "/passkey.html", { timeout: T });
     const asked = new URL(page.url()).searchParams;
     check(asked.get("do") === "vault" && asked.get("account") === A, `the vault's page was opened as ${page.url()}`);
@@ -562,12 +542,12 @@ await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to
     await page.click("#act");
     await page.waitForURL((u) => u.origin === SUPERVISOR && u.searchParams.get("step") === "account", { timeout: T });
     check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
-    check((await sessionSub(`exchange.${root}`)) === undefined, "the app was entered while the vault was locked");
+    check((await sessionSub(`profiles.${root}`)) === undefined, "the app was entered while the vault was locked");
     await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
-    await page.waitForURL((u) => u.host === `exchange.${root}` && u.pathname === "/", { timeout: T });
+    await page.waitForURL((u) => u.host === `profiles.${root}` && u.pathname === "/", { timeout: T });
     await page.waitForLoadState("load");
     page.off("framenavigated", note);
-    check((await sessionSub(`exchange.${root}`)) === A, `the app's session is ${await sessionSub(`exchange.${root}`)}`);
+    check((await sessionSub(`profiles.${root}`)) === A, `the app's session is ${await sessionSub(`profiles.${root}`)}`);
     check(prompts() === 1, `the passkey was asked for ${prompts()} times in all`);
     // Back at the demo app, for what follows.
     await page.goto(`${DEMO}/`);

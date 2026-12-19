@@ -92,13 +92,15 @@ portable across devices, everything must derive from it."
 
 **What is so now.** `P = H(8, root, account)`, its leading 32 bytes
 (`passkey/account-keys.ts` `vaultSecretOf`; suite 3, gofractally/psibase#2554:
-`H` is SHA-512, the root is `H(1, W)`, 64 bytes, where W is the 64-byte
-secret everything is made of: for a passkey,
+`H` is SHA-512 with the network's id in it, and the root is the 64 bytes
+everything of one person on one network is made of: for a passkey,
+`H(1, W)`, where W is
 `SHA-512("psibase/vault/passkey-secret/v1\n" || answer)` of its one PRF
-answer of 32 bytes, with no network in it; a secret key typed in a passkey's
-place is W as it is, 128 hex characters; and a passkey without PRF works
-with a password of 64 random bytes that is W as it is,
-`passkey/fallback.ts`).
+answer of 32 bytes, with no network in W; a secret key typed in a passkey's
+place is the root itself as it is, 128 hex characters, so a secret key is of
+one network, and the secret key shown for a passkey is its root here; and a
+passkey without PRF works with a password of 64 random bytes that is the
+root as it is, `passkey/fallback.ts`).
 P is made where the wrap key is made, while the passkey's prompt is up, and
 wiped with it: there is no prompt more than there was.
 

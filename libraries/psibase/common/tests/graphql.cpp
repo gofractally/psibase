@@ -492,7 +492,7 @@ TEST_CASE("graphql: pages of a table index", "[graphql]")
    // A bound that is the first element of the key: `gt` skips, and `le`
    // includes, every row that starts with it
    CHECK(run("{ byOwner(gt: \"alice\") { edges { node { id owner } } } }") == R"({"data":{"byOwner":{"edges":[{"node":{"id":2,"owner":"bob"}},{"node":{"id":4,"owner":"bob"}},{"node":{"id":6,"owner":"bob"}}]}}})");
-   CHECK(run("{ byOwner(le: \"alice\", last: 1) { edges { node { id owner } cursor } } }") == R"({"data":{"byOwner":{"edges":[{"node":{"id":5,"owner":"alice"},"cursor":"04DFAE831B2AB80000000005"}]}}})");
+   CHECK(run("{ byOwner(le: \"alice\", last: 1) { edges { node { id owner } cursor } } }") == R"({"data":{"byOwner":{"edges":[{"node":{"id":5,"owner":"alice"},"cursor":"09178F000000000000000005"}]}}})");
    // Transformed rows, with a page size limit of 2
    CHECK(run("{ shown { edges { node { id text } } pageInfo { hasNextPage endCursor } } }") == R"({"data":{"shown":{"edges":[{"node":{"id":1,"text":"item n1"}},{"node":{"id":2,"text":"item n2"}}],"pageInfo":{"hasNextPage":true,"endCursor":"00000002"}}}})");
    CHECK(run("{ shown(first: 5, after: \"00000004\") { edges { node { id text } } pageInfo { hasNextPage } } }") == R"({"data":{"shown":{"edges":[{"node":{"id":5,"text":"item n5"}},{"node":{"id":6,"text":"item n6"}}],"pageInfo":{"hasNextPage":false}}}})");

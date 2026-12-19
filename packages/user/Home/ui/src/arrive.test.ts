@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -310,6 +310,40 @@ describe("a second request for an app while the store is being asked about it", 
     });
 });
 
+describe("an answer that comes late takes the person nowhere they have left", () => {
+    // (main.ts `show`: what waits for the store's answer about an app is kept with where the person asked from.)
+    const waits = (by: { asker?: string; how?: "pressed" | "removed" }, front: string | undefined) => {
+        const asked = askedOnce<{ path: string } & ReturnType<typeof askedFrom>>();
+        asked.want("accounts", { path: "/alice1/profile", ...askedFrom(by, front) });
+        return asked.take("accounts")!;
+    };
+    it("a press on the dock's own menu with an app in front: the page is shown after the answer", () => {
+        // THE FAULT THIS HOLDS: "Account settings" pressed over Profiles did nothing the first time.
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "profiles")).toBe(true);
+        // (And from the desktop, as before.)
+        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), undefined)).toBe(true);
+    });
+    it("the person went elsewhere before the answer: they are not taken away from there", () => {
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), undefined)).toBe(false);
+        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), "forum")).toBe(false);
+    });
+    it("another app's page asked: only while that app is in front, whatever was in front at the asking", () => {
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "shop")).toBe(true);
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), undefined)).toBe(false);
+        // (An app that is not in front asked: the app in front is not what it may take the person from.)
+        expect(stillWhereAsked(waits({ asker: "shop" }, "forum"), "forum")).toBe(false);
+        // (Its saying "pressed" is not the person's press on the dock.)
+        expect(stillWhereAsked(waits({ asker: "shop", how: "pressed" }, "forum"), "forum")).toBe(false);
+    });
+    it("an address, or the app leaving the list: only while no app is in front", () => {
+        expect(stillWhereAsked(waits({}, undefined), undefined)).toBe(true);
+        expect(stillWhereAsked(waits({}, "forum"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ how: "removed" }, "forum"), "forum")).toBe(false);
+    });
+});
+
 describe("no app is framed from this device's copy of the list", () => {
     it("an app waits for the store's answer, whatever the device's copy says of it", () => {
         expect(waitsForStore("forum", false)).toBe(true);
@@ -414,8 +448,10 @@ describe("the dock's line and press for an address it frames nothing for (strayW
     it("A NAME NO ACCOUNT CAN HAVE, by the chain's own rule (the library's codec): too long, or not a name; a name an account can have is one", async () => {
         const { mayBeAccount } = await import("./arrive");
         const { accountNumber } = await import("../../../CommonApi/common/packages/common-lib/src/account-number");
-        // (The dock's own pattern for an address lets 18 characters through; the chain's names are shorter.)
-        expect(mayBeAccount("nosuchappwwwg", accountNumber)).toBe(false);
+        // (A name is at most 24 characters, of labels joined by single hyphens.)
+        expect(mayBeAccount("a".repeat(25), accountNumber)).toBe(false);
+        expect(mayBeAccount("no--such", accountNumber)).toBe(false);
+        expect(mayBeAccount("nosuchappwwwg", accountNumber)).toBe(true);
         expect(mayBeAccount("genesis", accountNumber)).toBe(true);
         expect(mayBeAccount("nosuch12", accountNumber)).toBe(true);
         expect(mayBeAccount("x-admin", accountNumber)).toBe(true);

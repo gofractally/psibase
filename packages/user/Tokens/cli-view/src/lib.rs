@@ -570,7 +570,9 @@ async fn load_names() {
                         .flat_map(|t| t.shown.names.clone())
                         .chain(w.activity.rows.iter().flat_map(|a| a.names.clone()));
                     let mut wanted = shown.filter(|account| {
-                        !account.is_empty() && *account != me && !w.names.contains_key(account)
+                        !account.is_empty()
+                            && !api::same_account(account, &me)
+                            && !w.names.contains_key(account)
                     });
                     wanted.next()
                 });

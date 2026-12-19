@@ -1,7 +1,7 @@
 # The read grant: an app reads the user's balances and accepted tokens, on the device
 
 An example of two apps cooperating on the client side, in the manner of OAuth: an
-app's client plugin (the exchange is the first) asks the tokens client plugin for
+app's client plugin (an exchange, for one) asks the tokens client plugin for
 permission to read the user's balances and accepted tokens; the user is asked once and
 decides; the app then uses them on the device (showing the markets that apply to the
 user, filling a deposit form with the user's maximum). Nothing is added to the chain
@@ -121,7 +121,7 @@ forget the answer.
 
 ## The legacy plugin
 
-An app that has only a legacy plugin (Escrow today; Exchange has both kinds) has one
+An app that has only a legacy plugin (Escrow today) has one
 read there: `helpers.acceptance(token-id) -> none | accepted | rejected`, behind the
 legacy permissions prompt (the user allows the app once). It has no list of accepted
 tokens and no balances beyond what `helpers.get-user-balances` already gave under the

@@ -1,0 +1,30 @@
+<!doctype html>
+<!--
+    Activity: the page of the `activity` app, at activity.<network>, drawn in Home's frame.
+    It shows the person the log their supervisor keeps of what this device sent as them, and what the network
+    answered. It has no service and no plugin: the supervisor hands the log to an app the person gave leave
+    (packages/user/Supervisor/ui/src/host/signed-reader.ts). Plain files: no bundler.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host, asked through Home's frame. -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Activity</title>
+        <link rel="icon" href="icon.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="style.css" />
+        <!-- The person's appearance (dark, auto, light), before the first picture. The network serves it. -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <main id="app" aria-busy="true"></main>
+        <!-- In this order: the decisions, the page, the data layer (a module: it imports the library, and tells the page when it is there). -->
+        <script src="js/ways.js"></script>
+        <script src="js/app.js"></script>
+        <script type="module" src="js/data.js"></script>
+    </body>
+</html>

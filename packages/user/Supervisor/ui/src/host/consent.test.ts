@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENIED, DENIED_PREFIX, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { accountName as hashedText, accountNumber as encodeAccountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
@@ -48,8 +49,8 @@ const vaultKeys = (user: string, app: string): OwnKeys => ({
 // `the_publish_actions_arguments_are_these_bytes`): a first-contact key of 65 bytes 0x11; for the app `shop`, a plain
 // key of 33 bytes 0x22 and an extended one of 65 bytes 0x33.
 const PACKED_ACCOUNT = `050000000205000000${"11".repeat(65)}`;
-const PACKED_PLAIN = `0d000000001ebe0e3f85180d010d000000${"22".repeat(33)}`;
-const PACKED_EXTENDED = `0d000000001ebe0e3f85180d020d000000${"33".repeat(65)}`;
+const PACKED_PLAIN = `0d000000000000000098062a010d000000${"22".repeat(33)}`;
+const PACKED_EXTENDED = `0d000000000000000098062a020d000000${"33".repeat(65)}`;
 const PACKED_ROOTS = `0d00000000000000010d0000004e000000${"11".repeat(65)}${"22".repeat(65)}`;
 /** The three actions the host adds: the account's two older key roots, its first-contact key, and the user's key in an app. */
 const pubRoots = (user = "alice") => act("key-roots", "set", packSetRoots(rootsOf(user).enc, rootsOf(user).sig));
@@ -111,7 +112,7 @@ describe("OWN: a page's own app's actions, unasked", () => {
         const r = await checkHostTransaction(mixed, claims([act("shop"), act("shop")]), stores);
         expect(!r.ok && r.why).toMatch(/sent by another account is not signed as alice/);
         expect(await check([act("shop")], { user: "" })).toMatch(/nobody is signed in/);
-        for (const page of ["", "Shop", "shop/view", "x-admin", "a".repeat(11)]) expect(await check([act("shop")], { page })).toMatch(/not an app's/);
+        for (const page of ["", "Shop", "shop/view", "x-admin", "a".repeat(25)]) expect(await check([act("shop")], { page })).toMatch(/not an app's/);
     });
     it("refused: bytes that are not a transaction, and one with no action", async () => {
         const { stores } = await world();
@@ -936,6 +937,15 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
             data: { history: { edges: [into("5", { trustee: "alice", kind: 0 }), { node: { transfer: null } }, into("1000000"), into("77")] } },
         };
         expect(await readAutoFill("alice", node({ first: page }).ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+    });
+    it("finds the first fuel of an account whose name is hashed: the history names it by the text of its number, and accounts are compared by number", async () => {
+        const hashed = hashedText(encodeAccountName("tkbznonku"));
+        expect(hashed).toMatch(/^#/);
+        const read = await readAutoFill("tkbznonku", node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(read).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        // Another account's fuel, under either text, is not this one's.
+        const other = await readAutoFill("alice", node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(!other.ok && other.why).toMatch(/keeps no first fuel for this account/);
     });
     it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
         // (And an entry that is no transfer at all: a change of a token, a sweep.)

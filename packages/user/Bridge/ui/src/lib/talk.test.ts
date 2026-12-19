@@ -65,12 +65,13 @@ describe("the messages between the two pages", () => {
 
 describe("a receiver at a provider", () => {
     it("takes an account and a host's name", () => {
+        expect(receiverAt("9bob@chainb.example")).toEqual({ receiver: "9bob", provider: "chainb.example" });
         expect(receiverAt("bob@chainb.example")).toEqual({ receiver: "bob", provider: "chainb.example" });
         expect(receiverAt("  Bob @ ChainB.Example:8443 ")).toEqual({ receiver: "bob", provider: "chainb.example:8443" });
     });
 
     it("takes nothing else", () => {
-        for (const bad of ["bob", "bob@", "@chainb.example", "bob@chain b", "bob@https://chainb.example", "bob@chainb.example/x", "bob@a@b", "9bob@chainb.example", "bob@chainb..example", "bob@.example"]) {
+        for (const bad of ["bob", "bob@", "@chainb.example", "bob@chain b", "bob@https://chainb.example", "bob@chainb.example/x", "bob@a@b", "a".repeat(25) + "@chainb.example", "bob@chainb..example", "bob@.example"]) {
             expect(receiverAt(bad), bad).toBeNull();
         }
         expect(providerOf("chainb.example")).toBe("chainb.example");

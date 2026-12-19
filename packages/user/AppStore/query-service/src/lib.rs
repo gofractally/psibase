@@ -18,9 +18,10 @@
 //!   session at each app's own host. Only the fixed names of the
 //!   convention are read, each within its bound, each sent as a picture
 //!   and sandboxed: never as a page.
-//! - `GET /listing/<app>/signer` and `/signer-vectors`: the signer module
-//!   of a key type and its vectors (gofractally/psibase#2554), the two
-//!   fixed files at the top of the listed folder, by the same door.
+//! - `GET /listing/<app>/signer`: the signer module of a key type
+//!   (gofractally/psibase#2554), the one fixed file at the top of the
+//!   listed folder, by the same door. The module only: no test vectors
+//!   are served.
 //! - Anything else is a file of the store's own site, which is kept in
 //!   Files (the folder `site` of this account's files).
 //!
@@ -272,8 +273,7 @@ mod service {
     /// of them all (`preAddedSet`, of which there is one for each change
     /// of the network's list). 0: there is none. One row is come to: the
     /// newest. Its block is the node's own record of blocks (the newest
-    /// `blockStart` at or before the event), as Exchange reads the block
-    /// of a trade.
+    /// `blockStart` at or before the event).
     fn last_block_of(event: &str, account: Option<AccountNumber>) -> u32 {
         let of = if account.is_some() {
             "WHERE account = ? "

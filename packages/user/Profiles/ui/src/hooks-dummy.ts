@@ -40,12 +40,16 @@ export const makeDummy = (options: DummyOptions = {}) => {
     /** What was asked of the hooks, in order: `save {...}`, `setPicture 3`, ... */
     const calls: string[] = [];
 
+    /** While set, nothing watched can be read: every answer is this error (`unreadable`, `readable`). */
+    let broken: string | undefined;
+    const mineAnswer = (): Live<Mine> => (broken === undefined ? mine() : { pending: false, followed, error: broken });
+    const decisionsAnswer = (): Live<Decisions> => (broken === undefined ? { pending: false, followed, data: decisions } : { pending: false, followed, error: broken });
     const mine = (): Live<Mine> => ({ pending: unconfirmed.length > 0, followed, data: unconfirmed.reduce((now, change) => change.apply(now), confirmed) });
     const tellMine = () => {
-        if (session.user) for (const watcher of [...mineWatchers]) watcher(mine());
+        if (session.user) for (const watcher of [...mineWatchers]) watcher(mineAnswer());
     };
     const tellDecisions = () => {
-        if (session.user) for (const watcher of [...decisionWatchers]) watcher({ pending: false, followed, data: decisions });
+        if (session.user) for (const watcher of [...decisionWatchers]) watcher(decisionsAnswer());
     };
 
     /** The network has what was sent: it is as shown, no longer pending. */
@@ -87,13 +91,18 @@ export const makeDummy = (options: DummyOptions = {}) => {
         },
         watchMine: (onItem) => {
             mineWatchers.add(onItem);
-            if (session.user) onItem(mine());
+            if (session.user) onItem(mineAnswer());
             return () => void mineWatchers.delete(onItem);
         },
         watchDecisions: (onItem) => {
             decisionWatchers.add(onItem);
-            if (session.user) onItem({ pending: false, followed, data: decisions });
+            if (session.user) onItem(decisionsAnswer());
             return () => void decisionWatchers.delete(onItem);
+        },
+        retry: () => {
+            calls.push("retry");
+            tellMine();
+            tellDecisions();
         },
         save: (change) => {
             calls.push(`save ${JSON.stringify(change)}`);
@@ -163,6 +172,14 @@ export const makeDummy = (options: DummyOptions = {}) => {
             confirmed = { ...confirmed, ...change };
             tellMine();
         },
+        /** Nothing watched can be read from now on (the plugin could not be started): every watcher is told so. */
+        unreadable: (error: string) => {
+            broken = error;
+            tellMine();
+            tellDecisions();
+        },
+        /** It can be read again; nobody is told until they ask again (`retry`). */
+        readable: () => void (broken = undefined),
         /** The watched answer cannot be read. */
         failMine: (error: string) => mineWatchers.forEach((watcher) => watcher({ pending: false, followed, error })),
         /** Whether changes made elsewhere arrive by themselves from now on; every watcher is answered again. */

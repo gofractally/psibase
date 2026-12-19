@@ -2,144 +2,149 @@ scalar UInt64
 
 type Query {
   """
-  The account this answer is of: who is signed in where the plugin
-  runs; empty for nobody. A view selects it with what it shows, and
-  shows nothing of an answer that names another account.
+  A window of the user's list: `first` contacts (at most 200) after
+  the first `skip`, in the order the list is shown in. With `prefix`:
+  of the contacts whose nickname begins with it (letter case does not
+  matter). Only the Contacts app's own view may select it; it fails
+  with `not-signed-in` if nobody is signed in.
   """
-  user: String!
+  contacts(skip: Int!, first: Int!, prefix: String): ContactPage
   """
-  What the list's page says above and below the list: how many
-  contacts there are, whether people are shown as their profiles say
-  and whether Profiles lets Contacts read them, and how many requests
-  of other apps wait for the user. Answered again when any of it
-  changes. It fails with `not-signed-in` for nobody.
-  """
-  status: Status
-  """
-  The signed-in account's contacts, kept on this device: the first
-  `first` of them (1 to 1,000; a view that shows more asks with a
-  larger number) in the list's order (by the name shown: the
-  nickname, or the account where there is none; then by account).
-  `prefix` not empty: only those whose nickname begins with it
-  (letter case does not matter). `more`: there are more than `first`.
-  Each with what Profiles says of the account (name, picture, a few
-  words) where the user lets Contacts read it. Answered again when
-  the list changes in any view of this device, and when what is
-  known of a contact's profile does. It fails with `not-signed-in`
-  for nobody.
-  """
-  contacts(first: Int!, prefix: String!): Contacts
-  """
-  One contact, by its account; null if the account is not in the
-  list (or the name is no account's). Answered again when the list
-  changes. It fails with `not-signed-in` for nobody.
+  One contact, by its account; null if it is not in the list. Only
+  the Contacts app's own view may select it; it fails with
+  `not-signed-in` if nobody is signed in.
   """
   contact(account: String!): Contact
   """
-  Whether `account` is one of the signed-in account's contacts.
-  Answered again when it becomes one, or no longer is, in any view
-  of this device. Nothing is asked of Profiles for it. It fails with
-  `not-signed-in` for nobody.
+  How many contacts there are, whether what accounts say of
+  themselves is shown, and how many requests wait. Only the Contacts
+  app's own view may select it; it fails with `not-signed-in` if
+  nobody is signed in.
   """
-  isContact(account: String!): Boolean
+  status: Status
   """
-  Several accounts in one answer: one entry for each, in the order
-  given, the contact as the list has it (its nickname, its note, and
-  what is already held of its profile), NULL at the place of an
-  account that is not a contact. At most 200; more is this field's
-  failure, not a shorter answer. Answered again when the list
-  changes. Nothing is asked of Profiles for it. It fails with
-  `not-signed-in` for nobody.
-  """
-  contactsOf(accounts: [String!]!): [Contact]
-  """
-  The apps the user let ask which account a name stands for (at most
-  100). Answered again when one is allowed or taken back. It fails
-  with `not-signed-in` for nobody.
+  The apps the user let ask which account a name stands for, in the
+  order of their names. Only the Contacts app's own view may select
+  it; it fails with `not-signed-in` if nobody is signed in.
   """
   permissions: [Granted!]
   """
-  The requests of other apps that wait for the user's decision (at
-  most 100). Answered again when one comes or is decided. It fails
-  with `not-signed-in` for nobody.
+  The requests of other apps that wait for the user's decision. Only
+  the Contacts app's own view may select it; it fails with
+  `not-signed-in` if nobody is signed in.
   """
   requests: [Asking!]
   """
   One request that waits for the user's decision, by its id; null if
-  it is not waiting (any more). Answered again when it is decided.
-  It fails with `not-signed-in` for nobody.
+  it is not waiting (any more). Only the Contacts app's own view may
+  select it; it fails with `not-signed-in` if nobody is signed in.
   """
   request(id: String!): Asking
 }
 
-"What the list's page says above and below the list."
-type Status {
-  "How many contacts there are (at most [`MAX_CONTACTS`])."
-  contacts: Int!
-  "Whether the user asked for names and pictures from Profiles."
-  profilesOn: Boolean!
+"A window of the user's list."
+type ContactPage {
   """
-  They are asked for, and Profiles does not let Contacts read them
-  (the user decides that in Profiles).
+  The contacts of the window, in the order the list is shown in: by
+  the name shown (the nickname, or the account's name where there is
+  none), then by account.
   """
-  profilesRefused: Boolean!
-  "Requests of other apps that wait for the user."
-  waiting: Int!
-}
-
-"The contacts a view shows, in the list's order, from its start."
-type Contacts {
   rows: [Contact!]!
-  "There are more than were asked for: ask with a larger `first`."
-  more: Boolean!
+  """
+  How many contacts the list (or what was found of it) has in all:
+  there are more after the window while `skip` plus the rows is less.
+  """
+  total: Int!
 }
 
-"A contact, as a view shows it."
+"""
+A contact: an account the user gave a name of their own, with what the
+account says of itself where that is shown.
+"""
 type Contact {
+  "The account's name."
   account: String!
-  "The user's own name for it; empty: none."
+  "The user's own name for it; empty if they gave none."
   nickname: String!
+  "The user's note about it; empty if none."
   note: String!
-  "When it was added: seconds since 1970."
+  "When it was added, in seconds since 1970."
   addedAt: UInt64!
   """
-  What the account says of itself, from Profiles, where the user
-  lets Contacts read it; empty: not known (not read, not allowed, or
-  the account gave none).
+  The name the account shows, from Profiles; empty if it is not
+  known (not shown, not allowed, or the account gave none).
   """
   displayName: String!
   """
-  Where its picture is served (a path of the profiles app's site);
-  empty: not known.
-  """
-  avatar: String!
-  """
-  The few words the account says about itself, from Profiles; empty:
-  not known, or it gave none.
+  The few words the account wrote about itself, from Profiles; empty
+  if not known.
   """
   bio: String!
+  """
+  The path of the account's picture on the Profiles app's site
+  (`/avatar/<account>`); empty if not known.
+  """
+  picture: String!
+  """
+  The block in which the picture was last seen to change; 0 if it has
+  not changed since it was first read. The picture's path stays the
+  same when the picture changes: fetch it again when this number changes.
+  """
+  pictureBlock: Int!
+}
+
+"What the list's view says above and below the list."
+type Status {
+  "How many contacts there are."
+  contacts: Int!
+  """
+  Whether the user has what accounts say of themselves (from
+  Profiles) shown beside their contacts.
+  """
+  profilesOn: Boolean!
+  """
+  It is to be shown, and Profiles does not let Contacts read it: the
+  user has not decided there, or said no.
+  """
+  profilesRefused: Boolean!
+  "How many requests of other apps wait for the user's decision."
+  waiting: Int!
 }
 
 "An app the user let ask which account a name stands for."
 type Granted {
+  "The app's account name."
   app: String!
-  "`what::RESOLVE`"
+  "What it may do: `resolve`."
   what: String!
-  "When: seconds since 1970."
+  "Since when, in seconds since 1970."
   since: UInt64!
 }
 
-"A request of another app that waits for the user."
+"Another app's request that waits for the user's decision."
 type Asking {
+  """
+  The request's id: what `request(id)` finds it by, and what the
+  user's decision names.
+  """
   id: String!
-  "The app whose plugin asked (the broker's word, not the caller's)."
+  "The app that asks."
   app: String!
-  "The app whose view the user was in when it asked."
+  "The app the user was in when it asked."
   origin: String!
-  "`what::*`"
+  """
+  What it asks for: `pick` (the user chooses one contact for it),
+  `resolve` (it may ask which account a name stands for, from now
+  on) or `add` (it suggests an account for the list).
+  """
   what: String!
-  "For `what::RESOLVE`: the name it wanted resolved first."
+  """
+  For `resolve`: the name it wanted resolved first. For `add`: the
+  account suggested, a line break, the nickname offered (which may be
+  empty), a line break, and the path of the asking app's site to
+  return to (which may be empty). Empty for `pick`.
+  """
   text: String!
-  "When: seconds since 1970."
+  "When it asked, in seconds since 1970."
   askedAt: UInt64!
 }

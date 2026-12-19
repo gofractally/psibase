@@ -1,4 +1,3 @@
 query($account: String!) {
-  user
-  contact(account: $account) { account nickname note addedAt displayName avatar bio }
+    contact(account: $account) { account nickname note addedAt displayName bio picture pictureBlock }
 }

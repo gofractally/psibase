@@ -1,19 +1,16 @@
 // @vitest-environment happy-dom
 //
-// The page itself over the plugin played at its API: what the list draws
-// from the answers of the plugin's live queries, what a press becomes as a
-// call of the client plugin, the plugin's own sentences under the forms,
-// and (gofractally/psibase#2583) that what changes elsewhere shows by
-// itself, that the page reads nothing by a call or because time passed,
-// that a plugin that cannot be started and a read that failed say why and
-// offer the one press that tries again, and that another account's answer
-// is shown to nobody. Each of those tests names the fault in the page's
-// source that it was seen to fail under.
+// The page itself over the plugin mocked at the page's contract: what the
+// list draws from what its watch is answered (now, and whenever the plugin
+// says more by itself), what a press becomes as a call of the client plugin,
+// the plugin's own sentences under the forms, and that what was done shows
+// only when the watch says so.
+import fs from "node:fs";
+import path from "node:path";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { letGoOfIdle } from "@/lib/live";
 import { saveAs } from "@/lib/save";
 import { FakePlugin } from "@/test/fake-plugin";
 
@@ -29,9 +26,6 @@ vi.mock("@/lib/save", () => ({ saveAs: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
-let shownPlugin: FakePlugin | undefined;
-/** The calls that would be reads: the page makes none (what it shows is a live query's answer). */
-const reads = (plugin: FakePlugin) => plugin.calls.map((call) => call.method).filter((method) => ["status", "contacts", "find", "contact", "permissions", "requests", "pending_request"].includes(method));
 
 const settle = async () => {
     for (let i = 0; i < 20; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
@@ -40,8 +34,12 @@ const show = async (plugin: FakePlugin, dock?: Dock) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    shownPlugin = plugin;
     await act(async () => root.render(<App plugin={plugin} dock={dock} />));
+    await settle();
+};
+/** The plugin answers its open watches again. */
+const pushed = async (plugin: FakePlugin) => {
+    await act(async () => plugin.push());
     await settle();
 };
 const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
@@ -91,21 +89,16 @@ beforeEach(() => {
     vi.mocked(saveAs).mockClear();
     signIn.mockClear();
 });
-afterEach(async () => {
-    await act(async () => root?.unmount());
-    // (What lingers is let go of: no timer of one test is left for the next.)
-    if (shownPlugin) letGoOfIdle(shownPlugin);
-    shownPlugin = undefined;
-    vi.useRealTimers();
-});
+afterEach(async () => { await act(async () => root?.unmount()); });
 
 describe("the list", () => {
     it("draws the rows the plugin gives, in its order", async () => {
         const plugin = alice();
         await show(plugin);
-        expect(plugin.asked("status")).toHaveLength(1);
-        expect(plugin.asked("contacts").map((query) => query.variables)).toEqual([{ first: 20, prefix: "" }]);
+        // One watch: the first rows of the list, with the count.
+        expect(plugin.opened).toEqual(["list 0 20 null"]);
         expect(plugin.calls).toEqual([]);
+        expect(find("not-live")).toBeNull();
         expect(rows()).toEqual(["carol", "bob", "dave"]);
         expect(find("count")!.textContent).toBe("3 contacts · kept on this device only");
         expect(find("whoami")!.textContent).toBe("alice");
@@ -125,115 +118,142 @@ describe("the list", () => {
         await show(plugin);
         expect(rows()).toHaveLength(20);
         await press(find("show-more"));
-        expect(plugin.asked("contacts").map((query) => query.variables)).toEqual([{ first: 20, prefix: "" }, { first: 40, prefix: "" }]);
-        expect(plugin.calls).toEqual([]);
+        // What is watched is longer; the watch of the shorter one is let go of.
+        expect([plugin.opened, plugin.open()]).toEqual([["list 0 20 null", "list 0 40 null"], ["list 0 40 null"]]);
         expect(rows()).toHaveLength(25);
         expect(find("show-more")).toBeNull();
+        expect(plugin.calls).toEqual([]);
+    });
+
+    it("watches a long list in as many windows as it takes, and draws it whole", async () => {
+        const plugin = new FakePlugin("alice");
+        for (let i = 0; i < 230; i++) plugin.has(`friend${String(i).padStart(3, "0")}`);
+        await show(plugin);
+        for (let i = 0; i < 10; i++) await press(find("show-more"));
+        expect(plugin.open()).toEqual(["list 0 200 null", "list 200 20 null"]);
+        expect(rows()).toHaveLength(220);
+        expect(rows().at(-1)).toBe("friend219");
+        expect(find("show-more")).not.toBeNull();
     });
 
     it("finds by nickname as the user types", async () => {
         const plugin = alice();
         await show(plugin);
         await type(find<HTMLInputElement>("find"), "bu");
-        expect(plugin.asked("contacts").at(-1)!.variables).toEqual({ first: 20, prefix: "bu" });
-        expect(plugin.calls).toEqual([]);
+        expect([plugin.opened.at(-1), plugin.open()]).toEqual(["list 0 20 bu", ["list 0 20 bu"]]);
         expect(rows()).toEqual(["bob"]);
+        expect(plugin.calls).toEqual([]);
     });
 
-    // THE FAULT THIS CATCHES: lib/live.ts taking only the first answer of a query (`onItem` returning once there is
-    // data): a contact added in another tab, or in the dock, would not show until the page is loaded again.
-    it("shows a contact added in another view of this device, with no press and nothing asked", async () => {
+    it("draws what the plugin says by itself, and asks for nothing", async () => {
         const plugin = alice();
         await show(plugin);
-        const opened = plugin.opened.length;
-        // Another tab adds erin: the same plugin does it, and tells its open queries.
+        // (Another view added somebody; an account changed what it says of itself.)
         plugin.has("erin", "Erin");
-        await act(async () => plugin.tell());
-        await settle();
+        plugin.list[0].display_name = "Carol J.";
+        await pushed(plugin);
         expect(rows()).toEqual(["carol", "bob", "dave", "erin"]);
         expect(find("count")!.textContent).toBe("4 contacts · kept on this device only");
-        // The page asked nothing for it: no call, and no query opened.
-        expect(plugin.calls).toEqual([]);
-        expect(plugin.opened.length).toBe(opened);
+        expect(row("carol")!.textContent).toContain("Carol J.");
+        expect([plugin.opened, plugin.calls]).toEqual([["list 0 20 null"], []]);
     });
 
-    // THE FAULT THIS CATCHES: a timer that reads (a retry loop, a refresh on an interval): queries opened, or calls
-    // made, because time passed.
-    it("asks nothing because time passes", async () => {
-        vi.useFakeTimers();
-        const tick = async () => {
-            for (let i = 0; i < 20; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-        };
+    it("says \"Not live\" for as long as changes made elsewhere do not arrive by themselves", async () => {
         const plugin = alice();
-        const host = document.createElement("div");
-        document.body.append(host);
-        root = createRoot(host);
-        shownPlugin = plugin;
-        await act(async () => root.render(<App plugin={plugin} />));
-        await tick();
-        expect(rows()).toEqual(["carol", "bob", "dave"]);
-        const opened = plugin.opened.length;
-        // (Ten minutes: longer than a query nobody watches lingers, and nothing is opened or called.)
-        await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60 * 1000); });
-        await tick();
-        expect(plugin.opened.length).toBe(opened);
-        expect(plugin.calls).toEqual([]);
-        // (And what is told meanwhile is still shown: the queries are open, not asleep.)
-        plugin.has("erin", "Erin");
-        await act(async () => plugin.tell());
-        await tick();
-        expect(rows()).toContain("erin");
-    });
-
-    // THE FAULT THIS CATCHES: hooks/use-contacts.ts waiting for the plugin to say who is signed in before it opens
-    // a query: with a plugin that cannot be started the page would stay blank for ever, with nothing to press.
-    it("says why the plugin could not be started and offers Try again; one press, once it can be, shows the list", async () => {
-        const plugin = alice();
-        plugin.unreachable = "the client plugin of contacts could not be loaded: 503";
         await show(plugin);
-        expect(find("unread")!.textContent).toContain("Your contacts could not be read: the client plugin of contacts could not be loaded: 503.");
-        const again = find("try-again");
-        expect(again!.textContent).toBe("Try again");
-        // Nothing tries by itself.
-        const opened = plugin.opened.length;
+        expect(find("not-live")).toBeNull();
+        plugin.followed = false;
+        await pushed(plugin);
+        expect(find("not-live")!.textContent).toBe("Not live");
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
+        plugin.followed = true;
+        await pushed(plugin);
+        expect(find("not-live")).toBeNull();
+    });
+
+    it("keeps what is shown and says why when an answer could not be read", async () => {
+        const plugin = alice();
+        await show(plugin);
+        await act(async () => plugin.fail("list 0 20 null", "Contacts was updated. Reload this page."));
         await settle();
-        expect(plugin.opened.length).toBe(opened);
-        plugin.unreachable = undefined;
-        await press(again);
-        expect(find("unread")).toBeNull();
+        expect(find("fault")!.textContent).toBe("Contacts was updated. Reload this page.");
         expect(rows()).toEqual(["carol", "bob", "dave"]);
-        expect(plugin.calls).toEqual([]);
+        // The next answer that can be read takes the sentence away.
+        plugin.has("erin");
+        await pushed(plugin);
+        expect(find("fault")).toBeNull();
+        expect(rows()).toHaveLength(4);
     });
 
-    // THE FAULT THIS CATCHES: the failure's "Try again" not wired to the page's queries (`retry` not handed on): the
-    // reason would be shown with nothing to press, or a button that does nothing.
-    it("says why the list could not be read, and its Try again opens the queries anew", async () => {
+    it("draws nothing until the watch has said, and nothing of it that the page guessed", async () => {
         const plugin = alice();
-        plugin.failing.contacts = "this device's storage is not answering";
+        plugin.late = true;
         await show(plugin);
-        expect(find("unread")!.textContent).toContain("Your contacts could not be read: this device's storage is not answering.");
-        const opened = plugin.asked("contacts").length;
-        delete plugin.failing.contacts;
-        await settle();
-        expect(plugin.asked("contacts").length).toBe(opened);
-        await press(find("try-again"));
-        expect(plugin.asked("contacts").length).toBeGreaterThan(opened);
-        expect(find("unread")).toBeNull();
-        expect(rows()).toEqual(["carol", "bob", "dave"]);
-    });
-
-    // THE FAULT THIS CATCHES: lib/live.ts showing whatever answer comes (the check of `user` taken out): after
-    // another account signed in at the same client, the page would show the list of the account before.
-    it("shows nobody an answer that names another account", async () => {
-        const plugin = alice();
-        plugin.answersAs = "mallory";
-        await show(plugin);
+        // (The watch is open and has not answered yet.)
+        expect(plugin.open()).toEqual(["list 0 20 null"]);
+        expect(find("count")).toBeNull();
         expect(rows()).toEqual([]);
-        expect(text()).not.toContain("Aunt Carol");
-        plugin.answersAs = undefined;
-        await act(async () => plugin.tell());
-        await settle();
+        expect(text()).not.toContain("You have no contacts yet.");
+        await pushed(plugin);
         expect(rows()).toEqual(["carol", "bob", "dave"]);
+    });
+
+    it("WHAT WAS DONE SHOWS ONLY WHEN THE WATCH SAYS SO: a call's own return draws nothing", async () => {
+        const plugin = alice().allows("market");
+        plugin.accounts.add("erin");
+        plugin.silent = true;
+        await show(plugin);
+        // Added: the form closes; the list is the watch's, which has not said so.
+        await press(find("add"));
+        await type(field("contact-who"), "erin");
+        await press(button("Add"));
+        expect(plugin.made("add")).toHaveLength(1);
+        expect(find("add-form")).toBeNull();
+        expect([rows(), find("count")!.textContent]).toEqual([["carol", "bob", "dave"], "3 contacts · kept on this device only"]);
+        await pushed(plugin);
+        expect([rows(), find("count")!.textContent]).toEqual([["carol", "bob", "dave", "erin"], "4 contacts · kept on this device only"]);
+        // Changed.
+        await press(row("bob"));
+        await type(field("contact-called"), "Bobby");
+        await press(button("Save"));
+        expect(row("bob")!.textContent).toContain("Buddy");
+        await pushed(plugin);
+        expect(row("bob")!.textContent).toContain("Bobby");
+        // Removed.
+        await press(row("dave"));
+        await press(button("Remove"));
+        await press(button("Remove", find("remove-confirm")!));
+        expect(plugin.made("remove")).toEqual([{ account: "dave" }]);
+        expect(rows()).toContain("dave");
+        await pushed(plugin);
+        expect(rows()).not.toContain("dave");
+        // Names from Profiles.
+        await press(button("Show them"));
+        expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
+        expect(find("profiles-line")!.textContent).toContain("Show each person's profile");
+        await pushed(plugin);
+        expect(find("profiles-line")!.textContent).toContain("People are shown as their profiles say, from Profiles.");
+        // An app's permission taken back.
+        await menu("Apps that may look up names");
+        await press(button("Take it back"));
+        expect(plugin.made("revoke")).toEqual([{ app: "market" }]);
+        expect(document.querySelector('[data-testid="app-row"]')).not.toBeNull();
+        await pushed(plugin);
+        expect(document.querySelector('[data-testid="app-row"]')).toBeNull();
+        // Nothing was asked again for any of it.
+        expect(plugin.opened).toEqual(["list 0 20 null", "permissions"]);
+    });
+
+    it("THE CONTRACT HAS NO CALL THAT READS: what is shown is watched, and nothing says 'something changed'", () => {
+        const source = (file: string) => fs.readFileSync(path.resolve(__dirname, file), "utf8");
+        // What the person does, and nothing else. (`export_list` is the file the person asked for; `made_by_invite` is the welcome's question to the invite app.)
+        const methods = source("lib/plugin.ts").match(/^ {4}(\w+): \{(?: args:|$)/gm)!.map((line) => line.trim().split(":")[0]);
+        expect(methods).toEqual(["add", "edit", "remove", "export_list", "import_list", "show_profiles", "made_by_invite", "revoke", "answer_request", "choose", "answer_suggestion"]);
+        const plugin = new FakePlugin("alice") as unknown as Record<string, unknown>;
+        for (const gone of ["on", "emit"]) expect(gone in plugin, gone).toBe(false);
+        for (const watch of ["watchList", "watchContact", "watchPermissions", "watchRequest"]) expect(typeof plugin[watch], watch).toBe("function");
+        for (const file of ["lib/plugin.ts", "lib/live.ts", "hooks/use-contacts.ts", "app.tsx", "approve.ts", "welcome.ts", "main.tsx"])
+            expect(source(file), file).not.toMatch(/contacts_changed|requests_changed|permission_changed|pending_request|setInterval|setTimeout|\.on\(|call\("(contacts|find|contact|status|permissions|requests)"/);
     });
 
     it("says where names and pictures come from, and turns them on and off", async () => {
@@ -247,8 +267,7 @@ describe("the list", () => {
         expect(plugin.made("show_profiles")).toEqual([{ on: true }, { on: false }]);
         plugin.profilesOn = true;
         plugin.profilesRefused = true;
-        await act(async () => plugin.tell());
-        await settle();
+        await pushed(plugin);
         expect(find("profiles-line")!.textContent).toContain("Profiles has not let Contacts read people's profiles yet.");
         expect(find("profiles-line")!.querySelector("a")!.textContent).toBe("Go to Profiles");
         expect(find("profiles-line")!.querySelector("a")!.href).toContain("//profiles.");
@@ -269,8 +288,9 @@ describe("in the dock", () => {
         expect(opened).toEqual(["profiles/"]);
         // Profiles had not let Contacts read: the page asked once by itself (so that Profiles' question can come up), and no more.
         expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
-        await act(async () => plugin.tell());
-        await settle();
+        plugin.has("erin");
+        await pushed(plugin);
+        expect(rows()).toHaveLength(4);
         expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
     });
 
@@ -296,9 +316,7 @@ describe("nobody yet", () => {
         const plugin = new FakePlugin("");
         await show(plugin);
         expect(find("signed-out")!.textContent).toContain("Sign in to see your contacts.");
-        // Nothing is asked for nobody: no call, and no query.
-        expect(plugin.calls).toEqual([]);
-        expect(plugin.opened).toEqual([]);
+        expect([plugin.calls, plugin.open()]).toEqual([[], []]);
         await press(find("sign-in"));
         expect(signIn).toHaveBeenCalledTimes(1);
     });
@@ -315,32 +333,9 @@ describe("add, change, remove", () => {
         await type(field("note"), "from work");
         await press(button("Add"));
         expect(plugin.made("add")).toEqual([{ account: "erin", nickname: "E", note: "from work" }]);
-        // Closed, and listed again on the plugin's event.
+        // Closed, and listed when the watch says so.
         expect(find("add-form")).toBeNull();
         expect(rows()).toEqual(["carol", "bob", "dave", "erin"]);
-    });
-
-    // THE FAULT THIS CATCHES: a command, once answered, closing whatever dialog is open (`close()` in `command`):
-    // the list's live answer comes before the command's own, and a contact's form the person opened meanwhile
-    // would shut under their hands.
-    it("closes the form that sent a command, and not one opened while the command's answer was on its way", async () => {
-        const plugin = alice();
-        plugin.accounts.add("erin");
-        await show(plugin);
-        await press(find("add"));
-        await type(field("contact-who"), "erin");
-        plugin.holdCalls = true;
-        await press(button("Add", find("add-form")!));
-        // The list's live answer has come; the command's own has not.
-        expect(rows()).toContain("erin");
-        await act(async () => { find("dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-        await settle();
-        await press(row("bob"));
-        expect(find("change-form")).not.toBeNull();
-        await act(async () => plugin.release());
-        await settle();
-        expect(find("change-form")).not.toBeNull();
-        expect(find("account")!.textContent).toBe("bob");
     });
 
     it("shows the plugin's sentence when it was not done", async () => {
@@ -354,13 +349,12 @@ describe("add, change, remove", () => {
         expect(find("add-form")).toBeTruthy();
     });
 
-    it("fills the form of a change from the row the plugin answered, and saves it", async () => {
+    it("fills the form of a change from the row as it was said, and saves it", async () => {
         const plugin = alice();
         await show(plugin);
         await press(row("bob"));
-        // (The row is the plugin's answer: nothing is asked to fill the form.)
-        expect(reads(plugin)).toEqual([]);
-        expect(plugin.asked("contact")).toEqual([]);
+        // (Nothing is asked for it: the row is what the list's watch said.)
+        expect([plugin.calls, plugin.opened]).toEqual([[], ["list 0 20 null"]]);
         expect(text()).toContain("Change a contact");
         expect(find("account")!.textContent).toBe("bob");
         expect(field("contact-called")!.value).toBe("Buddy");
@@ -383,8 +377,9 @@ describe("add, change, remove", () => {
         window.history.replaceState(null, "", "/?contact=bob");
         const plugin = alice();
         await show(plugin);
-        expect(plugin.asked("contact").map((query) => query.variables)).toEqual([{ account: "bob" }]);
-        expect(reads(plugin)).toEqual([]);
+        // That one contact is watched until it was said, and no longer.
+        expect([plugin.opened.includes("contact bob"), plugin.open()]).toEqual([true, ["list 0 20 null"]]);
+        expect(plugin.calls).toEqual([]);
         expect(text()).toContain("Change a contact");
         expect(field("contact-called")!.value).toBe("Buddy");
         expect(window.location.search).toBe("");
@@ -470,13 +465,12 @@ describe("apps that may look up names", () => {
         const plugin = alice().allows("market");
         await show(plugin);
         await menu("Apps that may look up names");
-        expect(plugin.asked("permissions")).toHaveLength(1);
-        expect(reads(plugin)).toEqual([]);
+        expect(plugin.open()).toEqual(["list 0 20 null", "permissions"]);
         expect(find("apps")!.textContent).toContain("Apps that may look up names in your contacts");
         expect(document.querySelector('[data-testid="app-row"]')!.textContent).toBe("marketsince 2 December 2026Take it back");
         await press(button("Take it back"));
         expect(plugin.made("revoke")).toEqual([{ app: "market" }]);
-        // (The live answer, after the plugin's own command.)
+        // Gone when the watch says so; and the watch is let go of with the sheet.
         expect(document.querySelector('[data-testid="app-row"]')).toBeNull();
         expect(text()).toContain("An app that is not here is asked about the first time it wants to.");
     });

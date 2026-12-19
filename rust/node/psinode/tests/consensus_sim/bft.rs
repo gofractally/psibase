@@ -298,13 +298,13 @@ fn the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it() {
     assert_ne!(row, planted);
     let counted: BlockConfirm = psio::from_pssz(&row).unwrap();
     assert_eq!(counted.blockNum, num);
-    let producers: Vec<String> = counted
+    let producers: Vec<_> = counted
         .commits
         .iter()
-        .map(|commit| commit.producer.to_string())
+        .map(|commit| commit.producer)
         .collect();
     for producer in ["b", "c", "d"] {
-        assert!(producers.iter().any(|p| p == producer), "{producers:?}");
+        assert!(producers.contains(&account(producer)), "{producers:?}");
     }
     assert!(counted.nextCommits.is_none());
     assert_eq!(
@@ -478,6 +478,10 @@ fn producer_cancel_fork_switch() {
     node.send_block(&fork1);
     node.send(make_view_change("b", 5));
     node.send(make_view_change("c", 5));
+    // (fork1 is dated the clock's second: a producer does not date its
+    // own block ahead of its clock, gofractally/psibase#2591, so a second
+    // goes by before "a" can have a block open on it)
+    node.sim.run_for(secs(1));
     // start block production for "a"
     node.send(make_view_change("b", 8));
     node.send(make_view_change("c", 8));
@@ -944,7 +948,10 @@ fn bft_a_leader_that_stops_when_one_producer_is_left_does_not_move_it() {
 #[test]
 fn bft_a_leader_that_leaves_a_quorum_behind_is_replaced_at_once() {
     let mut sim = Sim::new(seed_or(42));
-    sim.setup(&bft(&SEVEN));
+    // The index arithmetic below assumes the same order as the leader rotation.
+    let mut names = SEVEN;
+    names.sort_unstable_by_key(|name| account(name));
+    sim.setup(&bft(&names));
     sim.run_for(secs(20));
     let head = sim.nodes[0].head().header;
     let leader = sim.index_of(head.producer).unwrap();

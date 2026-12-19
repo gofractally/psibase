@@ -1,0 +1,34 @@
+<!doctype html>
+<!--
+    "New account": a page of auth-delg, served at auth-delg.<root>/new.html.
+    It makes an account OWNED BY whoever is signed in: a name, one press,
+    one transaction of theirs. (The site's first page, index.html, is the
+    page of the account in use: who owns it.)
+
+    It is a VIEW of the service's client plugin (/client/client-plugin.wasm,
+    under the supervisor) through ONE contract, src/hooks.ts. It makes no
+    request of its own. The mock (vite.mock.config.mts) is this same file
+    with the dummy hooks; the lines marked data-live are what only a node
+    can answer, and the mock leaves them out.
+
+    Sizes: every control is at least 44 px high; one column at any width.
+    Dark, light or the device's: the person's setting
+    (/common/preferences.js answers the media rules).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>New account</title>
+        <script src="/common/preferences.js" data-live></script>
+        <link rel="modulepreload" href="/common/common-lib.js" data-live />
+        <link rel="stylesheet" href="/src/page.css" />
+    </head>
+    <body>
+        <main id="page"></main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

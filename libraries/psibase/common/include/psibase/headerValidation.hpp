@@ -1,7 +1,19 @@
 #pragma once
 
 #include <algorithm>
+// Boost 1.81 (the wasm build's) moves the pairs of makeCodeIndex's map with
+// memmove, and clang 20 and later warn about that inside Boost's header
+// (later Boost casts the pointer). The warning is off for this one include.
+#ifdef __clang__
+#pragma clang diagnostic push
+#if __has_warning("-Wnontrivial-memcall")
+#pragma clang diagnostic ignored "-Wnontrivial-memcall"
+#endif
+#endif
 #include <boost/container/flat_map.hpp>
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 #include <psibase/block.hpp>
 #include <psibase/check.hpp>
 #include <psibase/nativeTables.hpp>
