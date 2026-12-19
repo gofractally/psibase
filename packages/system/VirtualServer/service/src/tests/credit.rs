@@ -88,8 +88,29 @@ pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
     held == fuel + reserves + collateral + fees + commission
 }
 
-/// Bytes of storage that cost a great deal: for a payer that cannot pay.
-const BIG_WRITE: u64 = 64_000_000;
+/// Bytes of storage a payer with the fuel of these cases cannot pay for.
+/// No more than that: a refusal for the price must not wait on the
+/// writing (a transaction's time limit is on the clock; 64 MB, as this
+/// was, is written in time on a fast machine only). Whoever uses it holds
+/// its quoted price to more than the payer has (`cannot_be_paid_with`).
+const BIG_WRITE: u64 = 1_000_000;
+
+/// The service quotes [`BIG_WRITE`] at more than `fuel`.
+fn cannot_be_paid_with(chain: &Chain, fuel: u64) {
+    let reply: serde_json::Value = chain
+        .graphql(
+            Wrapper::SERVICE,
+            &format!("query {{ diskCost(bytes: {BIG_WRITE}) }}"),
+        )
+        .unwrap();
+    let quoted: u64 = reply["data"]["diskCost"]
+        .as_str()
+        .unwrap()
+        .replace('.', "")
+        .parse()
+        .unwrap();
+    assert!(quoted > fuel, "quoted {quoted}, fuel {fuel}");
+}
 
 /// How many times a transaction was settled.
 fn settlements(trace: &TransactionTrace) -> usize {
@@ -421,6 +442,7 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     // cannot pay for is refused there, and nothing of it stays.
     let floor = 1_000_0000u64;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, floor).get()?;
+    cannot_be_paid_with(&chain, floor + 1);
     let big = super::helpers::store(&chain, alice, 1, BIG_WRITE);
     assert_eq!(refused_at(&big), "finishtx");
     assert!(
