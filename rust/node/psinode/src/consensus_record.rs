@@ -2155,24 +2155,24 @@ mod tests {
         let expected = concat!(
             "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", // chain id
             "02000000",                                                         // two records
-            "00B82A1B83AEDF04", // alice: term 7, voted for bob, nothing else
+            "00000000008F1709", // alice: term 7, voted for bob, nothing else
             "07000000",
-            "0029A41B0B345E05",
+            "0000000000C05D5C",
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestConfirm
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestPrepared
             "00000000",         // no prepares
             "00",               // no nextPrepares
-            "0029A41B0B345E05", // bob: term 0x01020304, no vote
+            "0000000000C05D5C", // bob: term 0x01020304, no vote
             "04030201",
             "0000000000000000",
             "0900000014131211ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB", // bestConfirm
             "0800000024232221CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD", // bestPrepared
             "02000000", // two prepares
-            "00B82A1B83AEDF0403000000010203",
-            "0029A41B0B345E0500000000",
+            "00000000008F170903000000010203",
+            "0000000000C05D5C00000000",
             "01", // nextPrepares
             "01000000",
-            "0023359CC3B7A80501000000FF",
+            "0000000000ECF84A01000000FF",
         );
         assert_eq!(hex(&payload), expected);
 
@@ -2182,7 +2182,7 @@ mod tests {
         assert_eq!(
             hex(&slot[..44]),
             concat!(
-                "01C12320B5424A4CB62D11F7641FCF8E19133EFC3CE103800CB32C1427F22BA1", // sha256 of the rest
+                "64B637F476B71CCC4DF0AF8CA68471C6DB9C17FC27379A346908469030B0C8C2", // sha256 of the rest
                 "0504030201000000", // sequence number
                 "22010000",         // size of the payload
             )

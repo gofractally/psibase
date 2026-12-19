@@ -449,8 +449,7 @@ namespace
              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
           }))
          return false;
-      AccountNumber name{app};
-      if (name == AccountNumber{} || name.str() != app)
+      if (!isAccountName(app))
          return false;
       auto page  = next.substr(slash);
       auto query = page.find('?');
@@ -1234,11 +1233,9 @@ namespace
    {
       if (text.size() < minAccountNameLength)
          return "Names need at least " + std::to_string(minAccountNameLength) + " characters.";
-      AccountNumber name{text};
-      // Names are packed into 64 bits; long or unusual ones do not fit.
-      if (name == AccountNumber{} || name.str() != text)
-         return "That name doesn't fit. Try a shorter one, or fewer digits and hyphens.";
-      if (text.ends_with('-') || text.starts_with("x-") || name.subaccount())
+      if (text.size() > 24)
+         return "Names can have at most 24 characters.";
+      if (!isAccountName(text) || text.front() < 'a' || text.front() > 'z' || text.starts_with("x-"))
          return "That is not a valid account name.";
       return std::nullopt;
    }
@@ -1275,8 +1272,10 @@ namespace
       auto text    = req.query<NameQuery>().name;
       auto problem = nameProblem(text);
       AccountNumber name{text};
-      bool taken = name != AccountNumber{} && name.str() == text &&
-                   to<Accounts>().getAccount(name).has_value();
+      bool taken = false;
+      if (!text.empty() && !text.starts_with('#') && isAccountNumberText(text))
+         if (auto row = to<Accounts>().getAccount(name))
+            taken = row->displayName() == text;
       return json(req, NameReply{!problem, problem.value_or(""), taken});
    }
 
@@ -3257,14 +3256,14 @@ namespace
          const auto* text = value->as_string();
          if (!text)
             return "`inviter` is the name of an account, as text.";
-         if (text->empty() || AccountNumber{*text}.str() != *text)
+         if (text->empty() || text->starts_with('#') || !isAccountNumberText(*text))
          {
             // (As it was typed, where it can be shown as a name: short, and plain characters.)
             bool plain = text->size() <= 32 &&
                          std::ranges::all_of(*text, [](unsigned char c) { return c >= 0x20 && c < 0x7f && c != '"' && c != '\\'; });
             return "`inviter`: " + (plain ? "\"" + *text + "\" is" : std::string{"that is"}) +
-                   " not an account name (lower-case letters, digits and hyphens, at most 18 "
-                   "characters, starting with a letter).";
+                   " not an account name (lower-case letters, digits and hyphens, at most 24 "
+                   "characters, with an optional numbered subaccount).";
          }
       }
       for (std::string_view name : {"gift", "fuel"})

@@ -88,7 +88,8 @@ ${DOCKER} bash -c "cd build && make -j $(nproc) && ( echo '===== sccache =====';
 echo =====
 ${DOCKER} bash -c "cd rust && cargo build --target-dir ../build/rust --release"
 echo =====
-${DOCKER} bash -c "cd build && ctest --output-on-failure -j $(nproc) --timeout 600"
+# (through the runner: the run gets one temporary folder, removed when it ends)
+${DOCKER} bash -c "tests/run-suite.sh build --output-on-failure -j $(nproc) --timeout 600"
 echo =====
 ls -la ${WORKSPACE_ROOT}
 ls -la ${WORKSPACE_ROOT}/build/doc

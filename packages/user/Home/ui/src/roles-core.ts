@@ -284,7 +284,7 @@ export const keptPath = (text: string | null): Entered[] => {
     try {
         const kept: unknown = JSON.parse(text ?? "null");
         if (!Array.isArray(kept) || kept.length > MAX_PATH) return [];
-        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
+        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
         return ok ? (kept as Entered[]).map((s) => ({ account: s.account, name: s.name, level: s.level, ...(s.ownedBy ? { ownedBy: s.ownedBy } : {}) })) : [];
     } catch {
         return [];

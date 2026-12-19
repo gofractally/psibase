@@ -38,12 +38,12 @@ step "the providers' daemon builds" build_daemon
 
 schemas() {
     local pair account file
-    for pair in "signhash=$SIGNING_DIR/signing.app" "btcrelay=$RELAY_DIR/btc-relay.app" "bitcoin=$APP_DIR/bitcoin.app"; do
+    for pair in "signhash=$SIGNING_DIR/signing.app" "btcrelay=$RELAY_DIR/btc-relay.app" "btc=$APP_DIR/bitcoin.app"; do
         account=${pair%%=*}; file=${pair#*=}/server/service.schema.json
         python3 -c 'import json,sys; print(json.dumps([{"sender":sys.argv[1],"service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[2]))}}]))' "$account" "$file" | P push --trace error - || return 1
     done
 }
-step "signhash, btcrelay and bitcoin each register their schema (packages.setSchema)" schemas
+step "signhash, btcrelay and btc each register their schema (packages.setSchema)" schemas
 accounts() {
     local name
     for name in sigone sigtwo sigtri; do
@@ -80,20 +80,20 @@ relay() {
 }
 step "a regtest chain is mined and the relay is given its trusted block (height 11), two confirmations" relay
 
-create_keys() { [ "$(answer bitcoin bitcoin createKeys '{"providers":["sigone","sigtwo","sigtri"]}' | tr -d ' ')" = "[1,2,3]" ]; }
+create_keys() { [ "$(answer btc btc createKeys '{"providers":["sigone","sigtwo","sigtri"]}' | tr -d ' ')" = "[1,2,3]" ]; }
 step "the bridge asks each provider for a key of its own (createKeys): keys 1, 2, 3" create_keys
-keys_published() { local k; for k in 1 2 3; do R[$k]=$(answer bitcoin signhash getKey "{\"key\":$k}" | field public_root) && [ -n "${R[$k]}" ] || return 1; done; }
+keys_published() { local k; for k in 1 2 3; do R[$k]=$(answer btc signhash getKey "{\"key\":$k}" | field public_root) && [ -n "${R[$k]}" ] || return 1; done; }
 step "each provider's daemon publishes its key once the request is final" until_true 20 keys_published
 init() {
     $BTC policy "${R[1]}" "${R[2]}" "${R[3]}" > "$W/policy.json" &&
-        python3 -c 'import json,sys; print(json.dumps([{"sender":"bitcoin","service":"bitcoin","method":"init","data":{"policy_json":open(sys.argv[1]).read().strip(),"treasury":"treasury"}}]))' "$W/policy.json" | P push --trace error -
+        python3 -c 'import json,sys; print(json.dumps([{"sender":"btc","service":"btc","method":"init","data":{"policy_json":open(sys.argv[1]).read().strip(),"treasury":"treasury"}}]))' "$W/policy.json" | P push --trace error -
 }
 step "the bridge is set up on a policy that names those three keys for regtest: a 2-of-3 wallet" init
 
 # THE STORE: the app lists itself from its deployed folder (profile.json,
 # appstore/): a person adds it from there, and the dock frames only what
 # an account has added.
-listed() { P files list "$APP_DIR/bitcoin.app" -S bitcoin; }
+listed() { P files list "$APP_DIR/bitcoin.app" -S btc; }
 step "the app lists itself in the store from its deployed folder (psibase files list)" listed
 
 # THE PAGE, in a browser. The helpers and the walk are copied beside

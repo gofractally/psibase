@@ -6,7 +6,8 @@
 //
 //   reads     the service's client plugin (/client/client-plugin.wasm), which asks the query service `auth-multi+1`
 //             as whoever is signed in. The page holds no token and opens no connection.
-//   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record are the
+//   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record,
+//             propose-invite-members (somebody added is invited, and is a member once they accept) are the
 //             person's own transactions; send-pre-approved is the account's own UNSIGNED send, charged to the
 //             account, which the host pushes (supervisor:roles/host push-pre-approved).
 //
@@ -32,6 +33,7 @@ const record = (r) =>
         status: r.status,
         members: r.members.map((m) => ({ account: or(m.account), keyService: or(m.key_service), key: m.key_service ? bytes(m.key) : undefined, level: m.level, label: m.label })),
         membersHidden: r.members_hidden,
+        invited: (r.invited ?? []).map((i) => ({ account: i.account, level: i.level, by: i.by })),
         definedBy: or(r.defined_by),
         approvalsNeeded: Number(r.approvals_needed),
         approvers: Number(r.approvers),
@@ -126,6 +128,14 @@ export const hooks = {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
         const members = next.members.map((m) => ({ account: m.account, keyService: m.key?.service, "key-service": m.key?.service, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
+        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
+        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
+        if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
+        return Math.max(...made);
+    },
+    proposeInviteMembers: async (account, invites, reason) => {
+        const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
+        await command("api", "proposeInviteMembers", [account, invites.map((i) => ({ account: i.account, level: i.level })), reason]);
         const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
         const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");

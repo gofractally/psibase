@@ -357,9 +357,16 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
         message(write(&meter, &db, &nobody, x_run(), true)),
         "RunOriginRow does not name an account"
     );
-    // A number that is not the number of a name
-    let not_a_name = AccountNumber::new(u64::MAX);
-    assert_ne!(
+    // The largest untagged payload is noncanonical. All tagged hashes
+    // (including u64::MAX) have a valid numeric spelling.
+    let tagged = AccountNumber::new(u64::MAX);
+    assert!(tagged.is_hashed());
+    assert!(UsageIdentity::account(tagged).is_valid());
+    assert!(UsageIdentity::host(tagged).is_valid());
+    let not_a_name = AccountNumber::new((1u64 << 63) - 1);
+    assert!(!not_a_name.is_hashed());
+    assert!(not_a_name.to_string().starts_with('#'));
+    assert_eq!(
         not_a_name.to_string().parse::<AccountNumber>().unwrap(),
         not_a_name
     );

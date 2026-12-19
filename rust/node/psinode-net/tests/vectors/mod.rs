@@ -500,7 +500,21 @@ const K1_SPKI_PREFIX: [u8; 23] = [
 /// 64 bytes `r || s`; the claim's `rawData` is the key's
 /// SubjectPublicKeyInfo. `None` when the claim is of another kind.
 pub fn verify_k1(claim: &Claim, data: &[u8], signature: &[u8]) -> Option<bool> {
-    if claim.service != AccountNumber::from_exact("verify-k1").unwrap()
+    verify_k1_for(
+        AccountNumber::from_exact("verify-k1").unwrap(),
+        claim,
+        data,
+        signature,
+    )
+}
+
+fn verify_k1_for(
+    service: AccountNumber,
+    claim: &Claim,
+    data: &[u8],
+    signature: &[u8],
+) -> Option<bool> {
+    if claim.service != service
         || claim.rawData.len() != 56
         || claim.rawData[..23] != K1_SPKI_PREFIX
         || signature.len() != 64

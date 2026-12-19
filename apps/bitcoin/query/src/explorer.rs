@@ -83,7 +83,7 @@ fn events(
     before: Option<u64>,
     limit: usize,
 ) -> Result<Vec<Value>, String> {
-    let mut sql = format!("SELECT ROWID, * FROM \"history.bitcoin.{event}\"");
+    let mut sql = format!("SELECT ROWID, * FROM \"history.btc.{event}\"");
     let mut filters = vec![];
     let mut params: Vec<psio::pssz::RawString> = vec![];
     if let Some((column, value)) = filter {

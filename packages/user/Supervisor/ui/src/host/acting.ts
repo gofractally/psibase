@@ -37,7 +37,7 @@ export type Acting = {
     auth: readonly string[];
 };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 
 /** A stack and the services read for it, read strictly; undefined: no role is in use (or it is not one). */
 export const actingOf = (person: string, stack: unknown, auth: unknown): Acting | undefined => {

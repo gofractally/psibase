@@ -17,13 +17,13 @@
 //   statement = "s1." || base64url(
 //       "psibase/enter-as/v1\n"      20 bytes
 //       [32]   chain id
-//       name   app                   (u8 length, then that many bytes; 1 to 18)
+//       name   app                   (u8 length, then that many bytes; 1 to 24)
 //       name   account
 //       [16]   the nonce of the request this answers
 //       u64le  time                  (seconds since 1970, when it was signed)
 //       [64]   signature             r || s, low S, by the account's signing
 //                                    key over SHA-256 of everything before it )
-//   142 bytes and the two names: at most 238 characters after the "s1."
+//   142 bytes and the two names: at most 254 characters after the "s1."
 //
 // A sealed grant is base64url and has no "." in it: the two are told apart
 // by the first three characters.
@@ -43,11 +43,12 @@
 // takes it and compares. That slot holds one value and gives it up once, so
 // of all the answers made for a browser only the last can be delivered, be
 // it a statement or a grant.
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { fromB64Url, toB64Url } from "./transport";
 
 const PREFIX = "s1.";
 const HEAD = new TextEncoder().encode("psibase/enter-as/v1\n");
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 const NONCE_BYTES = 16;
 const SIGNATURE_BYTES = 64;
 /** A statement is believed for this long after it was signed, and not from further ahead than a clock may be off. */
@@ -69,7 +70,7 @@ export const isStatement = (value: string): boolean => value.startsWith(PREFIX);
 /** The bytes that are signed. */
 export const statedBytes = (s: Stated): Uint8Array => {
     if (s.chainId.length !== 32) throw new Error("a chain id is 32 bytes");
-    if (!NAME.test(s.app) || !NAME.test(s.account)) throw new Error("not an app and an account");
+    if (!appNamePattern.test(s.app) || !NAME.test(s.account)) throw new Error("not an app and an account");
     if (s.nonce.length !== NONCE_BYTES) throw new Error("a request's nonce is 16 bytes");
     if (!Number.isSafeInteger(s.time) || s.time < 0) throw new Error("a statement's time is a whole number of seconds");
     const app = new TextEncoder().encode(s.app);
@@ -129,7 +130,7 @@ export const decodeStatement = (value: string): { stated: Stated; signed: Uint8A
         const text = new TextDecoder("utf-8", { fatal: true });
         const app = text.decode(take(take(1)[0]));
         const account = text.decode(take(take(1)[0]));
-        if (!NAME.test(app) || !NAME.test(account)) return undefined;
+        if (!appNamePattern.test(app) || !NAME.test(account)) return undefined;
         const nonce = take(NONCE_BYTES);
         const seconds = new DataView(take(8).buffer).getBigUint64(0, true);
         if (seconds > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;

@@ -29,6 +29,7 @@
     - [User onboarding](specifications/concepts/user-onboarding.md)
   - [Data formats]()
     - [Account numbers](specifications/data-formats/account-numbers.md)
+    - [Method numbers](specifications/data-formats/method-numbers.md)
     - [JSON](specifications/data-formats/json.md)
     - [Schema](specifications/data-formats/schema.md)
     - [fracpack](specifications/data-formats/fracpack.md)

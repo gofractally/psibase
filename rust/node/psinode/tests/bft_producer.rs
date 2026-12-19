@@ -35,8 +35,10 @@ use psinode_storage::OpenMode;
 
 const PEER: psinode_net::PeerId = 0;
 
+/// A script's producer letter is a role in the order of the account
+/// numbers, not the account of that name: see `common::script_account`.
 fn account(name: &str) -> AccountNumber {
-    name.parse().unwrap()
+    common::script_account(name)
 }
 
 fn id_of(block: &SignedBlock) -> Checksum256 {

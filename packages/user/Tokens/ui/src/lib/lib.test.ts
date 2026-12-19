@@ -838,10 +838,12 @@ describe("the wallet a plugin answers with", () => {
             // (The longest name: 18 characters.)
             "alice.abcdefghijklmnopqr",
             // An issuer that is a sub-account, and THE LONGEST LABEL: an
-            // account of 10 characters, "+255", the dot, a name of 18.
+            // account's longest spelling (24 characters), "+255", the
+            // dot, a name of 18.
             "psi+1.gold",
             "psi+1.#7",
-            "abcdefghij+255.abcdefghijklmnopqr",
+            "abcdefghijk.gold",
+            "abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
@@ -860,9 +862,9 @@ describe("the wallet a plugin answers with", () => {
             "a.b.c",
             // (19 characters.)
             "alice.abcdefghijklmnopqrs",
-            // (An account's name has at most 10 characters; a sub-account is 1 to 255.)
-            "abcdefghijk.gold",
-            "abcdefghijk.#7",
+            // (An account's spelling has at most 24 characters; a sub-account is 1 to 255.)
+            "abcdefghijklmnopqrstuvwxy.gold",
+            "abcdefghijklmnopqrstuvwxy.#7",
             "psi+0.gold",
             "psi+256.gold",
             "psi+1000.gold",
@@ -881,9 +883,9 @@ describe("the wallet a plugin answers with", () => {
         for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
             expect(notIssuersToken(other)).toBeNull();
         }
-        // THE LONGEST LABEL is 33 characters: each part from its own rule.
-        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
-        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
+        // THE LONGEST LABEL is 47 characters (24, "+255", the dot, 18): each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
+        expect("abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {
