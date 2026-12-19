@@ -8,6 +8,7 @@
 mod bench;
 mod direct;
 mod direct2;
+mod direct2f;
 mod driver;
 mod driver2;
 mod events;
