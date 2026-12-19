@@ -233,6 +233,38 @@ describe("the pool", () => {
         expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect(await d.create_market(USD, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
     });
+    it("on a network with no market the person has nothing at the exchange and the wallet lists their tokens; the first market is paid in from the wallet, and stands", async () => {
+        const d = dummy({ markets: "none" });
+        expect([await now(d.markets(100, null)), await now(d.balances(null)), await now(d.orders(null))]).toEqual([[], [], []]);
+        const lines = async () => (await now(d.wallet_tokens))!.map((b) => [b.token.id, b.token.name, b.wallet, b.spot]);
+        expect(await lines()).toEqual([[1, "PSI", 500_000_000n, 0n], [2, "USD", 820_000_000n, 0n], [3, "BTC", 25_000_000n, 0n]]); // prettier-ignore
+        // More than the wallet has: refused, and nothing has moved.
+        expect(await d.create_market(1, USD, 500_000_001n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
+        expect((await lines()).map((l) => l[2])).toEqual([500_000_000n, 820_000_000n, 25_000_000n]);
+        expect((await d.create_market(1, USD, 10_000_000n, 2_500_000n, 1000)).state).toBe("APPLIED");
+        const all = await now(d.markets(100, null));
+        expect(all.map((m) => [m.base.id, m.quote.id, m.fee_ppm, m.pool.base, m.pool.quote])).toEqual([[1, USD, 1000, 10_000_000n, 2_500_000n]]);
+        // What it took came out of the wallet; all of it is in the pool, and its shares are the person's.
+        expect((await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+        expect((await spot(d, all[0].share_token)).spot).toBe(10_000_000n);
+        expect(rowsOf(await now(d.history(null, null, null, 10, null))).map((e) => [e.what, e.token, e.amount])).toEqual([["ENTER", all[0].share_token, 10_000_000n], ["DEPOSIT", USD, 2_500_000n], ["DEPOSIT", 1, 10_000_000n]]); // prettier-ignore
+        // (The pair at that fee is there now.)
+        expect(await d.create_market(USD, 1, 10_000_000n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
+    });
+    it("a market of more than the exchange balance holds takes what that lacks from the wallet, and no more; a wallet not shown lists nothing", async () => {
+        const d = dummy(), ETH = 4; // prettier-ignore
+        // USD: 250,000,000 at the exchange and 820,000,000 in the wallet. ETH: 400,000,000 at the exchange, none in the wallet.
+        expect(await d.create_market(ETH, USD, 400_000_001n, 300_000_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
+        expect(await spot(d, USD)).toMatchObject({ wallet: 820_000_000n, spot: 250_000_000n });
+        expect((await d.create_market(ETH, USD, 100_000_000n, 300_000_000n, 3000)).state).toBe("APPLIED");
+        expect(await spot(d, USD)).toMatchObject({ wallet: 770_000_000n, spot: 0n });
+        expect(await spot(d, ETH)).toMatchObject({ wallet: 0n, spot: 300_000_000n });
+
+        const closed = dummy({ markets: "none", show: "nowallet" });
+        expect(await now(closed.wallet_tokens)).toBeNull();
+        await closed.request_read();
+        expect((await now(closed.wallet_tokens))!.map((b) => b.token.id)).toEqual([1, 2, 3]);
+    });
 });
 
 describe("live data, never asked for twice", () => {

@@ -50,6 +50,8 @@ pub enum Want {
     Token(u32),
     /// The person's own balance of a token and the app's permissions, from the wallet.
     Wallet(u32),
+    /// The person's tokens as the wallet lists them (its own list), under the read grant.
+    WalletList,
 }
 
 /// How far back a series (or the tape) was read: no older page exists.
@@ -96,6 +98,11 @@ pub struct World {
     pub wallet: BTreeMap<u32, Option<u64>>,
     /// The wallet's read grant for this app, as last said.
     pub read_grant: bool,
+    /// THE WALLET'S OWN LIST of the person's tokens (the lines of its
+    /// balance table, as far as it lists them), as last said. Outer none:
+    /// no view asked for it yet. Inner none: this app may not read it.
+    /// Nothing of the exchange says which tokens a person has.
+    pub listed: Option<Option<Vec<u32>>>,
     pub expiries: BTreeMap<u64, Expiry>,
     /// Orders whose permitted cancel the host did not send when the plugin
     /// asked of its own accord (nobody's call to send it in): it is sent
@@ -130,6 +137,8 @@ pub struct World {
 pub struct Touched {
     pub markets: BTreeSet<u32>,
     pub history: bool,
+    /// The wallet's list of the person's tokens.
+    pub listed: bool,
 }
 
 pub struct Root {
@@ -542,6 +551,28 @@ impl Root {
         match unsaid {
             Some(why) => Err(why),
             None => Ok(rows),
+        }
+    }
+
+    /// The person's tokens AS THE WALLET LISTS THEM (the wallet's own
+    /// list: its first hundred lines, a line that holds nothing included),
+    /// each as `balances` has it. What a new market can be made of: its
+    /// first liquidity is paid from the exchange balance and, for what
+    /// that lacks, from the wallet (`create_market`). Null: the wallet has
+    /// not let this app read (`request_read`).
+    fn wallet_tokens(&self) -> Result<Option<Vec<Balance>>, String> {
+        self.signed_in()?;
+        // (Whoever runs the query has the list read when the query is opened: a view that opens it sees what the
+        // wallet lists now, also a token the person got since the list was last read.)
+        self.touched.borrow_mut().listed = true;
+        let listed = self.world.borrow().listed.clone();
+        match listed {
+            None => {
+                self.want(Want::WalletList)?;
+                Ok(None)
+            }
+            Some(None) => Ok(None),
+            Some(Some(tokens)) => self.balances(Some(tokens)).map(Some),
         }
     }
 

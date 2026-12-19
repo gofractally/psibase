@@ -117,6 +117,13 @@ interface! {
         /// The person's own transfer out of the exchange balance, asked of
         /// the wallet's plugin, then `ex.report(token)`.
         fn withdraw(token: u32, amount: u64) -> Receipt;
+        /// ONE transaction: a new market of two tokens with its first
+        /// liquidity (`ex.createMarket`), paid from the person's exchange
+        /// balance; for what that lacks of either token, first
+        /// `ex.open(token)` and the wallet's payment of the rest from the
+        /// person's balance into their exchange balance (each asked of the
+        /// wallet's plugin: the person approves it there). A payment
+        /// declined, or the market refused: nothing has moved.
         fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Receipt;
         fn place_limit(order: OrderInput) -> Receipt;
         fn take(market: u32, side: String, amount: u64, worst_price: RatioInput, at_least: u64) -> Receipt;

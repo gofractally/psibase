@@ -1087,12 +1087,51 @@ async fn wallet_says(token: u32) {
     w.wallet.insert(token, balance);
 }
 
+/// THE WALLET'S OWN LIST of the person's tokens (`balances_of_user`: the
+/// lines of its balance table, its first hundred), under the read grant:
+/// which tokens the person has is the wallet's to say, and nothing of the
+/// exchange keeps a list of them. What a line says is held as the wallet's
+/// figure of that token. Not readable (no grant): held as that. Returns
+/// the tokens it said.
+async fn wallet_lists() -> BTreeSet<u32> {
+    let mut said: Vec<(u32, u64)> = Vec::new();
+    let listed = match tokens_plugin().balances_of_user(Page::first(pcp::page::MAX_PAGE)).await {
+        Ok(lines) => {
+            for line in lines.nodes() {
+                // (The token's own facts are the wallet's too: its name, its places, whether a market can be made of it.)
+                let (Ok(_), Some(units)) = (token_meta(line.token_id).await, seam_held::atoms(&line.balance)) else { continue };
+                said.push((line.token_id, units));
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    let w = world();
+    let mut w = w.borrow_mut();
+    for (token, units) in &said {
+        w.wallet.insert(*token, Some(*units));
+    }
+    if listed {
+        w.read_grant = true;
+    }
+    w.listed = Some(listed.then(|| said.iter().map(|(token, _)| *token).collect()));
+    said.into_iter().map(|(token, _)| token).collect()
+}
+
 /// After the person's own applied action: the wallet's figures that are
-/// held are asked for again (they have no event).
+/// held are asked for again (they have no event). The list, where a view
+/// asked for it, in its one call; any other token by its own.
 async fn wallet_again() {
-    let tokens: Vec<u32> = world().borrow().wallet.keys().copied().collect();
+    let (listed, tokens) = {
+        let w = world();
+        let w = w.borrow();
+        (w.listed.is_some(), w.wallet.keys().copied().collect::<Vec<u32>>())
+    };
+    let said = if listed { wallet_lists().await } else { BTreeSet::new() };
     for token in tokens {
-        wallet_says(token).await;
+        if !said.contains(&token) {
+            wallet_says(token).await;
+        }
     }
 }
 
@@ -1362,6 +1401,9 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
             token_meta(*token).await?;
         }
         Want::Wallet(token) => wallet_says(*token).await,
+        Want::WalletList => {
+            wallet_lists().await;
+        }
     }
     Ok(())
 }
@@ -1374,6 +1416,8 @@ struct Selects {
     history: bool,
     /// Pages of older history this query already had read.
     older: BTreeSet<u64>,
+    /// The wallet's list was read for this query.
+    listed: bool,
 }
 
 impl Selects {
@@ -1437,6 +1481,13 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             Want::HistoryOlder(bottom) => selects.older.insert(*bottom),
             _ => true,
         });
+        // THE WALLET'S LIST IS READ ONCE FOR EACH QUERY THAT SELECTS IT, when the query is opened (a navigation):
+        // the wallet sends no event of it, and a list read for an earlier view does not have a token the
+        // person got since. After that it is answered from what is held (and read again by the person's own
+        // applied action, and by the read grant given).
+        if touched.listed && !std::mem::replace(&mut selects.listed, true) && !wants.contains(&Want::WalletList) {
+            wants.push(Want::WalletList);
+        }
         selects.set(touched.markets, touched.history);
         round += 1;
         if wants.is_empty() || round > 12 {
@@ -1808,27 +1859,55 @@ fn spot_address(user: &str) -> wallet::Address {
     wallet::Address { trustee: api::SERVICE.into(), beneficiary: user.into(), kind: api::SPOT_KIND, tag: 0, ..wallet::Address::default() }
 }
 
-/// A deposit or a withdrawal: the person's own transfer, asked of the
-/// wallet's plugin into ONE transaction this plugin opened, after the
-/// plugin's own action where there is one (a deposit's `open`).
-async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wallet::Address, memo: &str, standing: bool, first: Option<Act>) -> Result<Receipt> {
-    let precision = token_meta(token).await?.precision;
-    let amount = decimal(amount, precision);
+/// A step of a transaction made with the wallet: an action of the
+/// plugin's own, or the person's own transfer, which the wallet's plugin
+/// adds (the person approves it in the wallet's view, where no permission
+/// of theirs covers it).
+enum Step {
+    Act(Act),
+    Pay { token: u32, amount: u64, from: wallet::Address, to: wallet::Address, memo: &'static str, standing: bool },
+}
+
+/// A deposit into the person's exchange balance: `ex.open(token)`, then
+/// their own transfer from their balance (a suggestion; the wallet's page
+/// has the person choose).
+fn pays_in(token: u32, amount: u64, user: &str, standing: bool) -> [Step; 2] {
+    [Step::Act(("open", psio::to_pssz(&(token,)))), Step::Pay { token, amount, from: wallet::Address::default(), to: spot_address(user), memo: "deposit", standing }]
+}
+
+/// ONE transaction this plugin opened, its steps in their order: the
+/// plugin's own actions, and the person's own transfers, each asked of the
+/// wallet's plugin into it (a deposit, a withdrawal, the first liquidity of
+/// a market). A transfer the person declines, or the wallet refuses, ends
+/// it: nothing was sent, and nothing of it is.
+async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
+    // (How each token writes an amount is asked before anything is opened.)
+    let mut places = BTreeMap::new();
+    for step in &steps {
+        if let Step::Pay { token, .. } = step {
+            places.insert(*token, token_meta(*token).await?.precision);
+        }
+    }
     let w = world();
     let tx = host::open_transaction().await?;
-    if let Some((method, data)) = first {
-        tx.add(method, data).await?;
-    }
-    let limits = standing.then(|| wallet::Limits { each: amount.clone(), total: amount.clone(), days: 1 });
-    match tokens_plugin().request_payment(tx.handle(), token, amount, from, to, memo.to_string(), limits, "/".to_string()).await {
-        Ok(true) => {}
-        Ok(false) => {
-            tx.drop().await?;
-            return Ok(Receipt::refused("declined"));
-        }
-        Err(error) => {
-            tx.drop().await?;
-            return wallet_said(error);
+    for step in steps {
+        match step {
+            Step::Act((method, data)) => tx.add(method, data).await?,
+            Step::Pay { token, amount, from, to, memo, standing } => {
+                let amount = decimal(amount, places[&token]);
+                let limits = standing.then(|| wallet::Limits { each: amount.clone(), total: amount.clone(), days: 1 });
+                match tokens_plugin().request_payment(tx.handle(), token, amount, from, to, memo.to_string(), limits, "/".to_string()).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tx.drop().await?;
+                        return Ok(Receipt::refused("declined"));
+                    }
+                    Err(error) => {
+                        tx.drop().await?;
+                        return wallet_said(error);
+                    }
+                }
+            }
         }
     }
     w.borrow_mut().pending += 1;
@@ -1909,21 +1988,50 @@ impl ApiHandler for Ex {
         if target != "SPOT" {
             return Ok(Receipt::refused(api::MARGIN_NOT_OPEN));
         }
-        // (`from`: the person's own balance, a suggestion; the wallet's page has the person choose.)
-        through_wallet(token, amount, wallet::Address::default(), spot_address(&user), "deposit", standing, Some(("open", psio::to_pssz(&(token,))))).await
+        through_wallet(pays_in(token, amount, &user, standing).into()).await
     }
 
     async fn withdraw(&self, token: u32, amount: u64) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
         let own = wallet::Address { trustee: user.clone(), beneficiary: user.clone(), ..wallet::Address::default() };
-        through_wallet(token, amount, spot_address(&user), own, "withdraw", false, None).await
+        through_wallet(vec![Step::Pay { token, amount, from: spot_address(&user), to: own, memo: "withdraw", standing: false }]).await
     }
 
     async fn create_market(&self, base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Result<Receipt> {
         own_view_only()?;
-        signed_in()?;
-        Ok(submit(vec![("createMarket", psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm)))]).await)
+        let user = signed_in()?;
+        let make: Act = ("createMarket", psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm)));
+        // THE FIRST LIQUIDITY IS PAID FROM THE EXCHANGE BALANCE, AND WHAT THAT LACKS FROM THE WALLET, in the ONE
+        // transaction that makes the market: so a market can be made of tokens no market lists yet (the first
+        // market of a network), and either the market stands with its liquidity in it or nothing has moved.
+        // What the exchange balance holds is the wallet's word (`heldBy`): asked for here where no view has
+        // it held yet; where the wallet cannot say it, it is taken as nothing, and the whole amount is paid
+        // in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
+        let mut steps = Vec::new();
+        if base != quote {
+            for token in [base, quote] {
+                if !world().borrow().held.answered.contains(&token) {
+                    let _ = hold(&Want::Held(Some(token)), &user).await;
+                }
+            }
+            let held = {
+                let w = world();
+                let w = w.borrow();
+                [base, quote].map(|token| if w.held.answered.contains(&token) { w.held.spot.get(&token).copied().unwrap_or(0) } else { 0 })
+            };
+            for (token, amount, held) in [(base, base_amount, held[0]), (quote, quote_amount, held[1])] {
+                let lacks = amount.saturating_sub(held);
+                if lacks > 0 {
+                    steps.extend(pays_in(token, lacks, &user, false));
+                }
+            }
+        }
+        if steps.is_empty() {
+            return Ok(submit(vec![make]).await);
+        }
+        steps.push(Step::Act(make));
+        through_wallet(steps).await
     }
 
     async fn place_limit(&self, order: OrderInput) -> Result<Receipt> {

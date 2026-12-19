@@ -28,6 +28,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         ("stops", json!({ "market": 1 })),
         ("auto-permission", json!({})),
         ("balances", json!({ "tokens": null })),
+        ("wallet-tokens", json!({})),
         ("history", json!({ "market": null, "what": null, "order": null, "last": 20, "before": null })),
         ("has-permission", json!({ "token": 1 })),
         ("quote", json!({ "market": 1, "mode": "SPOT", "side": "BUY", "amount": "15000", "limitQuote": "19", "limitBase": "10", "kind": "STANDARD", "atLeast": null })),
@@ -103,6 +104,17 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     let read = prepared.read(&item.answer);
     assert!(read["data"]["history"].is_null() && read["errors"][0]["message"].as_str().is_some_and(|m| !m.is_empty()), "{read}");
     fixture.insert("history-unread".into(), json!({ "answer": hex(&item.answer), "errors": read["errors"] }));
+    // THE WALLET'S LIST WHERE THE WALLET HAS NOT LET THIS APP READ: null, and no failure of anybody's (a page
+    // must tell it from a list with no lines).
+    let text = std::fs::read_to_string(format!("{QUERIES}/wallet-tokens.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let mut unread = Host::with_market();
+    unread.wallet.read = None;
+    let watch = unread.watch(prepared.request("{}"));
+    let item = unread.watched(watch).pop().expect("wallet-tokens-unread: no answer");
+    let read = prepared.read(&item.answer);
+    assert!(read["data"]["walletTokens"].is_null() && read.get("errors").is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())), "{read}");
+    fixture.insert("wallet-tokens-unread".into(), json!({ "answer": hex(&item.answer), "data": read["data"] }));
     let text = serde_json::to_string_pretty(&Value::Object(fixture)).unwrap() + "\n";
     let file = format!("{QUERIES}/answers.fixture.json");
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {

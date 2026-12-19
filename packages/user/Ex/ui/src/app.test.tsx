@@ -6,6 +6,9 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Dummy } from "./hooks-dummy";
+import { first } from "./lib/history";
+
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
 
@@ -327,6 +330,76 @@ describe("the page", () => {
         await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
         expect(signIn).toHaveBeenCalledTimes(1);
         expect(doc.querySelector("#dlg")).toBeNull();
+    });
+    it("the first market of a network is made from the page: the person's tokens as the wallet lists them, paid in from the wallet with the market; three presses", async () => {
+        const doc = await page("markets=none&show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const read = vi.spyOn(mock, "request_read"), make = vi.spyOn(mock, "create_market"), lists = vi.spyOn(mock, "wallet_tokens"); // prettier-ignore
+        const primary = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        const chosen = (id: string) => (doc.querySelector("#" + id) as HTMLSelectElement).value;
+        let presses = 0;
+        const press = async (button: HTMLButtonElement) => (presses++, await act(async () => button.click()));
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 200 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        // (The wallet's list is asked while a market is being made, and not before.)
+        expect(lists).not.toHaveBeenCalled();
+        await press(doc.querySelector("#firstmarket") as HTMLButtonElement);
+        expect(lists).toHaveBeenCalledTimes(1);
+        // Nothing at the exchange, and the wallet has not let this app read: the ONE thing to do is to show it.
+        expect([primary().textContent, primary().disabled, texts(doc, "#m-base option"), doc.querySelector("#m-b"), doc.querySelector("#d-read")]).toEqual(["Show wallet", false, [], null, null]);
+        await press(primary());
+        await until(() => primary()?.textContent === "Create");
+        expect(read).toHaveBeenCalledTimes(1);
+        // The sheet stands, now with the person's tokens as the wallet lists them, the first two chosen, and what there is of each.
+        expect([doc.querySelector("#dlg h3")?.textContent, texts(doc, "#m-base option"), chosen("m-base"), chosen("m-quote")]).toEqual(["New market", ["PSI", "USD", "BTC"], "1", "2"]);
+        expect([doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#m-qmax")?.textContent]).toEqual(["50,000 PSI", "82,000 USD"]);
+        // More than there is: said, and nothing leaves. (A press that is refused; not one of the three.)
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "50000.0001");
+        await type(doc.querySelector("#m-q") as HTMLInputElement, "250");
+        await act(async () => primary().click());
+        expect([doc.querySelector("#dlg #dmsg")?.textContent, make.mock.calls.length]).toEqual(["Not enough balance", 0]);
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "1000");
+        await press(primary());
+        await until(() => !doc.querySelector("#dlg"));
+        expect(make.mock.calls).toEqual([[1, 2, 10_000_000n, 2_500_000n, 1000]]);
+        expect(presses).toBe(3);
+        // The market stands and is the one shown; what it took came out of the wallet, and nothing is left beside it.
+        await until(() => doc.querySelector("#pair")?.textContent === "PSI/USD");
+        expect(doc.querySelector("#pair")?.textContent).toBe("PSI/USD");
+        expect((await first(mock.balances([1, 2]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+    });
+    it("a new market's tokens are the wallet's and the exchange's together, and what there is of one is both; a wallet not shown is offered beside what the exchange holds", async () => {
+        const open = async (query: string) => {
+            const doc = await page(query);
+            await act(async () => (doc.querySelector("#pick") as HTMLButtonElement).click());
+            await act(async () => (doc.querySelector("#newmk") as HTMLButtonElement).click());
+            return doc;
+        };
+        let doc = await open("");
+        // (What the exchange holds first, in its order: USD 25,000 there and 82,000 in the wallet.)
+        expect([doc.querySelector("#dlg #ok")?.textContent, (doc.querySelector("#m-base") as HTMLSelectElement).value, doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#d-read")]).toEqual(["Create", "2", "107,000 USD", null]);
+        // An amount the exchange balance alone does not hold is taken: what it lacks comes from the wallet.
+        const made = vi.spyOn((globalThis as unknown as { exMock: Dummy }).exMock, "create_market");
+        await act(async () => {
+            const quote = doc.querySelector("#m-quote") as HTMLSelectElement;
+            quote.value = "1";
+            quote.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "30000");
+        await type(doc.querySelector("#m-q") as HTMLInputElement, "100");
+        await act(async () => (doc.querySelector("#dlg #ok") as HTMLButtonElement).click());
+        expect([doc.querySelector("#dlg #dmsg")?.textContent, made.mock.calls]).toEqual(["", [[2, 1, 300_000_000n, 1_000_000n, 1000]]]);
+        await act(async () => root?.unmount());
+
+        // THE WALLET NOT SHOWN, but two tokens at the exchange: a market can be made of those, and Show is beside them.
+        doc = await open("show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const read = vi.spyOn(mock, "request_read");
+        expect([doc.querySelector("#dlg #ok")?.textContent, doc.querySelector("#m-bmax")?.textContent, read.mock.calls.length]).toEqual(["Create", "25,000 USD", 0]);
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect([read.mock.calls.length, doc.querySelector("#d-read"), doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#dlg h3")?.textContent]).toEqual([1, null, "107,000 USD", "New market"]);
     });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");

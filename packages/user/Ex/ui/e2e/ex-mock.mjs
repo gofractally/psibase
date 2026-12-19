@@ -547,6 +547,49 @@ async function stage2(context, narrow, tag) {
     await done(w, `${tag} stage2`);
 }
 
+// ----------------------------------------------- a network with no market yet
+/** THE FIRST MARKET, made from the page by a person who has two tokens in the wallet and nothing at the exchange. */
+async function firstMarket(context, narrow, tag) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
+    await page.goto(BASE + "?tick=off&markets=none&show=nowallet");
+    await page.waitForSelector("#firstmarket");
+    const w = walker(page, narrow);
+    w.errors = errors;
+    await w.overflow("at the start");
+    let presses = 0;
+    const press = async (selector) => (presses++, await w.press(selector));
+    const shown = async (selector) => (await page.locator(selector).evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().width > 0).length));
+    ok((await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets New market", "a network with no market does not say so with the one thing to do");
+    ok((await shown("main button")) === 1, "more than one thing to do is offered on a network with no market");
+    await press("#firstmarket");
+    await w.targets("the new market sheet, the wallet not shown");
+    // Nothing at the exchange and the wallet not shown: one thing to do.
+    ok((await w.text("dialog h3")) === "New market" && (await w.text("#ok")) === "Show wallet", "with the wallet not shown the sheet does not offer to show it");
+    ok((await shown("dialog .primary")) === 1 && (await w.count("#m-b")) === 0 && (await page.isDisabled("#m-base")), "more than the one thing to do is offered");
+    await press("#ok");
+    await w.until("the person's tokens, as the wallet lists them", async () => (await w.text("#ok")) === "Create" && (await w.count("#m-base option")) === 3);
+    await w.targets("the new market sheet");
+    ok((await w.value("#m-base")) === "1" && (await w.value("#m-quote")) === "2", "the first two of the person's tokens are not the ones chosen");
+    ok((await w.text("#m-bmax")) === "50,000 PSI" && (await w.text("#m-qmax")) === "82,000 USD", `what there is of each is not what is in the wallet: ${await w.text("#m-bmax")} | ${await w.text("#m-qmax")}`);
+    ok((await shown("dialog .primary")) === 1 && (await w.count("#d-read")) === 0, "the sheet has more than its one primary action");
+    await w.type("#m-b", "1000");
+    await w.type("#m-q", "250");
+    await press("#ok");
+    await w.toast("Market created");
+    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.text("#pair")) === "PSI/USD" && (await w.text("#feestat")) === "0.10%");
+    ok(presses === 3, `the first market took ${presses} presses, not 3`);
+    ok((await w.count("dialog")) === 0, "the sheet did not close");
+    // What it took came out of the wallet: all of it is in the pool, and the shares are the person's.
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
+    await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 PSI");
+    await w.press("dialog .foot .ghost");
+    await done(w, `${tag} first market`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -585,6 +628,7 @@ try {
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
+            await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
         }
         await browser.close();

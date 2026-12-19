@@ -269,6 +269,11 @@ export interface PluginQueries {
     /** Null: the tokens of the open market and any held. */
     balances(tokens: TokenId[] | null): Live<Balance[]>;
     /**
+     * The person's tokens AS THE WALLET LISTS THEM (the wallet's own list, a line that holds nothing included): what a
+     * new market can be made of. Null: the wallet has not let this app read (`request_read`), or could not say.
+     */
+    wallet_tokens: Live<Balance[] | null>;
+    /**
      * Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages).
      * `Unread`: it could not be read (the token service keeps the transfers, and may refuse the read).
      */
@@ -287,6 +292,10 @@ export interface PluginIntents {
     deposit(token: TokenId, amount: Quantity, target: Target, market: MarketId | null, standing: boolean): Promise<Receipt>;
     /** The exchange balance back to the wallet. */
     withdraw(token: TokenId, amount: Quantity): Promise<Receipt>;
+    /**
+     * ONE transaction: the market, and before it what the exchange balance lacks of the two amounts, paid in from the
+     * wallet (the person's own transfers, each approved in the wallet). Declined or refused: nothing has moved.
+     */
     create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
     take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;

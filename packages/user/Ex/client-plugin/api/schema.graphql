@@ -55,6 +55,15 @@ type Query {
   """
   balances(tokens: [Int!]): [Balance!]
   """
+  The person's tokens AS THE WALLET LISTS THEM (the wallet's own
+  list: its first hundred lines, a line that holds nothing included),
+  each as `balances` has it. What a new market can be made of: its
+  first liquidity is paid from the exchange balance and, for what
+  that lacks, from the wallet (`create_market`). Null: the wallet has
+  not let this app read (`request_read`).
+  """
+  walletTokens: [Balance!]
+  """
   The person's history with the exchange, ONE LINE AN ACTION (a
   match: the transfers one action made, with the deal's average
   price), newest first, at most 100 a page; `before`: an entry's seq,

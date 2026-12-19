@@ -101,9 +101,9 @@ pub struct Wallet {
     /// that presents the view holds the app's call and delivers it again
     /// after the decision, so the app sees ONE call that ends `true`.
     /// (Home's frame and a terminal do that: `Supervisor/DOCK-APPS.md` 5.)
-    /// False: the view is not shown (a page at the app's own address;
-    /// nobody there): the app's call ends `needs-user` with the request's
-    /// id at once, and the request waits for [`Wallet::decide`].
+    /// False: the view is not shown (a host that cannot show it; nobody
+    /// there): the app's call ends `needs-user` with the request's id at
+    /// once, and the request waits for [`Wallet::decide`].
     pub approve: bool,
     /// The read grant: none: not decided (`needs-user`).
     pub read: Option<bool>,
@@ -452,6 +452,30 @@ pub fn wallet_answer(wallet_state: &mut Wallet, chain: &MockEx, user: &str, txs:
             }
             let units = chain.model.ledger.balance(&Address::wallet(&user), a.token);
             (OK, psio::to_pssz(&vec![wallet::Source { what: "balance".into(), units, ..wallet::Source::default() }]))
+        }
+        // THE WALLET'S OWN LIST: one line per row of the person's own balance (a line that holds nothing
+        // included), by token number, the amount as decimal text with the token's places. Under the read grant.
+        "balances_of_user" => {
+            let a: w::balances_of_user = psio::from_pssz(&envelope.body).unwrap();
+            if wallet_state.read != Some(true) {
+                return (ERROR, psio::to_pssz(&"not-granted: ex may not read your balances".to_string()));
+            }
+            assert_eq!((a.page.size().unwrap(), &a.page.after), ((100, true), &None), "the wallet's first hundred lines, in one page");
+            let me = Address::wallet(&user);
+            let ledger = &chain.model.ledger;
+            let edges = ledger
+                .tokens
+                .keys()
+                .filter(|id| ledger.row(&me, **id).is_some())
+                .filter_map(|id| chain.tokens.token(ledger, *id).map(|facts| (*id, facts)))
+                .map(|(id, facts)| {
+                    let p = facts.precision as usize;
+                    let digits = format!("{:0width$}", ledger.balance(&me, id), width = p + 1);
+                    let balance = if p == 0 { digits } else { format!("{}.{}", &digits[..digits.len() - p], &digits[digits.len() - p..]) };
+                    psibase_client_plugin::page::Edge { node: wallet::UserBalance { token_id: id, label: facts.label, precision: facts.precision, balance }, cursor: id.to_string() }
+                })
+                .collect();
+            (OK, psio::to_pssz(&psibase_client_plugin::page::Connection { edges, ..Default::default() }))
         }
         // The app's own permission for `pay` (payments to its OWN balance): the exchange has none. A standing
         // permission for a destination (a deposit's) is not told to the app by any call.

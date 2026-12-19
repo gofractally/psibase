@@ -26,7 +26,7 @@ export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
     show?: Show;
-    /** "none": a network on which no market has been made yet. */
+    /** "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange). */
     markets?: "none";
     stage2?: boolean;
     scheme?: Scheme;
@@ -182,6 +182,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         m.trades = makeTrades(id, 30);
         markets.set(id, m);
     }
+    // (A network with no market yet: none of these is on it. One made there is.)
+    const none = options.markets === "none";
+    const absent = new Set<MarketId>(none ? markets.keys() : []);
+    const listedMarkets = () => [...markets.values()].filter((m) => !absent.has(m.id));
     const M_ = (id: MarketId) => markets.get(id)!;
     const poolOf = (token: TokenId) => [...markets.values()].find((m) => m.share === token);
 
@@ -202,6 +206,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
     let reads = show !== "nowallet";
+    /** Nothing at the exchange, no order, no history. */
+    const bare = show === "empty" || none;
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -244,7 +250,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
         entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, avg, legs: 1, memo: what.toLowerCase(), ...row });
     }
-    if (user && show !== "empty") {
+    if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
         const save = seed;
         seed = 9001;
@@ -266,7 +272,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const finalTime = () => now() - 2;
 
     // ------------------------------------------------------ the person's
-    if (user && show !== "empty") {
+    if (user && !bare) {
         orders = [
             makeOrder(9101n, 1, "BUY", 2, 0.05, 0, true, null),
             makeOrder(9102n, 1, "BUY", 15, 0.12, 0.35, true, NOW + 4 * 86400 + 3600),
@@ -285,7 +291,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (the line of an order placed carries the price it rests at, as its detail)
         for (const e of entries) if (e.what === "PLACE" && e.price === null) e.price = orders.find((o) => o.id === e.order)?.price ?? null;
     }
-    if (show === "empty") { spot.clear(); margin.clear(); } // prettier-ignore
+    if (bare) { spot.clear(); margin.clear(); } // prettier-ignore
     if (stage2 && show === "position") { margin.clear(); margin.set(3, 50_000_000n); margin.set(2, 4_000_000n); borrowed.set(2, 208_330_000n); } // prettier-ignore
     if (stage2 && show === "risk") { margin.clear(); margin.set(3, 50_000_000n); borrowed.set(2, 250_000_000n); } // prettier-ignore
 
@@ -698,7 +704,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const claimable = (id: TokenId) => orders.reduce((s, o) => s + (receives(o) === id ? o.claimable : 0n), 0n);
         // in the order the person got them (the mock's order): what is at the exchange first
         const order = [...spot.keys(), ...margin.keys(), ...wallet.keys()];
-        const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || get(margin, id) > 0n || get(wallet, id) > 0n || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+        // (Not asked by name: the markets' tokens and any held at the exchange. What only the wallet has is the wallet's list.)
+        const traded = (id: TokenId) => listedMarkets().some((m) => m.base === id || m.quote === id);
+        const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || get(margin, id) > 0n || (get(wallet, id) > 0n && traded(id)) || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
         return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({ token: tok(id), wallet: reads ? get(wallet, id) : null, spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id) }));
     };
     const positionRows = (): Position[] => {
@@ -738,7 +746,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         },
 
         // ---------------------------------------------- plugin.schema: queries
-        markets: (first, after) => open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => (options.markets === "none" ? [] : page([...markets.values()], first, after).map(view))),
+        markets: (first, after) => open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => page(listedMarkets(), first, after).map(view)),
         market: (id) => open<Market | null>(["MARKETS", "POOL", "BOOK", "TRADES"], () => (markets.has(id) ? view(M_(id)) : null)),
         side_pools_of: (market, first, after) => open<Market[]>(["MARKETS", "POOL"], () => (markets.has(market) ? page([...markets.values()].filter((m) => m.base === M_(market).share || m.quote === M_(market).share), first, after).map(view) : [])),
         book: (market) => open<Level[]>(["BOOK"], () => {
@@ -759,6 +767,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
         auto_permission: open<boolean>([], () => true),
         balances: (asked) => open<Balance[]>(["BALANCES", "ORDERS", "SESSION"], () => balanceRows(asked)),
+        // (The wallet's own list: a line a token it has for the person, one that holds nothing included, by the token's number.)
+        wallet_tokens: open<Balance[] | null>(["BALANCES", "ORDERS", "SESSION"], () => (user && reads ? balanceRows([...wallet.keys()].sort((a, b) => a - b)) : null)),
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
             if (show === "unread") return open<Entry[] | Unread>(["SESSION"], () => ({ unread: UNREAD_WORDS }));
@@ -797,9 +807,18 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (base === quote) return "same token";
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
-            if ([...markets.values()].some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
+            if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
             if (baseAmount < B(Math.max(2048, unit(base))) || quoteAmount < 2048n) return "pool too small";
-            if (get(spot, base) < baseAmount || get(spot, quote) < quoteAmount) return "insufficient funds";
+            // What the exchange balance lacks is paid in from the wallet first (the person's own transfers; no wallet to ask here).
+            const lacks = (id: TokenId, amount: bigint) => (amount > get(spot, id) ? amount - get(spot, id) : 0n);
+            const paid: [TokenId, bigint][] = [[base, lacks(base, baseAmount)], [quote, lacks(quote, quoteAmount)]];
+            if (paid.some(([id, amount]) => get(wallet, id) < amount)) return "insufficient funds";
+            for (const [id, amount] of paid) {
+                if (amount <= 0n) continue;
+                add(wallet, id, -amount);
+                add(spot, id, amount);
+                log("DEPOSIT", { token: id, amount, incoming: true });
+            }
             const id = Math.max(...markets.keys()) + 1, share = Math.max(...tokens.map((t) => t.id)) + 1; // prettier-ignore
             tokens.push({ id: share, name: null, precision: tok(base).precision, listable: true });
             const spec: Spec = { base, quote, price: N(quoteAmount) / unit(quote) / (N(baseAmount) / unit(base)), vol: 0.002, size: N(baseAmount) / unit(base) / 400 };

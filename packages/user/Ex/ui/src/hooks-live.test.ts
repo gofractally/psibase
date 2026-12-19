@@ -104,6 +104,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         stops: () => hooks.stops(1),
         "auto-permission": () => hooks.auto_permission,
         balances: () => hooks.balances(null),
+        "wallet-tokens": () => hooks.wallet_tokens,
         history: () => hooks.history(null, null, null, 20, null),
         "has-permission": () => hooks.has_permission(1),
         quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
@@ -247,6 +248,23 @@ describe("a live query", () => {
         // (And rows are rows.)
         host.answer("history");
         expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
+    });
+
+    it("the wallet's list: null where the wallet has not let this app read, and where no answer can be had; never an empty list of either", () => {
+        // (The bytes are the plugin's own: its answer where the wallet has not let it read.)
+        const told = fixture as unknown as { "wallet-tokens-unread": { answer: string; data: { walletTokens: null } } };
+        const host = play();
+        const seen: (H.Balance[] | null)[] = [];
+        hooks.wallet_tokens((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["wallet-tokens-unread"].answer));
+        expect(seen).toEqual([null]);
+        hand(new Uint8Array([2]));
+        expect(seen).toEqual([null, null]);
+        // (And a list is the list: what the wallet has of each, and what the exchange holds, whole numbers.)
+        host.answer("wallet-tokens");
+        expect(seen[2]!.map((b) => [b.token.id, typeof b.wallet, typeof b.spot])).toEqual([[1, "bigint", "bigint"], [2, "bigint", "bigint"], [3, "bigint", "bigint"]]); // prettier-ignore
+        expect(seen[2]![0].spot).toBe(BigInt(cases.model.spot));
     });
 
     it("the two readings a press of the form's button waits for ALWAYS answer: where the plugin's answer cannot be had, the quote is a refusal with the reason and the price is not one", () => {

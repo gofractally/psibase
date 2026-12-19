@@ -56,6 +56,8 @@ export function App() {
     const orders = useLive(`orders:${user}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${user}`, user ? () => hooks.stops(null) : null) ?? [];
     const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
+    // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
+    const listed = useLive(`listed:${user}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
     const extras = useLive(`extras:${user}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
     const marginBalances = useLive(`mbal:${user}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
     const positions = useLive(`pos:${user}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
@@ -150,7 +152,7 @@ export function App() {
                         </div>
                     </section>
                 </main>
-                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} />}
+                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
                 {toasted}
             </PageContext.Provider>
         ); // prettier-ignore
@@ -199,7 +201,7 @@ export function App() {
                 />
                 <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
             {toasted}
         </PageContext.Provider>
     ); // prettier-ignore

@@ -134,9 +134,9 @@ fn a_deposit_is_one_transaction_its_open_and_the_persons_own_transfer_added_by_t
 #[test]
 fn a_payment_is_the_persons_to_allow_in_the_wallet_and_an_approval_covers_that_request_once() {
     let mut host = two_markets();
-    // (A page at the exchange's own address: the wallet's view is not shown over it; the call ends at once.
-    // In Home's frame and in a terminal the host shows the wallet's view and the plugin's call to the wallet
-    // waits for the decision: that is the wallet answering `true` or `false`, below.)
+    // (A host that does not show the wallet's view: the call ends at once. In Home's frame, where the page
+    // is used, and in a terminal the host shows the wallet's view and the plugin's call to the wallet waits
+    // for the decision: that is the wallet answering `true` or `false`, below.)
     host.wallet.approve = false;
     let deposit = |host: &mut Host, amount: u64| host.view("deposit", psio::to_pssz(&(BASE, amount, "SPOT".to_string(), None::<u32>, false))).map(|receipt| psio::from_pssz::<api::Receipt>(&receipt).unwrap());
     // The request the wallet has on record for a call that ended in its `needs-user`, and its sentence.
@@ -200,6 +200,156 @@ fn a_payment_is_the_persons_to_allow_in_the_wallet_and_an_approval_covers_that_r
     host.wallet.read = None;
     let failure = host.view("request_read", psio::to_pssz(&())).expect_err("the wallet's failure");
     assert_eq!(failure, "needs-user: tokens read-1: whether ex may read your balances is yours to decide, in tokens");
+}
+
+/// A person who holds two tokens in the wallet and nothing at the exchange (no market lists a token yet).
+fn newcomer() -> Host {
+    let mut host = Host::start();
+    for token in [BASE, QUOTE] {
+        host.chain.model.ledger.issue(&Address::wallet("dave"), token, 500_000_000, terms::OWN).unwrap();
+    }
+    host.sign_in("dave");
+    host
+}
+
+const WALLET_TOKENS: &str = "{ walletTokens { token { id name precision listable } wallet spot } }";
+
+fn make_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64) -> Vec<u8> {
+    psio::to_pssz(&(base, quote, base_amount, quote_amount, 3000u32))
+}
+
+fn pay_in(person: &str, token: u32, amount: u64) -> [Step; 2] {
+    [Step::Ex("open".into(), psio::to_pssz(&(token,))), Step::Pay { token, from: Address::wallet(person), to: Address::spot(person), amount, memo: "deposit".into() }]
+}
+
+/// THE FIRST MARKET OF A NETWORK is made from the page by a person who has the two tokens in the wallet and
+/// nothing at the exchange: ONE transaction, each token's row opened and paid in from the wallet (the
+/// person's own transfer, added by the wallet), and then the market. Its tokens are the wallet's own list.
+#[test]
+fn the_first_market_is_one_transaction_paid_in_from_the_wallet_and_its_tokens_are_the_wallets_own_list() {
+    let mut host = newcomer();
+    let listed = host.open(WALLET_TOKENS);
+    // The wallet's lines of the person's (two tokens; the third they do not have), with what each holds there
+    // and at the exchange (nothing), by the wallet's one call.
+    let line = |id: u32, name: &str, precision: u8, wallet: u64, spot: u64| json!({ "token": { "id": id, "name": name, "precision": precision, "listable": true }, "wallet": wallet, "spot": spot });
+    assert_eq!(host.latest(&listed)["walletTokens"], json!([line(BASE, "issuer.#1", 4, 500_000_000, 0), line(QUOTE, "issuer.#2", 2, 500_000_000, 0)]));
+    assert_eq!(host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count(), 1);
+    assert!(host.wallet.calls.iter().all(|c| c != "sources_of_user"), "the list said each line's amount: {:?}", host.wallet.calls);
+
+    let receipt = host.intent("create_market", make_market(BASE, QUOTE, 10_000_000, 2_000_000));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    let [open_base, pay_base] = pay_in("dave", BASE, 10_000_000);
+    let [open_quote, pay_quote] = pay_in("dave", QUOTE, 2_000_000);
+    assert_eq!(host.applied, vec![vec![open_base, pay_base, open_quote, pay_quote, Step::Ex("createMarket".into(), make_market(BASE, QUOTE, 10_000_000, 2_000_000))]]);
+    // What the wallet was asked: each amount with its own token's places (4 and 2), each time asked, back to the page.
+    let asked: Vec<(u32, &str, bool, &str)> = host.wallet.payments.iter().map(|p| (p.token, p.amount.as_str(), p.standing.is_some(), p.back.as_str())).collect();
+    assert_eq!(asked, vec![(BASE, "1000.0000", false, "/"), (QUOTE, "20000.00", false, "/")]);
+    assert_eq!(host.open_transactions(), 0);
+    // The market stands with the liquidity in it, and nothing is left at the exchange beside it.
+    host.block();
+    let market = &host.chain.model.markets[&1];
+    assert_eq!((market.base, market.quote, market.x, market.y), (BASE, QUOTE, 10_000_000, 2_000_000));
+    assert_eq!((host.chain.model.ledger.balance(&Address::spot("dave"), BASE), host.chain.model.ledger.balance(&Address::spot("dave"), QUOTE)), (0, 0));
+    // The person's own action applied: the wallet's list is read again (its one call), and says what is left.
+    assert_eq!(host.latest(&listed)["walletTokens"], json!([line(BASE, "issuer.#1", 4, 490_000_000, 0), line(QUOTE, "issuer.#2", 2, 498_000_000, 0)]));
+    assert_eq!(host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count(), 2);
+    assert!(host.wallet.calls.iter().all(|c| c != "sources_of_user"), "{:?}", host.wallet.calls);
+}
+
+/// What the exchange balance holds is used first, and ONLY WHAT IT LACKS is asked of the wallet: nothing where
+/// it holds enough; one token's shortfall where the other's is covered. Two tokens the same are the service's
+/// refusal, and nobody is asked to pay for that.
+#[test]
+fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_of_the_wallet() {
+    // alice: 1 000 000 000 of each at the exchange, 500 000 000 of each in the wallet.
+    let mut host = Host::start();
+    let balances = host.open(BALANCES);
+    assert_eq!(host.latest(&balances)["balances"][0]["spot"], json!(1_000_000_000u64));
+    // Enough of both: the market alone, and the wallet is asked for no payment.
+    let receipt = host.intent("create_market", make_market(BASE, QUOTE, 10_000_000, 20_000_000));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(host.applied, vec![vec![Step::Ex("createMarket".into(), make_market(BASE, QUOTE, 10_000_000, 20_000_000))]]);
+    assert!(host.wallet.payments.is_empty());
+    host.block();
+    // More of one than is held (990 000 000 now): what lacks of THAT one is paid in, and the other is not touched.
+    assert_eq!(host.latest(&balances)["balances"][0]["spot"], json!(990_000_000u64));
+    let receipt = host.intent("create_market", make_market(BASE, OTHER, 990_000_123, 5_000_000));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    let [open, pay] = pay_in("alice", BASE, 123);
+    assert_eq!(host.applied.last().unwrap(), &vec![open, pay, Step::Ex("createMarket".into(), make_market(BASE, OTHER, 990_000_123, 5_000_000))]);
+    assert_eq!(host.wallet.payments.iter().map(|p| (p.token, p.amount.as_str())).collect::<Vec<_>>(), vec![(BASE, "0.0123")]);
+    // The same token twice: the service's words; no payment was asked for it.
+    let receipt = host.intent("create_market", make_market(QUOTE, QUOTE, 2_000_000_000, 2_000_000_000));
+    assert_eq!(receipt.state, state::REFUSED, "{receipt:?}");
+    assert_eq!((host.wallet.payments.len(), host.applied.len(), host.open_transactions()), (1, 2, 0));
+}
+
+/// A payment the person does not allow ends it: nothing is sent, also not the payment they did allow, and the
+/// transaction is dropped. Where the wallet may not be read, the list says so and is not empty.
+#[test]
+fn a_first_market_whose_payment_is_declined_moves_nothing_and_an_unread_wallet_is_not_an_empty_list() {
+    let mut host = newcomer();
+    // (The wallet's view is not shown by this host: its call ends with the request, and the person decides it there.)
+    host.wallet.approve = false;
+    let make = |host: &mut Host| host.view("create_market", make_market(BASE, QUOTE, 10_000_000, 2_000_000)).map(|receipt| psio::from_pssz::<api::Receipt>(&receipt).unwrap());
+    let failure = make(&mut host).expect_err("the wallet's failure");
+    assert!(failure.starts_with("needs-user: tokens ") && failure.ends_with("@ex wants to move 1000.0000 issuer.#1."), "{failure}");
+    let first = host.wallet.waiting()[0].clone();
+    host.wallet.decide(&first, true);
+    // The first is allowed; the second is asked, and the person says no to it.
+    let failure = make(&mut host).expect_err("the wallet's failure");
+    assert!(failure.ends_with("@ex wants to move 20000.00 issuer.#2."), "{failure}");
+    let second = host.wallet.waiting()[0].clone();
+    host.wallet.decide(&second, false);
+    // (An approval is used once, and the call that used the first ended at the second: where the host does not
+    // hold the call through the person's decision, the first is asked again. Under a host that holds it, the
+    // two are decided within the one call.)
+    assert!(make(&mut host).expect_err("the wallet's failure").ends_with("@ex wants to move 1000.0000 issuer.#1."));
+    let again = host.wallet.waiting()[0].clone();
+    assert!(again != first && again != second);
+    host.wallet.decide(&again, true);
+    let receipt = make(&mut host).unwrap();
+    assert_eq!((receipt.state.as_str(), receipt.refused.as_deref()), (state::REFUSED, Some("declined")));
+    assert!(host.applied.is_empty() && host.refused.is_empty(), "{:?}", host.applied);
+    assert_eq!(host.open_transactions(), 0);
+    assert_eq!((host.chain.model.ledger.balance(&Address::wallet("dave"), BASE), host.chain.model.markets.len()), (500_000_000, 0));
+
+    // THE WALLET HAS NOT LET THIS APP READ: the list is null (not known), never an empty list (no tokens).
+    let mut host = newcomer();
+    host.wallet.read = None;
+    let listed = host.open(WALLET_TOKENS);
+    assert_eq!(host.latest(&listed)["walletTokens"], json!(null));
+    // The person lets it read (asked from the page): the list is there, with no other asking.
+    host.wallet.read = Some(true);
+    let receipt = host.intent("request_read", psio::to_pssz(&()));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    let ids: Vec<u64> = host.latest(&listed)["walletTokens"].as_array().expect("the list").iter().map(|l| l["token"]["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, vec![BASE as u64, QUOTE as u64]);
+}
+
+/// THE LIST IS READ WHEN A VIEW OPENS IT (a navigation), once for each: a token the person got since an earlier
+/// view read it is in the next view's list. It is not read at a block, nor by anything that is not the person's.
+#[test]
+fn the_wallets_list_is_read_once_for_each_view_that_opens_it_and_never_at_a_block() {
+    let mut host = newcomer();
+    let reads = |host: &Host| host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count();
+    let ids = |answer: serde_json::Value| -> Vec<u64> { answer["walletTokens"].as_array().expect("the list").iter().map(|l| l["token"]["id"].as_u64().unwrap()).collect() };
+    let first = host.open(WALLET_TOKENS);
+    assert_eq!((ids(host.latest(&first)), reads(&host)), (vec![1, 2], 1));
+    // Blocks pass, and somebody else acts: the wallet is not asked.
+    host.act("carol", Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }).unwrap();
+    host.block();
+    host.block();
+    assert_eq!((ids(host.latest(&first)), reads(&host)), (vec![1, 2], 1));
+    host.close(first);
+    // The person got a third token meanwhile (the wallet sends this app no event of it).
+    host.chain.model.ledger.issue(&Address::wallet("dave"), OTHER, 7, terms::OWN).unwrap();
+    let second = host.open(WALLET_TOKENS);
+    let answer = host.latest(&second);
+    assert_eq!((ids(answer.clone()), reads(&host)), (vec![1, 2, 3], 2));
+    assert_eq!(answer["walletTokens"][2], json!({ "token": { "id": 3, "name": "issuer.#3", "precision": 0, "listable": true }, "wallet": 7, "spot": 0 }));
+    host.block();
+    assert_eq!(reads(&host), 2);
 }
 
 #[test]

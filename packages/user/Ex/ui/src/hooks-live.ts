@@ -30,6 +30,7 @@ import sidePoolsOfQuery from "./queries/side-pools-of.graphql";
 import stampQuery from "./queries/stamp.graphql";
 import stopsQuery from "./queries/stops.graphql";
 import tradesQuery from "./queries/trades.graphql";
+import walletTokensQuery from "./queries/wallet-tokens.graphql";
 
 type Artifact = typeof bookQuery;
 const u64 = (v: bigint): string => v.toString();
@@ -88,6 +89,16 @@ export const hooks: H.ExHooks = {
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),
     auto_permission: live<boolean>(autoPermissionQuery, {}, "autoPermission"),
     balances: (tokens) => live<H.Balance[]>(balancesQuery, { tokens }, "balances", []),
+    // (Null is an answer here: the wallet has not let this app read. A list that could not be had is handed on the same.)
+    wallet_tokens: (handler) =>
+        watch<object, { walletTokens?: unknown }, H.Balance[] | null>(
+            walletTokensQuery,
+            {},
+            (data) => (data.walletTokens === undefined || data.walletTokens === null ? undefined : (shape(data.walletTokens) as H.Balance[])),
+            handler,
+            undefined,
+            () => null,
+        ),
     // (A history that could not be read is not an empty one: whatever failed the read, it is handed on as unread.)
     history: (market, what, order, last, before) => (handler) =>
         watch<object, { history?: unknown }, H.Entry[] | H.Unread>(
