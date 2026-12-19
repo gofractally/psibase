@@ -128,11 +128,22 @@ export type SignedWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not
 /** The supervisor's word on an answer or on a switch that was turned. Refused: nothing changed. */
 export type SignedSaid = { ok: true } | { ok: false; why: SignedWhy };
 /**
- * A transaction was applied as `account` that this browser did not send (`dock-signed-elsewhere`): the number of the
- * host that found it, the account, the transaction's id (64 hex digits, in small letters), the block the node named,
- * and when this browser heard of it (ms). One transaction a notice.
+ * A transaction applied as the account that this browser did not send, as the supervisor's record has it: the
+ * transaction's id (64 hex digits, in small letters), the block the node named, and THE ROW'S PLACE in the record: when
+ * this browser heard of it (`at`, ms) and the row's name (`name`, hex digits).
  */
-export type SignedElsewhere = { kind: "dock-signed-elsewhere"; session: number; account: string; id: string; block: number; at: number };
+export type SignedRow = { id: string; block: number; at: number; name: string };
+/**
+ * A transaction was applied as `account` that this browser did not send (`dock-signed-elsewhere`): the number of the
+ * host that found it, the account, and the transaction with its row's place. One transaction a notice.
+ */
+export type SignedElsewhere = { kind: "dock-signed-elsewhere"; session: number; account: string } & SignedRow;
+/**
+ * What the supervisor answers when it is asked what the person was not told of (`signed-missed`): the transactions
+ * applied as who is signed in, not sent from this browser, that Home has not said the person was shown; the newest
+ * first, 50 at the most, and whether there are others (`more`). Or its refusal.
+ */
+export type SignedMissed = { ok: true; missed: SignedRow[]; more: boolean } | { ok: false; why: SignedWhy };
 
 /**
  * WHAT HOME'S QUESTION, HOME'S SWITCHES AND HOME'S NOTICE ASK OF THE SUPERVISOR ABOUT THE RECORD OF WHAT THIS BROWSER
@@ -146,13 +157,26 @@ export interface SignedHooks {
     signedAnswer(of: Pick<SignedAsked, "session" | "ask">, answer: SignedAnswer, shown_ms: number): Promise<SignedSaid>;
     /**
      * `signed-list`, live: the apps that have a line, of who is signed in, in the supervisor's order; again after every
-     * change (stopped: `signed-unwatch`). Refused: a failure whose `reason` is the `SignedWhy`.
+     * change (stopped: `signed-unwatch`). Refused: a failure whose `reason` is the `SignedWhy`. A SUPERVISOR THAT KEEPS
+     * NO SUCH LINES (its frame's hello names no `signed`) lists no app: no switch is shown for what it does not have.
      */
     signedList: Watch<SignedLine[]>;
     /** The switch of an app that has a line: `signed-allow` (on; `shown_ms`: how long its row had been in view) or `signed-deny` (off). */
     signedSet(app: string, allowed: boolean, shown_ms: number): Promise<SignedSaid>;
     /** Each transaction applied as who is signed in that this browser did not send, as the supervisor finds it; the function returned stops it. */
     signedElsewhere(onEvent: (event: SignedElsewhere) => void): () => void;
+    /**
+     * `signed-missed`: what was applied as who is signed in, not sent from this browser, that the person was not told
+     * of (found while Home was closed, or posted to a page that was loaded again before they looked). ASKED ONCE for
+     * an account that is entered, by whoever shows the notice; never again by itself. Never rejects. A supervisor that
+     * has no such record lists nothing.
+     */
+    signedMissed(): Promise<SignedMissed>;
+    /**
+     * `signed-told`: THE PERSON HAS BEEN SHOWN these transactions (their ids; 64 at the most a call). The supervisor
+     * lists them no more when it is asked what was missed. Never rejects; no word in time: `no-answer`.
+     */
+    signedTold(ids: readonly string[]): Promise<SignedSaid>;
 }
 
 /**
@@ -160,7 +184,7 @@ export interface SignedHooks {
  * And its way to the supervisor's own records: of background transactions, and of which apps may read what this
  * browser sent.
  */
-export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet">;
+export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold">;
 
 export interface HomeHooks extends BackgroundHooks, SignedHooks {
     /** The dock has its one supervisor: the way to the plugins from here on. (The dummy asks nothing of it.) */

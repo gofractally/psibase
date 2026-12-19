@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
 import { type FuelAnswer, type MoneyAnswer, OF_ANOTHER, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
@@ -39,6 +39,8 @@ const door = () => {
         sent: [] as object[],
         says: { ok: true } as SignedSaid,
         lists: [] as { onSaid: Parameters<Door["signedList"]>[0]; stopped: boolean }[],
+        /** Each time the frame was asked what the person was not told of: the way to answer it. */
+        missed: [] as ((said: SignedMissed) => void)[],
     };
     const way: Door = {
         ask: (app, method, args) => {
@@ -88,6 +90,11 @@ const door = () => {
             const one = { onSaid, stopped: false };
             signed.lists.push(one);
             return () => void (one.stopped = true);
+        },
+        signedMissed: () => new Promise((said) => void signed.missed.push(said)),
+        signedTold: (ids) => {
+            signed.sent.push({ did: "told", ids: [...ids] });
+            return Promise.resolve(signed.says);
         },
     };
     return {
@@ -1040,7 +1047,7 @@ describe("background transactions: the supervisor's own record, asked and heard 
 describe("the record of what this browser sent: who may read it is the supervisor's own record, asked and heard through the dock's one frame of it", () => {
     const ASKED: SignedAsked = { kind: "dock-signed-ask", session: 1_800_000_000_000, ask: 1, app: "activity" };
     const OVER: SignedOver = { kind: "dock-signed-over", session: 1_800_000_000_000, ask: 1 };
-    const SEEN: SignedElsewhere = { kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: "ab".repeat(32), block: 379, at: 1_800_000_000_500 };
+    const SEEN: SignedElsewhere = { kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: "ab".repeat(32), block: 379, at: 1_800_000_000_500, name: "ab".repeat(12) };
     const LINES: SignedLine[] = [{ app: "activity", allowed: true, at: 9 }];
     /** The live list as a watch of it sees it: each thing handed, as its marks, its lines and the reason it failed with. */
     const listed = (hooks: HomeHooks) => {
@@ -1170,6 +1177,69 @@ describe("the record of what this browser sent: who may read it is the superviso
         other.signed.hearers[0](ASKED);
         other.signed.lists[0].onSaid({ ok: true, apps: LINES });
         expect([asks, list.said()]).toEqual([[ASKED], [[true, LINES, undefined]]]);
+    });
+    /** What the frame lists as not told: one row. */
+    const MISSED: SignedMissed = { ok: true, missed: [{ id: "cd".repeat(32), block: 380, at: 1_800_000_000_900, name: "cd".repeat(12) }], more: false };
+    /** A promise's word, where it has come. */
+    const wordOf = <T>(promise: Promise<T>) => {
+        const got: T[] = [];
+        void promise.then((word) => void got.push(word));
+        return got;
+    };
+    it("what the person was not told of: asked of the supervisor once for each asking, and what it says is the answer, its refusal too", async () => {
+        const { hooks, signed } = made();
+        const [first, second] = [wordOf(hooks.signedMissed()), wordOf(hooks.signedMissed())];
+        const asked = signed.missed.length;
+        signed.missed[0](MISSED);
+        signed.missed[1]({ ok: false, why: "unavailable" });
+        await turn();
+        expect([asked, first, second]).toEqual([2, [MISSED], [{ ok: false, why: "unavailable" }]]);
+    });
+    it("asked before the dock has its supervisor: it is asked when the supervisor is there, and answered then; ONCE: another supervisor after it is not asked", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        hooks.began("alice1");
+        const word = wordOf(hooks.signedMissed());
+        await turn();
+        const [plugins, other] = [door(), door()];
+        const before = [...word];
+        hooks.connect(plugins.way);
+        hooks.connect(other.way);
+        plugins.signed.missed[0](MISSED);
+        await turn();
+        expect([before, plugins.signed.missed.length, other.signed.missed.length, word]).toEqual([[], 1, 0, [MISSED]]);
+    });
+    it("ANOTHER ACCOUNT by the time the supervisor is there: nothing is asked for the one before", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        hooks.began("alice1");
+        const word = wordOf(hooks.signedMissed());
+        hooks.began("bob22");
+        const plugins = door();
+        hooks.connect(plugins.way);
+        await turn();
+        expect([plugins.signed.missed.length, word]).toEqual([0, []]);
+    });
+    it("ANOTHER ACCOUNT before the supervisor has answered: what it lists for the one before is answered to nobody", async () => {
+        const { hooks, signed } = made();
+        const word = wordOf(hooks.signedMissed());
+        hooks.began("bob22");
+        signed.missed[0](MISSED);
+        await turn();
+        expect(word).toEqual([]);
+    });
+    it("what the person has seen is said to the supervisor as it was given, and its word is the answer; before the dock has its supervisor: `no-answer`", async () => {
+        const { hooks, signed } = made();
+        const ids = ["cd".repeat(32), "ef".repeat(32)];
+        const words = [await hooks.signedTold(ids)];
+        signed.says = { ok: false, why: "not-signed-in" };
+        words.push(await hooks.signedTold([ids[1]]));
+        const alone = hooksLive(() => Promise.resolve(PREPARED));
+        alone.began("alice1");
+        words.push(await alone.signedTold(ids));
+        expect(words).toEqual([{ ok: true }, { ok: false, why: "not-signed-in" }, { ok: false, why: "no-answer" }]);
+        expect(signed.sent).toEqual([
+            { did: "told", ids },
+            { did: "told", ids: [ids[1]] },
+        ]);
     });
     it("NOTHING HERE RUNS ON A CLOCK: watching the list sets no timer, and it is asked for once", () => {
         vi.useFakeTimers();

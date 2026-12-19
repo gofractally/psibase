@@ -26,14 +26,21 @@
 //   came up, an id counted once. IT NEVER SAYS "NOT BY YOU" (the person's phone may have sent it) AND NEVER "FINAL".
 //   A press on the line opens the app that may read the record: of the apps the supervisor's list says have leave,
 //   the one whose line is newest. No app is named here. With no such app the line is words and its × only.
+//   WHAT WAS APPLIED WHILE HOME WAS CLOSED joins that same line: the supervisor is asked once, when the notice starts
+//   for an account, what the person was not told of (`signedMissed`). AND THE SUPERVISOR IS TOLD WHAT THE PERSON HAS
+//   SEEN (`signedTold`), so that it lists it no more: every transaction the line counted when it had been in view
+//   for `SIGNED_HOLD_MS` (the page's word, `seen`), and all of them at once when the line is pressed or closed. Each
+//   id is said once, `TOLD_MAX` a call, a call after the answer to the one before. Told so, the line stays.
 //
 // EVERY SENTENCE OF HOME'S IS HERE (`SIGNED_WORDS`). THE SUPERVISOR'S OWN WORDS FOR A REFUSAL ARE NEVER SHOWN: each
 // has a sentence of Home's, the same one the background switches say where the meaning is the same.
 //
-// NOTHING HERE RUNS ON A CLOCK: a moment is read when something comes into view and again at a press.
+// NOTHING HERE RUNS ON A CLOCK, BUT ONE WAIT: a moment is read when something comes into view and again at a press;
+// and the notice waits `SIGNED_HOLD_MS` once, from when its line is in view, before it says the person has seen it.
 import { BACKGROUND_SECTION, BACKGROUND_WORDS } from "./background-core";
-import type { SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 import { SECTIONS } from "./settings-core";
+import { MISSED_MAX, TOLD_MAX } from "./signed-wire";
 
 /** Home's name for what the switch is about: over the switches of the apps that have no other switch beside it. */
 export const SIGNED_NAME = "Your activity";
@@ -71,9 +78,15 @@ export const SIGNED_WORDS = {
     switch: "Can see your activity",
     /**
      * The notice: `count` transactions were applied as `account` that this browser did not send. NOT "not by you" (the
-     * person's own phone may have sent them), and not "final".
+     * person's own phone may have sent them), and not "final". `more`: the supervisor listed the most it lists and
+     * says there are others, so that no count is all of them.
      */
-    elsewhere: (account: string, count: number) => (count === 1 ? `A transaction was applied as @${account} that was not sent from this browser.` : `${count} transactions were applied as @${account} that were not sent from this browser.`),
+    elsewhere: (account: string, count: number, more = false) =>
+        more
+            ? `More than ${MISSED_MAX} transactions were applied as @${account} that were not sent from this browser.`
+            : count === 1
+              ? `A transaction was applied as @${account} that was not sent from this browser.`
+              : `${count} transactions were applied as @${account} that were not sent from this browser.`,
     /** What a press on the notice does. `app`: the app as Home names it. */
     open: (app: string) => `Open ${app}`,
     /** The supervisor did not write the line: said first, then why. `app`: the app as Home names it. */
@@ -90,7 +103,8 @@ export const SIGNED_WORDS = {
 export const signedWay = () => `${SIGNED_WORDS.home} / ${BACKGROUND_WORDS.settings} / ${SECTIONS.find((section) => section.id === BACKGROUND_SECTION)?.name ?? ""}`;
 /**
  * How long the question is in view before "Allow" or "Not now" is taken. THE SUPERVISOR REFUSES LEAVE GIVEN SOONER
- * THAN 1200 ms (`too-soon`): this is never less, so that no press Home takes is refused for that.
+ * THAN 1200 ms (`too-soon`): this is never less, so that no press Home takes is refused for that. And how long the
+ * notice's line is in view before the person is said to have seen it.
  */
 export const SIGNED_HOLD_MS = 1200;
 const isWhy = (word: string): word is SignedWhy => Object.prototype.hasOwnProperty.call(WHY, word);
@@ -322,49 +336,116 @@ export const signedSwitchesWhileShown = (hooks: Pick<SignedHooks, "signedList" |
 /** The most ids of transactions that are remembered as told: one told again within that many is not counted twice. */
 export const SEEN_IDS_MAX = 512;
 /**
- * The notice: how many transactions were applied as `account` that this browser did not send, since the line came up;
- * when the last was heard of; and `open`, the app a press opens (none: no app has leave to read the record).
+ * The notice: how many transactions were applied as `account` that this browser did not send, since the line came up
+ * (`more`: and others, which the supervisor did not list); when the newest of them was heard of; and `open`, the app a
+ * press opens (none: no app has leave to read the record).
  */
-export type SignedNoticed = { account: string; count: number; at: number; open?: string };
+export type SignedNoticed = { account: string; count: number; at: number; more?: true; open?: string };
 
 /** The app a press on the notice opens: of the apps that have leave, the one whose line is newest (the first of them in the list, where two are as new). */
 export const readerOf = (lines: readonly SignedLine[]): string | undefined => lines.reduce<SignedLine | undefined>((best, line) => (line.allowed && (!best || line.at > best.at) ? line : best), undefined)?.app;
 
+/** Runs `run` once, `ms` from now; the function returned calls it off. */
+const afterMs = (run: () => void, ms: number) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+};
+
 /**
- * The notice, for `account` signed in. `start` opens the hooks' events; the function it returns closes them. `raise`:
- * told Home's sentence each time the line is another count (the page raises the device's own notification with it,
- * where the person has allowed those before). The line stays until the person closes it or presses it.
+ * The notice, for `account` signed in. `start` opens the hooks' events AND ASKS THE SUPERVISOR, ONCE, WHAT THE PERSON
+ * WAS NOT TOLD OF (what was applied while Home was closed joins the same line; refused or unanswered, nothing of it is
+ * shown, and it is not asked again); the function it returns closes them. `raise`: told Home's sentence each time the
+ * line is another count (the page raises the device's own notification with it, where the person has allowed those
+ * before). The line stays until the person closes it or presses it.
  * THE SUPERVISOR'S LIST OF WHO MAY READ THE RECORD IS WATCHED ONLY WHILE THE LINE IS UP.
+ * THE SUPERVISOR IS TOLD WHAT THE PERSON HAS SEEN (`signedTold`), each id once: what the line counted when it had been
+ * in view for `SIGNED_HOLD_MS` (`seen`: the page's word), and all of it at once at a press on the line or on its ×.
+ * Raised on the device, it is not seen. Stopped, nothing more is said.
  */
-export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "signedList">, account: string, raise?: (sentence: string) => void) => {
-    let told: { count: number; at: number } | undefined;
+export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, account: string, raise?: (sentence: string) => void) => {
+    let told: { count: number; at: number; more: boolean } | undefined;
     /** The ids told, the oldest first: an id is counted once. */
     const ids = new Set<string>();
+    /** THE LINE'S TRANSACTIONS, each with its row's place in the record (`at`, `name`), and whether the supervisor was told the person has seen it. */
+    const rows = new Map<string, SignedRow & { shown: boolean }>();
     let lines: readonly SignedLine[] = [];
     let unwatch: (() => void) | undefined;
     let view: SignedNoticed | undefined;
     const subs = new Set<() => void>();
+    /** Whether the line is in view (the page's word, `seen`), and the way to call off the wait that is on. */
+    let inView = false;
+    let unheld: (() => void) | undefined;
+    /** The ids the supervisor is still to be told the person has seen, the first seen first, and whether a call is on its way. */
+    let owed: string[] = [];
+    let saying = false;
+    /** Which start this is (another: what the one before asked is nobody's), and whether it was stopped. */
+    let starts = 0;
+    let stopped = true;
     const drawn = () => {
         const open = told ? readerOf(lines) : undefined;
-        const next: SignedNoticed | undefined = told ? { account, count: told.count, at: told.at, ...(open ? { open } : {}) } : undefined;
-        // (Another transaction is another count: the line is another when its count or what its press opens is.)
-        if (next?.count === view?.count && next?.open === view?.open) return;
+        const next: SignedNoticed | undefined = told ? { account, count: told.count, at: told.at, ...(told.more ? { more: true } : {}), ...(open ? { open } : {}) } : undefined;
+        // (Another transaction is another count: the line is another when its count, its words or what its press opens is.)
+        if (next?.count === view?.count && next?.more === view?.more && next?.open === view?.open) return;
         view = next;
         for (const draw of [...subs]) draw();
     };
+    /** `TOLD_MAX` ids a call, A CALL AFTER THE ANSWER TO THE ONE BEFORE. EACH ID IS SAID ONCE: a call that was refused, or had no answer, is not made again (whoever carries it says so in the log), and the next goes on. */
+    const say = () => {
+        if (saying || !owed.length) return;
+        saying = true;
+        const after = () => {
+            saying = false;
+            say();
+        };
+        void hooks.signedTold(owed.splice(0, TOLD_MAX)).then(after, after);
+    };
+    /** Those of the line's transactions that the supervisor was not told the person has seen. */
+    const unseen = () => [...rows.values()].filter((row) => !row.shown);
+    /** THE PERSON HAS SEEN these of them: the supervisor is told, and they are of those no more. */
+    const shown = (these: readonly { id: string; shown: boolean }[]) => {
+        for (const row of these) {
+            row.shown = true;
+            owed.push(row.id);
+        }
+        say();
+    };
+    /**
+     * THE LINE IS IN VIEW: what it counts now is said as seen once it has been for `SIGNED_HOLD_MS`. One wait at a
+     * time: a transaction that joins the line meanwhile has its own, after this one. Out of view, the wait is off.
+     */
+    const hold = () => {
+        if (unheld || !inView) return;
+        const these = unseen();
+        if (!these.length) return;
+        unheld = afterMs(() => {
+            unheld = undefined;
+            shown(these);
+            hold();
+        }, SIGNED_HOLD_MS);
+    };
+    const letGo = () => {
+        unheld?.();
+        unheld = undefined;
+    };
     const down = () => {
         told = undefined;
+        letGo();
+        rows.clear();
         unwatch?.();
         unwatch = undefined;
         lines = [];
         drawn();
     };
-    const heard = (event: SignedElsewhere) => {
-        // (Only for who Home is signed in as: the carry holds the same, and this does not lean on it.)
-        if (event.account !== account || ids.has(event.id)) return;
-        ids.add(event.id);
+    /** A transaction joins the line, with its row's place: the line's moment is that of the newest. */
+    const joins = (row: SignedRow) => {
+        ids.add(row.id);
         if (ids.size > SEEN_IDS_MAX) ids.delete(ids.values().next().value as string);
-        told = { count: (told?.count ?? 0) + 1, at: event.at };
+        rows.set(row.id, { id: row.id, block: row.block, at: row.at, name: row.name, shown: false });
+        told = { count: (told?.count ?? 0) + 1, at: Math.max(told?.at ?? 0, row.at), more: told?.more ?? false };
+    };
+    /** The line counts more than it did: who may read the record is watched (for the press), the view and the device are told, and the wait of what was not seen yet starts where the line is in view. */
+    const counted = () => {
+        if (!told) return;
         // (Who may read the record, for the press: watched from the line's first transaction until the line goes.)
         if (!unwatch)
             unwatch = hooks.signedList((list) => {
@@ -372,13 +453,39 @@ export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "sign
                 drawn();
             });
         drawn();
-        raise?.(SIGNED_WORDS.elsewhere(account, told.count));
+        raise?.(SIGNED_WORDS.elsewhere(account, told.count, told.more));
+        hold();
+    };
+    const heard = (event: SignedElsewhere) => {
+        // (Only for who Home is signed in as: the carry holds the same, and this does not lean on it.)
+        if (event.account !== account || ids.has(event.id)) return;
+        joins(event);
+        counted();
     };
     return {
         start: () => {
+            const mine = ++starts;
+            stopped = false;
             const stop = hooks.signedElsewhere(heard);
+            // WHAT THE PERSON WAS NOT TOLD OF: asked once, here. What comes back joins the one line, each id counted
+            // once (one that was told meanwhile is the same one). Refused, or no answer: nothing is shown of it.
+            const missed = hooks.signedMissed();
+            void missed.then(
+                (said) => {
+                    if (mine !== starts || stopped || !said.ok) return;
+                    const fresh = said.missed.filter((row) => !ids.has(row.id));
+                    for (const row of fresh) joins(row);
+                    // (The supervisor listed the most it lists and has others: said of the line that counts these.)
+                    if (told && said.more) told.more = true;
+                    if (fresh.length || (told && said.more)) counted();
+                },
+                () => undefined,
+            );
             return () => {
+                stopped = true;
                 stop();
+                // (What was still to be said is another account's by now, or nobody's: it is not said.)
+                owed = [];
                 down();
             };
         },
@@ -387,12 +494,29 @@ export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "sign
             return () => void subs.delete(draw);
         },
         snapshot: () => view,
-        /** The person closed the line: it goes; a transaction told after it starts a line anew. */
-        close: down,
-        /** The person pressed the line: the app that may read the record, where there is one (the line goes); undefined: there is none, and nothing happens. */
+        /** The line's transactions, each with its row's place in the record, in the order they joined it. */
+        rows: (): SignedRow[] => [...rows.values()].map(({ id, block, at, name }) => ({ id, block, at, name })),
+        /**
+         * THE PAGE'S WORD ON WHETHER THE LINE IS IN VIEW (the line is within the window, in the document the person is
+         * looking at, and nothing of Home's stands over it). In view for `SIGNED_HOLD_MS`, the person has seen what it
+         * counted; out of view before that, the wait starts anew when it is in view again.
+         */
+        seen(visible: boolean) {
+            inView = visible;
+            if (visible) hold();
+            else letGo();
+        },
+        /** The person closed the line: they have seen it (the supervisor is told at once), and it goes; a transaction told after it starts a line anew. */
+        close() {
+            shown(unseen());
+            down();
+        },
+        /** The person pressed the line: the app that may read the record, where there is one (they have seen the line: the supervisor is told at once, and the line goes); undefined: there is none, and nothing happens. */
         press(): string | undefined {
             const open = view?.open;
-            if (open) down();
+            if (!open) return undefined;
+            shown(unseen());
+            down();
             return open;
         },
     };

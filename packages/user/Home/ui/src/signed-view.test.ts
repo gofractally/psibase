@@ -10,9 +10,9 @@ import { describe, expect, it } from "vitest";
 import { BACKGROUND_SHEET, BackgroundSheet, timeOf } from "./background";
 import { backgroundNotices, backgroundQuestions } from "./background-core";
 import { backgroundRows } from "./background-settings";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { type SheetTurns, sheetTurns } from "./sheet-turns";
-import { Notices, SIGNED_SHEET, SignedSheet } from "./signed";
+import { Notices, SIGNED_SHEET, SignedSheet, whenOf } from "./signed";
 import { SIGNED_WORDS, type SignedSwitchesSaid, signedNotices, signedQuestions } from "./signed-core";
 import { signedBeside, signedRows } from "./signed-settings";
 
@@ -167,8 +167,8 @@ describe("one sheet of the dock's at a time", () => {
     });
 });
 
-/** The notices, with the hooks' events in the test's hand, and the list's markup now. */
-const list = (lines: SignedLine[] = []) => {
+/** The notices, with the hooks' events in the test's hand, and the list's markup now. `missed`: what the supervisor lists as applied while Home was closed. */
+const list = (lines: SignedLine[] = [], missed: SignedMissed = { ok: true, missed: [], more: false }) => {
     let hear: ((event: SignedElsewhere) => void) | undefined;
     let acted: ((event: BackgroundActed) => void) | undefined;
     const opened: string[] = [];
@@ -182,6 +182,8 @@ const list = (lines: SignedLine[] = []) => {
                 onItem({ pending: false, followed: true, data: lines });
                 return () => undefined;
             },
+            signedMissed: () => Promise.resolve(missed),
+            signedTold: () => Promise.resolve({ ok: true }),
         },
         "alice1",
     );
@@ -196,7 +198,7 @@ const list = (lines: SignedLine[] = []) => {
     return {
         seen,
         opened,
-        told: (n: number, account = "alice1") => hear!({ kind: "dock-signed-elsewhere", session: 4, account, id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000 }),
+        told: (n: number, account = "alice1") => hear!({ kind: "dock-signed-elsewhere", session: 4, account, id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000, name: n.toString(16).padStart(24, "0") }),
         acted: (app: string) => acted!({ kind: "dock-background-acted", session: 4, app, at: 1_800_000_000_000, fuel: "", applied: true, words: "" }),
         html: () => renderToStaticMarkup(createElement(Notices, { notices, seen, app: NAMED, named: (app: string) => NAMED(app).name, capacity: () => undefined, open: (app: string) => void opened.push(app) })),
     };
@@ -210,7 +212,14 @@ describe("the notice, as it is drawn", () => {
         const l = list();
         l.told(1);
         const html = l.html();
-        expect([inside(html, "bg-notice-what"), inside(html, "bg-notice-facts")]).toEqual(["A transaction was applied as @alice1 that was not sent from this browser.", timeOf(1_800_000_000_000)]);
+        expect([inside(html, "bg-notice-what"), inside(html, "bg-notice-facts")]).toEqual(["A transaction was applied as @alice1 that was not sent from this browser.", whenOf(1_800_000_000_000)]);
+    });
+    it("more were applied while Home was closed than the supervisor lists: one line that says more than that many, with the count of those it knows", async () => {
+        const row = (n: number) => ({ id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000 + n, name: n.toString(16).padStart(24, "0") });
+        const l = list([], { ok: true, missed: Array.from({ length: 50 }, (_, i) => row(50 - i)), more: true });
+        await turn();
+        const html = l.html();
+        expect([count(html, "<article"), count(html, 'data-count="50"'), inside(html, "bg-notice-what")]).toEqual([1, 1, "More than 50 transactions were applied as @alice1 that were not sent from this browser."]);
     });
     it("several: one line, with their count", () => {
         const l = list();
@@ -246,6 +255,28 @@ describe("the notice, as it is drawn", () => {
         l.seen.close();
         const html = l.html();
         expect([count(html, "signed-elsewhere"), count(html, 'data-app="mail"')]).toEqual([0, 1]);
+    });
+});
+
+describe("when the notice says it was: what was applied while Home was closed may be days old", () => {
+    /** Moments of this device's own days, so that the day is the same whatever its zone. */
+    const at = (year: number, month: number, day: number, hour: number, minute: number) => new Date(year, month - 1, day, hour, minute).getTime();
+    const NOW = at(2026, 12, 19, 9, 30);
+    const day = (moment: number, year = false) => new Date(moment).toLocaleDateString([], { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
+    it("today: the hour and the minute, as the other notices say them, from the first minute of the day to the last", () => {
+        const [first, last] = [at(2026, 12, 19, 0, 0), at(2026, 12, 19, 23, 59)];
+        expect([whenOf(first, NOW), whenOf(last, NOW)]).toEqual([timeOf(first), timeOf(last)]);
+    });
+    it("another day of this year, be it yesterday's last minute: the day before the hour and the minute, and no year", () => {
+        const [yesterday, spring] = [at(2026, 12, 18, 23, 59), at(2026, 3, 19, 9, 30)];
+        expect([whenOf(yesterday, NOW), whenOf(spring, NOW)]).toEqual([`${day(yesterday)}, ${timeOf(yesterday)}`, `${day(spring)}, ${timeOf(spring)}`]);
+    });
+    it("the same day of the month in another month is another day", () => {
+        expect(whenOf(at(2026, 11, 19, 9, 30), NOW)).not.toBe(timeOf(at(2026, 11, 19, 9, 30)));
+    });
+    it("another year, be it the same day of it: the year too", () => {
+        const before = at(2025, 12, 19, 9, 30);
+        expect([whenOf(before, NOW), whenOf(before, NOW).includes("2025")]).toEqual([`${day(before, true)}, ${timeOf(before)}`, true]);
     });
 });
 

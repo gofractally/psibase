@@ -41,7 +41,9 @@
 // transaction was applied as the account which this browser did not send (`dock-signed-elsewhere`). None of these is
 // told to a page. The dock answers the question by writing the app's line on that page's channel (`signed-allow`,
 // `signed-deny`), and lists the lines and turns their switches on its own channel (`signed-list`, `signed-unwatch`,
-// `signed-allow`, `signed-deny`).
+// `signed-allow`, `signed-deny`). On its own channel too it asks what the person was not told of (`signed-missed`) and
+// says what they were shown (`signed-told`). WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT (`frameUp`): the
+// list and the switches only where it names `signed`, those two only where it names `signed-elsewhere`.
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -98,9 +100,9 @@
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
-import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
-import { elsewhereOf, linesOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
+import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -153,8 +155,14 @@ const buffersOf = (beside: Beside): Transferable[] => [...new Set(beside.bytes.m
  * SIGNED-LOG.md. Until the dock says so, a page in it is told the supervisor has no such call).
  */
 export const CARRIES: readonly string[] = ["seal", "peer", "live", "signed"];
-/** A frame of the supervisor's host says in its hello which questions of its own it answers (common-lib messaging `CLIENT_HOST_ANSWERS`): this is the one that reads the record. */
+/**
+ * A frame of the supervisor's host says in its hello which questions of its own it answers (common-lib messaging
+ * `CLIENT_HOST_ANSWERS`). `signed`: it has a page's reading of the record, the question, and the dock's five actions on
+ * who may read. `signed-elsewhere`: it has the notice of a transaction this browser did not send, and the dock's two
+ * actions on what the person was not told of (`signed-missed`, `signed-told`).
+ */
 const SIGNED = "signed";
+const SIGNED_ELSEWHERE = "signed-elsewhere";
 /** What a page is told of its reading of the record under a supervisor that has no such call (the page library's own words for it). */
 export const NO_SIGNED_CALL = "this supervisor has no call that reads the log of what was sent";
 /** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
@@ -323,19 +331,40 @@ export interface Carrier {
      * `signed-list`, LIVE, on the dock's own channel: `onSaid` is handed the frame's list now and again after every
      * change of it, or the frame's refusal. ONE AT A TIME, as the frame keeps one: another one opened ends this one,
      * which is handed nothing more. Returns the stop (`signed-unwatch`). NOTHING HERE RUNS ON A CLOCK: the list is
-     * never asked for a second time, and no time is set for its answer (a supervisor that has no such list says
-     * nothing, and nothing is handed on).
+     * never asked for a second time, and no time is set for its answer.
+     * SENT ONLY TO A FRAME WHOSE HELLO NAMES `signed`, once it has come up (asked before, it waits for the hello). A
+     * frame that names none keeps no such lines: nothing is sent to it, not the stop either, and the list is said, once
+     * this call has returned, to be of no app.
      */
     signedList(onSaid: (said: { ok: true; apps: SignedLine[] } | { ok: false; why: SignedWhy }) => void): () => void;
     /**
      * THE SWITCH OF AN APP THAT HAS A LINE, on the dock's own channel: `signed-allow` (`shown_ms`: how long its row
-     * had been in view) or `signed-deny`. Never rejects; no word in time: `no-answer`.
+     * had been in view) or `signed-deny`. Never rejects; no word in time: `no-answer`. Sent only to a frame whose hello
+     * names `signed`: one that names none has no line of any app, and is answered for (`not-asked`) with nothing sent.
      */
     signedSet(app: string, allowed: boolean, shown_ms: number): Promise<SignedSaid>;
     /**
+     * `signed-missed`, on the dock's own channel: WHAT WAS APPLIED AS WHO IS SIGNED IN, NOT SENT FROM THIS BROWSER,
+     * THAT THE PERSON WAS NOT TOLD OF, as the frame lists it (signed-wire.ts `missedOf`). One question, one answer:
+     * nothing here asks a second time. Never rejects; refused, or no word in time: said so, AND SAID IN THE LOG
+     * (`dropped`). SENT ONLY TO A FRAME WHOSE HELLO NAMES `signed-elsewhere`, once it has come up: one that names none
+     * has no such record, nothing is sent to it, and nothing was missed that it knows of.
+     */
+    signedMissed(): Promise<SignedMissed>;
+    /**
+     * `signed-told`, on the dock's own channel: THE PERSON HAS BEEN SHOWN the transactions with these ids. An id that
+     * is not 64 hex digits in small letters is not sent, and is said in the log; more than `TOLD_MAX` of them are no
+     * one call (`not-a-line`, as the frame would say, and nothing is sent). Never rejects; no word in time:
+     * `no-answer`. Sent only to a frame whose hello names `signed-elsewhere` (one that names none: `no-answer`, at
+     * once, nothing sent). WHAT THE FRAME DID NOT TAKE IS SAID IN THE LOG (`dropped`), whatever its word.
+     */
+    signedTold(ids: readonly string[]): Promise<SignedSaid>;
+    /**
      * THE SUPERVISOR'S FRAME CAME UP, and said which questions of its own it answers (its hello's `answers`). A page's
      * request for one it did not name (`signed`, under a supervisor that has no such call yet) is answered here, at
-     * once, that there is none: it is not sent, and the page does not wait for an answer nobody gives.
+     * once, that there is none: it is not sent, and the page does not wait for an answer nobody gives. What of the
+     * dock's own waited for the hello (`signedList`, `signedSet`, `signedMissed`, `signedTold`) is sent now where it
+     * is named, and answered here where it is not.
      */
     frameUp(answers: unknown): void;
 }
@@ -566,6 +595,13 @@ export const carrier = (deps: {
     };
     /** What the frame said it answers when it came up (`frameUp`); undefined: it has not come up yet. */
     let frameAnswers: readonly string[] | undefined;
+    /** What of the dock's own waits for the frame's hello: each is told what it named. */
+    const awaitsHello: ((answers: readonly string[]) => void)[] = [];
+    /** `then` is told whether the frame's hello names `call`: at once where the frame has come up, else when it does. NOTHING OF THE DOCK'S OWN ABOUT THE RECORD IS SENT BEFORE. */
+    const whenNamed = (call: string, then: (named: boolean) => void) => {
+        if (frameAnswers) then(frameAnswers.includes(call));
+        else awaitsHello.push((answers) => then(answers.includes(call)));
+    };
     /** The questions that are up, by the frame's number and their own: the page's channel each came on, and the app it is about (the dock's own word for that channel). */
     const signedUp = new Map<string, { channel: string; session: number; ask: number; app: string }>();
     /** The questions that came on `channel` are over, and whoever hears is told. */
@@ -576,8 +612,9 @@ export const carrier = (deps: {
             tellSigned({ kind: "dock-signed-over", session: up.session, ask: up.ask });
         }
     };
-    /** What the dock sent the frame of a line and waits to hear of, by id; and the one live list. */
+    /** What the dock sent the frame of a line (or of what the person was shown) and waits to hear of, by id; what it asked was missed; and the one live list. */
     const signedWaits = new Map<number, { channel: string; took?: string; resolve(said: SignedSaid): void; timer: ReturnType<typeof setTimeout> }>();
+    const missedWaits = new Map<number, { resolve(said: SignedMissed): void; timer: ReturnType<typeof setTimeout> }>();
     let signedListing: { id: number; onSaid(said: { ok: true; apps: SignedLine[] } | { ok: false; why: SignedWhy }): void } | undefined;
     /** The frame's word with the id `id` on `channel`, if the dock waits for one there. False: it is not the dock's. */
     const signedWord = (channel: string, id: number, payload: unknown): boolean => {
@@ -585,6 +622,13 @@ export const carrier = (deps: {
             const said = payload as { ok?: unknown; apps?: unknown; why?: unknown };
             const apps = said.ok === true ? linesOf(said.apps) : undefined;
             signedListing.onSaid(apps ? { ok: true, apps } : { ok: false, why: said.ok === false ? signedWhyOf(said.why) : "no-answer" });
+            return true;
+        }
+        const missed = channel === OWN ? missedWaits.get(id) : undefined;
+        if (missed) {
+            missedWaits.delete(id);
+            clearTimeout(missed.timer);
+            missed.resolve(missedOf(payload));
             return true;
         }
         const waits = signedWaits.get(id);
@@ -597,17 +641,24 @@ export const carrier = (deps: {
         waits.resolve(said);
         return true;
     };
-    /** Sends the frame a line of the dock's that it answers `{ id, ok }`, and waits for that word (not for ever). */
-    const signedSend = (channel: string, id: number, app: string, allowed: boolean, shown_ms: number, took?: string): Promise<SignedSaid> =>
+    /** Sends the frame something of the dock's about the record that it answers `{ id, ok }`, and waits for that word (not for ever). */
+    const signedPost = (channel: string, id: number, message: object, took?: string): Promise<SignedSaid> =>
         new Promise((resolve) => {
             const timer = setTimeout(() => {
                 signedWaits.delete(id);
                 resolve({ ok: false, why: "no-answer" });
             }, ASK_WAIT_MS);
             signedWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }) });
-            // (Leave is given with the question the person answered: the same app, and how long it was in view. Taken back, it needs none.)
-            deps.post(allowed ? { type: REQUEST, channel, id, action: "signed-allow", app, asked: { app, shown_ms } } : { type: REQUEST, channel, id, action: "signed-deny", app });
+            deps.post({ type: REQUEST, channel, id, ...message });
         });
+    /** A line of the dock's, sent so. (Leave is given with the question the person answered: the same app, and how long it was in view. Taken back, it needs none.) */
+    const signedSend = (channel: string, id: number, app: string, allowed: boolean, shown_ms: number, took?: string): Promise<SignedSaid> =>
+        signedPost(channel, id, allowed ? { action: "signed-allow", app, asked: { app, shown_ms } } : { action: "signed-deny", app }, took);
+    /** What the dock did not get of what the person was not told of, said in the log: nothing is shown of it. */
+    const missedNot = (said: SignedMissed): SignedMissed => {
+        if (!said.ok) deps.dropped?.(`what was applied as the account, not sent from this browser, that the person was not told of could not be asked (${said.why}): nothing of it is shown`);
+        return said;
+    };
     /** The question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
     const signedQuestion = (name: string, payload: unknown) => {
         const channel = channels.get(name);
@@ -782,30 +833,83 @@ export const carrier = (deps: {
             return signedSend(up.channel, --answerId, up.app, answer === "allow", shown_ms, upKey(up));
         },
         signedList(onSaid) {
+            let stopped = false;
             // (Nobody signed in on this device as the dock's account: the frame's list would be nobody's, or another's. Said once this call has returned.)
             if (!deps.who() || deps.parted()) {
-                let stopped = false;
                 void Promise.resolve().then(() => void (stopped || onSaid({ ok: false, why: "not-signed-in" })));
                 return () => void (stopped = true);
             }
-            own();
-            const id = ++askId;
-            signedListing = { id, onSaid };
-            deps.post({ type: REQUEST, channel: OWN, action: "signed-list", id, live: true });
+            /** The id the list was asked with, once it was. */
+            let id: number | undefined;
+            whenNamed(SIGNED, (named) => {
+                // (A FRAME THAT NAMES NO `signed` KEEPS NO LINES: nothing is sent to it, and the list is of no app. Said once this call has returned.)
+                if (!named) return void Promise.resolve().then(() => void (stopped || onSaid({ ok: true, apps: [] })));
+                if (stopped) return;
+                own();
+                id = ++askId;
+                signedListing = { id, onSaid };
+                deps.post({ type: REQUEST, channel: OWN, action: "signed-list", id, live: true });
+            });
             return () => {
-                // (Ended already by another list: the frame let go of this one then.)
-                if (signedListing?.id !== id) return;
+                stopped = true;
+                // (Never asked for: there is nothing to let go of. Ended already by another list: the frame let go of this one then.)
+                if (id === undefined || signedListing?.id !== id) return;
                 signedListing = undefined;
                 deps.post({ type: REQUEST, channel: OWN, action: "signed-unwatch", id });
             };
         },
         signedSet(app, allowed, shown_ms) {
             if (!deps.who() || deps.parted()) return Promise.resolve({ ok: false, why: "not-signed-in" });
-            own();
-            return signedSend(OWN, ++askId, app, allowed, shown_ms);
+            return new Promise((resolve) =>
+                whenNamed(SIGNED, (named) => {
+                    // (A frame that names no `signed` has no line of any app: what it would say of an app with none.)
+                    if (!named) return resolve({ ok: false, why: "not-asked" });
+                    own();
+                    void signedSend(OWN, ++askId, app, allowed, shown_ms).then(resolve);
+                }),
+            );
+        },
+        signedMissed() {
+            // (Nobody signed in on this device as the dock's account: what the frame listed would be nobody's, or another's.)
+            if (!deps.who() || deps.parted()) return Promise.resolve(missedNot({ ok: false, why: "not-signed-in" }));
+            return new Promise<SignedMissed>((resolve) =>
+                whenNamed(SIGNED_ELSEWHERE, (named) => {
+                    // (A frame that names no `signed-elsewhere` has no such record: nothing was missed that it knows of.)
+                    if (!named) return resolve({ ok: true, missed: [], more: false });
+                    own();
+                    const id = ++askId;
+                    const timer = setTimeout(() => {
+                        missedWaits.delete(id);
+                        resolve({ ok: false, why: "no-answer" });
+                    }, ASK_WAIT_MS);
+                    missedWaits.set(id, { resolve, timer });
+                    deps.post({ type: REQUEST, channel: OWN, action: "signed-missed", id });
+                }),
+            ).then(missedNot);
+        },
+        signedTold(ids) {
+            /** The frame was not told, or did not say it was: said in the log. */
+            const not = (said: SignedSaid): SignedSaid => {
+                if (!said.ok) deps.dropped?.(`the frame did not take that the person was shown ${ids.length} of the transactions applied as the account, not sent from this browser (${said.why}): it is not said again`);
+                return said;
+            };
+            if (!deps.who() || deps.parted()) return Promise.resolve(not({ ok: false, why: "not-signed-in" }));
+            // (WHAT IS NO ID AS THE FRAME TAKES ONE IS NOT SENT, and is said in the log; the others are.)
+            const sent = ids.filter((id) => isSentId(id));
+            if (sent.length < ids.length) deps.dropped?.(`${ids.length - sent.length} of the ids of transactions the person was shown are not 64 hex digits in small letters, and were not sent`);
+            if (sent.length > TOLD_MAX) return Promise.resolve(not({ ok: false, why: "not-a-line" }));
+            if (!sent.length) return Promise.resolve({ ok: true });
+            return new Promise<SignedSaid>((resolve) =>
+                whenNamed(SIGNED_ELSEWHERE, (named) => {
+                    if (!named) return resolve({ ok: false, why: "no-answer" });
+                    own();
+                    void signedPost(OWN, ++askId, { action: "signed-told", ids: sent }).then(resolve);
+                }),
+            ).then(not);
         },
         frameUp(answers) {
-            frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : [];
+            const names = (frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : []);
+            for (const told of awaitsHello.splice(0)) told(names);
         },
         outside(app, action, line) {
             return new Promise((resolve) => {
@@ -1248,9 +1352,11 @@ export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrie
             // (For the page library on this page: the frame is up, and which of its own questions it answers.)
             element.dataset.answers = JSON.stringify(Array.isArray((data as { answers?: unknown }).answers) ? (data as { answers: unknown[] }).answers : []);
             element.dataset.ready = "1";
-            // (And for the pages the dock carries: a request for a call this frame did not name is not sent to it.)
-            carry.frameUp((data as { answers?: unknown }).answers);
             for (const message of waiting.splice(0)) element.contentWindow?.postMessage(message, origin);
+            // (And for the pages the dock carries: a request for a call this frame did not name is not sent to it. What
+            // of the dock's own waited for this hello is sent now, AFTER what was posted before it: a channel is opened
+            // before anything is asked on it.)
+            carry.frameUp((data as { answers?: unknown }).answers);
             return;
         }
         carry.back(event.data);

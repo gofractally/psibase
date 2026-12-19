@@ -11,9 +11,11 @@
 //
 // THE RECORD OF WHAT THIS BROWSER SENT is here as Home will have it too: the question's sheet (signed.tsx) when an
 // app's page reads the record, taking turns with the other sheet; the switch "Can see your activity" in the same
-// section of Settings (signed-settings.ts); and Home's notice of a transaction that this browser did not send. The
-// strip's "Ends" ends the question that is up, whichever sheet it is on. What the supervisor would say is the
-// address's own state: the strip has no press for it.
+// section of Settings (signed-settings.ts); and Home's notice of a transaction that this browser did not send, with
+// what was applied while Home was closed (asked of the supervisor once, when the notice starts). The strip's "Ends"
+// ends the question that is up, whichever sheet it is on. What the supervisor would say is the address's own state: the
+// strip has no press for it. What Home asked was missed, and what it said the person has seen, are noted on the page
+// (`data-missed`, `data-told`).
 //
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   #plain                 the launcher as a new person meets it: nothing kept
@@ -34,6 +36,8 @@
 //   #settings/apps/activity-soon     Settings: such a switch pressed too soon after it appeared
 //   #settings/apps/activity-failed   Settings: the apps that asked to see your activity cannot be listed
 //   #settings/apps/activity-other    Settings: the OTHER switch of an app that has both cannot be kept
+//   #settings/apps/activity-absent   Settings under a supervisor that has no leave to give (its frame names no such
+//                          call): no switch "Can see your activity", and no group of them
 //   #signed-ask            an app's page reads the record of what this browser sent: Home asks
 //   #signed-ask-long       an app with the longest account there is, and a long name, does
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
@@ -44,6 +48,10 @@
 //                          read the record
 //   #signed-elsewhere-many three were (one of them told twice, and one more applied as another account)
 //   #signed-elsewhere-none one was, and no app may read the record
+//   #signed-missed         Home is opened after one was applied while it was closed, three days ago
+//   #signed-missed-many    three were; and two are told of now, one of them one of the three
+//   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
+//   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
@@ -125,12 +133,18 @@ const LONG_ASKER = "tool-library1";
 // to act in the background, and one that has only this switch.)
 const READER = "activity";
 const LONG_READER = "tool-library-coop1";
+/** An app with no line, whose page reads the record where a notice is up already. */
+const ASKS_LATER = "explorer";
 const READERS = (): SignedLine[] => [
     { app: "mail", allowed: true, at: 1 },
     { app: READER, allowed: true, at: 2 },
 ];
 /** The id of the sample's `n`th transaction that this browser did not send (64 hex digits). */
 const SENT_ELSEWHERE = (n: number) => String(n).repeat(64);
+/** And of the `n`th that was applied while Home was closed; when the newest of those was heard of (three days before now); and how many the sample's supervisor has where it has more than it lists. */
+const SENT_MISSED = (n: number) => n.toString(16).padStart(64, "0");
+const CLOSED_AT = () => Date.now() - 3 * 24 * 60 * 60 * 1000;
+const MISSED_MANY = 120;
 const LONG_NAME = "Neighbourhood Tool Library and Community Workshop Booking Co-operative";
 const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: LONG_NAME, [LONG_READER]: LONG_NAME };
 // (160 characters: the most the supervisor passes on.)
@@ -223,7 +237,14 @@ const background: BackgroundHooks = {
         return said;
     },
 };
-// THE RECORD OF WHAT THIS BROWSER SENT, the same way.
+// THE RECORD OF WHAT THIS BROWSER SENT, the same way. And each time the supervisor was asked what the person was not
+// told of, and each call that said what they have seen, with when (ms of this page).
+const missedAsked: number[] = [];
+const toldSeen: { ids: string[]; at: number }[] = [];
+const noteSeen = () => {
+    document.documentElement.dataset.missed = JSON.stringify(missedAsked);
+    document.documentElement.dataset.told = JSON.stringify(toldSeen);
+};
 const reading: SignedHooks = {
     signedAsks: hooks.signedAsks,
     signedElsewhere: hooks.signedElsewhere,
@@ -237,6 +258,16 @@ const reading: SignedHooks = {
         const said = hooks.signedSet(app, allowed, shown_ms);
         noteSent();
         return said;
+    },
+    signedMissed: () => {
+        missedAsked.push(Math.round(performance.now()));
+        noteSeen();
+        return hooks.signedMissed();
+    },
+    signedTold: (ids) => {
+        toldSeen.push({ ids: [...ids], at: Math.round(performance.now()) });
+        noteSeen();
+        return hooks.signedTold(ids);
     },
 };
 // (The dock's two sheets take turns: one question at a time, the first that came first.)
@@ -361,7 +392,7 @@ const draw = () => {
     notice.draw(
         `${dummy.data.account} ${turn} ${noticesFrom}`,
         dummy.data.account,
-        { backgroundActs: background.backgroundActs, signedElsewhere: reading.signedElsewhere, signedList: reading.signedList },
+        { backgroundActs: background.backgroundActs, signedElsewhere: reading.signedElsewhere, signedList: reading.signedList, signedMissed: reading.signedMissed, signedTold: reading.signedTold },
         {
             app: (app) => ({ name: nameOf(app) }),
             named,
@@ -486,7 +517,7 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere)(.*)$/.exec(location.hash) ?? [];
+    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
@@ -494,8 +525,14 @@ const toState = () => {
     dummy.data.background = rest === "/apps/none" ? [] : ASKED();
     // (Who has a line about the record of what was sent: nobody, but where Settings is opened to show those switches, and
     // where a notice is to have an app to open. No app may read it: the one line there is says no.)
-    const lined = (word === "settings" && (rest === "/apps" || rest.startsWith("/apps/activity"))) || word === "signed-elsewhere";
+    const lined = (word === "settings" && (rest === "/apps" || rest.startsWith("/apps/activity"))) || word === "signed-elsewhere" || word === "signed-missed";
     dummy.data.signed = !lined ? [] : rest === "-none" ? [{ app: READER, allowed: false, at: 2 }] : READERS();
+    // (What the supervisor's frame says it has: all of it, but where Settings is opened under one that has no leave to give.)
+    dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);
+    // (What was applied as the account while Home was closed: the supervisor's rows, the newest first, written before the
+    // notice asks for them.)
+    dummy.data.elsewhere = [];
+    if (word === "signed-missed") for (let n = 1; n <= (rest === "-more" ? MISSED_MANY : rest === "-many" ? 3 : 1); ++n) dummy.signedFound(SENT_MISSED(n), { at: CLOSED_AT() - n * 60_000 });
     dummy.refuse("signedAnswer", word === "signed-ask" && rest === "-refused" ? "unavailable" : undefined);
     dummy.refuse("signedSet", rest === "/apps/activity-refused" ? "unavailable" : rest === "/apps/activity-soon" ? "too-soon" : undefined);
     dummy.put("signedList", rest === "/apps/activity-failed" ? { error: "unavailable" } : "answered");
@@ -505,8 +542,11 @@ const toState = () => {
     dummy.refuse("backgroundSet", rest === "/apps/refused" || rest === "/apps/activity-other" ? "unavailable" : undefined);
     dummy.put("backgroundList", rest === "/apps/failed" ? { error: "unavailable" } : "answered");
     dummy.said("backgroundList");
-    // (No notice of before, and nothing submitted.)
+    // (No notice of before, nothing asked or said of what the person has seen, and nothing submitted.)
     noticesFrom++;
+    missedAsked.length = 0;
+    toldSeen.length = 0;
+    noteSeen();
     acted.length = 0;
     actTurn = 0;
     if (word === "settings") {
@@ -522,6 +562,8 @@ const toState = () => {
             if (rest === "-after") ask(...ASKERS[0]);
             dummy.signedAsk(rest === "-long" ? LONG_READER : READER);
         }
+        // (And where Home is opened to what was applied while it was closed: the page of an app that has no line yet.)
+        if (word === "signed-missed" && rest === "-asked") dummy.signedAsk(ASKS_LATER);
         if (asks === "-long") ask(LONG_ASKER, LONG_REASON);
         else if (asks === "-markup") ask(ASKERS[0][0], MARKUP_REASON);
         else if (asks === "-imitates") ask(ASKERS[0][0], IMITATES_REASON);
@@ -548,6 +590,10 @@ const toState = () => {
         }
         draw();
     }
+    // (And of others as they are applied, once Home is open: in the one state one of the three it listed, and one more; in
+    // the other twenty more.)
+    if (word === "signed-missed" && rest === "-many") for (const n of [2, 4]) dummy.signedSeen(SENT_MISSED(n));
+    if (word === "signed-missed" && rest === "-more") for (let n = MISSED_MANY + 1; n <= MISSED_MANY + 20; ++n) dummy.signedSeen(SENT_MISSED(n));
 };
 window.addEventListener("hashchange", toState);
 

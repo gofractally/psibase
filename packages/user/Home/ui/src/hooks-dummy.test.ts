@@ -605,10 +605,10 @@ describe("a transaction applied as the account that this browser did not send, a
         const stop = dummy.hooks.signedElsewhere((event) => void events.push(event));
         return { dummy, events, stop };
     };
-    it("whoever listens is told the account, the transaction's id, the block and when, as said", () => {
+    it("whoever listens is told the account, the transaction's id, the block and when, as said, and the name of its row: the first 24 digits of the id, as the supervisor names one", () => {
         const { dummy, events } = heard();
         dummy.signedSeen(ID, { block: 379, at: 1234 });
-        expect(events).toEqual([{ kind: "dock-signed-elsewhere", session: 1, account: "alice1", id: ID, block: 379, at: 1234 }]);
+        expect(events).toEqual([{ kind: "dock-signed-elsewhere", session: 1, account: "alice1", id: ID, block: 379, at: 1234, name: "ab".repeat(12) }]);
     });
     it("said with nothing more: the sample's own account, now", () => {
         const { dummy, events } = heard();
@@ -639,5 +639,98 @@ describe("a transaction applied as the account that this browser did not send, a
         dummy.signedSeen(ID, { block: 2 });
         expect(events.length).toBe(1);
         expect(other.map((event) => event.block)).toEqual([1, 2]);
+    });
+});
+
+// WHAT THE PERSON WAS NOT TOLD OF, as the supervisor answers Home (Supervisor SIGNED-LOG.md, "For Home": `signed-missed`,
+// `signed-told`), and what its frame's hello names.
+describe("what the person was not told of, as the dummy keeps and lists it", () => {
+    const ID = (n: number) => n.toString(16).padStart(64, "0");
+    const ROW = (n: number, at = n) => ({ id: ID(n), block: 1, at, name: ID(n).slice(0, 24) });
+    it("found while Home was closed: a row, and nobody who listens is told; asked what was missed, the supervisor lists the rows of who is signed in, the newest first, and no other account's", async () => {
+        const dummy = hooksDummy();
+        const events: SignedElsewhere[] = [];
+        dummy.hooks.signedElsewhere((event) => void events.push(event));
+        dummy.signedFound(ID(1), { at: 100 });
+        dummy.signedFound(ID(3), { at: 300 });
+        dummy.signedFound(ID(2), { at: 200 });
+        dummy.signedFound(ID(9), { at: 900, account: "bob22" });
+        expect([events, await dummy.hooks.signedMissed()]).toEqual([[], { ok: true, missed: [ROW(3, 300), ROW(2, 200), ROW(1, 100)], more: false }]);
+    });
+    it("one that Home was told of as it was applied has its row too, written once however often it is said", async () => {
+        const dummy = hooksDummy();
+        dummy.signedSeen(ID(1), { at: 100 });
+        dummy.signedSeen(ID(1), { at: 100 });
+        dummy.signedFound(ID(1), { at: 500 });
+        expect(await dummy.hooks.signedMissed()).toEqual({ ok: true, missed: [ROW(1, 100)], more: false });
+    });
+    it("50 are listed at the most, the newest, and it says whether there are others", async () => {
+        const dummy = hooksDummy();
+        for (let n = 1; n <= 50; ++n) dummy.signedFound(ID(n), { at: n });
+        const all = await dummy.hooks.signedMissed();
+        dummy.signedFound(ID(51), { at: 51 });
+        const most = await dummy.hooks.signedMissed();
+        expect([all.ok && [all.missed.length, all.more], most.ok && [most.missed.length, most.more, most.missed[0].id, most.missed[49].id]]).toEqual([
+            [50, false],
+            [50, true, ID(51), ID(2)],
+        ]);
+    });
+    it("said to have been shown, a row is listed no more; the others still are, and an id that has no row changes nothing", async () => {
+        const dummy = hooksDummy();
+        for (const n of [1, 2, 3]) dummy.signedFound(ID(n), { at: n });
+        const word = await dummy.hooks.signedTold([ID(1), ID(3), ID(7)]);
+        expect([word, await dummy.hooks.signedMissed()]).toEqual([{ ok: true }, { ok: true, missed: [ROW(2)], more: false }]);
+    });
+    it.each([
+        ["65 ids, one more than a call takes", Array.from({ length: 65 }, (_, i) => ID(i + 1))],
+        ["an id in capitals", ["AB".repeat(32)]],
+        ["an id of 63 digits", [ID(1).slice(1)]],
+    ])("%s: refused (`not-a-line`), and every row is still listed", async (_name, ids) => {
+        const dummy = hooksDummy();
+        dummy.signedFound(ID(1), { at: 1 });
+        const word = await dummy.hooks.signedTold(ids);
+        const still = await dummy.hooks.signedMissed();
+        expect([word, still.ok && still.missed.length]).toEqual([{ ok: false, why: "not-a-line" }, 1]);
+    });
+    it("64 ids are one call", async () => {
+        const dummy = hooksDummy();
+        expect(await dummy.hooks.signedTold(Array.from({ length: 64 }, (_, i) => ID(i + 1)))).toEqual({ ok: true });
+    });
+    it("what Home asked and said is kept, in order; what the supervisor is put to refuse is refused in its word and changes nothing", async () => {
+        const dummy = hooksDummy();
+        dummy.signedFound(ID(1), { at: 1 });
+        dummy.refuse("signedMissed", "unavailable");
+        dummy.refuse("signedTold", "not-signed-in");
+        const refused = [await dummy.hooks.signedMissed(), await dummy.hooks.signedTold([ID(1)])];
+        dummy.refuse("signedMissed");
+        dummy.refuse("signedTold");
+        expect([refused, await dummy.hooks.signedMissed()]).toEqual([[{ ok: false, why: "unavailable" }, { ok: false, why: "not-signed-in" }], { ok: true, missed: [ROW(1)], more: false }]);
+        expect(dummy.done.map((one) => [one.did, one.with])).toEqual([
+            ["signedMissed", { account: "alice1" }],
+            ["signedTold", { ids: [ID(1)] }],
+            ["signedMissed", { account: "alice1" }],
+        ]);
+    });
+    it("A SUPERVISOR WHOSE FRAME NAMES NO `signed`: its list has no app, whatever lines it holds, and whoever watches is handed that when it is said; a switch is `not-asked`; named again, the lines are listed", async () => {
+        const dummy = hooksDummy();
+        dummy.data.signed = [{ app: "activity", allowed: true, at: 2 }];
+        dummy.said("signedList");
+        const list = watching(dummy.hooks.signedList);
+        dummy.names(["signed-elsewhere"]);
+        const word = await dummy.hooks.signedSet("activity", false, 0);
+        dummy.names(["signed", "signed-elsewhere"]);
+        expect([list.items.map((item) => item.data?.map((line) => line.app)), word, dummy.data.signed[0].allowed]).toEqual([[["activity"], [], ["activity"]], { ok: false, why: "not-asked" }, true]);
+    });
+    it("ONE WHOSE FRAME NAMES NO `signed-elsewhere`: nothing was missed that it knows of, whatever rows it holds, and what was shown is `no-answer`; from the start again it names both and holds no row", async () => {
+        const dummy = hooksDummy();
+        dummy.signedFound(ID(1), { at: 1 });
+        dummy.names(["signed"]);
+        const without = [await dummy.hooks.signedMissed(), await dummy.hooks.signedTold([ID(1)])];
+        dummy.names(["signed", "signed-elsewhere"]);
+        const again = await dummy.hooks.signedMissed();
+        dummy.names([]);
+        dummy.reset();
+        dummy.data.signed = [{ app: "activity", allowed: true, at: 2 }];
+        expect([without, again, await dummy.hooks.signedMissed(), watching(dummy.hooks.signedList).items[0].data?.length]).toEqual([[{ ok: true, missed: [], more: false }, { ok: false, why: "no-answer" }], { ok: true, missed: [ROW(1)], more: false }, { ok: true, missed: [], more: false }, 1]);
     });
 });

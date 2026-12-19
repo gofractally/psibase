@@ -18,13 +18,14 @@
 // it is opened when the first watch of it is, and let go of when the last one stops. Nothing here asks for it twice.
 //
 // THE RECORD OF WHAT THIS BROWSER SENT (hooks.ts `SignedHooks`) is the supervisor's own as well: which apps may read it
-// is asked and heard through the same door (carry.ts `signedHeard`, `signedAnswer`, `signedList`, `signedSet`;
+// is asked and heard through the same door (carry.ts `signedHeard`, `signedAnswer`, `signedList`, `signedSet`,
+// `signedMissed`, `signedTold`;
 // Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
 // live list however many watch it.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedOver, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -384,6 +385,8 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     let signedUnheard: (() => void) | undefined;
     /** The apps that have a line, each with whether it may read the record (`signed-list`). */
     const signedLines = oneList<SignedLine>((way, onSaid) => way.signedList(onSaid));
+    /** What was asked of what the person was not told of before the dock had its supervisor: asked of it when it is there. */
+    const missedAsks: ((way: Door) => void)[] = [];
 
     return {
         connect(now) {
@@ -404,6 +407,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             // (A list that is watched is this door's from here on.)
             backgroundRows.open();
             signedLines.open();
+            for (const ask of missedAsks.splice(0)) ask(now);
         },
         began(now) {
             account = now;
@@ -433,6 +437,21 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         signedAnswer: (of, answer, shown_ms) => (door ? door.signedAnswer(of, answer, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
         signedSet: (app, allowed, shown_ms) => (door ? door.signedSet(app, allowed, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
         signedList: signedLines.watch,
+        // WHAT THE PERSON WAS NOT TOLD OF IS ASKED ONCE FOR EACH ASKING, of the dock's one supervisor: asked before the
+        // dock has it, it is asked when it is there. FOR WHO IS SIGNED IN WHEN IT IS ASKED: where that is another account
+        // by the time the supervisor is there, nothing is asked; and an answer that comes for the account before is
+        // answered to nobody.
+        signedMissed: () =>
+            new Promise<SignedMissed>((said) => {
+                const mine = account;
+                const ask = (way: Door) => {
+                    if (account !== mine) return;
+                    void way.signedMissed().then((word) => void (account === mine && said(word)));
+                };
+                if (door) ask(door);
+                else missedAsks.push(ask);
+            }),
+        signedTold: (ids) => (door ? door.signedTold(ids) : Promise.resolve({ ok: false, why: "no-answer" })),
 
         // LIVE, AND IT IS: vserver's own view, `fuel` (queries/vserver/fuel.graphql). The plugin answers again when
         // the account pays for a transaction, is refilled, or its top-up level is set on this device.

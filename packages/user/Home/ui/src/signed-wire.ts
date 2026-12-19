@@ -1,22 +1,30 @@
 // HOME · THE RECORD OF WHAT THIS BROWSER SENT, WHAT THE SUPERVISOR'S FRAME SAYS OF IT, HELD TO ITS SHAPE (Supervisor
 // SIGNED-LOG.md, "For Home"). The frame's messages are read here and nowhere else: the question it puts when an app's
 // page reads the record and its end, the notice of a transaction applied as the person that this browser did not
-// send, the list of the apps that have a line, and the frame's word on an answer or a switch. WHAT IS NOT IN THE SHAPE
-// THE CONTRACT GIVES IS NOT READ: undefined, and whoever asked (carry.ts) drops it and says so in the log.
+// send, the list of the apps that have a line, what the person was not told of, and the frame's word on an answer or a
+// switch. WHAT IS NOT IN THE SHAPE THE CONTRACT GIVES IS NOT READ: undefined, and whoever asked (carry.ts) drops it and
+// says so in the log.
 //
 // NO TEXT OF AN APP'S IS IN ANY OF THEM: an app is its account's name, and nothing else of it is read.
 //
 // Nothing here touches the page, and nothing runs on a clock.
-import type { SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 
 /** The most apps a list is read for: more than any account has. */
 export const LINES_MAX = 256;
+/** The most transactions one `signed-missed` lists (the supervisor's `MOST_MISSED`), and the most ids one `signed-told` names (its `MOST_TOLD`). */
+export const MISSED_MAX = 50;
+export const TOLD_MAX = 64;
 
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 /** A transaction's id: 64 hex digits. */
 const ID = /^[0-9a-f]{64}$/i;
+/** A row's name in the record: hex digits, 8 to 64 of them (what the frame takes for one in a page's reading: Supervisor host/signed-reader.ts). */
+const NAME = /^[0-9a-f]{8,64}$/;
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-type Said = { kind?: unknown; session?: unknown; ask?: unknown; app?: unknown; account?: unknown; id?: unknown; block?: unknown; at?: unknown } | null | undefined;
+type Said = { kind?: unknown; session?: unknown; ask?: unknown; app?: unknown; account?: unknown; id?: unknown; block?: unknown; at?: unknown; name?: unknown } | null | undefined;
+/** A transaction's id AS HOME SENDS ONE: 64 hex digits in small letters, and nothing else (the frame takes no other in `signed-told`). */
+export const isSentId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
 
 /** `dock-signed-ask`: the frame's number, the question's number, and the app. Whatever else the message holds is not read. */
 export const signedAskedOf = (payload: unknown): SignedAsked | undefined => {
@@ -31,14 +39,43 @@ export const signedOverOf = (payload: unknown): SignedOver | undefined => {
 };
 
 /**
+ * One transaction as the record has it: its id (64 hex digits: said here in small letters, so that an id is one id
+ * however it was written), the block, and THE ROW'S PLACE, which is a moment (a whole number of ms) and a name. One
+ * without a place in that shape is no row: a notice of before the place was said is not read a second way.
+ */
+const rowOf = (said: Said): SignedRow | undefined => {
+    if (typeof said?.id !== "string" || !ID.test(said.id) || !isCount(said.block) || !isCount(said.at) || typeof said.name !== "string" || !NAME.test(said.name)) return undefined;
+    return { id: said.id.toLowerCase(), block: said.block, at: said.at, name: said.name };
+};
+
+/**
  * `dock-signed-elsewhere`: a transaction applied as an account that this browser did not send. Read where it names the
- * host, an account, the transaction's id (64 hex digits: said here in small letters, so that an id is one id however it
- * was written), the block and the moment it was heard of.
+ * host, an account, and the transaction with its row's place (`rowOf`).
  */
 export const elsewhereOf = (payload: unknown): SignedElsewhere | undefined => {
     const said = payload as Said;
-    if (said?.kind !== "dock-signed-elsewhere" || !isCount(said.session) || typeof said.account !== "string" || !APP.test(said.account) || typeof said.id !== "string" || !ID.test(said.id) || !isCount(said.block) || typeof said.at !== "number" || !Number.isFinite(said.at)) return undefined;
-    return { kind: "dock-signed-elsewhere", session: said.session, account: said.account, id: said.id.toLowerCase(), block: said.block, at: said.at };
+    const row = said?.kind === "dock-signed-elsewhere" ? rowOf(said) : undefined;
+    if (!row || !isCount(said?.session) || typeof said.account !== "string" || !APP.test(said.account)) return undefined;
+    return { kind: "dock-signed-elsewhere", session: said.session, account: said.account, ...row };
+};
+
+/**
+ * The answer to `signed-missed`: the transactions the person was not told of, in the frame's own order (the newest
+ * first), `MISSED_MAX` at the most, and whether there are others (`more`: true or false, and nothing else). A ROW THAT
+ * IS NO ROW, OR MORE ROWS THAN THE FRAME LISTS, MAKES IT NO ANSWER: a count is never shown on a guess. Its refusal: the
+ * frame's word; what is neither: `no-answer`.
+ */
+export const missedOf = (payload: unknown): SignedMissed => {
+    const said = payload as { ok?: unknown; missed?: unknown; more?: unknown; why?: unknown } | null | undefined;
+    if (said?.ok === false) return { ok: false, why: signedWhyOf(said.why) };
+    if (said?.ok !== true || !Array.isArray(said.missed) || said.missed.length > MISSED_MAX || typeof said.more !== "boolean") return { ok: false, why: "no-answer" };
+    const missed: SignedRow[] = [];
+    for (const one of said.missed as Said[]) {
+        const row = rowOf(one);
+        if (!row) return { ok: false, why: "no-answer" };
+        missed.push(row);
+    }
+    return { ok: true, missed, more: said.more };
 };
 
 /**

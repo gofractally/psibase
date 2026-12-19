@@ -4389,7 +4389,10 @@ const endAsking = (undecided: boolean) => {
 //   words alone. THE TWO SHEETS TAKE TURNS (`sheets`, sheet-turns.ts): one question at a time, in the order they came.
 //   THE SWITCH "Can see your activity", in Settings › Apps (signed-settings.ts), for each app that has a line.
 //   THE NOTICE that a transaction was applied as the account which this browser did not send, first in the list of
-//   notices; a press on it opens the app that may read the record (`show`: the one rule for framing an app).
+//   notices; a press on it opens the app that may read the record (`show`: the one rule for framing an app). What
+//   was applied while Home was closed joins that line: asked of the supervisor once when the notice starts for who is
+//   signed in (`drawBackground`: another account, another notice), and the supervisor is told what the person has
+//   seen of it. Nothing of that is asked on a clock.
 const sheets = sheetTurns();
 const backgroundSheet = mountBackground($("bg-root"), sheets);
 const signedSheet = mountSigned($("signed-root"), sheets);

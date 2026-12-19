@@ -1,7 +1,7 @@
 // THE RECORD OF WHAT THIS BROWSER SENT, THROUGH THE DOCK'S ONE FRAME OF THE SUPERVISOR (carry.ts `signedHeard`,
 // `signedAnswer`, `signedList`, `signedSet`, `frameUp`, and a page's `signed`; Supervisor SIGNED-LOG.md, "For Home").
 // The frame's side is the test's hand: what the dock posts to it is kept, and what it says comes through `back`, in
-// the envelopes the frame uses.
+// the envelopes the frame uses. The frame has come up and named what it answers (`WITH`), but where a test says not.
 //   - a page's reading (`signed`) is carried as a call is, and its answer back to that page; under a supervisor that
 //     has no such call the page is told so at once, and the dock's own asking of one is harmless;
 //   - the question is taken only on the channel of a page of that same app, and is over at the frame's word and when
@@ -9,14 +9,26 @@
 //   - the dock's answer is the app's line, written on the channel the question came on;
 //   - the list is the frame's live one, on the dock's own channel, let go of with `signed-unwatch`;
 //   - a switch is a line written on the dock's own channel, and every refusal comes back as its word;
-//   - a transaction this browser did not send is taken on whichever channel it comes, for who the dock is signed in as.
+//   - a transaction this browser did not send is taken on whichever channel it comes, for who the dock is signed in as,
+//     with its row's place in the record;
+//   - what the frame's hello does not name is not sent to it;
+//   - what the person was not told of is asked once (`signed-missed`), and what they were shown is said
+//     (`signed-told`), both on the dock's own channel.
+import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ASK_WAIT_MS, CARRIES, MESSAGE, NOT_CARRIED, NO_SIGNED_CALL, PROTOCOL, READY, REQUEST, carrier, startCarrier } from "./carry";
-import type { BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 
 const SESSION = 1_800_000_000_000;
-const made = (more: Partial<Parameters<typeof carrier>[0]> = {}) => {
+/** What the frame of a supervisor that has all of it says it answers; one from before any of it; and one that has each half alone. */
+const WITH = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed", "signed-elsewhere"];
+const WITHOUT = WITH.filter((one) => one !== "signed" && one !== "signed-elsewhere");
+const NO_LEAVE = WITH.filter((one) => one !== "signed");
+const NO_NOTICE = WITH.filter((one) => one !== "signed-elsewhere");
+/** The frame has not come up yet. */
+const NOT_UP = Symbol("not up");
+const made = (more: Partial<Parameters<typeof carrier>[0]> = {}, hello: unknown = WITH) => {
     const posted: Record<string, unknown>[] = [];
     const told: { page: number; message: { channel: string; payload: Record<string, unknown> } }[] = [];
     const dropped: string[] = [];
@@ -34,6 +46,7 @@ const made = (more: Partial<Parameters<typeof carrier>[0]> = {}) => {
         dropped: (why) => void dropped.push(why),
         ...more,
     });
+    if (hello !== NOT_UP) carry.frameUp(hello);
     const heard: (SignedAsked | SignedOver | SignedElsewhere)[] = [];
     const unheard = carry.signedHeard((event) => void heard.push(event));
     /** The page `page`, a frame the dock made for `app`, opens its channel `own`: the name the frame knows it by. */
@@ -43,19 +56,16 @@ const made = (more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     };
     const says = (channel: string, payload: object) => carry.back({ type: MESSAGE, channel, payload });
     /** The frame's word on something of the dock's own: in the envelope it answers the dock's actions in. */
-    const answers = (channel: string, word: { id: number; ok: boolean; why?: string; apps?: unknown }) => carry.back({ type: MESSAGE, channel, action: "reply", ...word, payload: { kind: "reply", ...word } });
+    const answers = (channel: string, word: { id: number; ok: boolean; why?: string; apps?: unknown; missed?: unknown; more?: unknown }) => carry.back({ type: MESSAGE, channel, action: "reply", ...word, payload: { kind: "reply", ...word } });
     const sent = (action: string) => posted.filter((m) => m.action === action);
     return { carry, posted, told, dropped, heard, unheard, opens, says, answers, sent };
 };
 const asks = (app: string, ask = 1, session = SESSION) => ({ kind: "dock-signed-ask", session, ask, app });
 const over = (ask = 1, session = SESSION) => ({ kind: "dock-signed-over", session, ask });
 const ID = "0123456789abcdef".repeat(4);
-const seen = (account = "alice1", more: object = {}) => ({ kind: "dock-signed-elsewhere", session: 7, account, id: ID, block: 379, at: 1_800_000_000_500, ...more });
+const seen = (account = "alice1", more: object = {}) => ({ kind: "dock-signed-elsewhere", session: 7, account, id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24), ...more });
 const state = (session: number, user = "alice1") => ({ kind: "state", state: { user, status: session ? "live" : "starting", session } });
 const turn = () => Promise.resolve().then(() => undefined);
-/** What the frame of a supervisor that has the call says it answers, and one from before it. */
-const WITH = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed"];
-const WITHOUT = WITH.filter((one) => one !== "signed");
 
 afterEach(() => {
     vi.useRealTimers();
@@ -91,7 +101,7 @@ describe("a page reads the record (`signed`): carried as a call is", () => {
         expect(posted.at(-1)).toEqual({ type: REQUEST, channel, action: "call", id: 8, method: "rows", args: "{}" });
     });
     it("before the frame has come up nothing is known of what it answers: carried (it is sent when the frame is up)", () => {
-        const { carry, sent, opens } = made();
+        const { carry, sent, opens } = made({}, NOT_UP);
         opens(3, "activity");
         carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "signed", id: 5, as: "alice1" });
         expect(sent("signed")).toHaveLength(1);
@@ -171,26 +181,31 @@ describe("UNDER A SUPERVISOR THAT DOES NOT HAVE THE CALL YET: harmless", () => {
         says(channel, { kind: "reply", id: 6, ok: true, json: "[]" });
         expect(told.map((one) => one.message.payload.id)).toEqual([5, 6]);
     });
-    it("the dock's own list is asked of a frame that says nothing of it: no timer waits, nothing is handed on, and letting go of it throws nothing", () => {
+    it("THE DOCK'S OWN LIST IS NOT ASKED OF IT: nothing is posted, not the opening of the dock's channel and not the stop; no timer waits; and the list is said to be of no app, once the call has returned", async () => {
         vi.useFakeTimers();
-        const { carry, sent } = made();
-        carry.frameUp(WITHOUT);
+        const { carry, posted } = made({}, WITHOUT);
         const said: unknown[] = [];
         const stop = carry.signedList((now) => void said.push(now));
-        const timers = vi.getTimerCount();
-        vi.advanceTimersByTime(10 * 60_000);
-        expect([timers, said, sent("signed-list").length]).toEqual([0, [], 1]);
+        const [atOnce, timers] = [[...said], vi.getTimerCount()];
+        await turn();
         stop();
-        expect(sent("signed-unwatch")).toHaveLength(1);
+        expect([atOnce, timers, said, posted]).toEqual([[], 0, [{ ok: true, apps: [] }], []]);
     });
-    it("a switch nobody answers is `no-answer` once the dock's wait is over: nothing hangs", async () => {
+    it("that list let go of before the call has returned is told nothing", async () => {
+        const { carry, posted } = made({}, WITHOUT);
+        const said: unknown[] = [];
+        carry.signedList((now) => void said.push(now))();
+        await turn();
+        expect([said, posted]).toEqual([[], []]);
+    });
+    it("A SWITCH IS NOT SENT TO IT: answered at once that the app has no line (`not-asked`), and no timer waits", async () => {
         vi.useFakeTimers();
-        const { carry } = made();
-        carry.frameUp(WITHOUT);
-        let word: SignedSaid | undefined;
-        void carry.signedSet("activity", false, 0).then((said) => void (word = said));
-        await vi.advanceTimersByTimeAsync(ASK_WAIT_MS);
-        expect(word).toEqual({ ok: false, why: "no-answer" });
+        const { carry, posted } = made({}, WITHOUT);
+        const said: unknown[] = [];
+        void carry.signedSet("activity", false, 0).then((word) => void said.push(word));
+        await turn();
+        await turn();
+        expect([said, posted, vi.getTimerCount()]).toEqual([[{ ok: false, why: "not-asked" }], [], 0]);
     });
     it("what else the frame says is heard as before: background transactions, and who the dock is entered as", () => {
         const users: string[] = [];
@@ -688,7 +703,7 @@ describe("a transaction applied as the account that this browser did not send: t
         opens(4, "chat");
         carry.listen("appstore");
         says(channel, seen());
-        expect(heard).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500 }]);
+        expect(heard).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) }]);
         expect([told, dropped]).toEqual([[], []]);
     });
     it("ONLY FOR WHO THE DOCK IS SIGNED IN AS: one that names another account is dropped and said in the log", () => {
@@ -708,10 +723,232 @@ describe("a transaction applied as the account that this browser did not send: t
         ["no moment", { at: "now" }],
         ["no number of its host", { session: undefined }],
         ["an account that is no account's name", { account: "Alice 1" }],
+        ["NO NAME OF ITS ROW, as a frame of before said it", { name: undefined }],
+        ["a name of its row that is no hex", { name: "../tx/0123456789ab" }],
     ])("not in its shape (%s): dropped and said in the log", (_name, wrong) => {
         const { heard, dropped, says } = made();
         says("dock", seen("alice1", wrong));
         expect(heard).toEqual([]);
         expect(dropped).toEqual(["a notice of a transaction that this browser did not send, which is not in its shape, was dropped"]);
+    });
+});
+
+describe("WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT, and what it names waits for the hello", () => {
+    /** Everything of the dock's own about the record, asked now: what each was answered, as far as it has been. */
+    const all = (c: ReturnType<typeof made>) => {
+        const said = { list: [] as unknown[], set: [] as SignedSaid[], missed: [] as SignedMissed[], told: [] as SignedSaid[] };
+        c.carry.signedList((now) => void said.list.push(now));
+        void c.carry.signedSet("activity", true, 2100).then((word) => void said.set.push(word));
+        void c.carry.signedMissed().then((word) => void said.missed.push(word));
+        void c.carry.signedTold([ID]).then((word) => void said.told.push(word));
+        return said;
+    };
+    const actions = (c: ReturnType<typeof made>) => c.posted.map((message) => message.action);
+    it("it names both: all four are sent, on the dock's own channel, opened once", () => {
+        const c = made();
+        all(c);
+        expect([actions(c), new Set(c.posted.map((message) => message.channel))]).toEqual([["open", "signed-list", "signed-allow", "signed-missed", "signed-told"], new Set(["dock"])]);
+    });
+    it("it names `signed` and no `signed-elsewhere`: the list and the switch are sent; what was missed is asked of nobody (nothing was, and nothing is said in the log), and what was seen is `no-answer` at once", async () => {
+        const c = made({}, NO_NOTICE);
+        const said = all(c);
+        await turn();
+        await turn();
+        expect([actions(c), said.missed, said.told]).toEqual([["open", "signed-list", "signed-allow"], [{ ok: true, missed: [], more: false }], [{ ok: false, why: "no-answer" }]]);
+        expect(c.dropped.filter((why) => why.includes("could not be asked"))).toEqual([]);
+    });
+    it("it names `signed-elsewhere` and no `signed`: what was missed and what was seen are sent; the list is of no app and the switch `not-asked`", async () => {
+        const c = made({}, NO_LEAVE);
+        const said = all(c);
+        await turn();
+        expect([actions(c), said.list, said.set]).toEqual([["open", "signed-missed", "signed-told"], [{ ok: true, apps: [] }], [{ ok: false, why: "not-asked" }]]);
+    });
+    it("ASKED BEFORE THE FRAME HAS COME UP: nothing is sent and nothing answered; at its hello what it names is sent, in the order it was asked", async () => {
+        const c = made({}, NOT_UP);
+        const said = all(c);
+        await turn();
+        const before = [actions(c), said];
+        c.carry.frameUp(WITH);
+        expect([before, actions(c)]).toEqual([[[], { list: [], set: [], missed: [], told: [] }], ["open", "signed-list", "signed-allow", "signed-missed", "signed-told"]]);
+    });
+    it("asked before, of a frame whose hello then names none of it: nothing is ever sent, and each is answered as above", async () => {
+        const c = made({}, NOT_UP);
+        const said = all(c);
+        c.carry.frameUp(WITHOUT);
+        await turn();
+        await turn();
+        expect([c.posted, said]).toEqual([[], { list: [{ ok: true, apps: [] }], set: [{ ok: false, why: "not-asked" }], missed: [{ ok: true, missed: [], more: false }], told: [{ ok: false, why: "no-answer" }] }]);
+    });
+    it("a list let go of before the hello is never asked for", () => {
+        const c = made({}, NOT_UP);
+        c.carry.signedList(() => undefined)();
+        c.carry.frameUp(WITH);
+        expect(c.posted).toEqual([]);
+    });
+    it("WHERE THE FRAME IS MADE: what waited for the hello is posted AFTER what was posted before it, so that the dock's channel is opened before anything is asked on it", () => {
+        const frame = { id: "", dataset: {} as Record<string, string>, src: "", hidden: false, title: "", contentWindow: { postMessage: vi.fn() } };
+        const listeners: ((event: object) => void)[] = [];
+        vi.stubGlobal("document", { createElement: () => frame, body: { append: () => undefined } });
+        vi.stubGlobal("window", { addEventListener: (_type: string, hear: (event: object) => void) => void listeners.push(hear) });
+        const carry = startCarrier("https://supervisor.example", { parted: () => false, unpublished: () => undefined, tell: () => undefined, who: () => "alice1", present: () => undefined, dismiss: () => undefined, serves: () => true, asks: () => true, device: () => undefined });
+        carry.backgroundList(() => undefined);
+        carry.signedList(() => undefined);
+        void carry.signedMissed();
+        const before = frame.contentWindow.postMessage.mock.calls.length;
+        for (const hear of listeners) hear({ source: frame.contentWindow, origin: "https://supervisor.example", data: { type: READY, protocol: PROTOCOL, answers: WITH, signedReader: "activity" } });
+        expect([before, frame.contentWindow.postMessage.mock.calls.map((call) => (call[0] as { action: string }).action)]).toEqual([0, ["open", "background-list", "signed-list", "signed-missed"]]);
+    });
+    it("NOTHING OF HOME'S READS WHICH APP THE HELLO NAMES AS THE READER (`signedReader`): no file of its source has the word", () => {
+        const folder = new URL("./", import.meta.url);
+        const sources = readdirSync(folder).filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name));
+        expect([sources.includes("carry.ts"), sources.filter((name) => /signedReader/i.test(readFileSync(new URL(name, folder), "utf8")))]).toEqual([true, []]);
+    });
+});
+
+describe("what the person was not told of: `signed-missed`, on the dock's own channel", () => {
+    const IDN = (n: number) => n.toString(16).padStart(64, "0");
+    const ROW = (n: number) => ({ id: IDN(n), block: 300 + n, at: 1_800_000_000_000 + n, name: IDN(n).slice(0, 24) });
+    const NOT_ASKED = (why: string) => `what was applied as the account, not sent from this browser, that the person was not told of could not be asked (${why}): nothing of it is shown`;
+    const asked = (c: ReturnType<typeof made>) => {
+        const said: SignedMissed[] = [];
+        void c.carry.signedMissed().then((word) => void said.push(word));
+        return { said, id: c.sent("signed-missed").at(-1)?.id as number };
+    };
+    it("asked: the dock's channel is opened and the one action is posted with its id and nothing else; the frame's rows, in its order, are the answer", async () => {
+        const c = made();
+        const { said, id } = asked(c);
+        expect(c.posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", action: "signed-missed", id },
+        ]);
+        c.answers("dock", { id, ok: true, missed: [ROW(2), ROW(1)], more: true });
+        await turn();
+        expect([said, c.dropped]).toEqual([[{ ok: true, missed: [ROW(2), ROW(1)], more: true }], []]);
+    });
+    it("ASKED ONCE: neither its answer nor any clock asks again", async () => {
+        vi.useFakeTimers();
+        const c = made();
+        const { id } = asked(c);
+        c.answers("dock", { id, ok: true, missed: [], more: false });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([c.sent("signed-missed").length, vi.getTimerCount()]).toEqual([1, 0]);
+    });
+    it("a reply with its id on a page's channel is that page's: the dock still waits for its own", async () => {
+        const c = made();
+        const { said, id } = asked(c);
+        const channel = c.opens(3, "activity");
+        c.says(channel, { kind: "reply", id, ok: true, missed: [ROW(1)], more: false });
+        await turn();
+        expect([said, c.told.length]).toEqual([[], 1]);
+    });
+    it.each(["not-the-dock", "not-signed-in", "unavailable"] as const)("refused (%s): answered that word, SAID IN THE LOG, and not asked again", async (why) => {
+        vi.useFakeTimers();
+        const c = made();
+        const { said, id } = asked(c);
+        c.answers("dock", { id, ok: false, why });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([said, c.dropped, c.sent("signed-missed").length]).toEqual([[{ ok: false, why }], [NOT_ASKED(why)], 1]);
+    });
+    it.each([
+        ["a row with no name of its own", { missed: [ROW(2), { ...ROW(1), name: undefined }], more: false }],
+        ["more rows than the frame lists", { missed: Array.from({ length: 51 }, (_, i) => ROW(i + 1)), more: true }],
+        ["no word on whether there are others", { missed: [ROW(1)] }],
+    ])("what came is not in its shape (%s): nothing of it is the answer (`no-answer`), and it is said in the log", async (_name, wrong) => {
+        const c = made();
+        const { said, id } = asked(c);
+        c.answers("dock", { id, ok: true, ...wrong });
+        await turn();
+        expect([said, c.dropped]).toEqual([[{ ok: false, why: "no-answer" }], [NOT_ASKED("no-answer")]]);
+    });
+    it("no word comes: `no-answer` once the dock's wait is over (20 s) and not before, said in the log, and not asked again", async () => {
+        vi.useFakeTimers();
+        const c = made();
+        const { said } = asked(c);
+        await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+        const before = [...said];
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([before, said, c.dropped, c.sent("signed-missed").length]).toEqual([[], [{ ok: false, why: "no-answer" }], [NOT_ASKED("no-answer")], 1]);
+    });
+    it.each([
+        ["nobody is signed in", { who: () => null }],
+        ["this device's supervisor is not entered as the dock's account", { parted: () => true }],
+    ])("%s: `not-signed-in`, nothing is sent, and it is said in the log", async (_name, how) => {
+        const c = made(how);
+        const said: unknown[] = [];
+        void c.carry.signedMissed().then((word) => void said.push(word));
+        await turn();
+        await turn();
+        expect([said, c.posted, c.dropped]).toEqual([[{ ok: false, why: "not-signed-in" }], [], [NOT_ASKED("not-signed-in")]]);
+    });
+});
+
+describe("what the person was shown: `signed-told`, on the dock's own channel", () => {
+    const IDN = (n: number) => n.toString(16).padStart(64, "0");
+    const ids = (count: number) => Array.from({ length: count }, (_, i) => IDN(i + 1));
+    const NOT_TAKEN = (count: number, why: string) => `the frame did not take that the person was shown ${count} of the transactions applied as the account, not sent from this browser (${why}): it is not said again`;
+    it("said: one action on the dock's channel with its id and the ids as they were given; the frame's yes is the answer", async () => {
+        const c = made();
+        const said = c.carry.signedTold(ids(3));
+        const id = c.sent("signed-told")[0]?.id as number;
+        expect(c.posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", id, action: "signed-told", ids: ids(3) },
+        ]);
+        c.answers("dock", { id, ok: true });
+        expect([await said, c.dropped]).toEqual([{ ok: true }, []]);
+    });
+    it("AN ID THAT IS NOT 64 HEX DIGITS IN SMALL LETTERS IS NOT SENT, and is said in the log; the others are sent", () => {
+        const c = made();
+        void c.carry.signedTold([IDN(1), "AB".repeat(32), "abc", IDN(3)]);
+        expect([c.sent("signed-told").map((message) => message.ids), c.dropped]).toEqual([[[IDN(1), IDN(3)]], ["2 of the ids of transactions the person was shown are not 64 hex digits in small letters, and were not sent"]]);
+    });
+    it("none of them is an id: nothing is sent", async () => {
+        const c = made();
+        const word = await c.carry.signedTold(["abc"]);
+        expect([word, c.posted, c.dropped.length]).toEqual([{ ok: true }, [], 1]);
+    });
+    it("64 ids are one call; 65 are none: `not-a-line`, as the frame would say, nothing is sent, and it is said in the log", async () => {
+        const c = made();
+        void c.carry.signedTold(ids(64));
+        const word = await c.carry.signedTold(ids(65));
+        expect([c.sent("signed-told").map((message) => (message.ids as string[]).length), word, c.dropped]).toEqual([[64], { ok: false, why: "not-a-line" }, [NOT_TAKEN(65, "not-a-line")]]);
+    });
+    it.each(["not-the-dock", "not-signed-in", "not-a-line", "unavailable"] as const)("refused (%s): answered that word, SAID IN THE LOG, and NOT SENT AGAIN", async (why) => {
+        vi.useFakeTimers();
+        const c = made();
+        const said = c.carry.signedTold(ids(2));
+        c.answers("dock", { id: c.sent("signed-told")[0].id as number, ok: false, why });
+        const word = await said;
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([word, c.dropped, c.sent("signed-told").length, vi.getTimerCount()]).toEqual([{ ok: false, why }, [NOT_TAKEN(2, why)], 1, 0]);
+    });
+    it("no word comes: `no-answer` once the dock's wait is over (20 s) and not before, said in the log, and not sent again", async () => {
+        vi.useFakeTimers();
+        const c = made();
+        const said: SignedSaid[] = [];
+        void c.carry.signedTold(ids(2)).then((word) => void said.push(word));
+        await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+        const before = [...said];
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([before, said, c.dropped, c.sent("signed-told").length]).toEqual([[], [{ ok: false, why: "no-answer" }], [NOT_TAKEN(2, "no-answer")], 1]);
+    });
+    it.each([
+        ["nobody is signed in", { who: () => null }],
+        ["this device's supervisor is not entered as the dock's account", { parted: () => true }],
+    ])("%s: `not-signed-in`, and nothing is sent", async (_name, how) => {
+        const c = made(how);
+        const said: unknown[] = [];
+        void c.carry.signedTold(ids(1)).then((word) => void said.push(word));
+        await turn();
+        await turn();
+        expect([said, c.posted]).toEqual([[{ ok: false, why: "not-signed-in" }], []]);
+    });
+    it("two at once: each is answered by the word with its own id", async () => {
+        const c = made();
+        const [one, two] = [c.carry.signedTold([IDN(1)]), c.carry.signedTold([IDN(2)])];
+        const [first, second] = c.sent("signed-told").map((message) => message.id as number);
+        c.answers("dock", { id: second, ok: false, why: "unavailable" });
+        c.answers("dock", { id: first, ok: true });
+        expect([await one, await two]).toEqual([{ ok: true }, { ok: false, why: "unavailable" }]);
     });
 });

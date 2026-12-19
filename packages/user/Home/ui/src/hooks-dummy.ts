@@ -11,8 +11,9 @@
 //
 // THE RECORD OF WHAT THIS BROWSER SENT (hooks.ts `SignedHooks`) is answered the same way: the supervisor's lines of
 // which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
-// hand), its refusals, and its notice of a transaction this browser did not send (`signedSeen`).
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedOver, SignedWhy, Watch } from "./hooks";
+// hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
+// person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
 
@@ -21,11 +22,11 @@ export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | 
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet";
-/** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`). */
-export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
+/** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
+export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** The supervisor's own word for a refusal of each. */
-type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" ? SignedWhy : BackgroundWhy;
+type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" ? SignedWhy : BackgroundWhy;
 /**
  * THE STATE A VALUE IS SHOWN IN. "answered": its answer, followed. "pending": its answer, with something the network
  * has not confirmed yet. "not-followed": its answer, as of when it was read. "waiting": nothing has come yet.
@@ -75,11 +76,18 @@ const sample = () => ({
     background: [] as BackgroundRow[],
     /** The apps that have a line on who may read the record of what this browser sent: the supervisor's record for the account. Nobody has asked. */
     signed: [] as SignedLine[],
+    /** The supervisor's rows of the transactions applied as an account that this browser did not send, each with whether Home said the person was shown it. None. */
+    elsewhere: [] as (SignedRow & { account: string; told: boolean })[],
 });
 /** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
 const SHOWN_AT_LEAST_MS = 1200;
 const ANSWERS: readonly unknown[] = ["allow", "not-now", "undecided"];
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+/** The supervisor's own: what its frame's hello names of the record, the most rows it lists as missed, the most ids it takes as told, and an id as it takes one. */
+const NAMES = ["signed", "signed-elsewhere"];
+const MOST_MISSED = 50;
+const MOST_TOLD = 64;
+const TOLD_ID = /^[0-9a-f]{64}$/;
 /** The supervisor's own: after a line that says no, how long before an app's page that says the person pressed has them asked again. */
 const ASK_AGAIN_MS = 60_000;
 export type Sample = ReturnType<typeof sample>;
@@ -107,6 +115,15 @@ export const hooksDummy = () => {
     let lastSignedAsk = 0;
     const signedHeard = new Set<(event: SignedAsked | SignedOver) => void>();
     const elsewhere = new Set<(event: SignedElsewhere) => void>();
+    /** What the supervisor's frame says it answers of the record (its hello's `answers`). */
+    let named: readonly string[] = NAMES;
+    /** The row of a transaction applied as `account` that this browser did not send: written once for an id, as the supervisor writes it (its name: the start of the id). */
+    const found = (id: string, how: { account?: string; block?: number; at?: number; name?: string }) => {
+        const account = how.account ?? data.account;
+        let row = data.elsewhere.find((one) => one.account === account && one.id === id);
+        if (!row) data.elsewhere.push((row = { id, block: how.block ?? 1, at: how.at ?? Date.now(), name: how.name ?? id.slice(0, 24), account, told: false }));
+        return row;
+    };
     const tellSigned = (event: SignedAsked | SignedOver) => {
         for (const hear of [...signedHeard]) hear({ ...event });
     };
@@ -270,15 +287,33 @@ export const hooksDummy = () => {
                 writeLine(up.app, answer === "allow");
                 return undefined;
             }),
-        // (The apps that have a line, by name.)
-        signedList: watch("signedList", () => data.signed.map((line) => ({ ...line })).sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0))),
+        // (The apps that have a line, by name. A supervisor whose frame names no `signed` keeps no lines: no app.)
+        signedList: watch("signedList", () => (named.includes("signed") ? data.signed.map((line) => ({ ...line })).sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0)) : [])),
         signedSet: (app, allowed, shown_ms) =>
             turned("signedSet", { app, allowed, shown_ms }, () => {
+                if (!named.includes("signed")) return "not-asked";
                 if (typeof app !== "string" || !APP_NAME.test(app) || typeof allowed !== "boolean" || typeof shown_ms !== "number" || Number.isNaN(shown_ms)) return "not-a-line";
                 // (The switch of an app that asked, and of no other.)
                 if (!data.signed.some((line) => line.app === app)) return "not-asked";
                 if (allowed && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";
                 writeLine(app, allowed);
+                return undefined;
+            }),
+        // (The rows of who is signed in that Home has not said the person was shown: the newest first, 50 at the most.)
+        signedMissed: () => {
+            done.push({ did: "signedMissed", with: { account: data.account } });
+            if (!named.includes("signed-elsewhere")) return Promise.resolve<SignedMissed>({ ok: true, missed: [], more: false });
+            const why = refusals.get("signedMissed") as SignedWhy | undefined;
+            if (why) return Promise.resolve<SignedMissed>({ ok: false, why });
+            const untold = data.elsewhere.filter((row) => row.account === data.account && !row.told).sort((a, b) => b.at - a.at);
+            return Promise.resolve<SignedMissed>({ ok: true, missed: untold.slice(0, MOST_MISSED).map(({ id, block, at, name }) => ({ id, block, at, name })), more: untold.length > MOST_MISSED });
+        },
+        signedTold: (ids) =>
+            turned("signedTold", { ids: [...ids] }, () => {
+                if (!named.includes("signed-elsewhere")) return "no-answer";
+                if (!Array.isArray(ids) || ids.length > MOST_TOLD || !ids.every((id) => typeof id === "string" && TOLD_ID.test(id))) return "not-a-line";
+                // (Each row of who is signed in that has one of the ids is marked; an id with no such row changes nothing.)
+                for (const row of data.elsewhere) if (row.account === data.account && ids.includes(row.id)) row.told = true;
                 return undefined;
             }),
     };
@@ -367,13 +402,23 @@ export const hooksDummy = () => {
             return signedAsks.map((one) => ({ ...one }));
         },
         /**
-         * THE SUPERVISOR SAYS THAT A TRANSACTION WAS APPLIED AS AN ACCOUNT WHICH THIS BROWSER DID NOT SEND: whoever
-         * listens is told, as it was said (the account is the sample's own unless another is named; an id said twice
-         * is told twice: what is made of that is Home's).
+         * THE SUPERVISOR SAYS THAT A TRANSACTION WAS APPLIED AS AN ACCOUNT WHICH THIS BROWSER DID NOT SEND: it has a
+         * row (written once for an id), and whoever listens is told, as it was said, with the row's place (the account
+         * is the sample's own unless another is named; an id said twice is told twice: what is made of that is Home's).
          */
-        signedSeen(id: string, how: { account?: string; block?: number; at?: number } = {}) {
-            const event: SignedElsewhere = { kind: "dock-signed-elsewhere", session: SESSION, account: how.account ?? data.account, id, block: how.block ?? 1, at: how.at ?? Date.now() };
+        signedSeen(id: string, how: { account?: string; block?: number; at?: number; name?: string } = {}) {
+            const row = found(id, how);
+            const event: SignedElsewhere = { kind: "dock-signed-elsewhere", session: SESSION, account: row.account, id, block: how.block ?? row.block, at: how.at ?? row.at, name: row.name };
             for (const hear of [...elsewhere]) hear({ ...event });
+        },
+        /** ONE WAS FOUND WHILE HOME WAS CLOSED (another app's page was open): a row, and nobody is told. Home is given it when it asks what was missed. */
+        signedFound(id: string, how: { account?: string; block?: number; at?: number; name?: string } = {}) {
+            found(id, how);
+        },
+        /** What the supervisor's frame says it answers of the record (its hello's `answers`): what it does not name it does not have. Whoever watches the list is handed it as it is then. */
+        names(calls: readonly string[]) {
+            named = [...calls];
+            said("signedList");
         },
         /** What the supervisor refuses from here on, whatever is asked: nothing changes. No `why`: it refuses that no longer. */
         refuse<What extends Turned>(what: What, why?: WhyOf<What>) {
@@ -386,6 +431,7 @@ export const hooksDummy = () => {
         /** As at the start: the sample, every value answered, nothing done. Whoever watches is handed it. */
         reset() {
             data = sample();
+            named = NAMES;
             shown.clear();
             answers.clear();
             refusals.clear();

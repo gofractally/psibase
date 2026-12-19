@@ -2,9 +2,9 @@
 // is up and when a press on it is taken; the switches as the supervisor lists them; and the notice of a transaction
 // that this browser did not send. The supervisor's side is the dummy's (hooks-dummy.ts), or a hand here where its
 // answer has to come late or not at all.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Live, SignedAnswer, SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { Live, SignedAnswer, SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedMissed, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 import { hooksDummy } from "./hooks-dummy";
 import { SEEN_IDS_MAX, SIGNED_HOLD_MS, SIGNED_NAME, SIGNED_WORDS, raiseOnDevice, readerOf, signedNotices, signedQuestions, signedSwitches, signedSwitchesWhileShown, signedWay } from "./signed-core";
 
@@ -72,6 +72,14 @@ describe("the words", () => {
     });
     it("the notice names the account and counts: one transaction, several", () => {
         expect([SIGNED_WORDS.elsewhere("alice1", 1), SIGNED_WORDS.elsewhere("alice1", 3)]).toEqual(["A transaction was applied as @alice1 that was not sent from this browser.", "3 transactions were applied as @alice1 that were not sent from this browser."]);
+    });
+    it("the supervisor lists the most it lists and says there are others: more than that many, whatever the count is", () => {
+        expect([SIGNED_WORDS.elsewhere("alice1", 50, true), SIGNED_WORDS.elsewhere("alice1", 1, true), SIGNED_WORDS.elsewhere("alice1", 70, true), SIGNED_WORDS.elsewhere("alice1", 50, false)]).toEqual([
+            "More than 50 transactions were applied as @alice1 that were not sent from this browser.",
+            "More than 50 transactions were applied as @alice1 that were not sent from this browser.",
+            "More than 50 transactions were applied as @alice1 that were not sent from this browser.",
+            "50 transactions were applied as @alice1 that were not sent from this browser.",
+        ]);
     });
     it("what a press on the notice does", () => {
         expect(SIGNED_WORDS.open('@mail ("Mail")')).toBe('Open @mail ("Mail")');
@@ -674,14 +682,26 @@ describe("the switches are watched while Settings shows them, and no longer", ()
     });
 });
 
-/** The id of a transaction, as the supervisor says one: 64 hex digits. */
+/** The id of a transaction, as the supervisor says one: 64 hex digits. And its row in the record, as the supervisor names one. */
 const ID = (n: number) => n.toString(16).padStart(64, "0");
-/** The notice for who the dummy is signed in as, with what was raised on the device and how often the view was told to draw. */
-const noticed = (lines: SignedLine[] = [], dummy = hooksDummy()) => {
+const ROW = (n: number, at = n): SignedRow => ({ id: ID(n), block: 1, at, name: ID(n).slice(0, 24) });
+/** Whatever was promised has come. */
+const turn = async () => {
+    for (let i = 0; i < 8; ++i) await Promise.resolve();
+};
+/**
+ * The notice for who the dummy is signed in as, with what was raised on the device and how often the view was told to
+ * draw. `found`: what was applied while Home was closed, each with when (the supervisor has its row before the notice
+ * starts). `told`: each call that said what the person has seen; `asked`: how often what was missed was asked.
+ */
+const noticed = (lines: SignedLine[] = [], dummy = hooksDummy(), found: [n: number, at: number][] = []) => {
     dummy.data.signed = lines;
+    for (const [n, at] of found) dummy.signedFound(ID(n), { at });
     const raised: string[] = [];
     const log: string[] = [];
-    const hooks: Pick<SignedHooks, "signedElsewhere" | "signedList"> = {
+    const told: string[][] = [];
+    const asked = { times: 0 };
+    const hooks: Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold"> = {
         signedElsewhere: dummy.hooks.signedElsewhere,
         signedList: (onItem) => {
             log.push("open");
@@ -690,6 +710,14 @@ const noticed = (lines: SignedLine[] = [], dummy = hooksDummy()) => {
                 log.push("stop");
                 stop();
             };
+        },
+        signedMissed: () => {
+            asked.times++;
+            return dummy.hooks.signedMissed();
+        },
+        signedTold: (ids) => {
+            told.push([...ids]);
+            return dummy.hooks.signedTold(ids);
         },
     };
     const me = dummy.data.account;
@@ -703,6 +731,8 @@ const noticed = (lines: SignedLine[] = [], dummy = hooksDummy()) => {
         notices,
         raised,
         log,
+        told,
+        asked,
         drawn,
         unsubscribe,
         stop,
@@ -871,16 +901,348 @@ describe("the notice: the app its press opens", () => {
                     if (!opened++) onItem({ pending: false, followed: true, data: [MAIL_ON] });
                     return () => undefined;
                 },
+                signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }),
+                signedTold: () => Promise.resolve({ ok: true }),
             },
             "alice1",
         );
         notices.start();
-        const told = (n: number) => hear({ kind: "dock-signed-elsewhere", session: 1, account: "alice1", id: ID(n), block: 1, at: n });
+        const told = (n: number) => hear({ kind: "dock-signed-elsewhere", session: 1, account: "alice1", ...ROW(n) });
         told(1);
         const first = notices.snapshot()?.open;
         notices.close();
         told(2);
         expect([first, notices.snapshot()]).toEqual(["mail", { account: "alice1", count: 1, at: 2 }]);
+    });
+});
+
+/**
+ * The notice on a supervisor in the test's own hand: what it answers when it is asked what was missed, and when (`missed`:
+ * one way to answer for each asking); each call that says what the person has seen, answered when the test says
+ * (`told`); and what it tells of as it is applied (`live`).
+ */
+const byHand = (account = "alice1") => {
+    let hear: (event: SignedElsewhere) => void = () => undefined;
+    const missed: ((said: SignedMissed) => void)[] = [];
+    const told: { ids: string[]; say: (said: SignedSaid) => void; fail: () => void }[] = [];
+    const raised: string[] = [];
+    const lists = { open: 0 };
+    const notices = signedNotices(
+        {
+            signedElsewhere: (onEvent) => {
+                hear = onEvent;
+                return () => void (hear = () => undefined);
+            },
+            signedList: (onItem) => {
+                lists.open++;
+                onItem({ pending: false, followed: true, data: [MAIL_ON] });
+                return () => void lists.open--;
+            },
+            signedMissed: () => new Promise<SignedMissed>((said) => void missed.push(said)),
+            signedTold: (ids) => new Promise<SignedSaid>((say, fail) => void told.push({ ids: [...ids], say, fail: () => fail(new Error("the call was thrown")) })),
+        },
+        account,
+        (sentence) => void raised.push(sentence),
+    );
+    const drawn = { times: 0 };
+    notices.subscribe(() => void drawn.times++);
+    return { notices, missed, told, raised, lists, drawn, stop: notices.start(), live: (n: number, at = n, as = account) => hear({ kind: "dock-signed-elsewhere", session: 1, account: as, ...ROW(n, at) }) };
+};
+
+describe("the notice: what was applied while Home was closed", () => {
+    it("ASKED ONCE WHEN THE NOTICE STARTS: one was applied, and it is the line, in the sentence for one, with when it was heard of; the device is told once", async () => {
+        const { me, notices, raised, asked, drawn } = noticed([], hooksDummy(), [[1, 5000]]);
+        const before = notices.snapshot();
+        await turn();
+        expect([asked.times, before, notices.snapshot(), raised, drawn.times]).toEqual([1, undefined, { account: me, count: 1, at: 5000 }, [`A transaction was applied as @${me} that was not sent from this browser.`], 1]);
+    });
+    it("several were: one line with their count, when the newest was heard of, and one sentence to the device for all of them", async () => {
+        const { me, notices, raised, drawn } = noticed([], hooksDummy(), [[1, 100], [3, 300], [2, 200]]);
+        await turn();
+        expect([notices.snapshot(), raised, drawn.times]).toEqual([{ account: me, count: 3, at: 300 }, [`3 transactions were applied as @${me} that were not sent from this browser.`], 1]);
+    });
+    it("THE LINE KEEPS EACH TRANSACTION'S PLACE IN THE RECORD, of those that were missed and of those told of as they are applied; closed, it keeps none", async () => {
+        const { notices, missed, live } = byHand();
+        missed[0]({ ok: true, missed: [{ ...ROW(2, 200), block: 77 }, ROW(1, 100)], more: false });
+        await turn();
+        live(3, 300);
+        const kept = notices.rows();
+        notices.close();
+        expect([kept, notices.rows()]).toEqual([[{ ...ROW(2, 200), block: 77 }, ROW(1, 100), ROW(3, 300)], []]);
+    });
+    it("the supervisor lists the most it lists and has others: the line says so, to the device too", async () => {
+        const { notices, missed, raised } = byHand();
+        missed[0]({ ok: true, missed: Array.from({ length: 50 }, (_, i) => ROW(50 - i)), more: true });
+        await turn();
+        expect([notices.snapshot(), raised]).toEqual([{ account: "alice1", count: 50, at: 50, more: true, open: "mail" }, ["More than 50 transactions were applied as @alice1 that were not sent from this browser."]]);
+    });
+    it("THEY JOIN THE SAME LINE AS WHAT IS TOLD OF NOW, EACH ID COUNTED ONCE: one that was told of before the answer came, and one told of after it, are each the same one", async () => {
+        const { notices, missed, live, drawn, lists } = byHand();
+        live(2, 900);
+        missed[0]({ ok: true, missed: [ROW(3, 300), ROW(2, 200), ROW(1, 100)], more: false });
+        await turn();
+        const joined = notices.snapshot();
+        live(3, 950);
+        live(4, 400);
+        expect([joined, notices.snapshot(), drawn.times, lists.open]).toEqual([{ account: "alice1", count: 3, at: 900, open: "mail" }, { account: "alice1", count: 4, at: 900, open: "mail" }, 3, 1]);
+    });
+    it("all that it lists were told of before its answer came: the line is as it was, and nothing is drawn or raised for the answer", async () => {
+        const { notices, missed, live, drawn, raised } = byHand();
+        live(1);
+        const was = notices.snapshot();
+        missed[0]({ ok: true, missed: [ROW(1)], more: false });
+        await turn();
+        expect([notices.snapshot() === was, drawn.times, raised.length]).toEqual([true, 1, 1]);
+    });
+    it("those were all, but it has others: the line that counts them says more than it lists", async () => {
+        const { notices, missed, live, raised } = byHand();
+        live(1);
+        missed[0]({ ok: true, missed: [ROW(1)], more: true });
+        await turn();
+        expect([notices.snapshot()?.more, raised.at(-1)]).toEqual([true, "More than 50 transactions were applied as @alice1 that were not sent from this browser."]);
+    });
+    it.each(["not-the-dock", "not-signed-in", "unavailable", "no-answer", "refused"] as const)("REFUSED (%s): nothing is shown, nothing is raised, and it is not asked again", async (why) => {
+        vi.useFakeTimers();
+        const { notices, missed, raised, live } = byHand();
+        missed[0]({ ok: false, why });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        const after = [notices.snapshot(), raised.length, missed.length];
+        live(1);
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([after, missed.length]).toEqual([[undefined, 0, 1], 1]);
+    });
+    it("NOT ASKED AGAIN, whatever comes after: a transaction told of, the line closed, the line pressed, the line seen", async () => {
+        vi.useFakeTimers();
+        const { notices, asked, seen } = noticed([MAIL_ON], hooksDummy(), [[1, 100]]);
+        await turn();
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(5000);
+        seen(2);
+        notices.press();
+        seen(3);
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(asked.times).toBe(1);
+    });
+    it("ANOTHER START ASKS ONCE MORE (another account is entered: another notice), and what the start before was answered late is nobody's", async () => {
+        const { notices, missed, stop } = byHand();
+        stop();
+        notices.start();
+        const asked = missed.length;
+        missed[0]({ ok: true, missed: [ROW(1)], more: false });
+        await turn();
+        const stale = notices.snapshot();
+        missed[1]({ ok: true, missed: [ROW(2), ROW(3)], more: false });
+        await turn();
+        expect([asked, stale, notices.snapshot()?.count]).toEqual([2, undefined, 2]);
+    });
+    it("stopped before the answer came: nothing is shown of it", async () => {
+        const { notices, missed, raised, stop } = byHand();
+        stop();
+        missed[0]({ ok: true, missed: [ROW(1)], more: false });
+        await turn();
+        expect([notices.snapshot(), raised]).toEqual([undefined, []]);
+    });
+});
+
+describe("the notice: the supervisor is told what the person has seen", () => {
+    afterEach(() => void vi.useRealTimers());
+    it("IN VIEW FOR 1200 ms: the supervisor is told the ids the line counts, in one call, not a moment before; and THE LINE STAYS", async () => {
+        vi.useFakeTimers();
+        const { notices, told, drawn, seen } = noticed();
+        seen(1);
+        seen(2);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS - 1);
+        const before = [...told];
+        const [was, draws] = [notices.snapshot(), drawn.times];
+        await vi.advanceTimersByTimeAsync(1);
+        expect([SIGNED_HOLD_MS, before, told, notices.snapshot() === was, drawn.times === draws]).toEqual([1200, [], [[ID(1), ID(2)]], true, true]);
+    });
+    it("what was applied while Home was closed is said the same way, once the line that counts it has been in view", async () => {
+        vi.useFakeTimers();
+        const { notices, told } = noticed([], hooksDummy(), [[1, 100], [2, 200]]);
+        await turn();
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS);
+        expect(told.map((ids) => [...ids].sort())).toEqual([[ID(1), ID(2)]]);
+    });
+    it("NOT IN VIEW, NOTHING IS SAID, however long the line is up: until the page says it is in view the line is not; and RAISED ON THE DEVICE IS NOT SEEN", async () => {
+        vi.useFakeTimers();
+        const { notices, told, raised, seen } = noticed();
+        seen(1);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        const unsaid = [...told];
+        notices.seen(true);
+        notices.seen(false);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([raised.length, unsaid, told]).toEqual([1, [], []]);
+    });
+    it("out of view before the time is up: the time in view is none, and starts anew when the line is in view again", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        seen(1);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        notices.seen(false);
+        await vi.advanceTimersByTimeAsync(5000);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS - 1);
+        const before = [...told];
+        await vi.advanceTimersByTimeAsync(1);
+        expect([before, told]).toEqual([[], [[ID(1)]]]);
+    });
+    it("in view before the line comes up: the time is counted from when the line counts the transaction", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(5000);
+        seen(1);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS - 1);
+        const before = [...told];
+        await vi.advanceTimersByTimeAsync(1);
+        expect([before, told]).toEqual([[], [[ID(1)]]]);
+    });
+    it("ONE THAT JOINS THE LINE WHILE IT IS IN VIEW is not said with those the line counted before it: it is said when the line that counts it has been in view for its own 1200 ms", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        seen(1);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(600);
+        seen(2);
+        await vi.advanceTimersByTimeAsync(600);
+        const first = told.map((ids) => [...ids]);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS - 1);
+        const still = told.length;
+        await vi.advanceTimersByTimeAsync(1);
+        expect([first, still, told]).toEqual([[[ID(1)]], 1, [[ID(1)], [ID(2)]]]);
+    });
+    it("EACH ID IS SAID ONCE: seen again after it was said, told of again, the line closed after: no second call", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        seen(1);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS);
+        notices.seen(false);
+        notices.seen(true);
+        seen(1);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(told).toEqual([[ID(1)]]);
+    });
+    it("THE × SAYS IT AT ONCE, before the line has been in view for any time, and the line goes", async () => {
+        const { notices, told, seen } = noticed();
+        seen(1);
+        seen(2);
+        notices.close();
+        expect([told, notices.snapshot()]).toEqual([[[ID(1), ID(2)]], undefined]);
+    });
+    it("the × after a part of the line was said: only what was not said before", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        seen(1);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS);
+        seen(2);
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(told).toEqual([[ID(1)], [ID(2)]]);
+    });
+    it("A PRESS ON THE LINE SAYS IT AT ONCE, and the line goes; a press where there is nothing to open says nothing", async () => {
+        const opens = noticed([MAIL_ON]);
+        opens.seen(1);
+        const app = opens.notices.press();
+        const none = noticed([CHAT_OFF]);
+        none.seen(1);
+        none.notices.press();
+        expect([app, opens.told, none.told, none.notices.snapshot()?.count]).toEqual(["mail", [[ID(1)]], [], 1]);
+    });
+    it("64 IDS A CALL, A CALL AFTER THE ANSWER TO THE ONE BEFORE, in the order the line counted them", async () => {
+        const { notices, told, live } = byHand();
+        for (let n = 1; n <= 150; ++n) live(n);
+        notices.close();
+        await turn();
+        const first = told.map((call) => call.ids.length);
+        told[0].say({ ok: true });
+        await turn();
+        const second = told.map((call) => call.ids.length);
+        told[1].say({ ok: true });
+        await turn();
+        expect([first, second, told.map((call) => call.ids.length), told.flatMap((call) => call.ids)]).toEqual([[64], [64, 64], [64, 64, 22], Array.from({ length: 150 }, (_, i) => ID(i + 1))]);
+    });
+    it("what is to be said while a call is on its way waits for that call's answer, and is said then", async () => {
+        const { notices, told, live } = byHand();
+        live(1);
+        notices.close();
+        live(2);
+        notices.close();
+        await turn();
+        const waiting = told.map((call) => call.ids);
+        told[0].say({ ok: true });
+        await turn();
+        expect([waiting, told.map((call) => call.ids)]).toEqual([[[ID(1)]], [[ID(1)], [ID(2)]]]);
+    });
+    it.each([
+        ["refused", (call: { say: (said: SignedSaid) => void }) => call.say({ ok: false, why: "unavailable" })],
+        ["not answered in the supervisor's time", (call: { say: (said: SignedSaid) => void }) => call.say({ ok: false, why: "no-answer" })],
+        ["thrown", (call: { fail: () => void }) => call.fail()],
+    ])("A CALL THAT WAS %s IS NOT MADE AGAIN, and the next goes on: each id is said once", async (_name, fails) => {
+        vi.useFakeTimers();
+        const { notices, told, live } = byHand();
+        for (let n = 1; n <= 70; ++n) live(n);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS);
+        fails(told[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        told[1].say({ ok: true });
+        notices.seen(false);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([told.map((call) => call.ids.length), new Set(told.flatMap((call) => call.ids)).size]).toEqual([[64, 6], 70]);
+    });
+    it("STOPPED (another account is entered, or nobody is): nothing more is said: not what the line still counted, not what waited for a call's answer, and the wait is off", async () => {
+        vi.useFakeTimers();
+        const { notices, told, live, stop } = byHand();
+        for (let n = 1; n <= 70; ++n) live(n);
+        notices.close();
+        live(71);
+        notices.seen(true);
+        const waited = vi.getTimerCount();
+        stop();
+        const waits = vi.getTimerCount();
+        told[0].say({ ok: true });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([waited, waits, told.map((call) => call.ids.length)]).toEqual([1, 0, [64]]);
+    });
+    it("ONE WAIT AND NO OTHER CLOCK: with nothing in view no timer is set, in view one, and none once it has run", async () => {
+        vi.useFakeTimers();
+        const { notices, seen } = noticed();
+        seen(1);
+        const none = vi.getTimerCount();
+        notices.seen(true);
+        seen(2);
+        seen(3);
+        const one = vi.getTimerCount();
+        await vi.advanceTimersByTimeAsync(2 * SIGNED_HOLD_MS);
+        expect([none, one, vi.getTimerCount()]).toEqual([0, 1, 0]);
+    });
+    it("closed while it waited: the wait is off, and a line that comes up anew has its own", async () => {
+        vi.useFakeTimers();
+        const { notices, told, seen } = noticed();
+        seen(1);
+        notices.seen(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        notices.close();
+        const timers = vi.getTimerCount();
+        seen(2);
+        await vi.advanceTimersByTimeAsync(SIGNED_HOLD_MS - 1);
+        const before = told.map((ids) => [...ids]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect([timers, before, told]).toEqual([0, [[ID(1)]], [[ID(1)], [ID(2)]]]);
     });
 });
 

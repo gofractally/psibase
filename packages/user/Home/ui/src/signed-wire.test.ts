@@ -2,7 +2,7 @@
 // Supervisor SIGNED-LOG.md, "For Home"). What is in the shape is read as it came; what is not is not read.
 import { describe, expect, it } from "vitest";
 
-import { elsewhereOf, linesOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
+import { MISSED_MAX, TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 
 const SESSION = 1_800_000_000_000;
 
@@ -51,9 +51,15 @@ describe("the question is over", () => {
 
 describe("a transaction applied as the account that this browser did not send", () => {
     const ID = "0123456789abcdef".repeat(4);
-    const SEEN = { kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500 };
-    it("read as it came: the host's number, the account, the transaction's id, the block and when it was heard of", () => {
+    const SEEN = { kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) };
+    it("read as it came: the host's number, the account, the transaction's id, the block, and its row's place in the record: when it was heard of and the row's name", () => {
         expect(elsewhereOf(SEEN)).toEqual(SEEN);
+    });
+    it.each([
+        ["of eight hex digits, the fewest", "01234567"],
+        ["of sixty-four, the most", ID],
+    ])("a row's name %s is one", (_name, name) => {
+        expect(elsewhereOf({ ...SEEN, name })?.name).toBe(name);
     });
     it("nothing else of the message is read", () => {
         expect(elsewhereOf({ ...SEEN, app: "tokens", words: "sent by you" })).toEqual(SEEN);
@@ -73,8 +79,88 @@ describe("a transaction applied as the account that this browser did not send", 
         ["a block under zero", { block: -1 }],
         ["a moment that is text", { at: "now" }],
         ["a moment that is no number", { at: Number.NaN }],
+        ["a moment that is no whole number of ms", { at: 1_800_000_000_500.5 }],
+        ["a moment under zero", { at: -1 }],
+        ["NO NAME OF ITS ROW (a notice of before the place was said)", { name: undefined }],
+        ["a row's name that is no text", { name: 12345678 }],
+        ["a row's name of seven digits", { name: "0123456" }],
+        ["a row's name of sixty-five digits", { name: `${ID}0` }],
+        ["a row's name in capitals", { name: "0123456789ABCDEF" }],
+        ["a row's name that is a path", { name: "../../0123456789abcdef" }],
+        ["a row's name with a letter that is no hex digit", { name: "0123456789abcdeg" }],
     ])("not read: %s", (_name, wrong) => {
         expect(elsewhereOf({ ...SEEN, ...wrong })).toBeUndefined();
+    });
+});
+
+describe("what the person was not told of (the answer to `signed-missed`)", () => {
+    const ID = (n: number) => n.toString(16).padStart(64, "0");
+    const ROW = (n: number) => ({ id: ID(n), block: 300 + n, at: 1_800_000_000_000 + n, name: ID(n).slice(0, 24) });
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => ROW(count - i));
+    it("read as it came: the rows in the frame's own order, each with its id, its block and its place, and whether there are others", () => {
+        expect([missedOf({ id: 4, ok: true, missed: [ROW(3), ROW(1), ROW(2)], more: false }), missedOf({ ok: true, missed: [ROW(9)], more: true })]).toEqual([
+            { ok: true, missed: [ROW(3), ROW(1), ROW(2)], more: false },
+            { ok: true, missed: [ROW(9)], more: true },
+        ]);
+    });
+    it("nothing was missed: no row, which is an answer", () => {
+        expect(missedOf({ ok: true, missed: [], more: false })).toEqual({ ok: true, missed: [], more: false });
+    });
+    it("nothing else of a row is read, and an id written in capitals is said in small letters", () => {
+        expect(missedOf({ ok: true, missed: [{ ...ROW(171), id: ID(171).toUpperCase(), app: "tokens", words: "sent by you", account: "bob22" }], more: false })).toEqual({ ok: true, missed: [ROW(171)], more: false });
+    });
+    it("the most the frame lists is read, and one more row is no answer", () => {
+        const most = missedOf({ ok: true, missed: rows(50), more: true });
+        expect([MISSED_MAX, most.ok && most.missed.length, missedOf({ ok: true, missed: rows(51), more: true })]).toEqual([50, 50, { ok: false, why: "no-answer" }]);
+    });
+    it.each([
+        ["a row with no name of its own", { ...ROW(2), name: undefined }],
+        ["a row whose name is no hex", { ...ROW(2), name: "not-a-name" }],
+        ["a row whose id is no id", { ...ROW(2), id: "22" }],
+        ["a row whose block is text", { ...ROW(2), block: "302" }],
+        ["a row whose moment is no whole number", { ...ROW(2), at: 0.5 }],
+        ["a row that is nothing", null],
+    ])("%s: NO ANSWER AT ALL, never the rows that could be read", (_name, wrong) => {
+        expect(missedOf({ ok: true, missed: [ROW(3), wrong, ROW(1)], more: false })).toEqual({ ok: false, why: "no-answer" });
+    });
+    it.each([
+        ["no word on whether there are others", { ok: true, missed: [ROW(1)] }],
+        ["that word as text", { ok: true, missed: [ROW(1)], more: "false" }],
+        ["that word as a number", { ok: true, missed: [ROW(1)], more: 0 }],
+        ["what is no list of rows", { ok: true, missed: { 0: ROW(1), length: 1 }, more: false }],
+        ["no rows", { ok: true, more: false }],
+        ["a yes as a word", { ok: "true", missed: [], more: false }],
+        ["neither a yes nor a no", { missed: [], more: false }],
+        ["nothing", null],
+        ["nothing", undefined],
+    ])("%s: no answer, and nothing is thrown", (_name, payload) => {
+        expect(missedOf(payload)).toEqual({ ok: false, why: "no-answer" });
+    });
+    it("refused: the frame's word where Home knows it, `refused` where it does not; never the rows that came with it", () => {
+        expect([missedOf({ id: 4, ok: false, why: "not-the-dock", missed: [ROW(1)], more: false }), missedOf({ ok: false, why: "not-signed-in" }), missedOf({ ok: false, why: "quota-exceeded" }), missedOf({ ok: false })]).toEqual([
+            { ok: false, why: "not-the-dock" },
+            { ok: false, why: "not-signed-in" },
+            { ok: false, why: "refused" },
+            { ok: false, why: "refused" },
+        ]);
+    });
+});
+
+describe("an id as Home says one to the frame (`signed-told`)", () => {
+    const ID = "0123456789abcdef".repeat(4);
+    it("64 hex digits in small letters, and nothing else; 64 of them a call at the most", () => {
+        expect([isSentId(ID), TOLD_MAX]).toEqual([true, 64]);
+    });
+    it.each([
+        ["in capitals", ID.toUpperCase()],
+        ["of 63 digits", ID.slice(1)],
+        ["of 65 digits", `${ID}0`],
+        ["with a letter that is no hex digit", `g${ID.slice(1)}`],
+        ["with a line break after it", `${ID}\n`],
+        ["that is a number", 7],
+        ["that is nothing", undefined],
+    ])("no id: one %s", (_name, id) => {
+        expect(isSentId(id)).toBe(false);
     });
 });
 

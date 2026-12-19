@@ -22,7 +22,8 @@
 // THE NOTICE (`SignedNotice`): a transaction was applied as the account that this browser did not send. One line of
 // Home's own, first in the list where the notices of background transactions are (`Notices`), which takes no keyboard
 // when it comes. Where an app may read the record, the line is a press that opens that app, named by its account; the
-// × closes the line.
+// × closes the line. WHETHER THE PERSON CAN SEE THE LINE is said to the notice from here (`seen`): the line is within
+// the window, the document is the one they are looking at, and no sheet of Home's stands over it.
 //
 // A page that is not React's puts them up with `mountSigned` and `mountNotices`.
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
@@ -201,19 +202,60 @@ export const mountSigned = (into: HTMLElement, turns?: SheetTurns) => {
 /** What the notice needs of the page: an app as Home names it in its own sentences (its account first), and what opens one in Home. */
 export type SignedNoticePage = { named: (account: string) => string; open: (app: string) => void };
 
+/** How much of the line is within the window where the person can see it: all of it, but for what a browser rounds away. */
+const IN_VIEW = 0.99;
+
+/**
+ * How the notice says when: the hour and the minute, as the other notices say them, where that was today; and the day
+ * before them where it was not (what was applied while Home was closed may be days old), with the year where it was
+ * another year.
+ */
+export const whenOf = (at: number, now: number = Date.now()) => {
+    const [then, today] = [new Date(at), new Date(now)];
+    if (then.getFullYear() === today.getFullYear() && then.getMonth() === today.getMonth() && then.getDate() === today.getDate()) return timeOf(at);
+    return `${then.toLocaleDateString([], { day: "numeric", month: "short", ...(then.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) })}, ${timeOf(at)}`;
+};
+
 /** `notices`: the person's notice (signed-core.ts), heard since before this was first drawn. */
 export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices }) {
     const { notices } = props;
     const seen = useSyncExternalStore(notices.subscribe, notices.snapshot, notices.snapshot);
+    const line = useRef<HTMLElement>(null);
+    const up = seen !== undefined;
+    // (Whether the person can see the line, said when it is drawn and whenever that changes: the notice keeps the time
+    // by it. A sheet of Home's makes what is under it take no press: under one, the line is not in view.)
+    useLayoutEffect(() => {
+        const drawn = line.current;
+        if (!drawn) return;
+        let within = false;
+        const say = () => notices.seen(within && document.visibilityState === "visible" && !drawn.closest("[inert]"));
+        const watched = new IntersectionObserver(
+            (entries) => {
+                within = (entries[entries.length - 1]?.intersectionRatio ?? 0) >= IN_VIEW;
+                say();
+            },
+            { threshold: IN_VIEW },
+        );
+        watched.observe(drawn);
+        const stood = new MutationObserver(say);
+        stood.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });
+        document.addEventListener("visibilitychange", say);
+        return () => {
+            watched.disconnect();
+            stood.disconnect();
+            document.removeEventListener("visibilitychange", say);
+            notices.seen(false);
+        };
+    }, [notices, up]);
     if (!seen) return null;
     const words = (
         <>
-            <b className="bg-notice-what">{SIGNED_WORDS.elsewhere(seen.account, seen.count)}</b>
-            <small className="bg-notice-facts">{timeOf(seen.at)}</small>
+            <b className="bg-notice-what">{SIGNED_WORDS.elsewhere(seen.account, seen.count, seen.more)}</b>
+            <small className="bg-notice-facts">{whenOf(seen.at)}</small>
         </>
     );
     return (
-        <article className="bg-notice signed-notice" id="signed-elsewhere" data-count={seen.count}>
+        <article className="bg-notice signed-notice" id="signed-elsewhere" data-count={seen.count} ref={line}>
             {seen.open ? (
                 // (An app may read the record: the line is the press that opens it, and says which app, by its account.)
                 <button
@@ -257,9 +299,9 @@ export const mountNotices = (into: HTMLElement) => {
         /**
          * `whose`: whose notices these are (another: another list, which starts empty); they are heard from this call
          * on. `account`: who Home is signed in as, the only account a transaction that this browser did not send is
-         * told for.
+         * told for. What was applied as them while Home was closed is asked for once, for each `whose`.
          */
-        draw(whose: string, account: string, hooks: Pick<BackgroundHooks, "backgroundActs"> & Pick<SignedHooks, "signedElsewhere" | "signedList">, page: NoticePage & SignedNoticePage) {
+        draw(whose: string, account: string, hooks: Pick<BackgroundHooks, "backgroundActs"> & Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, page: NoticePage & SignedNoticePage) {
             if (of?.whose !== whose) {
                 of?.stop();
                 const notices = backgroundNotices(hooks);
