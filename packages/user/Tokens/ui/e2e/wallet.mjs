@@ -1919,10 +1919,14 @@ const acceptance = async (id, label, p, fn) => {
         cliAccount(keeper);
         asKeeper("accept", { token_id: token });
         asKeeper("setState", { token_id: token, state: 1 });
+        // (A's balance of the token is read on the token's own screen, before and after: the home screen may show another token's.)
+        await openToken(page, token);
+        const figure = async () => Number((await main(page).locator('[data-testid="token-balance"]').innerText()).replace(/,/g, ""));
+        const before = await figure();
         await send(a, keeper, "3", "to a hashed name");
         bal.a -= 30000;
-        await nav(page, "Wallet");
-        await balanceIs(page, amount(bal.a));
+        await openToken(page, token);
+        await balanceIs(page, (before - 3).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }));
         await nav(page, "Activity");
         const text = (await main(page).innerText()).replace(/\s+/g, " ");
         if (text.includes(numberText(keeper))) throw new Error(`A's Activity names the account by its number, ${numberText(keeper)}`);
