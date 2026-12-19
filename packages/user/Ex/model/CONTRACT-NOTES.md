@@ -4694,6 +4694,139 @@ Gates at this commit: `ex-vec check` 225 vectors, 0 failed; `ex-vec coverage` 0 
 `ex-vec faults` the whole table, 0 still passing; the whole suite through the logger; the three
 long runs for the Linux machine are the same three commands.
 
+### 19 Dec: the POOL row emptied on purpose: a cover that cannot send its excess stops the market (PLAYED; a fault of the rules as built, not mended here)
+
+The coordinator's (iii), after the finding that `pool is lent out` is reached by play: "PLAY THE
+THIRD THING on a state reached by ACTIONS ... does the cover fail, does every K1 action fail,
+can a loss or a shortfall follow." Nothing in `src` changed. The play is typed in
+`tests/hand2.rs`: `an_emptied_pool_row_stops_the_market`, with its scenario
+`pool_row_scenario`; the contract's line is at K4 (actions-2.md, 19 Dec), the coordinator's rule
+that mends it at 7L ("NO ACTION FAILS FOR A PAYMENT THAT IS NOT ITS PURPOSE"), NOT BUILT YET.
+There is no vector: a step refused in the ledger's words has no text of the contract's. The
+piece that builds the rule turns the typed test and makes the scenario its vector.
+
+**What it is.** K4: "if it exceeds `D` the excess goes POOL -> MARGIN". What a cover step
+raised repays without leaving the POOL row, so only the excess moves: under what one atom of
+the collateral fetches, 0 to about 100 quote atoms here. Nothing tests that the row holds it.
+
+**The state, by actions only.** The market of `lend-earn-pool-lent-out` (its first eight
+steps), then:
+
+| who | action | what |
+|---|---|---|
+| carol | `openMargin` twice, `toMargin` 2,000,000 base | her margin rows |
+| carol | `take` in margin mode, buy 100,000 base | borrows 10,011,003 quote (a borrow is at least `min_debt_ppm` of the reserve, about 10,000,000 here) |
+| carol | `toMargin` 9,911,004 quote; `toSpot` 2,083,000 base | she owes 100,002 on 17,000 base |
+| alice | `exitPool` 999,000,000 shares; ten minutes; `claimExit` | the queue pays her to the debt limit |
+| anybody | `poke` three times, thirty days apart (500% a year) | `SD` is past `R + F`; carol owes 280,925 and is inside her line; nobody is outside |
+| dave | `claim` for order 2 | paid 843,746,303; the row holds 400,123,230 |
+| dave | `enterInProportion` of 443,623,112 quote | pays in 443,623,085 (and 3,617,395 base); the row holds 843,746,315 |
+| dave | `claim` for order 1 | paid 843,746,303: **the row holds 12 atoms** |
+
+One account, the lender, made the last two. (An entry's quote lands on a grid of about 123
+atoms here, so one entry leaves the row within that of the claim; 12 is what this one leaves.)
+
+**What happens.**
+- 1,084,428 s later interest alone has taken carol outside her line (a second sooner a poke
+  covers nobody). Her least cover is her whole debt: it is under twice the market's least debt
+  (`ceil(R * min_debt_ppm / PPM)` = 284,931), so `fit` makes every amount the whole. Every
+  cover of her therefore has an excess.
+- A poke is accepted only in a second at which the excess is 12 atoms or less. The debt grows
+  an atom every 22 s and the excess falls with it from about 100 to 0, then jumps back: of
+  every tenth second of the 20,000 s that follow, the poke is accepted in 242 and refused in
+  1,758. At +1,084,472 the sale of 3,298 base raises the debt to the atom (accepted, no excess);
+  at +1,084,473 it is refused; at +1,104,484 the excess is 8 and the row is left with 4.
+- The refusal's words are the ledger's: `insufficient funds`. No rule of `ex` owns them here;
+  to the sender they say his own funds are short.
+- FROM THIRTY DAYS ON (the market's `accrue_max`) every clock step charges the same thirty
+  days, so the debt and the excess are the same at every later time, and the poke is refused
+  at 0 s, 1 s, a day, a year and five years after. So is EVERY action of the market that makes
+  its clock step (each played at the thirty days): `poke`; `take` in both modes and both
+  sides; `placeLimit` (an order that rests, one that crosses, a lend order); `enterPool`;
+  `enterInProportion`; `payBack` (bob's and carol's); `cover`; dave's `cancel`, `cancelAll`,
+  `claim`, `giveNotice`; `claimExit`, `cancelExit`, `exitPool`; `toMargin` of either token
+  (carol's own added collateral, carol's own repayment of all she owes, bob's repayment that
+  would have put tokens into the row); `toSpot`, `withdrawMargin`, `credit`; the owner's
+  `setParams` of the market.
+- NOT STOPPED: `openMargin`, the read `inProportion`, `endNotice` (its `no notice` comes
+  first), the owner's `setOpen` and his `setParams` of the defaults.
+- On the state BEFORE dave's entry and second claim the same poke at the thirty days is
+  accepted: it covers carol whole by a sale of 3,970 base and sends the excess of 43.
+
+**What ends it.** Nothing `ex` offers. From outside: a Tokens deposit of quote into CAROL's
+margin row (100 atoms do: the next poke counts them as her repayment, covers what she still
+owes by a sale of 3,969 base and sends the excess of 51; the row is left with 61). A deposit
+into bob's margin row does not (K1 looks at the weakest, carol, first, and fails there).
+Nobody may deposit into the POOL row (`NoDeposits`). The account that emptied the row has no
+action against such a deposit: his own actions in the market are refused like everybody's, and
+Tokens accepts anybody's deposit into a margin row. Before the thirty days, time alone ends it
+about one second in eight (a poke that lands on a small excess covers carol whole); after
+them, never.
+
+**Can a loss or a shortfall follow.** Not in the model. While it lasts no action of the
+market is accepted, so nothing moves: no trade moves the pool's price, no interest is charged.
+Ended at once or after five years, the first accepted action charges thirty days (the same
+`SD`, 4,928,952,585, in both), covers carol whole, books nothing (K6), sends no event 19, and
+"no default" (I16) and the step check hold after it. What it costs is the time: for as long as
+it lasts nobody is covered, repaid or paid, nobody trades, enters or leaves, and a position
+that is outside its line stays there (carol's here; anybody's behind hers too, since K1 fails
+at the first). A price that moves OUTSIDE the market meanwhile is not in the model; that is
+where a shortfall would come from, and it is the reason the coordinator gives for the rule.
+
+**What the state needs.** (1) A row that claims can empty: by I1' the row holds
+`(R - SD) + F + OWED + EXITDUE`, and claims take at most what is owed, so it reaches 0 only
+where `SD >= R + F`: the lent-out state of the 19 Dec finding (interest took `SD` there; so far
+only that hand-made market reaches it; the streams' count of it is the coordinator's (3c), not
+done here). (2) A position whose least cover is its whole debt (a small one, or any position
+at its last step). (3) A cover filled at the pool: a level's payment enters the row before the
+excess leaves it. A taker's price move does not make it: in that state the pool pays the token
+to no taker (9b), so no trade moves the pool's price that way; interest does it.
+
+**`payBack`'s excess cannot fail.** It is the same transfer (rule 15), but its sale is bounded
+by 9b: its pool leg pays at most `R - SD`, which the row holds beside the rest. Played with
+the row at 12: carol's `payBack` of all she owes is filled at dave's level (the pool may pay
+out no quote there), whose 280,962 enter the row first; the excess of 37 is paid.
+
+#### The POOL row's payments
+
+Every transfer OUT of a market's POOL row in the model (`grep "Address::pool"` in `src`), for
+the rule "no action fails because the POOL row cannot make a payment that is not the action's
+purpose":
+
+| payment | action | its purpose? | what stands before it today | can it fail in the ledger |
+|---|---|---|---|---|
+| a trade's pool leg (`"fill"`) | `take` in both modes, the crossing legs of `placeLimit` | yes | 9b's second bound: after the leg `R[t] >= SD[t]`, so it pays at most `R - SD`, which the row holds beside `F + OWED + EXITDUE` (I1') | no (played, 19 Dec: in the lent-out state the pool leg trades nothing) |
+| what an entry's conversion bought and does not need (`"enter"`, POOL -> SPOT) | `enterPool`, `enterInProportion` | part of it | the conversion's pool leg is bounded by 9b; a level's payment enters the row first | no (played, not asserted: a base-only entry with the row at 12 brings 54,747,990 quote in from dave's level and 61 go back) |
+| a borrow (`"borrow"`, POOL -> MARGIN) | `take` in margin mode (9m step 3) | yes | M4's debt limit: `debt_limit_ppm` of `R`, at most 900,000 by rule 21, so the borrow is under `R - SD`; `over the debt limit` in the lent-out state | no |
+| a cover step's EXCESS (`"cover"`, POOL -> MARGIN) | every action that makes K1, K1c (a clock step that charged), `cover` | NO | NOTHING: no test, and K4's sale is not bounded by 9b | YES: this section |
+| `payBack`'s excess (`"repay"`, POOL -> MARGIN) | `payBack` | no | no test of its own; its sale is bounded by 9b | no (played with the row at 12) |
+| a lend order's interest (`"interest"`, POOL -> SPOT) | `claim`, `cancel`, `cancelAll` of an order of kind LEND | `claim` with nothing else to do: yes; `cancel`, `cancelAll`, a `claim` that pays proceeds or removes the order: NO | 7L's test of the row against the interest: `pool is lent out`, the whole action | no; it REFUSES, which the coordinator's rule ends for the "no" cases |
+| a leaver's payment (`"exit"`, POOL -> SPOT) | `claimExit` | yes | 18b's test of the row against each token's payment: `pool is lent out` | no; refused |
+| stage 1's exit (`"exit"`, POOL -> SPOT) | `exitPool` while the bit QUEUE is closed (rule 5) | yes | nothing; but rule 20: BORROW needs QUEUE and QUEUE is never cleared once set, so rule 5 never runs in a market that has debt, lenders or a queue: its row is `R + F` whole | no |
+
+Not payments of the rules: three planted faults send from the row (`SlicePaysLeavers`,
+`RewardFromPool`, `AheadFromPot`). K5's reward is paid from the MARGIN row. The leaver's-wait
+trial sends nothing from the row itself (its leaving is paid by 18b's claim). Everything else
+that names the row pays INTO it (M2's repayments, a level's payment in a cover or a
+`payBack`, the collateral sold to the pool, the entries, stage 1's dust).
+
+For the builder of the rule (read in `src/debt.rs`, shown by the play): `least_cover` tries a
+cover step on a copy and counts a step that FAILS as "not inside"; today a step whose excess
+cannot be sent fails in every trial, the search ends at the whole debt, and the step that is
+made fails too. Once the excess is owed instead, the trial and the step agree again. Today the
+excess is also added to `held[t]` (it is in the margin row); an excess that is owed is in no
+margin row and must not be counted there.
+
+NOT DECIDED BY THE WORDS, for the piece that builds the rule (smallest reading named):
+1. An excess the row DOES hold: paid as today (two paths, "what the row cannot pay now stays
+   owed"; the reading to build), or always owed (one path and one transfer fewer a cover step,
+   but every whole-debt cover then leaves atoms to claim).
+2. A covered account is left a `due` of atoms (0 to about 100 here) that costs more to claim
+   than it is worth, and its position row stays for it. Shapes: (a) as the rule says, the row
+   stays until `claimDue`; (b) anybody may send `claimDue` for an account (it pays that
+   account's SPOT row), so a row can be cleared by whoever minds it; (c) an unpaid excess under
+   a least goes to the fee pot (against "what the row cannot pay stays owed"). Nothing built.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4829,6 +4962,19 @@ place. Each line names where the contract states it; the contract's dated line d
     it.
 16. **The model's planted faults are at 254 of 256** (new: `CancelAllReadsOn`, `K2aByRow`,
     `ExitPoolUnchecked`).
+17. **Page: a pool that is lent out shows a price and sells none of that token** (19 Dec;
+    actions-2.md at 9b, the line of that date). While `debt.debt` of a token is at or over the
+    pool's reserve of it, no pool leg of a trade pays that token out (9b's `R >= SD`): a taker
+    is filled at the levels only, in `lend-earn-pool-lent-out` at dave's lend bid, a full 1%
+    under the pool's price, and where no level stands a take is `nothing done`. The stop code
+    is 3, the band's (no code of its own is built). Show the pool's depth on that side as
+    none, from the two figures the page already has.
+18. **Service: a cover step's excess is not tested against the POOL row today, and the rule
+    that ends it is not built yet** (19 Dec; actions-2.md at K4 and the COORDINATOR line at 7L;
+    above, "the POOL row emptied on purpose"). Do not build a test of your own for it: the
+    coming piece adds the account's `due[2]`, the market's `DUE[t]` and `claimDue(market)`, and
+    with them changes event 7, event 10, I1' and what `cancel`, `cancelAll` and `claim` of a
+    lend order do when the row is short.
 
 #### For the caller of enterInProportion (PSI-dev)
 
