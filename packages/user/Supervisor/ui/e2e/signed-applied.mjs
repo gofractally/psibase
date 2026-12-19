@@ -35,6 +35,7 @@
 //
 //   PSIBASE_HOST=<host> PSIBASE=<the psibase client> CHAIN_DIR=<the node's directory>
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium>] [SHOTS=<dir>]
+//   [WALK_ACCOUNT=<a new account's name; default a short one made here>]
 //       node signed-applied.mjs <https-port>
 //
 // (with signup-steps.mjs beside it, and ../../../Tokens/ui/e2e/{chain-cli,welcome,groups}.mjs). Every step prints
@@ -67,7 +68,7 @@ if (!PSI) {
 }
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const rand = () => Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("");
-const K = `ns${rand()}1`; // the account of the walk: on two devices
+const K = process.env.WALK_ACCOUNT || `ns${rand()}1`; // the account of the walk: on two devices (WALK_ACCOUNT: a name of the caller's, e.g. one too long to be spelled in its number)
 const R = `nr${rand()}1`; // who is paid: the command line's
 const root = `${host}:${port}`;
 const WALLET = "tokens";
