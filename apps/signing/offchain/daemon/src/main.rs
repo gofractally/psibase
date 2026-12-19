@@ -254,8 +254,13 @@ fn pass(
     }
     let keys = s["keys"].as_array().ok_or("Missing signing keys")?;
     for k in keys {
+        // A CORRELATION CHECK, not a guard. The query service finds rows by
+        // the provider's number and writes each in the spelling the question
+        // used, so a row spelled otherwise is not an answer to this
+        // daemon's question (or the service is older than that). What
+        // makes a key this provider's is the guard below.
         if k["provider"] != c.provider {
-            return Err("Signing provider mismatch".into());
+            return Err("Snapshot key row is not of the provider asked for".into());
         }
         if number(k, "requested_block")? > number(&s, "commit_num")? {
             continue;
@@ -285,8 +290,13 @@ fn pass(
             .iter()
             .find(|k| k["id"] == key)
             .ok_or("Unknown requested key")?;
-        if request["provider"] != c.provider || k["public_root"] == "" {
-            return Err("Signing request provider/key mismatch".into());
+        // The same correlation check for a request (see the keys above);
+        // the guard is the derived key, below.
+        if request["provider"] != c.provider {
+            return Err("Snapshot request row is not of the provider asked for".into());
+        }
+        if k["public_root"] == "" {
+            return Err("Signing request under a key that is not published".into());
         }
         let path: Vec<u32> = serde_json::from_value(request["path"].clone())?;
         let hash = request["hash"].as_str().ok_or("Missing digest")?;
@@ -476,10 +486,10 @@ mod tests {
         assert!(journal.requests.contains_key(&9) && c.journal.exists());
     }
 
-    // THE FAULT THESE CATCH: the name on a row is taken for whose it is. A
-    // node that answers wrongly (or a service that writes back the name it
-    // was asked for) hands this provider rows that say `sigone` and are
-    // another provider's. Nothing may be signed for them, nothing
+    // THE FAULT THESE CATCH: the name on a row is taken for whose it is. The
+    // service writes back the name it was asked by, so the name says
+    // nothing of whose a row is: a node that answers wrongly hands this
+    // provider rows that say `sigone` and are another provider's. Nothing may be signed for them, nothing
     // journalled, nothing published. Tried by taking the checks out of
     // `pass`: without the request's key check the two request tests find
     // a signature published; without the key row's check its test fails
@@ -520,16 +530,26 @@ mod tests {
         );
         assert!(published.is_empty() && journal.requests.is_empty());
     }
-    /// What the name on a row still does: a row that says another provider
+    /// What the name on a row still does. It is a correlation check and no
+    /// guard (the guards are the key checks above): a row that is not
+    /// spelled as the daemon asked is not an answer to its question, and
     /// stops the pass.
     #[test]
-    fn a_row_that_names_another_provider_stops_the_pass() {
+    fn a_row_not_spelled_as_asked_stops_the_pass() {
         let mut s: Value = serde_json::from_str(&snapshot_of(MINE, MINE)).unwrap();
         s["requests"][0]["provider"] = json!("sigtwo");
         let (ended, published, _, _) = passed(&s.to_string());
         assert_eq!(
             ended.unwrap_err().to_string(),
-            "Signing request provider/key mismatch"
+            "Snapshot request row is not of the provider asked for"
+        );
+        assert!(published.is_empty());
+        let mut s: Value = serde_json::from_str(&snapshot_of(MINE, MINE)).unwrap();
+        s["keys"][0]["provider"] = json!("#abogzjnifc7ta");
+        let (ended, published, _, _) = passed(&s.to_string());
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            "Snapshot key row is not of the provider asked for"
         );
         assert!(published.is_empty());
     }

@@ -36,8 +36,13 @@ fn chain_with_providers(
 
 /// What the daemon's query answers for `provider`.
 fn snapshot(chain: &Chain, provider: AccountNumber) -> serde_json::Value {
+    snapshot_asked(chain, &provider.to_string())
+}
+
+/// The same, for a provider spelled as a daemon's configuration spells it.
+fn snapshot_asked(chain: &Chain, spelling: &str) -> serde_json::Value {
     let reply = chain
-        .get(APP, &format!("/snapshot?provider={provider}"))
+        .get(APP, &format!("/snapshot?provider={spelling}"))
         .unwrap();
     assert_eq!(reply.status, 200);
     serde_json::from_slice(&reply.body).unwrap()
@@ -339,5 +344,71 @@ fn a_providers_daemon_is_shown_what_waits_for_it_and_nothing_else(
     let for_alice = snapshot(&chain, alice);
     assert_eq!(for_alice["requests"].as_array().unwrap().len(), 0);
     assert_eq!(for_alice["keys"].as_array().unwrap().len(), 0);
+    Ok(())
+}
+
+/// A provider whose name does not fit an account number's short form. Its
+/// number's own text is `#...`, not the name, and the daemon compares each
+/// row's provider with the name it is configured with: before the query
+/// service wrote rows in the spelling asked, such a provider's daemon
+/// stopped at its first row. The rows are found by the number and say the
+/// name the question used; everything else of a row is as it was.
+#[psibase::test_case(packages("Signing"))]
+fn a_provider_with_a_long_name_is_answered_in_the_spelling_it_asked_by(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const LONG: &str = "qzxjvkwq7x9z2a8b5c6d4e3f";
+    assert_eq!(LONG.len(), 24);
+    let name: psibase::AccountName = LONG.parse().unwrap();
+    let long = name.number();
+    // The premise: this number is not written as the name.
+    assert!(long.to_string().starts_with('#'), "{long} has a short form");
+    let (bob, bridge) = (account!("bob"), account!("bridge"));
+    chain.new_account(name)?;
+    chain.new_account(bob)?;
+    chain.new_account(bridge)?;
+    Wrapper::push_from(&chain, APP)
+        .init("11".repeat(32), vec![long, bob])
+        .get()?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(long).get()?;
+    chain.start_block();
+
+    // The key waits for the provider, and its row says the name asked by.
+    let waiting = snapshot_asked(&chain, LONG);
+    assert_eq!(waiting["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["keys"][0]["id"], key);
+    assert_eq!(waiting["keys"][0]["provider"], LONG);
+    assert_eq!(waiting["keys"][0]["owner"], "bridge");
+    // Another provider's question finds none of it.
+    assert_eq!(snapshot(&chain, bob)["keys"].as_array().unwrap().len(), 0);
+
+    made_final(&chain);
+    Wrapper::push_from(&chain, long)
+        .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+        .get()?;
+    let request = Wrapper::push_from(&chain, bridge)
+        .requestHash(key, vec![], DIGEST.to_string())
+        .get()?;
+    chain.start_block();
+
+    // A request waits: it and its key both say the name asked by.
+    let waiting = snapshot_asked(&chain, LONG);
+    assert_eq!(waiting["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["requests"][0]["id"], request);
+    assert_eq!(waiting["requests"][0]["provider"], LONG);
+    assert_eq!(waiting["keys"][0]["provider"], LONG);
+
+    made_final(&chain);
+    Wrapper::push_from(&chain, long)
+        .publishSig(request, signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+        .get()?;
+    chain.start_block();
+    assert_eq!(
+        snapshot_asked(&chain, LONG)["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
     Ok(())
 }
