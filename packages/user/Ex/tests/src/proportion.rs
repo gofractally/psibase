@@ -94,6 +94,7 @@ impl World for Asked {
     fn book_add(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES book") }
     fn book_del(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES book") }
     fn best(&mut self, _: u32, _: u8) -> Option<u32> { self.say("best"); None }
+    fn best_beyond(&mut self, _: u32, _: u8, _: u32) -> Option<u32> { self.say("best_beyond"); None }
     fn order(&mut self, _: u64) -> Option<OrderRow> { self.say("order"); None }
     fn put_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
     fn del_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
@@ -108,6 +109,9 @@ impl World for Asked {
     fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.say("position"); None }
     fn put_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
     fn del_position(&mut self, _: AccountNumber, _: u32) { self.say("WRITES position") }
+    fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { self.say("weak"); None }
+    fn debt(&mut self, market: u32, _: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); None }
+    fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn queue(&mut self, market: u32) -> Option<QueueRow> { self.say(&format!("queue {market}")); None }
     fn put_queue(&mut self, _: &QueueRow) { self.say("WRITES queue") }
     fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { self.say("qgen"); None }

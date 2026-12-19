@@ -3,11 +3,15 @@
 //! the orders of a price are pooled and filled in proportion.
 //!
 //! STAGE 2 (`mocks/trade/build2/actions-2.md`), the sub-stages this build
-//! has ([`params::part::BUILT`]): 2a, the margin account without debt, 2b,
-//! the clock and the band, and 2f, the exit queue. Each is behind its bit
-//! of rule 20.
+//! has ([`params::part::BUILT`]): 2a, the margin account, 2b, the clock
+//! and the band, 2c, borrowing with its interest and repayment, 2d, the
+//! cover step and K1, and 2f, the exit queue. Each is behind its bit of
+//! rule 20. Lend orders (2e) are not built: nobody earns, and no level
+//! counts as depth.
 //!
 //! - [`math`]: the numbers, exact, with every rounding direction.
+//! - [`debt`]: the figures of what is owed (interest, the rate, a debt
+//!   share's worth, the line, the weakest index's key), pure.
 //! - [`params`]: stage 2's numbers (`MarginParams`) and the parts of rule 20.
 //! - [`rules`]: the actions, over a `World` (so the query service can ask
 //!   "what would this do" of the same code).
@@ -27,6 +31,7 @@
 #![allow(non_snake_case)]
 
 pub mod chain;
+pub mod debt;
 pub mod index;
 pub mod math;
 pub mod params;
@@ -236,13 +241,123 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    // Stage 2 (`actions-2.md` section 5). 7, 9, 11, 13 and 15 are later sub-stages'.
+    // Stage 2 (`actions-2.md` section 5). 9 and 11 are 2e's. 15 is never
+    // sent: the service books no loss (K6 is not built; 19 says what it met).
+    pub const DEBT_CHANGED: u8 = 7;
     pub const CLOCK_CHANGED: u8 = 8;
     pub const POSITION_CHANGED: u8 = 10;
     pub const QUEUE_CHANGED: u8 = 12;
+    pub const COVERED: u8 = 13;
     pub const EXIT_CHANGED: u8 = 14;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
+    pub const COVERS_FIRST: u8 = 18;
+    pub const COVER_SHORT: u8 = 19;
+
+    /// 7: what is owed of one token of a market, once per token whose
+    /// figures or whose weakest position changed. `earnM = 0`: nobody
+    /// earns (2e). `weakC`, `weakS`: the collateral and the debt shares of
+    /// the weakest position owing the token; both 0: none. No account.
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtChanged {
+        pub market: u32,
+        pub token: u32,
+        pub debt: u64,
+        pub shares: u128,
+        pub ratePpm: u32,
+        pub stepped: u32,
+        pub noticeUntil: u32,
+        pub acc: u128,
+        pub lendIn: u64,
+        pub owed: u64,
+        pub earnM: u32,
+        pub earnX: i8,
+        pub weakC: u64,
+        pub weakS: u128,
+        pub time: u32,
+    }
+
+    /// 13: one cover step: the collateral sold, what it raised of the
+    /// token owed, the penalty. No account. Its trade follows as a 3.
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Covered {
+        pub market: u32,
+        pub token: u32,
+        pub sold: u64,
+        pub raised: u64,
+        pub penalty: u64,
+        pub time: u32,
+    }
+
+    /// 18, to the account only: what the sender asked to take out was NOT
+    /// moved, because somebody is still outside after this action's cover
+    /// steps (K1a); the covers stand. `action`: 1 `toSpot`, 2
+    /// `withdrawMargin` (3 and 4 are a lend order's, 2e).
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CoversFirst {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub action: u8,
+        pub token: u32,
+        pub amount: u64,
+        pub order: u64,
+    }
+
+    /// 19: K1 met a position it cannot cover in full and left it outside;
+    /// nothing of it was sold. `short`: what the sale of all its
+    /// collateral would leave unpaid (0: only the penalty could not be
+    /// paid in full). No account.
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CoverShort {
+        pub market: u32,
+        pub token: u32,
+        pub short: u64,
+        pub time: u32,
+    }
 
     /// 8: a market's clock step advanced its clock (C1, C2). `slow`: log2
     /// of the reference price, Q48.
@@ -918,6 +1033,67 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32) {
             (self.account, self.market)
+        }
+        /// THE WEAKEST INDEX (`actions-2.md` section 2): the positions of a
+        /// market by the token they owe (0 base, 1 quote; 2: nothing owed)
+        /// and then by the collateral a debt share (`debt::rkey`), the
+        /// account number last. `weakest(t)` is the first entry of
+        /// `(market, t)`: one read, no scan. A tie between equally weak
+        /// positions is broken by the ACCOUNT NUMBER, the order of this key.
+        /// (A key worked out from the row: the schema says nothing of what
+        /// it is made of.)
+        #[computed_key]
+        #[secondary_key(1)]
+        fn by_weak(&self) -> (u32, u8, u128, AccountNumber) {
+            let (t, key) = crate::debt::weak_key(
+                [self.held_base, self.held_quote],
+                [self.ds_base, self.ds_quote],
+            );
+            (self.market, t, key, self.account)
+        }
+    }
+
+    /// WHAT IS OWED OF ONE TOKEN of a market (`actions-2.md` section 2),
+    /// `t` its place in the pair (0 base, 1 quote): `sd`, the debt in
+    /// atoms; `ds`, the debt shares of all positions; `icarry`, what C4's
+    /// division left; `rate`, ppm a year, and `stepped`, the time of its
+    /// last step (C3). The four figures of lend orders (`notice_until`,
+    /// `owed`, `a`, `lin`, `earn_edge`) are 2e's: 0 in a build without it,
+    /// and in the row so that event 7 and the row have one shape.
+    /// (`EXITDUE` is the queue row's; `LOST` is not kept: the service
+    /// books no loss.) A market made before this build has no rows until
+    /// its first clock step.
+    #[table(name = "DebtTable", index = 16)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtRow {
+        pub market: u32,
+        pub t: u8,
+        pub sd: u64,
+        pub ds: u128,
+        pub icarry: u64,
+        pub rate: u32,
+        pub stepped: u32,
+        pub notice_until: u32,
+        pub owed: u64,
+        pub a: u128,
+        pub lin: u64,
+        pub earn_edge: u32,
+    }
+    impl DebtRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u8) {
+            (self.market, self.t)
         }
     }
 

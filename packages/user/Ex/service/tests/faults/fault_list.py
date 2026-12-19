@@ -1,4 +1,4 @@
-"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a, 2b and 2f): the data of faults.py.
+"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a to 2d and 2f): the data of faults.py.
 
 A fault is (id, what it is, [(file under packages/user/Ex, the text that is there, the text planted)], the
 filter of tests/run.sh that must go red).
@@ -16,6 +16,7 @@ R, TW, QU = 'service/src/rules.rs', 'service/src/rules/two.rs', 'service/src/rul
 M, P = 'service/src/math.rs', 'service/src/params.rs'
 C, L = 'service/src/chain.rs', 'service/src/lib.rs'
 Q, PL = 'query-service/src/lib.rs', 'client-plugin/src/wire.rs'
+D, FG = 'service/src/rules/debt.rs', 'service/src/debt.rs'
 # The rig (a fault of the rig is planted like one of the service: its test must go red).
 PE, RIG = 'tests/src/people.rs', 'tests/src/join/rig.rs'
 
@@ -24,19 +25,19 @@ FAULTS_2AB = [
  # ---- the wall (vectors-2.md: "a spot take paid from MARGIN"; the cover step's is 2d)
  ('W1', 'wall: a spot action pays from the margin row', [(R, '    fn debit(&mut self, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {\n        if self.margin {\n', '    fn debit(&mut self, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {\n        if true {\n')], 'stage2_band_level_beyond'),
  ('W2', 'wall, m-take: a margin take\'s delivery is paid into SPOT', [(R, '    fn deliver(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) {\n        if self.margin {\n', '    fn deliver(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) {\n        if false {\n')], 'stage2_m_take_from_margin'),
- ('W3', 'S2: the guard removed', [(R, ') -> R<()> {\n    if w.sender() != owner {\n        return Err("fault: margin");\n', ') -> R<()> {\n    if false {\n        return Err("fault: margin");\n')], 'a_margin_row_is_debited'),
- ('W4', 'S2 on chain: a margin take pays from ANOTHER account\'s margin row (stopped by S2\'s function)', [(R, '            debit_margin(\n                self.w,\n                self.sender,\n                self.m.id,\n                token,\n                to,\n                amount,\n                terms,\n                leg,\n            )\n', '            debit_margin(self.w, self.ex, self.m.id, token, to, amount, terms, leg)\n')], 'stage2_m_take_from_margin'),
+ ('W3', 'S2: the guard removed', [(R, ') -> R<()> {\n    if w.sender() != owner && covered != Some(owner) {\n        return Err("fault: margin");\n', ') -> R<()> {\n    if false {\n        return Err("fault: margin");\n')], 'a_margin_row_is_debited'),
+ ('W4', "S2 on chain: a margin take pays from ANOTHER account's margin row (stopped by S2's function)", [(R, '            debit_margin(\n                self.w,\n                self.sender,\n                self.m.id,\n                token,\n                to,\n                amount,\n                terms,\n                leg,\n                None,\n            )\n', '            debit_margin(\n                self.w, self.ex, self.m.id, token, to, amount, terms, leg, None,\n            )\n')], 'stage2_m_take_from_margin'),
  # ---- m-open ("opening on 0x21 or 0x23")
  ('O1', 'm-open: the margin row opened on 0x23', [(TW, '        w.open_row(token, &at, TERMS_MARGIN);\n', '        w.open_row(token, &at, TERMS_SPOT);\n')], 'stage2_m_open_terms'),
  ('O2', 'm-open: the margin row opened on 0x21', [(TW, '        w.open_row(token, &at, TERMS_MARGIN);\n', '        w.open_row(token, &at, TERMS_POOL);\n')], 'stage2_m_open_terms'),
  ('O3', 'openMargin steps the market\'s clock', [(TW, '    margin_token(w.config2().open, &m, token)?;\n', '    margin_token(w.config2().open, &m, token)?;\n    Act::new(w, market)?.done()?;\n')], 'stage2_m_open_terms'),
  # ---- m-credit ("held raised by the amount named instead of by reading the row")
- ('CR1', 'm-credit: held is never raised by reading the row (only by the amounts actions name)', [(R, '            p.held[t] = p.held[t].max(self.w.look(token, &row).amount);\n', '            let _ = (token, &row);\n')], 'stage2_m_credit'),
+ ('CR1', 'm-credit: held is never raised by reading the row (only by the amounts actions name)', [(D, '            p.held[t] = p.held[t].max(self.w.look(token, &row).amount);\n', '            let _ = (token, &row);\n')], 'stage2_m_credit'),
  ('CR2', 'credit says no positionChanged when nothing changed', [(TW, '    act.said = true;\n', '')], 'stage2_m_credit'),
  ('CR3', 'credit runs no clock step', [(TW, 'pub fn credit<W: World>(w: &mut W, market: u32) -> R<()> {\n    let mut act = Act::new(w, market)?;\n', 'pub fn credit<W: World>(w: &mut W, market: u32) -> R<()> {\n    let mut act = Act::quiet(w, market)?;\n    act.open = act.w.config2().open;\n')], 'stage2_m_credit'),
  # ---- m-take
- ('T1', '9m: a margin take that needs more than is held is not refused', [(R, '            if pay > p.held[pays] {\n                return Err(BORROWING);\n            }\n', '')], 'stage2_m_take_refusals'),
- ('T2', '9m: held is not changed by the take', [(R, '            self.set_position(p);\n', '')], 'stage2_m_take_from_margin'),
+ ('T1', '9m: with BORROW closed, a margin take that needs more than is held borrows', [(R, '                if self.open & part::BORROW == 0 {\n                    return Err(BORROWING);\n                }\n', '')], 'stage2_m_take_refusals'),
+ ('T2', '9m: held is not changed by the take', [(R, '            repaid = self.m2(self.sender, &mut p, true)?;\n            self.put_pos(self.sender, p);\n', '            repaid = self.m2(self.sender, &mut p, true)?;\n')], 'stage2_m_take_from_margin'),
  ('T4', '6m: a margin order is not answered `margin cannot rest`', [(R, '    if o.mode != 0 && act.open & part::MARGIN != 0 {\n', '    if false {\n')], 'stage2_m_take_refusals'),
  ('T5', 'a take in margin mode while MARGIN is closed is made as a spot take', [(R, '    if mode != 0 {\n', '    if false {\n')], 'stage2_open_bits_closed_texts'),
  # ---- the moves (rule 12)
@@ -46,9 +47,9 @@ FAULTS_2AB = [
  ('MV4', 'a move out of more than is counted is not refused', [(TW, '            if p.held[t] < amount {\n                return Err(NO_FUNDS);\n            }\n', '')], 'stage2_m_move_refusals'),
  ('MV5', 'a token that is not the market\'s is taken as its quote', [(TW, '        Err("not this market\'s token")\n', '        Ok(1)\n')], 'stage2_m_move_refusals'),
  ('MV6', 'toMargin counts the amount twice (I9)', [(TW, '            p.held[t] = add(p.held[t], amount)?;\n', '            p.held[t] = add(add(p.held[t], amount)?, amount)?;\n')], 'stage2_m_move_free'),
- ('MV7', 'toMargin writes a debt share (a build without debt)', [(TW, '            p.held[t] = add(p.held[t], amount)?;\n', '            p.held[t] = add(p.held[t], amount)?;\n            p.ds[t] = 1;\n')], 'stage2_m_move_free'),
+ ('MV7', 'toMargin writes a debt share nobody borrowed (the audit: I7)', [(TW, '            p.held[t] = add(p.held[t], amount)?;\n', '            p.held[t] = add(p.held[t], amount)?;\n            p.ds[t] = 1;\n')], 'stage2_m_move_free'),
  ('MV8', 'toMargin sends its amount in three transfers (I13)', [(TW, '            debit_spot(act.w, sender, token, &to, amount, TERMS_MARGIN, &leg)?;\n', '            debit_spot(\n                act.w,\n                sender,\n                token,\n                &to,\n                amount - amount / 2 - amount / 4,\n                TERMS_MARGIN,\n                &leg,\n            )?;\n            debit_spot(act.w, sender, token, &to, amount / 2, TERMS_MARGIN, &leg)?;\n            debit_spot(act.w, sender, token, &to, amount / 4, TERMS_MARGIN, &leg)?;\n')], 'stage2_m_move_free'),
- ('MV9', 'a position that is all zero keeps its row', [(R, '                if now == Position::default() {\n                    self.w.del_position(account, market);\n                } else {\n                    self.w.put_position(&now.row(account, market));\n                }\n', '                self.w.put_position(&now.row(account, market));\n')], 'stage2_m_'),
+ ('MV9', 'a position that is all zero keeps its row', [(D, '        if p == Position::default() {\n            self.w.del_position(who, self.m.id);\n        } else {\n            self.w.put_position(&p.row(who, self.m.id));\n        }\n', '        self.w.put_position(&p.row(who, self.m.id));\n')], 'stage2_m_'),
  ('MV10', 'toMargin, toSpot, withdrawMargin run no clock step', [(TW, 'pub fn moves<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: u64) -> R<()> {\n    let mut act = Act::new(w, market)?;\n', 'pub fn moves<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: u64) -> R<()> {\n    let mut act = Act::quiet(w, market)?;\n    act.open = act.w.config2().open;\n')], 'stage2_m_move_free'),
  # ---- clock ("the average fed the price AFTER the block's first trade")
  ('CK1', 'clock: the average is fed the price AFTER the block\'s first trade', [
@@ -65,7 +66,7 @@ FAULTS_2AB = [
  ('EV1', 'events: an action says clockChanged before paramsChanged', [
      (R, '    pub fn done(mut self) -> R<()> {\n', '    pub fn done(mut self) -> R<()> {\n        if self.stepped {\n            self.w.emit(Event::ClockChanged(self.clock.clone()));\n        }\n'),
      (R, '        }\n        if self.stepped {\n            self.w.emit(Event::ClockChanged(self.clock.clone()));\n', '')], 'stage2_params_set'),
- ('EV2', 'events: createMarket says clockChanged before paramsChanged', [(R, '    w.put_clock(&clock);\n    w.emit(Event::ParamsChanged(id, params));\n    w.emit(Event::ClockChanged(clock));\n', '    w.put_clock(&clock);\n    w.emit(Event::ClockChanged(clock));\n    w.emit(Event::ParamsChanged(id, params));\n')], 'stage2_clock_average'),
+ ('EV2', 'events: createMarket says clockChanged before paramsChanged', [(R, '    w.emit(Event::ParamsChanged(id, params));\n    w.emit(Event::ClockChanged(clock));\n    w.index(pool_record(&p, now));\n', '    w.emit(Event::ClockChanged(clock));\n    w.emit(Event::ParamsChanged(id, params));\n    w.index(pool_record(&p, now));\n')], 'stage2_clock_average'),
  ('EV3', 'positionChanged is sent to everybody', [(C, '                stream(\n                    &Audience::of(&[p.account.value]),\n                    ui::POSITION_CHANGED,\n                    &psio::to_pssz(&e),\n                );\n', '                stream(&Audience::Public, ui::POSITION_CHANGED, &psio::to_pssz(&e));\n')], 'stage2_m_credit'),
  # ---- band ("the band applied to level legs")
  ('B1', 'band: applied to level legs (a pool beyond the band stops the level leg too)', [
@@ -75,7 +76,7 @@ FAULTS_2AB = [
  ('B3', 'band: a sell\'s pool leg is not bounded', [(R, '                    let dx = band.sell_leg(x, y, free);\n', '                    let dx = free;\n')], 'stage2_band'),
  ('B4', 'band: applied while the part BAND is closed', [(R, '        if self.open & part::BAND == 0 || self.params.speedPpm == 0 {\n', '        if self.params.speedPpm == 0 {\n')], 'stage2_'),
  ('B5', 'band: a speed of 0 is a band of no width, not no band', [(R, '        if self.open & part::BAND == 0 || self.params.speedPpm == 0 {\n', '        if self.open & part::BAND == 0 {\n')], 'stage2_band_speed_zero'),
- ('B6', 'band: the reference is the pool\'s own price, not the average', [(R, '        Band::of(self.p.x, self.p.y, self.clock.slow, self.params.speedPpm)\n', '        Band::of(\n            self.p.x,\n            self.p.y,\n            math::slow_at(self.p.x, self.p.y),\n            self.params.speedPpm,\n        )\n')], 'stage2_band'),
+ ('B6', "band: the reference is the pool's own price, not the average", [(R, '        Band::of(self.p.x, self.p.y, self.clock.slow, self.params.speedPpm).lent(lent)\n', '        Band::of(\n            self.p.x,\n            self.p.y,\n            math::slow_at(self.p.x, self.p.y),\n            self.params.speedPpm,\n        )\n        .lent(lent)\n')], 'stage2_band'),
  ('B7', 'band: the conversion of an entry is not bounded', [
      (R, '                        let dx = math::largest(hi, |dx| {\n                            math::sell_fits(x, y, dx, bound) && even(dx) && band.sell_fits(x, y, dx)\n                        });\n', '                        let dx =\n                            math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx));\n'),
      (R, '                        let dx = math::largest(hi, |dx| {\n                            math::buy_fits(x, y, dx, bound) && even(dx) && band.buy_fits(x, y, dx)\n                        });\n', '                        let dx =\n                            math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));\n')], 'stage2_band_enter_and_order'),
@@ -139,7 +140,7 @@ FAULTS_2F = [
  ('Q12', 'rule 18b: a generation\'s rounding added to the reserves, not the pot', [(QU, '        self.p.fx = add(self.p.fx, gen.due[0])?;\n        self.p.fy = add(self.p.fy, gen.due[1])?;\n', '        self.p.x = add(self.p.x, gen.due[0])?;\n        self.p.y = add(self.p.y, gen.due[1])?;\n')], 'stage2_exit_'),
  # ---- the model's other planted faults of rule 18
  ('Q13', '18s: the gap is not capped by exit_gap_cap', [(QU, '                let gap = self\n                    .now\n                    .saturating_sub(q.paid_at)\n                    .min(self.params.exitGapCap);\n', '                let gap = self.now.saturating_sub(q.paid_at);\n')], 'stage2_exit_queue_gap_cap'),
- ('Q14', '18s: the slice is not cut to the pool\'s floors', [(QU, '        n = math::largest(n, |n| {\n            x - part(x, n) >= minx && y - part(y, n) >= math::MINY\n        });\n', '        let _ = minx;\n')], 'stage2_exit_queue_floors'),
+ ('Q14', "18s: the slice is not cut to the pool's floors", [(QU, '            xr >= minx\n                && yr >= math::MINY\n                && sd[0] * 1_000_000 <= limit * xr as u128\n', '            let _ = minx;\n            sd[0] * 1_000_000 <= limit * xr as u128\n')], 'stage2_exit_queue_floors'),
  ('Q15', '18 (f): units not pro rata (2^32 a share in every generation)', [(QU, '        let units = if gen.qs == 0 {\n', '        let units = if true {\n')], 'stage2_exit_'),
  ('Q16', '18b: a swept generation\'s rounding stays in EXITDUE', [(QU, '        q.due_base = q.due_base.checked_sub(gen.due[0]).ok_or(FAULT)?;\n        q.due_quote = q.due_quote.checked_sub(gen.due[1]).ok_or(FAULT)?;\n        self.p.fx = add(self.p.fx, gen.due[0])?;\n        self.p.fy = add(self.p.fy, gen.due[1])?;\n', '        let _ = q;\n')], 'stage2_exit_'),
  ('Q17', '18c: a cancel does not lower QR by the shares it returns', [(QU, '            gen.qr -= returned;\n', '')], 'stage2_exit_claim'),
@@ -198,7 +199,84 @@ FAULTS_2F = [
  ('RG3', 'join rig: a person whose name and number disagree with the people it has is taken', [(RIG, '        super::super::people::in_both_orders(&names, number)?;\n', '')], 'the_rig_takes_no_person'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB
+# ---- SUB-STAGES 2c AND 2d (what is owed, interest and the rate, borrowing, payBack, the weakest index, the
+# cover step, K1, rule 14, the service's rule at K5 and K6). Where a fault names "the audit", the driver's audit
+# of the step is what must say it, before the vector's own figures are compared.
+FAULTS_2CD = [
+ # ---- borrowing (9m, M2 to M4)
+ ('BW1', "9m: a borrow does not raise SD (the audit: I1', I7)", [(D, '        d.sd = add(d.sd, b)?;\n        p.held[t] = add(p.held[t], b)?;\n', '        p.held[t] = add(p.held[t], b)?;\n')], 'stage2_borrow_shares'),
+ ('BW2', '9m: the first debt of a token gets b shares, not b * 2^32', [(FG, '        Some((b as u128) << 32)\n', '        Some(b as u128)\n')], 'stage2_borrow_shares'),
+ ('BW3', 'M4 (a): the creation margin is not asked', [(D, '        if !fig::worth_creation(c, d, r[t], r[c_t], par.creationMarginPpm) {\n            return Err(OVER_LIMIT);\n        }\n', '')], 'stage2_creation_margin'),
+ ('BW4', 'M4 (b): the pool alone is not asked', [(D, '        if !alone.inside(c, d, 0) {\n            return Err(OVER_LIMIT);\n        }\n', '')], 'stage2_creation_pool_alone'),
+ ('BW5', 'M4 (c): M3 is not asked of new debt', [(D, '        // (c) M3.\n        if !self.inside(p) {\n            return Err(OVER_LIMIT);\n        }\n', '        // (c) M3.\n')], 'stage2_'),
+ ('BW6', 'M4 (d): the debt limit is not asked', [(D, '        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * r[t] as u128 {\n            return Err("over the debt limit");\n        }\n', '')], 'stage2_creation_limits'),
+ ('BW7', 'M4 (e): the least debt is not asked', [(D, '        if (d as u128) < math::mul_div_ceil64(r[t], par.minDebtPpm as u64, PPM) {\n            return Err("debt too small");\n        }\n', '')], 'stage2_creation_limits'),
+ ('BW8', 'M4 (g): the weakest of another account is not protected', [(D, '            && self.weakest_other_inside(t) == Some(false)\n', '            && false\n')], 'stage2_creation_protect_weakest'),
+ ('BW9', 'M4 (h): a take opens a position under the least position', [(R, "            // M4 (h): a position that owes after its owner's own take is of size.\n            self.sized(&p)?;\n", "            // M4 (h): a position that owes after its owner's own take is of size.\n")], 'stage2_least_position'),
+ ('BW10', '9m step 5: a take that took no new debt is not held to its line (M3)', [(R, '                None if !self.inside(&p) => return Err(debt::OVER_LIMIT),\n', '')], 'stage2_'),
+ ('BW11', 'M2: what a move brings of the token owed does not repay (the audit: I7)', [(TW, '            act.m2(sender, &mut p, own)?;\n', '')], 'stage2_repay_once_on_deposit'),
+ ('BW12', "M2: a repayment of the sender's own that lowers SD by nothing is accepted", [(D, '        if own && r < owes && drop == 0 {\n            return Err("too little to repay");\n        }\n', '')], 'stage2_repay_too_little'),
+ ('BW13', "M2: a repayment burns the position's shares and not the market's (the audit: I7)", [(D, '        d.ds -= burn;\n        *ds -= burn;\n', '        *ds -= burn;\n')], 'stage2_repay_part_and_whole'),
+ ('BW14', 'M2: a deposit found by a look, or by credit, does not repay', [(D, '        let mut p = self.counted(who);\n        self.m2(who, &mut p, false)?;\n', '        let mut p = self.counted(who);\n')], 'stage2_m_credit_repays'),
+ ('BW15', "S2 by the audit: a look's repayment is sent as a move", [(D, '                let leg = Leg {\n                    w: "repay",\n                    mk: self.m.id,\n                    ..Default::default()\n                };\n                let to = self.pool_at();\n', '                let leg = Leg {\n                    w: "move",\n                    mk: self.m.id,\n                    ..Default::default()\n                };\n                let to = self.pool_at();\n')], 'stage2_cover_order_weakest'),
+ # ---- rule 12 under the line, and what is taken out waiting for the covers
+ ('MV11', 'rule 12: a move out is not held to the line', [(TW, '            if !act.inside(&after) {\n                return Err(debt::OVER_LIMIT);\n            }\n', '')], 'stage2_m_move_line'),
+ ('MV12', 'rule 12: a move out may leave a position under the least position', [(TW, '            act.sized(&after)?;\n', '')], 'stage2_'),
+ ('MV13', 'rule 12: a move out takes twice what the line was asked of (the audit: I17)', [(TW, '            let mut after = p;\n            after.held[t] -= amount;\n', '            let mut after = p;\n            after.held[t] -= amount;\n            let amount = amount.saturating_mul(2).min(p.held[t]);\n')], 'stage2_m_move_line'),
+ ('MV14', 'K1a: what is taken out does not wait for the covers (event 18)', [(TW, '            if act.open & part::COVER != 0 && act.somebody_outside() {\n', '            if false {\n')], 'stage2_hold_read_answers'),
+ ('MV15', 'rule 12: a move out makes no cover step first', [(TW, '            act.k1_steps(false)?;\n            let mut p = act.count()?;\n', '            let mut p = act.count()?;\n')], 'stage2_'),
+ # ---- interest and the rate (C3, C4, C4b)
+ ('IN1', 'C4: twice the interest is charged (the audit: I7)', [(D, '            wanted[t] = i;\n', '            wanted[t] = i.saturating_mul(2);\n')], 'stage2_interest_pin'),
+ ('IN2', "C4: the interest is not counted into the fee pot (the audit: I1')", [(D, '                    *pot = add(*pot, i)?;\n                }\n            }\n            if borrow {\n', '                    let _ = pot;\n                }\n            }\n            if borrow {\n')], 'stage2_interest_pin'),
+ ('IN3', 'C4: what the division leaves is not carried', [(D, '            d.icarry = carry;\n', '            let _ = carry;\n')], 'stage2_'),
+ ('IN4', 'C4b: the interest is charged whole (the audit: I16)', [(D, '        let charged = [\n            self.interest_bound(0, wanted[0]),\n            self.interest_bound(1, wanted[1]),\n        ];\n', '        let charged = wanted;\n')], 'stage2_interest_bound'),
+ ('IN5', 'C4b: the test without the exact margin of the positions beside the weakest', [(D, '            ff: ff0 + ff0.div_ceil(atoms),\n', '            ff: ff0 + 0 * atoms,\n')], 'stage2_interest_bound'),
+ ('IN6', 'C3: the rate steps while BORROW is closed', [(D, '            if borrow {\n                let d = &mut self.debt[t];\n', '            if true {\n                let d = &mut self.debt[t];\n')], 'stage2_rate'),
+ ('IN7', 'C3: no gate (the rate steps from before BORROW opened)', [(D, '            if borrow && d.stepped < borrow_since {\n', '            if false {\n')], 'stage2_rate_gate'),
+ ('IN8', 'C3: the steps of the rate are not bounded by rate_steps_max', [(FG, '    for _ in 0..passed.min(p.rateStepsMax) {\n', '    for _ in 0..passed {\n')], 'stage2_rate_catch_up'),
+ ('IN9', 'C3: at the debt limit the rate moves as anywhere else', [(FG, '    let dev: i128 = if at_limit || noticed {\n', '    let dev: i128 = if noticed {\n')], 'stage2_rate'),
+ # ---- payBack (rule 15)
+ ('PB1', "rule 15: the sale goes under the position's own break-even (the audit: rule 15)", [(D, '                own: Some(own),\n', '                own: None.or(Some(own)).filter(|_| false),\n')], 'stage2_payback_not_under_break_even'),
+ ('PB2', 'rule 15: the sale is not bounded by the band nor by what is lent', [(D, '                bounded: true,\n', '                bounded: false,\n')], 'stage2_payback_outside_and_band'),
+ ('PB3', 'rule 15: a sale that sold nothing is refused', [(D, '            // The clock step and the covers stand: they are for others.\n            return Ok(TakeOut {\n                covers,\n                stopped: s.stopped,\n                ..Default::default()\n            });\n', '            return Err(NOTHING);\n')], 'stage2_payback_nothing_sold'),
+ ('PB4', 'rule 15: what the sale raised over the debt is not paid back', [(D, '        send(self.w, tokens[t], &pool, &me, excess, TERMS_MARGIN, &back);\n', '        let _ = (&me, &back);\n')], 'stage2_payback_part_and_all'),
+ ('PB5', "rule 15: payBack's K1 covers its sender's own position", [(D, '        let covers = self.k1_steps(true)?;\n', '        let covers = self.k1_steps(false)?;\n')], 'stage2_payback'),
+ ('PB6', 'rule 15: payBack may leave a position under the least position', [(D, '        // What it leaves owing is of size.\n        self.sized(&p)?;\n', '        // What it leaves owing is of size.\n')], 'stage2_'),
+ ('PB7', 'rule 15: `stopped` says 0 where the amount was not raised', [(D, '            stopped: if s.raised >= target { 0 } else { s.stopped },\n', '            stopped: 0,\n')], 'stage2_payback_short'),
+ # ---- the weakest index, K3 to K5
+ ('CV1', 'the weakest index: keyed by what is held of the token owed, not by the collateral (the audit: the walk)', [(FG, '        (1, rkey(held[0], ds[1]))\n', '        (1, rkey(held[1], ds[1]))\n')], 'stage2_line_weakest_order'),
+ ('CV2', 'K3: a cover step always covers the whole debt', [(D, '        let target = self.least_cover(who, t, d, least, ahead, action.as_ref());\n', '        let target = d.max(least.min(0)).max(action.map_or(0, |_| 0));\n')], 'stage2_least_cover_partial'),
+ ('CV3', 'K3: a remainder that is not of size is left', [(D, '        if target < d && !sized {\n            d\n        } else {\n            target\n        }\n', '        let _ = sized;\n        target\n')], 'stage2_least_cover'),
+ ('CV4', "K4: a cover's sale passes cover_levels_max (the audit: I13)", [(D, '                levels: par.coverLevelsMax,\n', '                levels: u32::MAX,\n')], 'stage2_cover_step_levels'),
+ ('CV5', 'K5: no penalty', [(D, '        let due = math::mul_div_floor64(s.sold, par.penaltyPpm as u64, PPM) as u64;\n', '        let due = 0 * math::mul_div_floor64(s.sold, par.penaltyPpm as u64, PPM) as u64;\n')], 'stage2_cover_step_tenth'),
+ ('CV6', 'K5: a step made ahead of an action pays its sender the reward', [(D, '        let reward = if to_pot {\n', '        let reward = if to_pot && false {\n')], 'stage2_ahead_borrow'),
+ ('CV7', 'K4: a cover does not carry the average', [(D, '        if moved != 0 {\n            self.clock.slow += moved;\n', '        if moved != 0 && false {\n            self.clock.slow += moved;\n')], 'stage2_cover_step_whole'),
+ ('CV8', "K4: what a cover raised over the debt is paid into the SENDER's margin row", [(D, '        let me = margin_row(self.ex, who, id);\n        send(self.w, tokens[t], &pool, &me, excess, TERMS_MARGIN, &cover);\n', '        let me = margin_row(self.ex, self.sender, id);\n        send(self.w, tokens[t], &pool, &me, excess, TERMS_MARGIN, &cover);\n')], 'stage2_cover_step_whole'),
+ ('CV9', "K5: the reward is paid to the covered account's own spot row (the audit: I10)", [(D, '        let to = spot(self.ex, self.sender);\n        let leg = Leg {\n            w: "reward",\n', '        let to = spot(self.ex, who);\n        let leg = Leg {\n            w: "reward",\n')], 'stage2_cover_step_whole'),
+ ('CV10', "a cover's trade is not handed to the index service", [(D, '            self.w.index(r);\n        }\n        Ok(Step {\n', '            let _ = r;\n        }\n        Ok(Step {\n')], 'stage2_cover_step_whole'),
+ ('CV11', 'event 13 is not said', [(D, '        self.cover_events.push(Event::Covered {\n            market: id,\n            token: tokens[t],\n            sold: s.sold,\n            raised: s.raised,\n            penalty,\n            time: self.now,\n        });\n', '')], 'stage2_cover_step_whole'),
+ # ---- K1 with K1a, K1b, K1c; rule 14; the service's rule at K5 and K6
+ ('K1', "K1 passes over the sender's own position before its take", [(D, '        let mut n = self.k1_steps(false)?;\n        let (more, ends) = self.k1b()?;\n', '        let mut n = self.k1_steps(true)?;\n        let (more, ends) = self.k1b()?;\n')], 'stage2_cover_before_own_margin'),
+ ('K2', 'K1b: no cover step ahead of the action that causes it', [(D, '        let (more, ends) = self.k1b()?;\n', '        let (more, ends) = (0, false);\n')], 'stage2_ahead_borrow'),
+ ('K3', 'K1a: the legs do not end while somebody is outside', [(D, '        self.hold = self.somebody_outside() || ends;\n', '        self.hold = ends && false;\n')], 'stage2_hold_take_ends'),
+ ('K4', 'K1c: the clock step makes no cover step', [(R, '        if due {\n            self.k1_steps(false)?;\n        }\n', '')], 'stage2_clock_covers'),
+ ('K5', 'K1: more cover steps than covers_per_action', [(D, '        while n.saturating_add(done) < most && self.cover_one(pass_own)? {\n', '        while n.saturating_add(done) < most.max(u32::MAX) && self.cover_one(pass_own)? {\n')], 'stage2_'),
+ ('K6', "K1's order between the tokens: base before quote", [(D, '        [1, 0]\n', '        [0, 1]\n')], 'stage2_interest_bound_penalty'),
+ ('K7', 'rule 14: `cover` with nobody to cover is accepted', [(D, '        if n == 0 {\n            return Err("nothing to cover");\n        }\n', '')], 'stage2_cover_step_whole'),
+ ('K8', 'rule 14: the steps of the clock step are not counted toward max', [(D, '        let mut n = self.k1_covers;\n        while n < max && self.cover_one(false)? {\n', '        let mut n = 0;\n        while n < max && self.cover_one(false)? {\n')], 'stage2_'),
+ ('K9', "the service's rule at K5 and K6: the step is made untried", [(D, '            if step.cannot {\n', '            if step.cannot && false {\n')], 'stage2_hold_cannot_cover'),
+ ('K10', 'event 19 is not said', [(R, '            self.w.emit(Event::CoverShort {\n                market: self.m.id,\n                token,\n                short,\n                time: self.now,\n            });\n', '            let _ = (token, short);\n')], 'stage2_hold_cannot_cover'),
+ ('K11', "a spot take says only the covers made before its legs, not the clock step's", [(R, '        } else {\n            self.k1_covers\n        };\n', '        } else {\n            l.covers\n        };\n')], 'stage2_'),
+ # ---- 9b's second bound; events 7 and 18; S2 with a cover
+ ('B7', '9b: a pool leg may pay out what is lent (the audit: I8)', [(R, '        let lent = (self.debt[0].sd, self.debt[1].sd);\n', '        let lent = (0 * self.debt[0].sd, 0 * self.debt[1].sd);\n')], 'stage2_'),
+ ('E7a', 'event 7 is not said where only the weakest position changed', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if said(&self.debt[t]) != said(&self.debt0[t]) || (weak != self.weak0[t] && false) {\n')], 'stage2_cover_step_whole'),
+ ('E7b', 'event 7 is said for what the division left alone', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if self.debt[t] != self.debt0[t] || weak != self.weak0[t] {\n')], 'stage2_'),
+ ('E18', 'event 18 is sent to everybody', [(C, '                stream(\n                    &Audience::of(&[account.value]),\n                    ui::COVERS_FIRST,\n', '                stream(\n                    &Audience::Public,\n                    ui::COVERS_FIRST,\n')], 'stage2_hold_read_answers'),
+ ('W3b', "S2: while a cover is being made, ANY account's margin row may be debited", [(R, '    if w.sender() != owner && covered != Some(owner) {\n', '    if w.sender() != owner && covered.is_none() {\n')], 'a_margin_row_is_debited'),
+ ('Q14b', '18s: the slice is not cut to the debt limit', [(QU, '                && sd[0] * 1_000_000 <= limit * xr as u128\n                && sd[1] * 1_000_000 <= limit * yr as u128\n', '                && (sd[0] + sd[1] + limit) as u128 * 0 == 0\n')], 'stage2_exit_queue_debt_limit'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.

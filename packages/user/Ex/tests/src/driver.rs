@@ -637,13 +637,14 @@ fn play(dir: &str, name: &str) {
     let path = format!("{}/{name}", folder(dir));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let vector: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if dir == "vectors/stage2" {
+        // A stage 2 vector (`config.open`): its own driver, exact block times. (It says itself which
+        // `modelOnly` vector it does not play: one of them it plays by hand.)
+        return super::driver2::play(name, &vector);
+    }
     if let Some(why) = vector.get("modelOnly").and_then(|w| w.as_str()) {
         println!("vector {name}: NOT PLAYED, model only: {why}");
         return;
-    }
-    if dir == "vectors/stage2" {
-        // A stage 2 vector (`config.open`): its own driver, exact block times.
-        return super::driver2::play(name, &vector);
     }
     if let Err(why) = run(fresh_chain(), &vector) {
         panic!("vector {name}: {why}");

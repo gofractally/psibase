@@ -215,6 +215,81 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                     vec![json!(e.open), json!(e.built), json!(e.borrowSince)],
                 )
             }
+            ui::DEBT_CHANGED => {
+                let e: ui::DebtChanged = psio::from_pssz(data).unwrap();
+                assert_eq!(
+                    audience,
+                    event_wire::Audience::Public,
+                    "debtChanged names no account and is public"
+                );
+                (
+                    "debtChanged",
+                    vec![
+                        json!(e.market),
+                        json!(e.token),
+                        s(e.debt),
+                        s(e.shares),
+                        json!(e.ratePpm),
+                        json!(e.stepped),
+                        json!(e.noticeUntil),
+                        s(e.acc),
+                        s(e.lendIn),
+                        s(e.owed),
+                        json!(e.earnM),
+                        json!(e.earnX),
+                        s(e.weakC),
+                        s(e.weakS),
+                        json!(e.time),
+                    ],
+                )
+            }
+            ui::COVERED => {
+                let e: ui::Covered = psio::from_pssz(data).unwrap();
+                assert_eq!(
+                    audience,
+                    event_wire::Audience::Public,
+                    "covered names no account and is public"
+                );
+                (
+                    "covered",
+                    vec![
+                        json!(e.market),
+                        json!(e.token),
+                        s(e.sold),
+                        s(e.raised),
+                        s(e.penalty),
+                        json!(e.time),
+                    ],
+                )
+            }
+            ui::COVERS_FIRST => {
+                let e: ui::CoversFirst = psio::from_pssz(data).unwrap();
+                // A PERSONAL event goes to its account only.
+                assert_eq!(
+                    audience,
+                    event_wire::Audience::of(&[e.account.value]),
+                    "coversFirst of {} is sent to {audience:?}",
+                    e.account
+                );
+                (
+                    "coversFirst",
+                    vec![
+                        s(e.account),
+                        json!(e.market),
+                        json!(e.action),
+                        json!(e.token),
+                        s(e.amount),
+                        s(e.order),
+                    ],
+                )
+            }
+            ui::COVER_SHORT => {
+                let e: ui::CoverShort = psio::from_pssz(data).unwrap();
+                (
+                    "coverShort",
+                    vec![json!(e.market), json!(e.token), s(e.short), json!(e.time)],
+                )
+            }
             other => panic!("ex sent an event {other} the tests do not know"),
         };
         out.push((e.blockNum, index, json!({ "name": name, "fields": fields })));

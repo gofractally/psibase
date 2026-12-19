@@ -14,18 +14,28 @@
 //!   else) and cuts the block's events at the markers.
 //! - After every accepted step, BEFORE its outcome is compared: stage 1's
 //!   audit (I1' to I6), and what `actions-2.md` section 2 adds as far as
-//!   the build goes: I9, I10 (the wall), I12 and I5' (the exit queue),
-//!   I13 (the transfers of section 6), I14 (the band), C1 (the clock of
-//!   the market named, and of no other).
+//!   the build goes: I7 (the debt shares and what `SD` may move by), I8
+//!   (the reserve against what is lent), I9, I10 with S2 (the wall, a
+//!   look's repayment, a cover's transfers), I12 and I5' (the exit
+//!   queue), I13 (the transfers of section 6, a cover step's apart), I14
+//!   (the band), I16 (no default: at the average and at the pool as it
+//!   stands), I17 with rule 15 (no sender weaker by its own action
+//!   untested), C1 and C3 (the clock of the market named, and of no
+//!   other). I7, I8, I16 and I17 are worked from the rows and the
+//!   transfers with the model's pure figures (`ex_model::debt`), apart
+//!   from the service's own.
 //! - Before step 0: `setParams(0, config.params over the defaults)`, then
 //!   `setOpen(config.open)`.
 //!
 //! A vector that needs a part this build does not have is NOT PLAYED, and
-//! says so ([`needs`]).
+//! says so ([`needs`]). A `modelOnly` vector is not played either, but
+//! one: `config.byHand` with `config.noBooking`, whose defaults the tester
+//! writes by hand ([`defaults_by_hand`]); the model runs the service's own
+//! rule there (a position K1 cannot cover in full is left outside).
 //!
 //! NOT COMPARED, said once per vector: the final queries only the query
 //! service of stage 2 answers. Those that are a stored figure (`config {
-//! open }`, a market's `clock`, `params` and `queue`, the defaults,
+//! open }`, a market's `clock`, `params`, `queue` and `debt`, the defaults,
 //! `me.position`, `me.margin`, `me.exit`) are compared with the service's
 //! own rows instead; what `me.exit` computes (`waiting`, `claimable`) is
 //! the service's own `rules::queue::exit_figures`.
@@ -33,12 +43,18 @@
 use super::bench::*;
 use super::driver::{arg, fresh_chain, num, ratio_of, same, setup, Run, SHIFT, TEXTS};
 use crate::params::part;
+use crate::rules::{margin_row, spot, KIND_LEVEL, KIND_POOL};
 use crate::rules::{KIND_MARGIN, KIND_SPOT, TERMS_MARGIN};
-use crate::tables::{ClockRow, ConfigTable, MarketRow, PoolRow};
+use crate::tables::{ClockRow, ConfigTable, DebtRow, MarketRow, PoolRow, PositionRow};
 use crate::{EnterResult, MarginParams, OrderInput, Pair, PlaceResult, TakeResult};
+use ex_model::debt::{debt_of, Line};
+use ex_model::wide::w;
 use psibase::services::tokens::{self, Terms, TransferFlags};
 use psibase::*;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const PPM: u64 = 1_000_000;
 
 /// The refusals stage 2 adds to `ex`'s own (`actions-2.md` section 4).
 /// Any other expected text is the token service's: only "refused" is compared.
@@ -70,6 +86,7 @@ const TEXTS2: &[&str] = &[
     "exit queue busy",
     "too little to repay",
     "claim filled lend orders first",
+    "position too small",
 ];
 
 /// How a step's result is read from its trace.
@@ -237,8 +254,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
         "openMargin" => one(ex.openMargin(market(), tk("token")), Out::Nothing),
         "credit" => one(ex.credit(market()), Out::Nothing),
         "poke" => one(ex.poke(market()), Out::Nothing),
-        // Rule 4b, the read. (No vector this build plays has it under stage 2: `hold-read-answers` needs
-        // covers. It is not among STEPS_CLOCK, so the audit holds it to moving no clock.)
+        // Rule 4b, the read. (It is not among STEPS_CLOCK, so the audit holds it to moving no clock.)
         "inProportion" => one(
             ex.inProportion(market(), tk("token"), arg(args, "amount")),
             Out::Amount,
@@ -318,21 +334,39 @@ const STEPS_CLOCK: &[&str] = &[
     "cancelExit",
 ];
 /// The actions that run M1 for their sender (I9: equality after them).
-const COUNTS: &[&str] = &["toMargin", "toSpot", "withdrawMargin", "credit"];
+const COUNTS: &[&str] = &["toMargin", "toSpot", "withdrawMargin", "credit", "payBack"];
+/// The actions of their sender's own margin account: only they, and a take
+/// in margin mode, name the sender's margin rows (I10).
+const OWN_MARGIN: &[&str] = &["toMargin", "toSpot", "withdrawMargin", "credit", "payBack"];
 
 /// What a step may leave different, read before it.
 struct Before {
     pools: Vec<(MarketRow, PoolRow)>,
     clocks: Vec<Option<ClockRow>>,
     max_levels: u32,
+    /// What is owed of each market's two tokens, and its parameters.
+    debts: Vec<[DebtRow; 2]>,
+    params: Vec<Option<MarginParams>>,
+    positions: Vec<PositionRow>,
+    /// What the two margin rows of every account held in every market.
+    margins: BTreeMap<(AccountNumber, u32), [u64; 2]>,
+}
+
+/// What the margin rows of every account hold in every market.
+fn margins(b: &Bench, markets: &[MarketRow]) -> BTreeMap<(AccountNumber, u32), [u64; 2]> {
+    let mut all = BTreeMap::new();
+    for m in markets {
+        for a in &b.accounts {
+            all.insert((*a, m.id), b.margin(*a, m));
+        }
+    }
+    all
 }
 
 fn before(b: &Bench) -> Before {
-    let pools: Vec<(MarketRow, PoolRow)> = b
-        .markets()
-        .into_iter()
-        .map(|m| (m.clone(), b.pool(m.id)))
-        .collect();
+    let markets = b.markets();
+    let pools: Vec<(MarketRow, PoolRow)> =
+        markets.iter().map(|m| (m.clone(), b.pool(m.id))).collect();
     let clocks = pools.iter().map(|(m, _)| b.clock(m.id)).collect();
     let max_levels = b
         .chain
@@ -341,10 +375,105 @@ fn before(b: &Bench) -> Before {
         .get(&())
         .map_or(crate::math::DEFAULT_MAX_LEVELS, |c| c.max_levels);
     Before {
-        pools,
         clocks,
         max_levels,
+        debts: markets.iter().map(|m| b.debts(m.id)).collect(),
+        params: markets.iter().map(|m| b.params(m.id)).collect(),
+        positions: b.positions(),
+        margins: margins(b, &markets),
+        pools,
     }
+}
+
+/// The debt shares (base, quote) of an account in a market among rows read at one time.
+fn shares_of(rows: &[PositionRow], account: AccountNumber, market: u32) -> [u128; 2] {
+    rows.iter()
+        .find(|p| p.account == account && p.market == market)
+        .map_or([0, 0], |p| [p.ds_base, p.ds_quote])
+}
+
+/// M3's and I16's reading of a market for the token at place `t`, from
+/// the rows as they stand: the reserves at the average (`stands`: the
+/// pool's own, as they are while the part BAND is closed too), what is
+/// lent, and `ff` (the maintenance margin with the fee and the penalty
+/// for M3; `PPM` with them for I16). No lender's level counts in a build
+/// without lend orders: the depth is 0.
+fn line_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool) -> Line {
+    let (pool, sd) = (b.pool(m.id), b.debts(m.id)[t].sd);
+    let band = b.config2().open & part::BAND != 0;
+    let rr = match b.clock(m.id) {
+        Some(c) if band && !stands => ex_model::clock::ref_reserves(pool.x, pool.y, c.slow),
+        _ => [pool.x, pool.y],
+    };
+    Line {
+        t,
+        rr: rr[t],
+        kr: w(rr[0]).mul(w(rr[1])),
+        sd,
+        ff,
+        narrow: false,
+    }
+}
+
+/// I16, NO DEFAULT (`actions-2.md` I16), for one market: every position
+/// that owes `D > 0` of a token (after M1: by its margin rows as they
+/// stand) with collateral `C` can be covered in full: with
+/// `FF0 = PPM + fee_ppm + penalty_ppm` and `z = RR[t] - SD[t]`, `z > 0`
+/// and `C * z^2 * PPM >= D * KR * FF0`. Twice: with the reserves at the
+/// average, and with the pool as it stands.
+fn no_default(
+    b: &Bench,
+    m: &MarketRow,
+    rows: &BTreeMap<(AccountNumber, u32), [u64; 2]>,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    let Some(params) = b.params(m.id) else {
+        return faults;
+    };
+    let ff0 = PPM + m.fee_ppm as u64 + params.penaltyPpm as u64;
+    let debts = b.debts(m.id);
+    for p in b.positions().iter().filter(|p| p.market == m.id) {
+        let has = rows.get(&(p.account, m.id)).copied().unwrap_or([0, 0]);
+        for (t, ds) in [p.ds_base, p.ds_quote].into_iter().enumerate() {
+            let d = debt_of(ds, debts[t].sd, debts[t].ds).saturating_sub(has[t]);
+            if ds == 0 || d == 0 {
+                continue;
+            }
+            for stands in [false, true] {
+                if !line_of(b, m, t, ff0, stands).inside(has[1 - t], d, 0) {
+                    faults.push(format!(
+                        "I16, no default: {} owes {d} of token {t} of market {} with collateral {}; covered at {} that does not repay it",
+                        p.account,
+                        m.id,
+                        has[1 - t],
+                        if stands { "the pool as it stands" } else { "the average" }
+                    ));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// M4 (a) to (f) of a position that owes `d` of the token at place `t`
+/// with collateral `c`, with the pool as it stands (`actions-2.md` M4;
+/// (g) is of another account's position).
+fn creation(b: &Bench, m: &MarketRow, t: usize, c: u64, d: u64) -> bool {
+    let Some(par) = b.params(m.id) else {
+        return false;
+    };
+    let pool = b.pool(m.id);
+    let (r, sd) = ([pool.x, pool.y], b.debts(m.id)[t].sd);
+    let ff = par.maintenanceMarginPpm as u64 + m.fee_ppm as u64 + par.penaltyPpm as u64;
+    // (a) collateral worth the creation margin at the pool's price; (b) the pool alone, as it stands; (c) M3.
+    w(c).mul(w(r[t])).mul(w(PPM)) >= w(d).mul(w(r[1 - t])).mul(w(par.creationMarginPpm))
+        && line_of(b, m, t, ff, true).inside(c, d, 0)
+        && line_of(b, m, t, ff, false).inside(c, d, 0)
+        // (d) the debt limit; (e) the least debt; (f) the cap on one position, when set.
+        && sd as u128 * PPM as u128 <= par.debtLimitPpm as u128 * r[t] as u128
+        && d as u128 * PPM as u128 >= r[t] as u128 * par.minDebtPpm as u128
+        && (par.positionCapPpm == 0
+            || d as u128 * PPM as u128 <= par.positionCapPpm as u128 * r[t] as u128)
 }
 
 /// I14, for one market whose pool an action's legs moved: the pool's
@@ -388,6 +517,7 @@ fn audit_step(
     result: &Value,
     sent: &[Sent],
     block_time: u32,
+    tied: bool,
 ) -> Vec<String> {
     let mut faults = b.audit();
     faults.extend(b.audit2());
@@ -401,67 +531,11 @@ fn audit_step(
         },
     ));
     let margin_mode = action == "take" && arg(args, "mode") != 0;
+    // The token service's own actions (a person's deposit): `ex` did nothing.
+    let own = action.starts_with("tokens.");
     let is = |a: &tokens::Address, kind: u8| a.trustee == EX && a.kind.0 == kind;
-    for s in sent {
-        // (S2, no transfer out of a margin row but in its owner's own action: no action of this build takes
-        // from another account's margin row at all, so a check of it here could not be made to fail by a
-        // fault in the service. S2's one function has its own test, `rules::tests`; the check belongs here
-        // with the cover step, 2d.)
-        let (spot, margin) = (
-            is(&s.from, KIND_SPOT) || is(&s.to, KIND_SPOT),
-            is(&s.from, KIND_MARGIN) || is(&s.to, KIND_MARGIN),
-        );
-        // I10: an action in margin mode names no spot row.
-        if margin_mode && spot {
-            faults.push(format!(
-                "I10: a take in margin mode names a spot row: {} -> {}",
-                address_text(&s.from),
-                address_text(&s.to)
-            ));
-        }
-        // I10: a margin row is named only by rule 12's moves and by a take in margin mode.
-        if margin && !margin_mode && !["toMargin", "toSpot", "withdrawMargin"].contains(&action) {
-            faults.push(format!(
-                "I10: {action} names a margin row: {} -> {}",
-                address_text(&s.from),
-                address_text(&s.to)
-            ));
-        }
-        // I10: nothing moves between a person's spot row and margin account but by rule 12.
-        if spot && margin && !["toMargin", "toSpot"].contains(&action) {
-            faults.push(format!(
-                "I10: {action} moves between a spot row and a margin row: {} -> {}",
-                address_text(&s.from),
-                address_text(&s.to)
-            ));
-        }
-        // D14: what `ex` pays into a margin row, it pays into a row on 0x25.
-        if is(&s.to, KIND_MARGIN) && b.terms(s.token, s.to) != TERMS_MARGIN {
-            faults.push(format!(
-                "D14: {} is on terms {}",
-                address_text(&s.to),
-                b.terms(s.token, s.to)
-            ));
-        }
-    }
-    let config = b.config2();
-    // I13: the transfers of section 6.
-    let most = match action {
-        "take" if margin_mode => Some(was.max_levels as usize + 5),
-        "take" | "payBack" => Some(was.max_levels as usize + 3),
-        "toMargin" | "toSpot" | "withdrawMargin" | "credit" => Some(2),
-        "poke" | "openMargin" | "setOpen" | "setParams" | "inProportion" => Some(0),
-        // Rule 18: the shares; 18b: the two payments and the burn; 18c: and the shares that return.
-        "exitPool" if config.open & part::QUEUE != 0 => Some(1),
-        "claimExit" => Some(3),
-        "cancelExit" => Some(4),
-        _ => None,
-    };
-    if let Some(most) = most.filter(|most| sent.len() > *most) {
-        faults.push(format!(
-            "I13: {action} sent {} transfers, at most {most}",
-            sent.len()
-        ));
+    fn word(s: &Sent) -> &str {
+        s.data.get("w").and_then(|w| w.as_str()).unwrap_or("")
     }
     // The market the step named: an argument, or `createMarket`'s result.
     let named = match action {
@@ -474,6 +548,200 @@ fn audit_step(
         _ => args.get("market").map(|m| num(m) as u32),
     }
     .filter(|id| *id != 0);
+    // K1, K1b and rule 14 look only at positions that owe, of the market the action names. COVERED: such a
+    // position's margin row that a transfer of a cover step left. LOOKED AT: one that a cover step or a look's
+    // repayment (M2: MARGIN -> POOL, `repay`) left.
+    let owed = |a: &tokens::Address| {
+        is(a, KIND_MARGIN)
+            && Some(a.tag.0 as u32) == named
+            && shares_of(&was.positions, a.beneficiary, a.tag.0 as u32) != [0, 0]
+    };
+    let covered =
+        |a: &tokens::Address| owed(a) && sent.iter().any(|s| s.from == *a && word(s) == "cover");
+    let looked = |a: &tokens::Address| {
+        owed(a)
+            && sent.iter().any(|s| {
+                s.from == *a && (word(s) == "cover" || (word(s) == "repay" && is(&s.to, KIND_POOL)))
+            })
+    };
+    for s in sent {
+        let text = format!(
+            "{} -> {} ({})",
+            address_text(&s.from),
+            address_text(&s.to),
+            word(s)
+        );
+        let (spot_row, margin) = (
+            is(&s.from, KIND_SPOT) || is(&s.to, KIND_SPOT),
+            is(&s.from, KIND_MARGIN) || is(&s.to, KIND_MARGIN),
+        );
+        // I10 (K5): a reward is a covered position's, to its sender's spot row.
+        let reward = word(s) == "reward" && covered(&s.from) && s.to == spot(EX, sender);
+        if word(s) == "reward" && !reward {
+            faults.push(format!(
+                "I10: a reward that is not a covered position's to the sender: {text}"
+            ));
+        }
+        // S2: a margin row is debited in its owner's own action; another's only by a look's repayment or by
+        // its own cover. I10: and paid only what its cover raised over its debt.
+        if is(&s.from, KIND_MARGIN) && s.from.beneficiary != sender {
+            let repays = word(s) == "repay" && looked(&s.from) && is(&s.to, KIND_POOL);
+            let covers = ["cover", "reward"].contains(&word(s)) && covered(&s.from);
+            if !repays && !covers {
+                faults.push(format!("S2: debited in an action of {sender}: {text}"));
+            }
+        } else if is(&s.to, KIND_MARGIN)
+            && s.to.beneficiary != sender
+            && !(word(s) == "cover" && covered(&s.to) && is(&s.from, KIND_POOL))
+        {
+            faults.push(format!("I10: paid in an action of {sender}: {text}"));
+        }
+        if !(reward || looked(&s.from) || looked(&s.to)) {
+            // I10: an action in margin mode names no spot row.
+            if margin_mode && spot_row {
+                faults.push(format!(
+                    "I10: a take in margin mode names a spot row: {text}"
+                ));
+            }
+            // I10: a margin row is named only by an action of its owner's margin account and by a take in margin mode.
+            if margin && !margin_mode && !OWN_MARGIN.contains(&action) {
+                faults.push(format!("I10: {action} names a margin row: {text}"));
+            }
+            // I10: nothing moves between a person's spot row and margin account but by rule 12.
+            if spot_row && margin && !["toMargin", "toSpot"].contains(&action) {
+                faults.push(format!(
+                    "I10: {action} moves between a spot row and a margin row: {text}"
+                ));
+            }
+        }
+        // D14: what `ex` pays into a margin row, it pays into a row on 0x25.
+        if is(&s.to, KIND_MARGIN) && b.terms(s.token, s.to) != TERMS_MARGIN {
+            faults.push(format!(
+                "D14: {} is on terms {}",
+                address_text(&s.to),
+                b.terms(s.token, s.to)
+            ));
+        }
+    }
+    // S2 and I10 by the rows: a margin row falls only in an action of `ex` its owner sent, and changes only in
+    // one that names its market; but a position looked at.
+    let markets: Vec<MarketRow> = was.pools.iter().map(|(m, _)| m.clone()).collect();
+    let rows = margins(b, &markets);
+    for ((a, id), had) in &was.margins {
+        let has = rows[&(*a, *id)];
+        let at = margin_row(EX, *a, *id);
+        if *had == has || looked(&at) {
+            continue;
+        }
+        if (has[0] < had[0] || has[1] < had[1]) && (own || *a != sender) {
+            faults.push(format!(
+                "S2: the margin row {} fell from {had:?} to {has:?} in {action} of {sender}",
+                address_text(&at)
+            ));
+        } else if !own && (*a != sender || Some(*id) != named) {
+            faults.push(format!(
+                "I10: the margin row {} went from {had:?} to {has:?} in {action} of {sender}",
+                address_text(&at)
+            ));
+        }
+    }
+    // I13: nothing is done for another's position, nor for a market the action does not name; but a position
+    // that owed in the market named may be looked at: then its debt shares do not rise, and its margin rows
+    // hold exactly what is counted (I9).
+    let positions = b.positions();
+    let mut keys: Vec<(AccountNumber, u32)> = was
+        .positions
+        .iter()
+        .chain(&positions)
+        .map(|p| (p.account, p.market))
+        .collect();
+    keys.sort_by_key(|k| (k.0.value, k.1));
+    keys.dedup();
+    for (a, id) in keys {
+        let row = |rows: &[PositionRow]| {
+            rows.iter()
+                .find(|p| p.account == a && p.market == id)
+                .cloned()
+        };
+        let (had, has) = (row(&was.positions), row(&positions));
+        if had == has || (a == sender && Some(id) == named) {
+            continue;
+        }
+        let (ds0, ds1) = (
+            shares_of(&was.positions, a, id),
+            shares_of(&positions, a, id),
+        );
+        if Some(id) != named || ds0 == [0, 0] {
+            faults.push(format!(
+                "I13: the position of {a} in market {id} changed in {action} of {sender}: {had:?} to {has:?}"
+            ));
+            continue;
+        }
+        if ds1[0] > ds0[0] || ds1[1] > ds0[1] {
+            faults.push(format!(
+                "I13: the debt shares of {a} in market {id} rose in {action} of {sender}: {ds0:?} to {ds1:?}"
+            ));
+        }
+        let held = has.map_or([0, 0], |p| [p.held_base, p.held_quote]);
+        if rows.get(&(a, id)) != Some(&held) {
+            faults.push(format!(
+                "I9: after a look at {a} in market {id} its margin rows hold {:?}, counted {held:?}",
+                rows.get(&(a, id))
+            ));
+        }
+    }
+    let config = b.config2();
+    // I13: the transfers of section 6. A cover step's are counted apart (a level's `repay` that names no order,
+    // `cover`, `reward`), and so are the repayments of the positions looked at; the rest is the action's own.
+    let of_cover = |s: &Sent| {
+        ["cover", "reward"].contains(&word(s))
+            || (word(s) == "repay" && is(&s.from, KIND_LEVEL) && s.data.get("o").is_none())
+    };
+    let of_look =
+        |s: &Sent| word(s) == "repay" && is(&s.from, KIND_MARGIN) && s.from.beneficiary != sender;
+    let covers = sent.iter().filter(|s| of_cover(s)).count();
+    let its_own = sent.iter().filter(|s| !of_cover(s) && !of_look(s)).count();
+    let most = match action {
+        "take" if margin_mode => Some(was.max_levels as usize + 5),
+        "take" => Some(was.max_levels as usize + 3),
+        "payBack" => Some(was.max_levels as usize + 4),
+        "toMargin" | "toSpot" | "withdrawMargin" | "credit" => Some(2),
+        "poke" | "openMargin" | "setOpen" | "setParams" | "inProportion" | "cover" => Some(0),
+        // Rule 18: the shares; 18b: the two payments and the burn; 18c: and the shares that return.
+        "exitPool" if config.open & part::QUEUE != 0 => Some(1),
+        "claimExit" => Some(3),
+        "cancelExit" => Some(4),
+        _ => None,
+    };
+    if let Some(most) = most.filter(|most| its_own > *most) {
+        faults.push(format!(
+            "I13: {action} sent {its_own} transfers of its own, at most {most}"
+        ));
+    }
+    // K1 makes at most `covers_per_action` steps in an action (the clock's and the action's share the count),
+    // rule 14 as many as it was asked for where that is more; a step sends at most `Lc` out of levels, one
+    // to PAID, one to the pool's row, what it raised over the debt, and its reward.
+    let steps = named
+        .and_then(|id| was.pools.iter().position(|(m, _)| m.id == id))
+        .and_then(|i| was.params[i])
+        .filter(|_| config.open & part::COVER != 0 && STEPS_CLOCK.contains(&action))
+        .map_or((0, 0), |p| {
+            let asked = if action == "cover" {
+                arg(args, "max") as usize
+            } else {
+                0
+            };
+            (
+                asked.max(p.coversPerAction as usize),
+                p.coverLevelsMax as usize + 4,
+            )
+        });
+    if covers > steps.0 * steps.1 {
+        faults.push(format!(
+            "I13: {action} sent {covers} transfers of cover steps; at most {} steps of {} each",
+            steps.0, steps.1
+        ));
+    }
     for (i, (m, pool)) in was.pools.iter().enumerate() {
         let (clock, now) = (b.clock(m.id), b.pool(m.id));
         // C1: once per market and block time, by an action that names the market, and by no other.
@@ -491,15 +759,193 @@ fn audit_step(
                 m.id, was.clocks[i]
             ));
         }
+        // The seconds the market's clock advanced by.
+        let dt = match (&was.clocks[i], &clock) {
+            (Some(c0), Some(c1)) if c1.time > c0.time => c1.time - c0.time,
+            _ => 0,
+        };
+        let debts = b.debts(m.id);
+        let tokens = [m.base, m.quote];
+        for t in 0..2 {
+            let (d0, d1) = (&was.debts[i][t], &debts[t]);
+            if named != Some(m.id) {
+                if d0 != d1 {
+                    faults.push(format!(
+                        "I13: what is owed of token {t} of market {} changed in an action that named {named:?}: {d0:?} to {d1:?}",
+                        m.id
+                    ));
+                }
+                continue;
+            }
+            // C3 and its gate: the rate and `stepped` move only in a clock step that advanced, only while
+            // BORROW is open; `stepped` never goes back, passes the clock, nor starts before BORROW opened.
+            let borrow = config.open & part::BORROW != 0;
+            if (d0.rate, d0.stepped) != (d1.rate, d1.stepped) && !(dt > 0 && borrow) {
+                faults.push(format!(
+                    "C3 market {} token {t}: the rate went from {} (stepped {}) to {} (stepped {}) with BORROW closed, or without a clock step",
+                    m.id, d0.rate, d0.stepped, d1.rate, d1.stepped
+                ));
+            }
+            if d1.stepped < d0.stepped
+                || clock.as_ref().is_some_and(|c| d1.stepped > c.time)
+                || (d1.stepped != d0.stepped && d1.stepped < config.borrow_since)
+            {
+                faults.push(format!(
+                    "C3 market {} token {t}: `stepped` went from {} to {} (BORROW open since {})",
+                    m.id, d0.stepped, d1.stepped, config.borrow_since
+                ));
+            }
+            // I7: `SD` changes only by C4 (up, by no more than the rate gives), a borrow (up) and a
+            // repayment (down, by no more than was repaid: a look's and the sender's own M2, what a
+            // `payBack` says it repaid, and for a covered position no more than it owed).
+            let rate = if borrow && d0.stepped < config.borrow_since {
+                was.params[i].map_or(0, |p| p.rateInitialPpm)
+            } else {
+                d0.rate
+            };
+            let interest = match was.params[i] {
+                Some(p) if dt > 0 => {
+                    ex_model::debt::interest(d0.sd, rate, dt, p.accrueMax, d0.icarry).0
+                }
+                _ => 0,
+            };
+            let sum = |what: &str, from_pool: bool| {
+                sent.iter()
+                    .filter(|s| {
+                        s.token == tokens[t]
+                            && word(s) == what
+                            && is(&s.from, KIND_POOL) == from_pool
+                            && (is(&s.from, KIND_MARGIN) || is(&s.to, KIND_MARGIN))
+                    })
+                    .map(|s| s.amount as u128)
+                    .sum::<u128>()
+            };
+            let borrowed = sum("borrow", true);
+            let covered_owed: u128 = was
+                .positions
+                .iter()
+                .filter(|p| p.market == m.id && covered(&margin_row(EX, p.account, m.id)))
+                .map(|p| {
+                    debt_of(
+                        [p.ds_base, p.ds_quote][t],
+                        d0.sd.saturating_add(interest),
+                        d0.ds,
+                    ) as u128
+                })
+                .sum();
+            let paid_back = if action == "payBack" && shares_of(&was.positions, sender, m.id)[t] > 0
+            {
+                result.get("repaid").map_or(0, num) as u128
+            } else {
+                0
+            };
+            let most = d0.sd as u128 + interest as u128 + borrowed;
+            let least = (d0.sd as u128 + borrowed)
+                .saturating_sub(sum("repay", false) + covered_owed + paid_back);
+            if (d1.sd as u128) > most || (d1.sd as u128) < least {
+                faults.push(format!(
+                    "I7 market {} token {t}: SD went from {} to {}; interest at most {interest}, borrowed {borrowed}, repaid at most {}",
+                    m.id,
+                    d0.sd,
+                    d1.sd,
+                    d0.sd as u128 + borrowed - least
+                ));
+            }
+            // I8's first sentence as it holds: no action leaves the reserve further under what is lent
+            // than it was, but by its clock step's interest and, for each cover step, what the step raised
+            // over the debt and the rounding of its repayment (two atoms).
+            let (r0, r1) = ([pool.x, pool.y][t], [now.x, now.y][t]);
+            if r1 < d1.sd {
+                let over: u64 = sent
+                    .iter()
+                    .filter(|s| {
+                        word(s) == "cover" && s.token == tokens[t] && is(&s.from, KIND_POOL)
+                    })
+                    .map(|s| s.amount)
+                    .sum();
+                let made = sent
+                    .iter()
+                    .filter(|s| {
+                        word(s) == "cover" && s.token == tokens[1 - t] && is(&s.to, KIND_POOL)
+                    })
+                    .count() as u64;
+                let most = d0.sd.saturating_sub(r0) + interest + over + 2 * made;
+                if d1.sd - r1 > most {
+                    faults.push(format!(
+                        "I8 market {} token {t}: the reserve {r1} is under what is lent, {}, by more than it was with the clock step's interest and the covers' rounding ({most})",
+                        m.id, d1.sd
+                    ));
+                }
+            }
+        }
         if ["take", "placeLimit", "enterPool"].contains(&action) {
             // I6: X * Y never falls in a take.
             if action == "take" && (now.x as u128 * now.y as u128) < pool.x as u128 * pool.y as u128
             {
                 faults.push(format!("I6 market {}: X * Y fell in a take", m.id));
             }
+            // I14: but a cover's legs are not bounded by the band (K4), and the action's own legs
+            // begin where the covers left the pool.
             let speed = b.params(m.id).map_or(0, |p| p.speedPpm);
-            if let Some(c) = clock.filter(|_| config.open & part::BAND != 0 && speed != 0) {
+            if let Some(c) =
+                clock.filter(|_| config.open & part::BAND != 0 && speed != 0 && covers == 0)
+            {
                 faults.extend(band_fault(m, pool, &now, c.slow, speed));
+            }
+        }
+        // I16: no default, after every step of a run whose parameters keep rule 21's tie (a state made
+        // by hand is promised it by nobody).
+        if tied {
+            faults.extend(no_default(b, m, &rows));
+        }
+        // RULE 15 AND I17: no action leaves its sender's position weaker untested. With `C`, `C'` the margin
+        // row's balance of the collateral before and after, `D'` what the position owes after, and `D` what
+        // the shares it had before are worth at the share price after, it is WEAKER when `C' * D < C * D'`:
+        // never after a `payBack`; after another action only if it took more debt and meets the creation
+        // test, or is inside its line. (A position a cover step of this action covered is left out.)
+        let (ds0, ds1) = (
+            shares_of(&was.positions, sender, m.id),
+            shares_of(&positions, sender, m.id),
+        );
+        let (c0, c1) = (
+            was.margins.get(&(sender, m.id)).copied().unwrap_or([0, 0]),
+            rows.get(&(sender, m.id)).copied().unwrap_or([0, 0]),
+        );
+        let held = positions
+            .iter()
+            .find(|p| p.account == sender && p.market == m.id)
+            .map_or([0, 0], |p| [p.held_base, p.held_quote]);
+        for t in 0..2 {
+            if ds1[t] == 0 || covered(&margin_row(EX, sender, m.id)) {
+                continue;
+            }
+            let (d, d1) = (
+                debt_of(ds0[t], debts[t].sd, debts[t].ds),
+                debt_of(ds1[t], debts[t].sd, debts[t].ds),
+            );
+            if w(c1[1 - t]).mul(w(d)) >= w(c0[1 - t]).mul(w(d1)) {
+                continue;
+            }
+            let figures = format!(
+                "{sender} in market {}, token {t}: collateral {} -> {}, debt {d} -> {d1} (at the share price after)",
+                m.id,
+                c0[1 - t],
+                c1[1 - t]
+            );
+            if action == "payBack" {
+                faults.push(format!(
+                    "rule 15: a repayment left its sender weaker: {figures}"
+                ));
+                continue;
+            }
+            let ff = b.params(m.id).map_or(0, |p| p.maintenanceMarginPpm) as u64
+                + m.fee_ppm as u64
+                + b.params(m.id).map_or(0, |p| p.penaltyPpm) as u64;
+            let borrowed = ds1[t] > ds0[t] && creation(b, m, t, held[1 - t], d1);
+            if !borrowed && !line_of(b, m, t, ff, false).inside(held[1 - t], d1, 0) {
+                faults.push(format!(
+                    "I17: {action} left its sender weaker with no margin test passed after it: {figures}"
+                ));
             }
         }
     }
@@ -544,6 +990,28 @@ fn unshifted(run: &Run, e: &Value, blocks: &[(u32, u64)]) -> Value {
             *q = json!(seq_of(num(q), blocks).to_string());
         }
         "poolChanged" => time(&mut e["fields"][6]),
+        // 7, 13, 18, 19: the token is the vector's number of it.
+        "debtChanged" => {
+            for i in [5, 6, 14] {
+                time(&mut e["fields"][i]);
+            }
+            let t = &mut e["fields"][1];
+            *t = json!(run.named(num(t) as u32));
+        }
+        "covered" => {
+            time(&mut e["fields"][5]);
+            let t = &mut e["fields"][1];
+            *t = json!(run.named(num(t) as u32));
+        }
+        "coverShort" => {
+            time(&mut e["fields"][3]);
+            let t = &mut e["fields"][1];
+            *t = json!(run.named(num(t) as u32));
+        }
+        "coversFirst" => {
+            let t = &mut e["fields"][3];
+            *t = json!(run.named(num(t) as u32));
+        }
         "clockChanged" => time(&mut e["fields"][2]),
         "queueChanged" => time(&mut e["fields"][7]),
         "openChanged" => time(&mut e["fields"][2]),
@@ -576,13 +1044,55 @@ pub fn run(chain: Chain, vector: &Value) -> Result<Tally, String> {
     played(chain, &vector).map_err(|why| format!("{why}\n  ({})", people.legend()))
 }
 
+/// Whether a vector's `config` says `name: true`.
+fn flag(config: &Value, name: &str) -> bool {
+    config.get(name).and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// A vector's `config.byHand`: its parameters are past rule 21's tie, so
+/// no action can make them the defaults. THE TESTER WRITES THE ROW,
+/// between blocks, with the tree's coders (as `measure2` writes the exit
+/// queue's rows): the service's own row of the parts and the defaults
+/// with the defaults replaced.
+fn defaults_by_hand(b: &mut Bench, params: MarginParams) {
+    b.chain.finish_block();
+    let status: StatusRow = b
+        .chain
+        .kv_get(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("the status row");
+    let head = status.head.expect("a head block").blockId;
+    let reference = b
+        .chain
+        .delta_ref(&head)
+        .expect("the head's entry names its state delta");
+    let row = crate::tables::Config2Row {
+        defaults: params,
+        ..b.config2()
+    };
+    let mut key = psio::to_key(&(EX, crate::tables::Config2Table::TABLE_INDEX));
+    key.extend_from_slice(&psio::to_key(&0u8));
+    key.extend_from_slice(&psio::to_key(&()));
+    b.chain
+        .kv_put_bytes(DbId::Service, &key, &psio::to_pssz(&row));
+    b.chain.commit_state_with_delta(&reference);
+    assert_eq!(
+        b.config2().defaults,
+        params,
+        "the defaults set by hand are not what the chain reads"
+    );
+}
+
 fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
     let mut run = setup(chain, vector)?;
     let config = &vector["config"];
     // Before step 0: the defaults new markets start with, then the parts.
+    let tied = !flag(config, "byHand");
     if let Some(p) = config.get("params") {
         let params = params_over(p, MarginParams::DEFAULTS)?;
-        if let Some(e) = crate::Wrapper::push_from(&run.b.chain, EX)
+        if !tied {
+            defaults_by_hand(&mut run.b, params);
+        } else if let Some(e) = crate::Wrapper::push_from(&run.b.chain, EX)
             .setParams(0, params)
             .trace
             .error_text()
@@ -722,7 +1232,7 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
             }
             // THE AUDITS, before the outcome is compared: what must hold whatever the vector says.
             let faults = audit_step(
-                &run.b, &was, sender, action, args, &result, &sent, block_time,
+                &run.b, &was, sender, action, args, &result, &sent, block_time, tied,
             );
             if !faults.is_empty() {
                 return Err(words(&format!("the audit: {faults:#?}")));
@@ -994,6 +1504,24 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
                 json!({ "public": { "market": { "params": serde_json::to_value(p).unwrap() } } }),
             ));
         }
+        if query.contains("debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning { m x } weakest { collateral shares } }") {
+            // The two rows, base then quote, and the first entry of the weakest index of each. (`lost`: the
+            // service books no loss; `earning`: nobody earns in a build without lend orders.)
+            let m = b.market(id);
+            let unshift = |t: u32| if t >= SHIFT { t - SHIFT } else { t };
+            let rows: Vec<Value> = b.debts(id).iter().enumerate().map(|(t, d)| {
+                let weakest = b.weakest(id, t as u8).map(|p| {
+                    let (c, ds) = if t == 0 { (p.held_quote, p.ds_base) } else { (p.held_base, p.ds_quote) };
+                    json!({ "collateral": c.to_string(), "shares": ds.to_string() })
+                });
+                json!({
+                    "token": run.named([m.base, m.quote][t]), "debt": d.sd.to_string(), "shares": d.ds.to_string(), "ratePpm": d.rate,
+                    "stepped": unshift(d.stepped), "noticeUntil": unshift(d.notice_until), "acc": d.a.to_string(), "lendIn": d.lin.to_string(),
+                    "owed": d.owed.to_string(), "lost": "0", "earning": Value::Null, "weakest": weakest
+                })
+            }).collect();
+            return Some(Ok(json!({ "public": { "market": { "debt": rows } } })));
+        }
         if query.contains("queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } }") {
             // The market's row, and the generations its own list of the live ones names, each by its key.
             let q = b.queue(id);
@@ -1049,7 +1577,16 @@ fn u256(v: &psio::pssz::Uint256) -> String {
 
 /// Plays one stage 2 vector file, or says why it is not played.
 pub fn play(name: &str, vector: &Value) {
-    if let Some(why) = vector.get("modelOnly").and_then(|w| w.as_str()) {
+    // A vector whose parameters were put into the state BY HAND is the model's alone (K6 and K5's cap are
+    // not the service's), but where it says `noBooking`: there the model runs THE SERVICE'S RULE (K1 leaves
+    // outside what it cannot cover in full, event 19), and the tester writes the defaults as the model's
+    // script did.
+    let by_hand = flag(&vector["config"], "byHand") && flag(&vector["config"], "noBooking");
+    if let Some(why) = vector
+        .get("modelOnly")
+        .and_then(|w| w.as_str())
+        .filter(|_| !by_hand)
+    {
         println!("vector {name}: NOT PLAYED, model only: {why}");
         return;
     }

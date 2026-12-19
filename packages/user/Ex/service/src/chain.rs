@@ -220,6 +220,23 @@ impl World for OnChain {
         row.map(|r| r.rank)
     }
 
+    fn best_beyond(&mut self, market: u32, side: u8, rank: u32) -> Option<u32> {
+        let table = BookTable::new();
+        let index = table.get_index_pk();
+        let row = if side == crate::math::BID {
+            index
+                .range((market, side, 0)..(market, side, rank))
+                .next_back()
+        } else if rank == u32::MAX {
+            None
+        } else {
+            index
+                .range((market, side, rank + 1)..=(market, side, u32::MAX))
+                .next()
+        };
+        row.map(|r| r.rank)
+    }
+
     fn order(&mut self, id: u64) -> Option<OrderRow> {
         OrderTable::new().get_index_pk().get(&id)
     }
@@ -278,6 +295,20 @@ impl World for OnChain {
         if let Some(p) = table.get_index_pk().get(&(account, market)) {
             table.remove(&p);
         }
+    }
+
+    fn weak(&mut self, market: u32, t: u8, skip: u32) -> Option<PositionRow> {
+        let (first, last) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+        PositionTable::new()
+            .get_index::<(u32, u8, u128, AccountNumber)>(1)
+            .range((market, t, 0, first)..=(market, t, u128::MAX, last))
+            .nth(skip as usize)
+    }
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> {
+        DebtTable::new().get_index_pk().get(&(market, t))
+    }
+    fn put_debt(&mut self, d: &DebtRow) {
+        DebtTable::new().put(d).unwrap();
     }
 
     fn queue(&mut self, market: u32) -> Option<QueueRow> {
@@ -502,6 +533,81 @@ impl World for OnChain {
                     ui::POSITION_CHANGED,
                     &psio::to_pssz(&e),
                 );
+            }
+            Event::DebtChanged(d, token, weak, time) => {
+                let earn = crate::math::Price::from_rank(d.earn_edge);
+                let e = ui::DebtChanged {
+                    market: d.market,
+                    token,
+                    debt: d.sd,
+                    shares: d.ds,
+                    ratePpm: d.rate,
+                    stepped: d.stepped,
+                    noticeUntil: d.notice_until,
+                    acc: d.a,
+                    lendIn: d.lin,
+                    owed: d.owed,
+                    earnM: if d.earn_edge == 0 { 0 } else { earn.m as u32 },
+                    earnX: if d.earn_edge == 0 { 0 } else { earn.x },
+                    weakC: weak.0,
+                    weakS: weak.1,
+                    time,
+                };
+                stream(&Audience::Public, ui::DEBT_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::Covered {
+                market,
+                token,
+                sold,
+                raised,
+                penalty,
+                time,
+            } => {
+                let e = ui::Covered {
+                    market,
+                    token,
+                    sold,
+                    raised,
+                    penalty,
+                    time,
+                };
+                stream(&Audience::Public, ui::COVERED, &psio::to_pssz(&e));
+            }
+            Event::CoversFirst {
+                account,
+                market,
+                action,
+                token,
+                amount,
+            } => {
+                let e = ui::CoversFirst {
+                    account,
+                    market,
+                    action,
+                    token,
+                    amount,
+                    order: 0,
+                };
+                // To the sender only.
+                stream(
+                    &Audience::of(&[account.value]),
+                    ui::COVERS_FIRST,
+                    &psio::to_pssz(&e),
+                );
+            }
+            Event::CoverShort {
+                market,
+                token,
+                short,
+                time,
+            } => {
+                let e = ui::CoverShort {
+                    market,
+                    token,
+                    short,
+                    time,
+                };
+                stream(&Audience::Public, ui::COVER_SHORT, &psio::to_pssz(&e));
             }
             Event::ParamsChanged(market, params) => {
                 stream(

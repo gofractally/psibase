@@ -443,6 +443,41 @@ pub fn sell_pool_leg(x: u64, y: u64, left: u64, bound: Bound) -> u64 {
     largest(hi, |dx| sell_fits(x, y, dx, bound))
 }
 
+/// K4's sale (and rule 15's): the pool leg of a SELL that is to raise
+/// quote: the largest `dx <= cap` that leaves `y >= MINY`, the pool not
+/// cheaper than every bound, and `more(dx, dy)`.
+pub fn sale_sell_leg(
+    x: u64,
+    y: u64,
+    cap: u64,
+    bounds: &[Bound],
+    more: impl Fn(u64, u64) -> bool,
+) -> u64 {
+    let hi = cap.min(u64::MAX - x);
+    largest(hi, |dx| {
+        sell_fits(x, y, dx, Bound::None)
+            && bounds.iter().all(|b| sell_fits(x, y, dx, *b))
+            && more(dx, sell_proceeds(x, y, dx))
+    })
+}
+
+/// The pool leg of a BUY of at most `cap` base: the largest `dx <= cap`,
+/// `dx <= x - minx`, after which the pool is not dearer than every bound
+/// and `more(dx, dy)` holds.
+pub fn sale_buy_leg(
+    x: u64,
+    y: u64,
+    cap: u64,
+    minx: u64,
+    bounds: &[Bound],
+    more: impl Fn(u64, u128) -> bool,
+) -> u64 {
+    let hi = cap.min(x.saturating_sub(minx));
+    largest(hi, |dx| {
+        bounds.iter().all(|b| buy_fits(x, y, dx, *b)) && more(dx, buy_cost(x, y, dx))
+    })
+}
+
 /// TS: the pool is CHEAPER than a level's price when `quote_floor(X, P) > Y`.
 pub fn pool_cheaper_than(x: u64, y: u64, p: Price) -> bool {
     quote_floor_wide(x, p) > y as u128
@@ -528,33 +563,49 @@ pub fn ref_reserves(x: u64, y: u64, slow: i64) -> (u64, u64) {
 /// 9b, THE BAND: one more bound on a pool leg, beside rule 9's own. The
 /// reference reserves are read from the pool as it stands BEFORE the leg.
 /// `None`: no price bound (the part BAND is closed, or `speed_ppm` is 0).
-/// (9b's second bound, `R[t] >= SD[t]`, comes with the debt, 2c.)
+/// 9b's SECOND BOUND (I8): `sd`, what the pool has lent of base and of
+/// quote; a pool leg never pays a token out below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Band {
     rr: Option<(u64, u64)>,
     speed: u32,
+    sd: (u64, u64),
 }
 
 impl Band {
-    pub const NONE: Band = Band { rr: None, speed: 0 };
+    pub const NONE: Band = Band {
+        rr: None,
+        speed: 0,
+        sd: (0, 0),
+    };
 
     /// The band of a pool standing at `(x, y)` with the average `slow`.
     pub fn of(x: u64, y: u64, slow: i64, speed_ppm: u32) -> Band {
         Band {
             rr: Some(ref_reserves(x, y, slow)),
             speed: speed_ppm,
+            sd: (0, 0),
         }
+    }
+
+    /// The same band over a pool that has lent `sd` (base, quote).
+    pub fn lent(self, sd: (u64, u64)) -> Band {
+        Band { sd, ..self }
     }
 
     /// Whether it can cut a leg at all.
     pub fn bounds(&self) -> bool {
-        self.rr.is_some()
+        self.rr.is_some() || self.sd != (0, 0)
     }
 
     /// After a BUY of `dx` (`dx < x`) the pool is not dearer than the
     /// band's upper edge:
     /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`.
     pub fn buy_fits(&self, x: u64, y: u64, dx: u64) -> bool {
+        // What is left of the base is what the pool has lent, or more.
+        if x - dx < self.sd.0 {
+            return false;
+        }
         let Some((rb, rq)) = self.rr else { return true };
         let after = y as u128 + buy_cost(x, y, dx);
         cmp_mul(
@@ -569,6 +620,10 @@ impl Band {
     /// edge: `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`
     /// (a speed of the whole price or more: no lower edge).
     pub fn sell_fits(&self, x: u64, y: u64, dx: u64) -> bool {
+        // What is left of the quote is what the pool has lent, or more.
+        if y - sell_proceeds(x, y, dx) < self.sd.1 {
+            return false;
+        }
         let Some((rb, rq)) = self.rr else { return true };
         let rest = (y - sell_proceeds(x, y, dx)) as u128;
         cmp_mul(

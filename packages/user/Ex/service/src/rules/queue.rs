@@ -209,6 +209,29 @@ pub struct Held {
     exit: Option<(Option<ExitRow>, Option<ExitRow>)>,
 }
 
+impl Held {
+    /// The rows as the action has them now, written into a trial's world.
+    pub(super) fn copy_to(&self, w: &mut dyn World) {
+        if let Some((_, now)) = &self.row {
+            w.put_queue(now);
+        }
+        for (was, is) in self.gens.values() {
+            match (was, is) {
+                (_, Some(row)) => w.put_qgen(row),
+                (Some(row), None) => w.del_qgen(row),
+                (None, None) => {}
+            }
+        }
+        if let Some((was, is)) = &self.exit {
+            match (was, is) {
+                (_, Some(row)) => w.put_exit(row),
+                (Some(row), None) => w.del_exit(row),
+                (None, None) => {}
+            }
+        }
+    }
+}
+
 impl<'a, W_: World> Act<'a, W_> {
     /// The market's queue row as the action has it (a copy: [`Act::set_queue`] puts it back).
     fn queue(&mut self) -> QueueRow {
@@ -333,11 +356,20 @@ impl<'a, W_: World> Act<'a, W_> {
                 }
             }
         };
-        // The most that leaves the reserves at their floors (what is cut waits; it is not lost).
+        // The most that leaves the reserves at their floors, and what is
+        // lent within the debt limit of each (`SD[t] * 1,000,000 <=
+        // debt_limit_ppm * R[t]`, as a borrow keeps to). What is cut
+        // waits; it is not lost.
         let part = |a: u64, k: u64| math::mul_div_floor64(a, k, t) as u64;
         let minx = math::minx(self.m.bp);
+        let sd = [self.debt[0].sd as u128, self.debt[1].sd as u128];
+        let limit = self.params.debtLimitPpm as u128;
         n = math::largest(n, |n| {
-            x - part(x, n) >= minx && y - part(y, n) >= math::MINY
+            let (xr, yr) = (x - part(x, n), y - part(y, n));
+            xr >= minx
+                && yr >= math::MINY
+                && sd[0] * 1_000_000 <= limit * xr as u128
+                && sd[1] * 1_000_000 <= limit * yr as u128
         });
         if n == 0 {
             self.set_queue(q);

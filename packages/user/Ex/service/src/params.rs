@@ -20,10 +20,11 @@ pub mod part {
     pub const REST: u32 = 512;
     /// Never cleared once set.
     pub const KEPT: u32 = MARGIN | BAND | COVER | QUEUE;
-    /// WHAT THIS BUILD CONTAINS: 2a (the margin account, no debt), 2b
-    /// (the clock and the band) and 2f (the exit queue). Any other bit is
-    /// `not built`, so BORROW cannot open: 2c and 2d are not here.
-    pub const BUILT: u32 = MARGIN | BAND | QUEUE;
+    /// WHAT THIS BUILD CONTAINS: 2a (the margin account), 2b (the clock
+    /// and the band), 2c (the debt), 2d (the covers) and 2f (the exit
+    /// queue). Any other bit is `not built`: lend orders (2e) and what
+    /// comes after the queue are not here.
+    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | QUEUE;
 }
 
 pub const PPM: u32 = 1_000_000;

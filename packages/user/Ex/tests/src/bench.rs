@@ -695,12 +695,36 @@ impl Bench {
         let at = crate::rules::margin_row(EX, account, m.id);
         [self.at(m.base, at), self.at(m.quote, at)]
     }
+    /// What is owed of the two tokens of a market (base, quote). A market
+    /// without the rows (made before the build that has them, and not yet
+    /// stepped) owes nothing.
+    pub fn debts(&self, market: u32) -> [DebtRow; 2] {
+        let table = self.chain.open::<DebtRow, DebtTable>();
+        [0u8, 1].map(|t| {
+            table
+                .get_index_pk()
+                .get(&(market, t))
+                .unwrap_or(crate::rules::debt::no_debt(market, t))
+        })
+    }
+    /// The first entry of the weakest index for a market and the place of
+    /// a token (0 base, 1 quote): what the service reads as `weakest(t)`.
+    pub fn weakest(&self, market: u32, t: u8) -> Option<PositionRow> {
+        let (first, last) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+        self.chain
+            .open::<PositionRow, PositionTable>()
+            .get_index::<(u32, u8, u128, AccountNumber)>(1)
+            .range((market, t, 0, first)..=(market, t, u128::MAX, last))
+            .next()
+    }
 
     /// THE AUDIT OF STAGE 2's ROWS (`actions-2.md` section 2), as far as
     /// this build goes. I9: a margin row holds at least what `ex` has
-    /// counted of it. D14: a margin row that exists is on 0x25. I7 and
-    /// I15 in a build without debt and lending: no position has debt
-    /// shares or lend orders.
+    /// counted of it. D14: a margin row that exists is on 0x25. I7: the
+    /// debt shares of a market's positions against its debt rows, one
+    /// token owed at most, none of it held; and the weakest index against
+    /// a walk over every position. I15 in a build without lending: no
+    /// position has lend orders.
     pub fn audit2(&self) -> Vec<String> {
         let mut faults = Vec::new();
         let markets: BTreeMap<u32, MarketRow> =
@@ -717,8 +741,23 @@ impl Bench {
                     p.account, p.market, p.held_base, p.held_quote
                 ));
             }
-            if (p.ds_base, p.ds_quote, p.lend_orders) != (0, 0, 0) {
-                faults.push(format!("a build without debt and lending has a position with debt shares or lend orders: {p:?}"));
+            if p.lend_orders != 0 {
+                faults.push(format!(
+                    "a build without lending has a position with lend orders: {p:?}"
+                ));
+            }
+            // I7: a position owes one token at most, and holds none of the token it owes (M2).
+            if p.ds_base > 0 && p.ds_quote > 0 {
+                faults.push(format!(
+                    "I7: {} owes both tokens of market {}",
+                    p.account, p.market
+                ));
+            }
+            if (p.ds_base > 0 && p.held_base > 0) || (p.ds_quote > 0 && p.held_quote > 0) {
+                faults.push(format!(
+                    "I7 (M2): {} holds the token it owes in market {}: {p:?}",
+                    p.account, p.market
+                ));
             }
             if (
                 p.held_base,
@@ -743,6 +782,44 @@ impl Bench {
                             row.terms.0
                         ));
                     }
+                }
+            }
+        }
+        // I7: `DS` is the positions' debt shares, and there is debt exactly where there are shares. THE WEAKEST
+        // INDEX: its first entry of a token is the position a walk over every position finds, by the collateral
+        // a debt share (the model's `rkey`) and then the account number.
+        let positions = self.positions();
+        for m in markets.values() {
+            let debts = self.debts(m.id);
+            for t in 0..2usize {
+                let owing: Vec<(u128, AccountNumber, u128)> = positions
+                    .iter()
+                    .filter(|p| p.market == m.id)
+                    .map(|p| {
+                        let (ds, c) = if t == 0 {
+                            (p.ds_base, p.held_quote)
+                        } else {
+                            (p.ds_quote, p.held_base)
+                        };
+                        (ex_model::debt::rkey(c, ds), p.account, ds)
+                    })
+                    .filter(|(_, _, ds)| *ds > 0)
+                    .collect();
+                let shares: u128 = owing.iter().map(|o| o.2).sum();
+                let d = &debts[t];
+                if shares != d.ds || (d.ds > 0) != (d.sd > 0) {
+                    faults.push(format!(
+                        "I7 market {} token {t}: SD {} with DS {}; the positions hold {shares} debt shares",
+                        m.id, d.sd, d.ds
+                    ));
+                }
+                let walked = owing.iter().min_by_key(|o| (o.0, o.1.value)).map(|o| o.1);
+                let indexed = self.weakest(m.id, t as u8).map(|p| p.account);
+                if walked != indexed {
+                    faults.push(format!(
+                        "the weakest index, market {} token {t}: its first entry is {indexed:?}; a walk over the positions finds {walked:?}",
+                        m.id
+                    ));
                 }
             }
         }
@@ -863,11 +940,12 @@ impl Bench {
         for m in self.markets() {
             out += &format!("{:?}\n", self.pool(m.id));
             out += &format!(
-                "{:?}\n{:?}\n{:?}\n{:?}\n",
+                "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n",
                 self.params(m.id),
                 self.clock(m.id),
                 self.queue(m.id),
-                self.qgens(m.id)
+                self.qgens(m.id),
+                self.debts(m.id)
             );
         }
         out += &format!(
@@ -895,14 +973,17 @@ impl Bench {
             let (due, retired) = self
                 .queue(m.id)
                 .map_or(((0, 0), 0), |q| ((q.due_base, q.due_quote), q.retired));
-            // I1' (replaces I1): the pool's rows are reserve plus pot plus what leavers may still claim.
+            // I1' (replaces I1): the pool's rows are reserve plus pot plus what leavers may still claim, less what is lent.
             let (has_base, has_quote) = (
                 self.at(m.base, pool_row(EX, m.id)),
                 self.at(m.quote, pool_row(EX, m.id)),
             );
-            if has_base != p.x + p.fx + due.0 || has_quote != p.y + p.fy + due.1 {
+            // What is lent is not in the row: `R + F - SD + EXITDUE` (OWED and LOST are 0 in this build).
+            let lent = self.debts(m.id).map(|d| d.sd);
+            if has_base + lent[0] != p.x + p.fx + due.0 || has_quote + lent[1] != p.y + p.fy + due.1
+            {
                 faults.push(format!(
-                    "I1' market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
+                    "I1' market {}: POOL holds ({has_base}, {has_quote}) and has lent {lent:?}; the figures say ({}, {})",
                     m.id,
                     p.x + p.fx + due.0,
                     p.y + p.fy + due.1

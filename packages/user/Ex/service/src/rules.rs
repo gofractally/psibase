@@ -23,7 +23,9 @@
 //!   the queue in place of rule 5.
 //! Stage 2's own actions are in [`two`].
 
+pub mod debt;
 pub mod queue;
+pub mod trial;
 pub mod two;
 
 use crate::math::{self, Band, Bound, Price, Ratio, ASK, BID};
@@ -162,6 +164,10 @@ impl Leg {
             "exit" => "Pool exit",
             "dust" => "Rounding to the pool",
             "move" => "Margin transfer",
+            "borrow" => "Margin borrow",
+            "repay" => "Margin repayment",
+            "cover" => "Margin cover",
+            "reward" => "Cover reward",
             _ => "",
         }
     }
@@ -219,6 +225,33 @@ pub enum Event {
     /// 14, to the account only: its request to leave (all zero but the
     /// generation: gone).
     ExitChanged(ExitRow),
+    /// 7: what is owed of a token (its id) as the action left it, with
+    /// the weakest position's collateral and debt shares, and the time.
+    DebtChanged(DebtRow, u32, (u64, u128), u32),
+    /// 13: a cover step.
+    Covered {
+        market: u32,
+        token: u32,
+        sold: u64,
+        raised: u64,
+        penalty: u64,
+        time: u32,
+    },
+    /// 18, to the sender only: `action` 1 `toSpot`, 2 `withdrawMargin`.
+    CoversFirst {
+        account: AccountNumber,
+        market: u32,
+        action: u8,
+        token: u32,
+        amount: u64,
+    },
+    /// 19.
+    CoverShort {
+        market: u32,
+        token: u32,
+        short: u64,
+        time: u32,
+    },
 }
 
 pub trait World {
@@ -252,6 +285,10 @@ pub trait World {
     fn book_del(&mut self, market: u32, side: u8, rank: u32);
     /// The best level of a side: the highest bid, the lowest ask.
     fn best(&mut self, market: u32, side: u8) -> Option<u32>;
+    /// The best level of a side that is WORSE than `rank` (a bid under it,
+    /// an ask over it). Only a trial asks: it reads past a level it has
+    /// itself taken away ([`trial::Trial`]).
+    fn best_beyond(&mut self, market: u32, side: u8, rank: u32) -> Option<u32>;
 
     fn order(&mut self, id: u64) -> Option<OrderRow>;
     fn put_order(&mut self, o: &OrderRow);
@@ -272,6 +309,14 @@ pub trait World {
     fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow>;
     fn put_position(&mut self, p: &PositionRow);
     fn del_position(&mut self, account: AccountNumber, market: u32);
+    /// THE WEAKEST INDEX: among the positions of a market that owe the
+    /// token at place `t`, weakest first (the collateral a debt share,
+    /// then the account number), the one after `skip` others. `skip = 0`:
+    /// `weakest(t)`. One read of the index; kept by `put_position`.
+    fn weak(&mut self, market: u32, t: u8, skip: u32) -> Option<PositionRow>;
+    /// What is owed of the token at place `t` of a market.
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow>;
+    fn put_debt(&mut self, d: &DebtRow);
     /// The exit queue of a market; None: nobody ever asked to leave it.
     fn queue(&mut self, market: u32) -> Option<QueueRow>;
     fn put_queue(&mut self, q: &QueueRow);
@@ -371,8 +416,10 @@ fn debit_spot<W: World>(
 /// RULE S2, THE ONE DEBIT OF A MARGIN ROW (I10, the wall). `ex` takes
 /// funds out of MARGIN(owner, market) only inside an action whose sender
 /// is `owner`. No other function of this build names a margin row as
-/// `from`. (The text's other case, a cover step of that position, is 2d:
-/// it is added HERE and nowhere else.)
+/// `from`. The text's other case is HERE and nowhere else: `covered`,
+/// the position whose cover step (K3 to K5, or the M1 and M2 before it)
+/// the action is making.
+#[allow(clippy::too_many_arguments)]
 fn debit_margin<W: World>(
     w: &mut W,
     owner: AccountNumber,
@@ -382,8 +429,9 @@ fn debit_margin<W: World>(
     amount: u64,
     terms: u8,
     leg: &Leg,
+    covered: Option<AccountNumber>,
 ) -> R<()> {
-    if w.sender() != owner {
+    if w.sender() != owner && covered != Some(owner) {
         return Err("fault: margin");
     }
     let from = margin_row(w.ex(), owner, market);
@@ -551,6 +599,14 @@ pub fn create_market<W: World>(
     };
     w.put_params(id, &params);
     w.put_clock(&clock);
+    // Nothing is owed: the rate starts at its initial value, stepped now (C3).
+    for t in 0..2 {
+        w.put_debt(&DebtRow {
+            rate: params.rateInitialPpm,
+            stepped: now,
+            ..debt::no_debt(id, t)
+        });
+    }
     w.emit(Event::ParamsChanged(id, params));
     w.emit(Event::ClockChanged(clock));
     w.index(pool_record(&p, now));
@@ -578,6 +634,12 @@ pub struct Legs {
     pub last_level: Option<Price>,
     /// 9b: the pool leg last worked out was cut short by the band.
     pub band_cut: bool,
+    /// K1a: after the covers that come before the first leg somebody was
+    /// still outside, so the legs ended before their first (`stopped` 2).
+    pub held: bool,
+    /// The cover steps made before the first leg (K1 and K1b; not the
+    /// clock's).
+    pub covers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -591,7 +653,9 @@ pub struct TakeOut {
     pub repaid: u64,
     pub covers: u32,
     /// Why the take ended with base left: 0 it did not, or its limit
-    /// ended it; 1 the level limit; 3 the band (2 is K2's, 2d).
+    /// ended it; 1 the level limit; 2 the covers come first (K1a; K2
+    /// with lend orders, 2e); 3 the band; 4 (`payBack` only) the
+    /// sender's own break-even.
     pub stopped: u8,
 }
 
@@ -729,13 +793,47 @@ pub struct Act<'a, W: World> {
     /// sender's margin account of this market and what it is paid goes
     /// into it; it names no spot row (I10).
     margin: bool,
-    /// The sender's position of the market: as it was stored when the
-    /// action read it, and as the action leaves it. None: not read.
-    position: Option<(Position, Position)>,
+    /// THE POSITIONS THE ACTION READ, each with what was stored when it
+    /// first read it and what it is now. A change is WRITTEN AT ONCE
+    /// ([`Act::put_pos`]): the weakest index is read from the rows.
+    positions: Vec<(AccountNumber, Position, Position)>,
     /// Rule 23: event 10 is sent whether the position changed or not.
     said: bool,
     /// The exit queue's rows the action read, and as it leaves them ([`queue`]).
     q: queue::Held,
+
+    // THE DEBT ([`debt`]). What is owed of base and of quote: as the
+    // action found the rows, and as it leaves them (written when it is
+    // done, and before a trial).
+    debt0: [DebtRow; 2],
+    pub debt: [DebtRow; 2],
+    /// The rows are in the table.
+    debt_stored: bool,
+    /// Event 7's weakest positions as the action found them.
+    weak0: [(u64, u128); 2],
+    /// The cover steps' events, 13 and its 3, in the order made.
+    cover_events: Vec<Event>,
+    /// The positions covered, in the order covered (event 10's order).
+    covered: Vec<AccountNumber>,
+    /// Event 19: the token (its place) of a position K1 could not cover
+    /// in full, and what the sale of its collateral would leave unpaid.
+    shorts: Vec<(usize, u64)>,
+    /// Event 18: what the sender asked to take out and was not moved.
+    waits: Vec<Event>,
+    /// THE ACTION'S COVER STEPS so far, the clock's and its own: at most
+    /// `covers_per_action` (K1, K1b, K1c share the one count).
+    k1_covers: u32,
+    /// K1 has run before this action's first leg.
+    k1_done: bool,
+    /// K1a: after K1 somebody is still outside: the legs end before their first.
+    hold: bool,
+    /// S2: the position whose cover step (or whose M1 before it) the
+    /// action is making: its margin rows may be debited.
+    covering: Option<AccountNumber>,
+    /// A TRIAL of the action's own legs (K1b, K3): no covers come before them.
+    trial: bool,
+    /// What K1b tries: the action itself.
+    tried: Option<debt::Tried>,
 }
 
 impl<'a, W: World> Act<'a, W> {
@@ -778,9 +876,23 @@ impl<'a, W: World> Act<'a, W> {
             stepped: false,
             params_said: false,
             margin: false,
-            position: None,
+            positions: Vec::new(),
             said: false,
             q: queue::Held::default(),
+            debt0: [debt::no_debt(market, 0), debt::no_debt(market, 1)],
+            debt: [debt::no_debt(market, 0), debt::no_debt(market, 1)],
+            debt_stored: true,
+            weak0: [(0, 0); 2],
+            cover_events: Vec::new(),
+            covered: Vec::new(),
+            shorts: Vec::new(),
+            waits: Vec::new(),
+            k1_covers: 0,
+            k1_done: false,
+            hold: false,
+            covering: None,
+            trial: false,
+            tried: None,
         })
     }
 
@@ -808,7 +920,8 @@ impl<'a, W: World> Act<'a, W> {
             }
         };
         let (x, y, now) = (self.p.x, self.p.y, self.now);
-        match self.w.clock(id) {
+        self.read_debt();
+        let dt = match self.w.clock(id) {
             Some(c) if now <= c.time => {
                 self.clock = c;
                 return Ok(());
@@ -823,6 +936,7 @@ impl<'a, W: World> Act<'a, W> {
                     time: now,
                     slow: math::slow_after(c.slow, x, y, self.params.slowWindow, dt),
                 };
+                dt
             }
             // A market made before stage 2: its clock starts here, at the
             // pool's price, as a new market's does at `createMarket`.
@@ -831,15 +945,24 @@ impl<'a, W: World> Act<'a, W> {
                     market: id,
                     time: now,
                     slow: math::slow_at(x, y),
-                }
+                };
+                0
             }
-        }
-        // (For each token C4 then C3: 2c. C6: 2e.)
+        };
+        // For each token C4, then C3. (C6 is 2e.)
+        let due = self.charge(dt, config.borrow_since)?;
         self.w.put_clock(&self.clock);
         self.stepped = true;
         // C5: the exit queue's slice of this clock step (18s). Figures
         // only; the average above was taken from the pool before it.
         self.slice(None)?;
+        // K1c: K1 follows the interest in every clock step in which
+        // interest was DUE, whatever the action. Its steps count toward
+        // the action's `covers_per_action`, and it covers the weakest
+        // whoever owns it: the sender's own position like any other.
+        if due {
+            self.k1_steps(false)?;
+        }
         Ok(())
     }
 
@@ -847,36 +970,13 @@ impl<'a, W: World> Act<'a, W> {
     /// the pool as it stands before the leg. While the part BAND is
     /// closed, or `speed_ppm` is 0: nothing.
     fn band(&self) -> Band {
+        // 9b's second bound holds whatever is open: a pool leg never pays
+        // out what the pool has lent (I8).
+        let lent = (self.debt[0].sd, self.debt[1].sd);
         if self.open & part::BAND == 0 || self.params.speedPpm == 0 {
-            return Band::NONE;
+            return Band::NONE.lent(lent);
         }
-        Band::of(self.p.x, self.p.y, self.clock.slow, self.params.speedPpm)
-    }
-
-    /// M1 FOR THE SENDER: its position of this market, with what its two
-    /// margin rows hold above `held` added to it (a deposit `ex` did not
-    /// make). Read once an action; written when the action is done.
-    /// (M2, the repayment of what a position holds of the token it owes,
-    /// is 2c: no position of this build owes.)
-    fn count(&mut self) -> Position {
-        if let Some((_, p)) = self.position {
-            return p;
-        }
-        let stored = Position::of(self.w.position(self.sender, self.id()));
-        let mut p = stored;
-        let row = margin_row(self.ex, self.sender, self.id());
-        for (t, token) in [self.m.base, self.m.quote].into_iter().enumerate() {
-            p.held[t] = p.held[t].max(self.w.look(token, &row).amount);
-        }
-        self.position = Some((stored, p));
-        p
-    }
-
-    /// The sender's position as the action leaves it (after [`Act::count`]).
-    fn set_position(&mut self, p: Position) {
-        if let Some((_, now)) = &mut self.position {
-            *now = p;
-        }
+        Band::of(self.p.x, self.p.y, self.clock.slow, self.params.speedPpm).lent(lent)
     }
 
     /// Rule 21 for this market, after its clock step ran with the old values.
@@ -899,6 +999,7 @@ impl<'a, W: World> Act<'a, W> {
                 amount,
                 terms,
                 leg,
+                None,
             )
         } else {
             debit_spot(self.w, self.sender, token, to, amount, terms, leg)
@@ -1120,8 +1221,24 @@ impl<'a, W: World> Act<'a, W> {
                 self.w.emit(Event::PoolChanged(self.p.clone(), now));
             }
         }
+        // 7: the debt rows, and each token whose figures or whose weakest
+        // position changed.
+        self.debt_done();
         for g in core::mem::take(&mut self.levels) {
             self.w.emit(Event::LevelChanged(g));
+        }
+        // 13 with its 3, each cover step in the order made; then 19.
+        for e in core::mem::take(&mut self.cover_events) {
+            self.w.emit(e);
+        }
+        for (t, short) in core::mem::take(&mut self.shorts) {
+            let token = [self.m.base, self.m.quote][t];
+            self.w.emit(Event::CoverShort {
+                market: self.m.id,
+                token,
+                short,
+                time: self.now,
+            });
         }
         for (o, open) in core::mem::take(&mut self.orders) {
             self.w.emit(Event::OrderChanged(o, open));
@@ -1171,23 +1288,26 @@ impl<'a, W: World> Act<'a, W> {
             let r = pool_record(&self.p, self.w.now());
             self.w.index(r);
         }
-        if let Some((stored, now)) = self.position.take() {
-            // The position: written when it changed, and said to its
-            // account (10) when it changed or was asked for (rule 23).
-            let (account, market) = (self.sender, self.m.id);
-            if now != stored {
-                if now == Position::default() {
-                    self.w.del_position(account, market);
-                } else {
-                    self.w.put_position(&now.row(account, market));
-                }
-            }
-            if now != stored || self.said {
+        // 10 (the rows are written already): the covered positions in the
+        // order covered, then every other that changed in the order of
+        // the account numbers, the sender's own last. Said to its account
+        // when it changed, was covered, or (the sender's) was asked for.
+        let (sender, market, said) = (self.sender, self.m.id, self.said);
+        let covered = core::mem::take(&mut self.covered);
+        let mut read = core::mem::take(&mut self.positions);
+        let place = |a: &AccountNumber| covered.iter().position(|c| c == a).unwrap_or(usize::MAX);
+        read.sort_by_key(|(a, _, _)| (place(a), *a == sender, a.value));
+        for (account, stored, now) in read {
+            if now != stored || covered.contains(&account) || (said && account == sender) {
                 self.w
                     .emit(Event::PositionChanged(now.row(account, market)));
             }
         }
         if let Some(e) = exit_said {
+            self.w.emit(e);
+        }
+        // 18, last: what the sender asked to take out and was not moved.
+        for e in core::mem::take(&mut self.waits) {
             self.w.emit(e);
         }
         if self.paid_touched && !self.dry {
@@ -1328,6 +1448,11 @@ impl<'a, W: World> Act<'a, W> {
                     let dx = band.buy_leg(x, y, free);
                     l.band_cut = dx < free;
                     if dx > 0 {
+                        match self.first_leg(&mut l)? {
+                            debt::First::Again => continue,
+                            debt::First::End => break,
+                            debt::First::Go => {}
+                        }
                         let dy = amount_of(math::buy_cost(x, y, dx))?;
                         let fee = self.fee(dy);
                         self.p.x -= dx;
@@ -1349,6 +1474,11 @@ impl<'a, W: World> Act<'a, W> {
                     // N1): the take goes on with the level.
                     let dy = math::sell_proceeds(x, y, dx);
                     if dx > 0 && dy > 0 {
+                        match self.first_leg(&mut l)? {
+                            debt::First::Again => continue,
+                            debt::First::End => break,
+                            debt::First::Go => {}
+                        }
                         let fee = self.fee(dx);
                         self.p.x = add(x, dx)?;
                         self.p.y -= dy;
@@ -1371,6 +1501,11 @@ impl<'a, W: World> Act<'a, W> {
                 if d == 0 {
                     break;
                 }
+                match self.first_leg(&mut l)? {
+                    debt::First::Again => continue,
+                    debt::First::End => break,
+                    debt::First::Go => {}
+                }
                 let q = math::quote_ceil(d, p).ok_or(OVERFLOW)?;
                 let fee = self.fee(q);
                 self.p.fy = add(self.p.fy, fee)?;
@@ -1387,6 +1522,11 @@ impl<'a, W: World> Act<'a, W> {
                     // A level leg that would pay nothing is not made and
                     // the take ends here (TS H2).
                     break;
+                }
+                match self.first_leg(&mut l)? {
+                    debt::First::Again => continue,
+                    debt::First::End => break,
+                    debt::First::Go => {}
                 }
                 let fee = self.fee(d);
                 self.p.fx = add(self.p.fx, fee)?;
@@ -1407,12 +1547,15 @@ impl<'a, W: World> Act<'a, W> {
     /// Rule 9's `stopped`: why the legs ended with base left. The level
     /// limit goes before the band; 3 exactly when the take ended with
     /// base left, was not ended by the level limit, and the last pool leg
-    /// worked out was cut by 9b. (2, K2, is 2d.)
+    /// worked out was cut by 9b. 2: the legs ended before their first
+    /// because the covers come first (K1a).
     fn stopped(&self, l: &Legs) -> u8 {
         if l.left == 0 {
             0
         } else if l.levels + l.passed >= self.max_levels {
             1
+        } else if l.held {
+            2
         } else if l.band_cut {
             3
         } else {
@@ -1524,11 +1667,18 @@ impl<'a, W: World> Act<'a, W> {
     /// Rule 9, and in margin mode 9m.
     pub fn take(&mut self, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeOut> {
         let buy = side == math::BUY;
+        let (mut had, mut weak_before) = ([0u128; 2], [None, None]);
         if self.margin {
-            // 9m step 1: M1 for the sender. (K1 is 2d.)
-            self.count();
+            // 9m step 1: M1 (and M2) for the sender. K1 comes with the first leg.
+            had = self.count()?.ds;
+            // M4 (g) asks how the weakest of others stood before the action.
+            if self.params.protectWeakest {
+                for (t, before) in weak_before.iter_mut().enumerate() {
+                    *before = self.weakest_other_inside(t);
+                }
+            }
         }
-        // 9m step 2: the legs exactly as mode 0.
+        // 9m step 2: the legs exactly as mode 0, with 9b and the covers before them.
         let l = self.legs(buy, amount, limit)?;
         if !self.margin {
             let cost = Self::cost(buy, &l);
@@ -1538,28 +1688,63 @@ impl<'a, W: World> Act<'a, W> {
         if l.base < at_least {
             return Err("filled too little");
         }
+        // A spot take says every cover step of the action, the clock's
+        // too; a margin take those made before its legs.
+        let covers = if self.margin {
+            l.covers
+        } else {
+            self.k1_covers
+        };
         if l.base == 0 {
+            if l.held {
+                // Accepted with nothing traded: the covers and the clock step stand.
+                return Ok(TakeOut {
+                    covers,
+                    stopped: 2,
+                    ..Default::default()
+                });
+            }
             // (A take the band stops wholly: this.)
             return Err(NOTHING);
         }
+        let (mut borrowed, mut repaid) = (0, 0);
         if self.margin {
+            // The position as K1's covers left it (they may have been its own).
+            let mut p = self.pos(self.sender);
             // 9m step 3: what the legs pay, fees included, against what
-            // is held of it. What the account cannot pay would be
-            // borrowed from the pool: 2c, a part this build does not
-            // have and so cannot open.
+            // is held of it; what the account cannot pay is borrowed
+            // from the pool.
             let (pays, gets) = if buy { (1, 0) } else { (0, 1) };
             let pay = add(if buy { l.quote } else { l.base }, l.fee)?;
-            let mut p = self.count();
             if pay > p.held[pays] {
-                return Err(BORROWING);
+                if self.open & part::BORROW == 0 {
+                    return Err(BORROWING);
+                }
+                borrowed = pay - p.held[pays];
+                self.borrow(pays, &mut p, borrowed)?;
+            }
+            if !self.dry {
+                self.settle_legs(buy, &l, 0)?;
             }
             // Step 4: what the legs deliver is added to `held`, from the
-            // amounts the legs name (I9 holds with equality after it).
+            // amounts the legs name (I9 holds with equality after it);
+            // then M2: what they delivered of a token owed repays, and
+            // that repayment is the sender's own.
             p.held[pays] -= pay;
             p.held[gets] = add(p.held[gets], if buy { l.base } else { l.quote })?;
-            self.set_position(p);
-        }
-        if !self.dry {
+            repaid = self.m2(self.sender, &mut p, true)?;
+            self.put_pos(self.sender, p);
+            // Step 5: new debt (more debt shares than before the action)
+            // meets the creation test (M4); a position that owes and
+            // took none must be inside its line (M3).
+            match (0..2).find(|t| p.ds[*t] > had[*t]) {
+                Some(t) => self.creation(t, &p, weak_before[t])?,
+                None if !self.inside(&p) => return Err(debt::OVER_LIMIT),
+                None => {}
+            }
+            // M4 (h): a position that owes after its owner's own take is of size.
+            self.sized(&p)?;
+        } else if !self.dry {
             self.settle_legs(buy, &l, 0)?;
         }
         self.traded(side, &l);
@@ -1568,9 +1753,9 @@ impl<'a, W: World> Act<'a, W> {
             quote: l.quote,
             fee: l.fee,
             levels: l.levels,
-            borrowed: 0,
-            repaid: 0,
-            covers: 0,
+            borrowed,
+            repaid,
+            covers,
             stopped: self.stopped(&l),
         })
     }
@@ -1745,12 +1930,21 @@ impl<'a, W: World> Act<'a, W> {
         // is paid for it (D 1G.3).
         let mut plan = None;
         if l.left > 0
+            && !l.held
             && l.levels + l.passed < self.max_levels
             && !math::too_small(l.left, g, self.m.bp)
         {
             plan = self.plan(o.side, g, l.left).ok();
         }
         if l.base == 0 && plan.is_none() {
+            if l.held {
+                // K1a: accepted, nothing traded and nothing resting; all
+                // of it is `returned`, and the covers stand.
+                return Ok(PlaceOut {
+                    returned: l.left,
+                    ..Default::default()
+                });
+            }
             return Err(NOTHING);
         }
         let cost = Self::cost(buy, &l) + plan.as_ref().map_or(0, |p| p.offered) as u128;
@@ -1899,13 +2093,22 @@ impl<'a, W: World> Act<'a, W> {
         let mut deliveries: Vec<(u32, u64)> = Vec::new();
         let (mut levels, mut passed) = (0u32, 0u32);
         let rows = pool_totals;
-        let (rx, ry) = rows(&self.p);
-        let selling = match math::cmp_mul(a, ry, b, rx) {
-            Ordering::Greater => Some(true),
-            Ordering::Less => Some(false),
-            Ordering::Equal => None,
+        let direction = |p: &PoolRow| {
+            let (rx, ry) = rows(p);
+            match math::cmp_mul(a, ry, b, rx) {
+                Ordering::Greater => Some(true),
+                Ordering::Less => Some(false),
+                Ordering::Equal => None,
+            }
         };
-        if let Some(selling) = selling {
+        let mut selling = direction(&self.p);
+        if selling.is_some() && self.before_legs()? > 0 {
+            // K1 and K1b before a conversion's legs: the covers moved the
+            // pool, and the conversion is of the pool as they left it.
+            selling = direction(&self.p);
+        }
+        // K1a: somebody is still outside: no conversion.
+        if let Some(selling) = selling.filter(|_| !self.hold) {
             let ppm = self.m.fee_ppm;
             let fee = |v: u64| math::fee(v, ppm) as u128;
             loop {
@@ -2297,7 +2500,26 @@ pub fn enter_pool<W: World>(
     quote: u64,
     at_least: u64,
 ) -> R<EnterOut> {
+    enter_pool_as(w, market, base, quote, at_least, false)
+}
+
+/// Rule 4; `trial`: as a trial of its own legs (K1b).
+pub(crate) fn enter_pool_as<W: World>(
+    w: &mut W,
+    market: u32,
+    base: u64,
+    quote: u64,
+    at_least: u64,
+    trial: bool,
+) -> R<EnterOut> {
     let mut act = Act::new(w, market)?;
+    act.trial = trial;
+    act.tried = Some(debt::Tried::Enter {
+        market,
+        base,
+        quote,
+        at_least,
+    });
     if base == 0 && quote == 0 {
         return Err("zero amount");
     }
@@ -2393,7 +2615,14 @@ pub fn place_checks(o: &OrderIn) -> R<()> {
 
 /// Rule 6.
 pub fn place_limit<W: World>(w: &mut W, o: &OrderIn) -> R<PlaceOut> {
+    place_limit_as(w, o, false)
+}
+
+/// Rule 6; `trial`: as a trial of its own legs (K1b).
+pub(crate) fn place_limit_as<W: World>(w: &mut W, o: &OrderIn, trial: bool) -> R<PlaceOut> {
     let mut act = Act::new(w, o.market)?;
+    act.trial = trial;
+    act.tried = Some(debt::Tried::Place(*o));
     if o.mode != 0 && act.open & part::MARGIN != 0 {
         // 6m (D17). Any mode but 0 is margin mode.
         return Err("margin cannot rest");
@@ -2438,7 +2667,31 @@ pub fn take<W: World>(
     worst: Ratio,
     at_least: u64,
 ) -> R<TakeOut> {
+    take_as(w, market, mode, side, amount, worst, at_least, false)
+}
+
+/// Rule 9; `trial`: as a trial of its own legs (K1b).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_as<W: World>(
+    w: &mut W,
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: Ratio,
+    at_least: u64,
+    trial: bool,
+) -> R<TakeOut> {
     let mut act = Act::new(w, market)?;
+    act.trial = trial;
+    act.tried = Some(debt::Tried::Take {
+        market,
+        mode,
+        side,
+        amount,
+        worst,
+        at_least,
+    });
     if mode != 0 && act.open & part::MARGIN != 0 {
         // 9m. Any mode but 0 is margin mode.
         act.margin = true;
@@ -2516,6 +2769,7 @@ mod tests {
         fn book_add(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
         fn book_del(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
         fn best(&mut self, _: u32, _: u8) -> Option<u32> { unimplemented!() }
+        fn best_beyond(&mut self, _: u32, _: u8, _: u32) -> Option<u32> { unimplemented!() }
         fn order(&mut self, _: u64) -> Option<OrderRow> { unimplemented!() }
         fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
@@ -2529,6 +2783,9 @@ mod tests {
         fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { unimplemented!() }
         fn put_position(&mut self, _: &PositionRow) { unimplemented!() }
         fn del_position(&mut self, _: AccountNumber, _: u32) { unimplemented!() }
+        fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { unimplemented!() }
+        fn debt(&mut self, _: u32, _: u8) -> Option<DebtRow> { unimplemented!() }
+        fn put_debt(&mut self, _: &DebtRow) { unimplemented!() }
         fn queue(&mut self, _: u32) -> Option<QueueRow> { unimplemented!() }
         fn put_queue(&mut self, _: &QueueRow) { unimplemented!() }
         fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { unimplemented!() }
@@ -2578,29 +2835,46 @@ mod tests {
     }
 
     /// S2: the one debit of a margin row refuses any owner but the
-    /// sender, and sends nothing then. (No action of this build asks it
-    /// for another account's row, so no chain test can reach the refusal.)
+    /// sender and the position the action is covering, and sends nothing
+    /// then. (The rules ask it for another account's row only with that
+    /// account named as covered, so no chain test can reach the refusal.)
     #[test]
-    fn a_margin_row_is_debited_only_in_its_owners_action() {
-        let (alice, bob) = (account("alice"), account("bob"));
+    fn a_margin_row_is_debited_only_in_its_owners_action_or_its_own_cover() {
+        let (alice, bob, carol) = (account("alice"), account("bob"), account("carol"));
         let mut w = Sender {
             sender: alice,
             sent: Vec::new(),
         };
         let to = pool_row(account("ex"), 1);
-        assert_eq!(
-            debit_margin(&mut w, bob, 1, 7, &to, 5, TERMS_POOL, &Leg::default()),
-            Err("fault: margin")
-        );
+        let leg = Leg::default();
+        // Nobody is being covered; and somebody else is.
+        for covered in [None, Some(carol), Some(alice)] {
+            assert_eq!(
+                debit_margin(&mut w, bob, 1, 7, &to, 5, TERMS_POOL, &leg, covered),
+                Err("fault: margin"),
+                "bob's row, covering {covered:?}"
+            );
+        }
         assert!(
             w.sent.is_empty(),
             "funds left another account's margin row: {:?}",
             w.sent
         );
         assert_eq!(
-            debit_margin(&mut w, alice, 1, 7, &to, 5, TERMS_POOL, &Leg::default()),
+            debit_margin(&mut w, alice, 1, 7, &to, 5, TERMS_POOL, &leg, None),
             Ok(())
         );
-        assert_eq!(w.sent, vec![(margin_row(account("ex"), alice, 1), to, 5)]);
+        // The position being covered pays its own cover, whoever sent the action.
+        assert_eq!(
+            debit_margin(&mut w, bob, 1, 7, &to, 3, TERMS_POOL, &leg, Some(bob)),
+            Ok(())
+        );
+        assert_eq!(
+            w.sent,
+            vec![
+                (margin_row(account("ex"), alice, 1), to, 5),
+                (margin_row(account("ex"), bob, 1), to, 3)
+            ]
+        );
     }
 }

@@ -144,6 +144,10 @@ impl World for Reader {
         }
     }
 
+    /// (Only a trial asks; a query makes none.)
+    fn best_beyond(&mut self, _: u32, _: u8, _: u32) -> Option<u32> {
+        None
+    }
     fn order(&mut self, id: u64) -> Option<OrderRow> {
         OrderTable::with_service(EX).get_index_pk().get(&id)
     }
@@ -188,6 +192,15 @@ impl World for Reader {
     }
     fn put_position(&mut self, _: &PositionRow) {}
     fn del_position(&mut self, _: AccountNumber, _: u32) {}
+    /// (A dry run covers nobody: the index is not read.)
+    fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> {
+        None
+    }
+    /// What the pool has lent bounds a dry run's pool legs as it bounds a trade's (9b).
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> {
+        DebtTable::with_service(EX).get_index_pk().get(&(market, t))
+    }
+    fn put_debt(&mut self, _: &DebtRow) {}
 
     // THE EXIT QUEUE IS NOT READ HERE: a dry run steps no clock, so it
     // makes no slice (18s); 4n's slice comes after everything a dry

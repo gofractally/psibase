@@ -499,7 +499,8 @@ What the service adds to that:
 Built: the margin account (rules 12, 22, 23, M1), the wall (S2, I10), the clock and the average (C1,
 C2), the band (9b's price bound), a margin take that borrows nothing (9m), 6m, rule 19 (`poke`), rule
 20 (`setOpen`), rule 21 (`setParams`), events 8, 10, 16, 17. With these two sub-stages alone `BUILT`
-was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
+was MARGIN | BAND = 3; with 2f (below) it is 35, with 2c and 2d (further below) 47
+(`service/src/params.rs`).
 
 - STATE. Everything stage 2 stores is in NEW tables (9 `Config2Table`, 10 `ParamsTable`, 11
   `ClockTable`, 12 `PositionTable`); no table, row or index of stage 1 is changed. The chain's upgrade
@@ -515,8 +516,8 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
   `cancelAll` make their `Act` with `Act::quiet` (no clock step, nothing of stage 2 read); `open`,
   `openMargin` and `setMaxLevels` make no `Act`.
 - S2 IS ONE FUNCTION (`rules::debit_margin`): the only code that names a margin row as `from`. Its
-  callers in this build: rule 12's two moves out, and the sender's own payments in a margin take. The
-  cover step (2d) is to be added inside it.
+  callers at 2a: rule 12's two moves out, and the sender's own payments in a margin take. (The
+  cover step came into it with 2d: see there.)
 - `MarginParams` is ONE STRUCT, read once per action by the clock step (`Act::params`); no constant of
   stage 2 is in the rules. The P table's defaults are `MarginParams::DEFAULTS`, which the service's
   `Config2Row.defaults` starts as and `setParams(0, ..)` replaces.
@@ -576,11 +577,12 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
 - A vector is NOT PLAYED, and says so, when it is `modelOnly` or needs a part this build lacks: the
   test then passes having compared nothing. The line "played, N steps" is the only evidence of a run.
 - The final queries only stage 2's query service answers are not asked; those that are a stored
-  figure (`config { open built borrowSince defaults }`, a market's `clock`, `params` and `queue`,
-  `me.position`, `me.margin`, `me.exit`) are compared with the service's own rows.
+  figure (`config { open built borrowSince defaults }`, a market's `clock`, `params`, `queue` and,
+  since 2c, `debt`, `me.position`, `me.margin`, `me.exit`) are compared with the service's own rows.
 - Not checked: that a refused step changed nothing (a refused action cannot keep a change, so no
-  fault in the service could make that check fail); S2 on the transfers (no action of this build takes
-  from another account's margin row at all: S2's function has a unit test instead).
+  fault in the service could make that check fail). (At 2a also S2 on the transfers, when no action
+  took from another account's margin row at all; since 2d the audit holds it: see "The driver, for
+  2c and 2d".)
 - THE PLANTED FAULTS of stage 2 are `service/tests/faults/` (`faults.py`, its list `fault_list.py`): one
   fault a build, each with the test that must go red from it and no change of the interface.
   Every plant is whole lines of the source as rustfmt leaves it and is in its file EXACTLY ONCE:
@@ -718,5 +720,133 @@ on an Apple-silicon workstation, release build.
   `ex` gives it (about 390 billed bytes for a move, 474 for a leg of a take), kept by the token
   service for its retention. `ex`'s own rows are rewritten in place: C1, `credit` and a slice store
   nothing. A margin take costs what a spot take costs (one more read).
-- NOT MEASURED HERE, because the parts are not built: a cover step, `cover`, C1 with lend levels and
-  rate steps, a take with cover steps in front, 5,000 positions in the weakest index.
+- NOT MEASURED HERE: a cover step, `cover`, C1 with rate steps, a take with cover steps in front,
+  5,000 positions in the weakest index (built with 2c and 2d, and not measured yet); C1 with lend
+  levels (2e, not built).
+
+## Stage 2, sub-stages 2c and 2d: what is owed and the covers (C3, C4, C4b, M1 to M4, K1, K3 to K5, rules 9m, 14, 15; events 7, 13, 18, 19)
+
+Built, with the model at 76226001a9: the debt of a market's two tokens and its shares, the rate and
+its gate (C3), interest in the clock step with its bound (C4, C4b), borrowing in a margin take (9m,
+M2 to M4 with the least position), the moves of rule 12 under the line, `payBack` (rule 15), the
+weakest index, the cover step (K3 to K5), K1 with K1a, K1b and K1c, `cover` (rule 14), what is taken
+out waiting for the covers (event 18), events 7, 13 and 19, and the exit slice within the debt
+limit. `BUILT` = MARGIN | BAND | BORROW | COVER | QUEUE = 47. The figures are
+`service/src/debt.rs` (pure), the steps `service/src/rules/debt.rs`, a trial
+`service/src/rules/trial.rs`, the actions of rules 12, 14 and 15 `service/src/rules/two.rs`.
+NOT BUILT: lend orders (2e: M3's depth `B`, K2 and K2a, C4's lenders' part, events 9 and 11), 2g,
+the stage 2 query service. A build without lend orders has no lendable level: `B` is 0, K2 never
+ends a leg, the pool keeps all the interest.
+
+- STATE. One NEW table, 16 `DebtTable`, key `(market, t)`: two rows a market (`t`: 0 base, 1
+  quote), with the figures of event 7 that are 2e's kept at 0 so that the row and the event have
+  one shape. And ONE NEW INDEX on table 12 (`PositionTable`, a table of stage 2: no chain has
+  it): THE WEAKEST INDEX, secondary key 1, `(market, t, rkey, account)`: the place of the token a
+  position owes (2: it owes nothing), then `rkey = floor(collateral * 2^96 / debt shares)`
+  (`debt::rkey`, the model's), then the account number. `weakest(t)` is the first entry of
+  `(market, t)`: ONE READ, no scan; the first that is not the sender's is a second read at most. A
+  TIE between positions equally weak is broken by the ACCOUNT NUMBER, the order of the key. WHAT
+  THE INDEX COSTS: one more row a position (its key is 4 + 1 + 16 + 8 bytes under the table's
+  prefix), rewritten whenever the position's collateral or debt shares change; nothing else is
+  kept for it. The key is worked out from the row (`#[computed_key]`: the schema says nothing of
+  what it is made of).
+- A MARKET MADE BEFORE THIS BUILD has no debt rows. Its first clock step writes them as
+  `createMarket` does (nothing owed; the rate at `rate_initial_ppm`, `stepped` at that time) and
+  says no event 7 for it (nothing changed that a picture shows).
+- A POSITION IS WRITTEN AT ONCE (`Act::put_pos`), not at the end of the action as in 2a: the
+  weakest index is read from the rows in the middle of an action (K1 after another cover, M4 (g),
+  event 7's weakest). The two debt rows are in hand like the pool's row and written when the
+  action is done. Event 10 is still said once at the end, in the order of 2a with the covered
+  positions first.
+- A TRIAL IS THE ACTION'S OWN CODE ON A COPY. K1b ("the action's legs as a trial"), K3's search (a
+  cover step of a tried amount, and ahead of an action the action after it) and the service's rule
+  at K5 and K6 (below) all run the same functions over `trial::Trial`: a `World` over the world
+  beneath, in which every read falls through unless the trial wrote the row, every write stays in
+  memory, a transfer only moves counted balances and no event or record leaves. There is no second
+  arithmetic to keep equal to the first. The entry functions `take_as`, `place_limit_as` and
+  `enter_pool_as` carry `trial: bool`: a trial makes no K1 of its own and reaches K5's cap and K6
+  as the model counts them, so that K3's search is the model's.
+- K1's ORDER BETWEEN THE TWO TOKENS IS ONE FUNCTION, `Act::cover_order` (`rules/debt.rs`): quote
+  before base, always, as the model has it at 76226001a9. Every look for "the weakest that is
+  outside" (K1, K1b's reading of a trial, K1a) goes through `Act::first_outside`, which asks it.
+  TAKING TURNS (the market keeping which token is next) was not in the model when this was built
+  and is not here: it is a change of that function and one stored figure.
+- THE SERVICE BOOKS NO LOSS AND CAPS NO PENALTY (the 22:30 decision, H; the model's text at K5 and
+  K6). `Act::cover_of` finds K3's amount, then TRIES THE VERY STEP it is about to make; if that
+  step would leave debt with no collateral to pay for another atom (K6's condition) or pay less
+  than the whole penalty (K5's cap), NO STEP IS MADE: the position is left outside, nothing of it
+  is sold, and event 19 `coverShort(market, token, short, time)` says once per action and token
+  what the sale would leave unpaid. K1a then holds: the action's legs end before their first, and
+  `cover` that finds only such positions answers `nothing to cover`. `Act::step` itself answers
+  `fault: cover` outside a trial if it meets either condition: no input reaches it, because the
+  step was tried first. Event 15 (`lossBooked`) is never sent and `LOST` is not kept (the query's
+  `lost` is 0).
+  A FINDING FOR THE MODEL, not acted on here: the model's own switch for this rule
+  (`left_outside`, behind `no_booking`) tries a step whose amount K3 searched WITHOUT the action
+  that follows (`x2.ahead` is not carried into its trial), while the step K1b then makes searches
+  WITH it and may be larger. Where the two amounts differ the model can say "can be covered in
+  full" and then book. The service tries the amount of the step it makes.
+- A DRY RUN (the query service's "what would this do") makes no cover step and no K1b: it answers
+  the action's legs on the state as it stands. The reader has no weakest index (`reader.rs`
+  answers none): the stage 2 query service is not built.
+- `payBack` IS A SALE OF THE SENDER'S OWN COLLATERAL, never a trade's leg: K2a (2e) is its rule
+  alone. It is bounded by the band and by what is lent (`band().lent`), ends at the sender's own
+  break-even (`stopped` 4; 3 where the band also bound), accepts a sale that sold nothing (the
+  result all zero but `covers` and `stopped`), and its `data` carries no `t` (it is no trade on
+  the tape).
+- A COVER IS A TRADE ON THE TAPE with no account: event 13 and its `traded` (side 1 where quote is
+  owed, 0 where base), one record handed to the index service a cover trade, its own `seq`.
+  Its transfers carry no `s`, `o` or `t`.
+- S2 IS STILL ONE FUNCTION (`rules::debit_margin`), now with the text's other case in it and
+  nowhere else: `covered`, the account whose cover step (or the M1 and M2 before it) the action is
+  making. Its refusal (`fault: margin`) is reached by no chain test (no action names another
+  account's row but through `covered`): `rules::tests::a_margin_row_is_debited_only_in_its_owners_
+  action_or_its_own_cover` holds the function, and the driver's audit below holds what the
+  transfers of every step say.
+- C4b IS A SEARCH BY HALVING over `Act::payable_with` (at most 64 trials of one inequality after
+  the two ends; one row read, the weakest of the token), with the exact margin
+  `FF0 + ceil(FF0 / (max(min_position, 2) - 1))`. What C4's division leaves is carried whatever
+  the bound charges.
+
+### The driver, for 2c and 2d (`tests/src/driver2.rs`, `tests/src/bench.rs`)
+
+- 57 more vectors play (104 of the 125; 21 are the model's alone). ONE OF THE MODEL'S OWN PLAYS BY
+  HAND: `hold-cannot-cover` (`config.byHand` with `config.noBooking`), the vector of the service's
+  rule above. Its parameters are past rule 21's tie, so no action can make them the defaults: the
+  tester writes the row of the defaults between blocks with the tree's coders
+  (`defaults_by_hand`, as `measure2` writes the exit queue's rows). The other four by-hand vectors
+  run the model's K6 or K5's cap, which the service does not have, and are not played.
+- EVERY FINAL QUERY IS ANSWERED: `debt { .. }` from the two rows and the first entry of the weakest
+  index (`lost` 0, `earning` none).
+- THE AUDIT after every accepted step, before its outcome is compared, written from the rows and
+  the transfers with the model's pure figures (`ex_model::debt`: `debt_of`, `rkey`, `interest`,
+  `Line`) and apart from the service's own:
+  - I1' with what is lent: the pool's row is `R + F - SD + EXITDUE`.
+  - I7: `DS` is the positions' debt shares; debt exactly where there are shares; a position owes
+    one token at most and holds none of it (M2). `SD` rises by no more than C4's interest and what
+    was borrowed, and falls by no more than was repaid (a look's and the sender's own M2, what a
+    `payBack` says, and for a covered position no more than it owed). NOT AS TIGHT AS THE MODEL'S:
+    the model knows what each cover raised, the rig only whom it covered.
+  - THE WEAKEST INDEX against a walk over every position (the model's `rkey`, then the account
+    number).
+  - I8: the reserve is under what is lent by no more than it was, with the clock step's interest
+    and for each cover step what it raised over the debt and two atoms.
+  - S2 and I10 by the transfers: another account's margin row is debited only by a look's
+    repayment to the pool or by its own cover, of a position that owed in the market named; a
+    reward is a covered position's to the sender's spot row; nothing else is paid into another's
+    row but what its cover raised over its debt. And by the rows: a margin row falls only in its
+    owner's action, changes only in the market named, but a position looked at.
+  - I13: another's position changes only if it owed in the market named; then its debt shares do
+    not rise and its rows hold exactly what is counted (I9). The transfers: the action's own within
+    section 6's bound, a cover step's counted apart (at most `Lc + 4` a step, as many steps as
+    `covers_per_action`, or as `cover` was asked for).
+  - C3: the rate and `stepped` move only in a clock step that advanced with BORROW open.
+  - I16, no default, at the average AND at the pool as it stands, for every position by its
+    margin rows as they stand (not in a state made by hand: nobody promises it there).
+  - I17 with rule 15: a sender's position is weaker after its own action only if it took more debt
+    and meets M4 (a) to (f), or is inside its line; never after `payBack`.
+- NOT CHECKED, and why: I14 for a step that made a cover (a cover's legs are not bounded by the
+  band, and the rig sees the pool only before and after the whole step); how many repayments the
+  looks of one action made (each is of a position that owed, which S2's audit holds).
+- NOT MEASURED: a cover step, `cover`, a take with cover steps in front, the weakest index with
+  many positions (`measure2` still says so).
