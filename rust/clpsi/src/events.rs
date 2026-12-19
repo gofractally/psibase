@@ -126,7 +126,7 @@ fn unreadable(error: &dyn std::fmt::Display) -> Ended {
         failure(
             kind::HOST,
             format!(
-                "the node sent a message this client cannot read ({error}): the node and this client are not of one release; what is shown is not live"
+                "the node sent a message this client cannot read ({error}): they are different versions. Start the client again; if this stays, the node needs updating. What is shown is not live."
             ),
         ),
         true,
@@ -670,7 +670,7 @@ mod tests {
         );
         assert!(
             said[2].ends_with(
-                "): the node and this client are not of one release; what is shown is not live"
+                "): they are different versions. Start the client again; if this stays, the node needs updating. What is shown is not live."
             ),
             "{said:?}"
         );

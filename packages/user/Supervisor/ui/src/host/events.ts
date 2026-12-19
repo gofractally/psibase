@@ -132,7 +132,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             lost(
                 failure(
                     "host",
-                    `the node sent a message the Supervisor cannot read (${error instanceof Error ? error.message : String(error)}): the node and the Supervisor are not of one release; what is shown is not live`,
+                    `the node sent a message this page's software cannot read (${error instanceof Error ? error.message : String(error)}): they are different versions. Reload the page; if this stays, the node needs updating. What is shown is not live.`,
                 ),
                 true,
             );

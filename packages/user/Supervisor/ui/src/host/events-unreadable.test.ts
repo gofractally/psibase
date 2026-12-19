@@ -69,7 +69,7 @@ describe("a message from the node that cannot be read", () => {
         const state = s.states[2];
         expect(state.status).toBe("not live");
         const reason = (state as { reason: string }).reason;
-        expect(reason).toMatch(/^host: the node sent a message the Supervisor cannot read \(.+\): the node and the Supervisor are not of one release; what is shown is not live$/);
+        expect(reason).toMatch(/^host: the node sent a message this page's software cannot read \(.+\): they are different versions\. Reload the page; if this stays, the node needs updating\. What is shown is not live\.$/);
         expect(s.ended).toEqual([`1 ${reason}`]);
         expect(s.made[0].closed).toBe(true);
         // One timer, for the next connection: half a minute at the least, not at once.
