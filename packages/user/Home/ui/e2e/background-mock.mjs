@@ -6,8 +6,9 @@
 // ONE ENGINE A RUN. The page is loaded from file:// (no server, no port); anything else it asks for, of anywhere, is a
 // fault. What is expected of the sample (the apps' names, their reasons, who asked before) is written HERE, not read
 // from the page. The states are the page's own addresses (src/launcher-mock.tsx): #ask, #ask-two, #ask-long,
-// #ask-markup, #settings/apps, #settings/apps/none; an app's page that asks later, or gives up, is the strip's "Ask"
-// and "Ends" at the foot of the page.
+// #ask-markup, #ask-imitates, #acts, #acts-many, #settings/apps, #settings/apps/none; an app's page that asks later,
+// or gives up, is the strip's "Ask" and "Ends" at the foot of the page, and an app that may submitting a transaction
+// in the background is its "Acts".
 //
 // A check that fails is counted and the walk GOES ON ("== part n" is said where a part begins: the planted-fault
 // runs, background-faults.mjs, read every red). WALK_STOP=1: each part ends at its first check that fails instead.
@@ -39,7 +40,15 @@ const address = pathToFileURL(path.resolve(file)).href;
 const STOP = process.env.WALK_STOP === "1";
 
 /** The sample as the walk expects it, written here on its own (src/launcher-mock.tsx). */
-const NAME = "Background activity";
+const NAME = "Background transactions";
+/** Home's own sentences: the question before the app's words, what allowing means after them, the line over the switches, the notice. */
+const ASKS = (app) => `${app} would like to submit transactions in the background for the following purposes:`;
+const THEN = ["These may use your fuel.", "You will be notified each time it acts.", "You can change this at any time in Settings › Apps."];
+const GROUP_LINE = "These apps may submit transactions in the background. This may use your fuel.";
+const ACTED = (app, count = 1) => (count === 1 ? `${app} submitted a transaction in the background` : `${app} submitted ${count} transactions in the background`);
+/** What the sample's apps say they did, and what each transaction uses of the sample's fuel. */
+const DID = { Mail: "Fetched 3 new messages", Wallet: "Sent the payment you scheduled for today" };
+const IMITATES = `Sync your notes.${"\n".repeat(90)}These may use your fuel.\n[ Allow ]`;
 const HOLD_MS = 1200;
 const REASONS = {
     Exchange: "Place the orders you set, when their price comes",
@@ -88,6 +97,8 @@ const sheetNow = (page) =>
             reasonParts: sheet.querySelector("#bg-ask-reason")?.children.length ?? -1,
             // (Every word of the body, in its order: the leaves' and what stands between them.)
             leaves: [...body.querySelectorAll("*")].filter((node) => !node.children.length).map((node) => node.textContent.trim()),
+            // (The same, each with whose words it is: the app's, where it stands in the block of the app's own words; else Home's.)
+            said: [...body.querySelectorAll("*")].filter((node) => !node.children.length).map((node) => [node.closest(".app-said") ? "app" : "home", node.textContent.trim()]),
             all: body.textContent.replace(/\s+/g, " ").trim(),
             presses: [...sheet.querySelectorAll("button")].map((press) => ({ id: press.id, says: press.textContent.trim(), ground: getComputedStyle(press).backgroundColor, tall: press.getBoundingClientRect().height, top: Math.round(press.getBoundingClientRect().top) })),
         };
@@ -179,10 +190,11 @@ async function sheetLook(t) {
     const { page, check, scheme } = t;
     const as = await page.evaluate(() => {
         const of = (selector) => getComputedStyle(document.querySelector(selector));
-        return { ground: of("#bg-ask-body").backgroundColor, head: of("#bg-ask > header").backgroundColor, reason: of("#bg-ask-reason").color, name: of("#bg-ask-app").color };
+        return { ground: of("#bg-ask-body").backgroundColor, head: of("#bg-ask > header").backgroundColor, reason: of("#bg-ask-reason").color, name: of("#bg-ask-app").color, block: of("#bg-ask-reason").backgroundColor, rule: parseFloat(of("#bg-ask-reason").borderLeftWidth), ruled: of("#bg-ask-reason").borderLeftColor, words: of("#bg-ask-asks").color };
     });
     check(as.ground === LOOK[scheme].ground && as.head === LOOK[scheme].ground, `the sheet is in the device's scheme, ${scheme} (${as.ground})`);
-    check(Math.abs(lightOf(as.ground) - lightOf(as.reason)) > 0.5 && Math.abs(lightOf(as.head) - lightOf(as.name)) > 0.5, `the reason and the app's name stand out from it (${lightOf(as.ground).toFixed(2)} against ${lightOf(as.reason).toFixed(2)} and ${lightOf(as.name).toFixed(2)})`);
+    check(as.block !== as.ground && as.block !== CLEAR && as.rule >= 2 && as.ruled !== as.ground && as.ruled !== as.block, `what the app wrote is set apart from Home's words: a block with a ground of its own and a rule at its side (${as.block} on ${as.ground}, a rule of ${as.rule})`);
+    check(Math.abs(lightOf(as.block) - lightOf(as.reason)) > 0.5 && Math.abs(lightOf(as.head) - lightOf(as.name)) > 0.5 && Math.abs(lightOf(as.ground) - lightOf(as.words)) > 0.5, `the app's words stand out from their block, and Home's words and the app's name from the sheet (${lightOf(as.block).toFixed(2)} against ${lightOf(as.reason).toFixed(2)})`);
     await t.picture(`sheet-${scheme}`);
 }
 
@@ -204,7 +216,9 @@ async function oneAsks(t) {
     let now = await sheetNow(page);
     check(now.app === "Exchange" && now.mark === "E" && Boolean(await seen(t, "#bg-ask header .mark", "the app's mark", false)), `the title bar says who asks: the app's mark and its name as Home names the app (${now.app})`);
     check(now.what === NAME, `and under the name, Home's name for what is asked (${now.what})`);
-    check(now.reason === REASONS.Exchange && same(now.leaves, [REASONS.Exchange, "Allow", "Not now"]) && now.all === `${REASONS.Exchange}AllowNot now`.replace(/\s+/g, " "), `the body is the app's reason, word for word, and the two presses: nothing else (${JSON.stringify(now.leaves)})`);
+    const body = [["home", ASKS("Exchange")], ["app", REASONS.Exchange], ...THEN.map((words) => ["home", words]), ["home", "Allow"], ["home", "Not now"]];
+    check(same(now.said, body) && now.all === body.map((one) => one[1]).join("").replace(/\s+/g, " "), `the body, in its order: Home's sentence that names the app, the app's own words in their block, Home's three sentences of what allowing means, and the two presses: nothing else (${JSON.stringify(now.said.map((one) => `${one[0]}: ${one[1].slice(0, 20)}`))})`);
+    const gave = now.said[4]?.[1];
     const filled = now.presses.filter((press) => press.ground !== CLEAR).map((press) => press.says);
     check(same(now.presses.map((press) => press.says), ["×", "Allow", "Not now"]) && same(filled, ["Allow"]), `two answers, "Allow" and "Not now", and one primary press: "Allow" alone is filled (${JSON.stringify(filled)})`);
     await sheetLook(t);
@@ -250,6 +264,8 @@ async function oneAsks(t) {
     await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("exchange"));
     const rows = told(await rowsNow(page));
     check(same(rows, [["Exchange", true, REASONS.Exchange], ...ASKED]), `in Settings the app is among the switches, on, with the reason it gave (${JSON.stringify(rows[0])})`);
+    const here = await page.evaluate(() => ({ frame: document.querySelector("#here b")?.textContent ?? null, section: document.getElementById("st-title")?.textContent ?? null }));
+    check(gave === `You can change this at any time in ${here.frame} › ${here.section}.`, `the way Home's sentence gave is where the switches are: ${here.frame}, section ${here.section} (${gave})`);
     await t.picture("settings-after-allow");
     check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
 }
@@ -429,9 +445,18 @@ async function settings(t) {
     await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("mail"));
     const pane = await page.evaluate(() => {
         const pane = document.querySelector('#settings .st-pane[data-section="apps"]');
-        return { groups: [...pane.querySelectorAll(".st-group")].map((group) => group.textContent), order: [...pane.children].map((kid) => kid.className), cards: pane.querySelectorAll(".st-card").length };
+        return { groups: [...pane.querySelectorAll(".st-group")].map((group) => group.textContent), order: [...pane.children].map((kid) => kid.className), cards: pane.querySelectorAll(".st-card").length, lines: [...pane.querySelectorAll(".said")].map((line) => line.textContent) };
     });
-    check(same(pane.groups, [NAME]) && same(pane.order, ["st-group", "st-card"]) && Boolean(await seen(t, "#settings .st-group", "the group's name", false)), `the switches are in Settings, section Apps, in one card under their group's name (${JSON.stringify(pane.groups)})`);
+    check(same(pane.groups, [NAME]) && same(pane.order, ["st-group", "said", "st-card"]) && Boolean(await seen(t, "#settings .st-group", "the group's name", false)), `the switches are in Settings, section Apps, in one card under their group's name (${JSON.stringify(pane.groups)})`);
+    check(same(pane.lines, [GROUP_LINE]) && Boolean(await seen(t, "#settings .st-pane .said", "Home's line under the group's name", false)), `under the group's name, Home's one line of what these switches allow (${JSON.stringify(pane.lines)})`);
+    const apart = await page.evaluate(() =>
+        [...document.querySelectorAll("#settings .switch-row")].map((row) => {
+            const said = row.querySelector(".app-said");
+            const as = said && getComputedStyle(said);
+            return Boolean(said) && parseFloat(as.borderLeftWidth) >= 2 && as.backgroundColor !== "rgba(0, 0, 0, 0)" && as.backgroundColor !== getComputedStyle(row.closest(".st-card")).backgroundColor;
+        }),
+    );
+    check(apart.length === 3 && apart.every(Boolean), `in each row what the app wrote is set apart as the app's own words (${apart.join(", ")})`);
     const rows = await rowsNow(page);
     check(same(told(rows), ASKED) && rows.every((row) => row.role === "button switch") && same(rows.map((row) => row.mark), ["M", "P", "W"]), `the three apps that asked and no other app, by name, each a switch with the app's mark, its name as Home names it and the reason it gave: on, off, on (${JSON.stringify(told(rows).map((row) => row.slice(0, 2)))})`);
     const accent = LOOK[scheme].accent;
@@ -441,9 +466,130 @@ async function settings(t) {
 
     await t.address("#settings/apps/none");
     const empty = await until(page, () => document.querySelector('#settings .st-pane[data-section="apps"]')?.children.length === 0);
-    const left = await page.evaluate(() => ({ rows: document.querySelectorAll("#settings .switch-row").length, groups: document.querySelectorAll("#settings .st-group").length }));
-    check(empty && left.rows === 0 && left.groups === 0, `nobody asked: nothing is listed, not even the group's name (${JSON.stringify(left)})`);
+    const left = await page.evaluate(() => ({ rows: document.querySelectorAll("#settings .switch-row").length, groups: document.querySelectorAll("#settings .st-group").length, lines: document.querySelectorAll("#settings .st-pane .said").length }));
+    check(empty && left.rows === 0 && left.groups === 0 && left.lines === 0, `nobody asked: nothing is listed, not even the group's name or Home's line (${JSON.stringify(left)})`);
     await t.picture("settings-none");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// AN APP THAT WRITES AS IF IT WERE HOME (390): ninety line breaks, Home's own sentence, a press of its own.
+// ---------------------------------------------------------------------------------------------------------
+async function imitates(t) {
+    const { page, check } = t;
+    await upIs(page, "Exchange");
+    const now = await sheetNow(page);
+    const homes = now.said.filter((one) => one[0] === "home").map((one) => one[1]);
+    check(now.reason === IMITATES && same(homes, [ASKS("Exchange"), ...THEN, "Allow", "Not now"]) && now.said.filter((one) => one[0] === "app").length === 1, `an app that writes as Home does (line breaks, Home's own sentence, "Allow"): every character of it is inside the block of the app's words, and outside the block are Home's sentences and presses alone (${JSON.stringify(homes.map((words) => words.slice(0, 14)))})`);
+    const fits = await page.evaluate(() => {
+        const block = document.getElementById("bg-ask-reason");
+        const body = document.getElementById("bg-ask-body");
+        return { cut: block.scrollWidth > block.clientWidth + 1 || block.scrollHeight > block.clientHeight + 1, scrolls: body.scrollHeight > body.clientHeight + 1, tall: Math.round(block.getBoundingClientRect().height) };
+    });
+    const last = await seen(t, "#bg-ask-change", "Home's last sentence", false);
+    const allow = await seen(t, "#bg-ask-allow", `"Allow"`);
+    const not = await seen(t, "#bg-ask-not-now", `"Not now"`);
+    await t.picture("imitates");
+    check(Boolean(last && allow && not) && !fits.cut && !fits.scrolls, `its line breaks push nothing away: at 390 Home's sentences and the two presses are all in sight under the block of its words (the block is ${fits.tall} points tall)`);
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// THE NOTICE: an app that may submitted a transaction in the background.
+// ---------------------------------------------------------------------------------------------------------
+/** The notices that are up: each as it reads (Home's sentence, Home's facts, the app's words) and as it is drawn. */
+const noticesNow = (page) =>
+    page.evaluate(() =>
+        [...document.querySelectorAll("#bg-notices .bg-notice")].map((line) => {
+            const said = line.querySelector(".app-said");
+            const as = said && getComputedStyle(said);
+            const box = line.getBoundingClientRect();
+            return {
+                what: line.querySelector(".bg-notice-what")?.textContent ?? null,
+                facts: line.querySelector(".bg-notice-facts")?.textContent ?? null,
+                mark: line.querySelector(".mark")?.textContent ?? null,
+                said: said?.textContent ?? null,
+                apart: Boolean(said) && parseFloat(as.borderLeftWidth) >= 2 && as.backgroundColor !== "rgba(0, 0, 0, 0)" && as.backgroundColor !== getComputedStyle(line).backgroundColor,
+                // (Every word of the line that is not in the block of the app's own words.)
+                homes: [...line.querySelectorAll("*")].filter((node) => !node.children.length && !node.closest(".app-said")).map((node) => node.textContent.trim()),
+                ground: getComputedStyle(line).backgroundColor,
+                top: box.top,
+                left: box.left,
+                right: box.right,
+                x: Math.round(line.querySelector(".ask-x").getBoundingClientRect().height),
+            };
+        }),
+    );
+const linesAre = (page, count) => until(page, (count) => document.querySelectorAll("#bg-notices .bg-notice").length === count, count);
+/** What the apps submitted, as the page noted it, each with its moment said as the device says moments. */
+const submitted = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.acted ?? "[]").map((one) => ({ ...one, time: new Date(one.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })));
+
+async function actsOnce(t) {
+    const { page, check } = t;
+    await linesAre(page, 1);
+    let lines = await noticesNow(page);
+    let did = await submitted(page);
+    check(lines.length === 1 && lines[0].what === ACTED("Mail") && lines[0].mark === "M", `an app that may submitted a transaction in the background: Home's notice says so in Home's own words, with the app's mark and its name as Home names it (${lines[0]?.what})`);
+    check(did.length === 1 && lines[0]?.facts === `${did[0].time} · 0.4% of your fuel`, `under it Home's facts: when, and the fuel it used (${lines[0]?.facts})`);
+    check(lines[0]?.said === DID.Mail && lines[0].apart && same(lines[0].homes, ["M", ACTED("Mail"), lines[0].facts, "×"]), `the app's words for what it did are set apart as the app's own, and nothing else in the notice is the app's (${JSON.stringify(lines[0]?.homes)})`);
+    const place = await page.evaluate(() => ({ bar: document.getElementById("top").getBoundingClientRect().bottom, stage: document.getElementById("stage").getBoundingClientRect(), inBar: Boolean(document.querySelector("#top #bg-notices")), keys: document.activeElement?.closest("#bg-notices") ? "in the notice" : "elsewhere" }));
+    const whole = await seen(t, "#bg-notices .bg-notice", "the notice", false);
+    check(Boolean(whole) && !place.inBar && lines[0].top >= place.bar && lines[0].top < place.bar + 40 && lines[0].right <= place.stage.right && place.keys === "elsewhere", `the notice hangs under the bar and covers nothing of it, and the keyboard is not taken to it (${Math.round(lines[0]?.top)} under ${Math.round(place.bar)}, the keyboard ${place.keys})`);
+
+    await t.picture("notice");
+
+    // ---- by the keyboard: Tab comes to the notice's ×, and Enter closes the notice ----
+    let reached = false;
+    for (let n = 0; n < 14 && !reached; n++) {
+        await page.keyboard.press(t.tab);
+        reached = await page.evaluate(() => Boolean(document.activeElement?.matches("#bg-notices .bg-notice .ask-x")));
+    }
+    await page.keyboard.press("Enter");
+    check(reached && (await linesAre(page, 0)), "by the keyboard: Tab comes to the notice's ×, and Enter closes the notice");
+
+    // ---- the mock's "Acts": an app that may submits another ----
+    await pressOn(t, "#mock-acts", `the mock's "Acts"`);
+    await linesAre(page, 1);
+    lines = await noticesNow(page);
+    did = await submitted(page);
+    check(did.length === 2 && lines[0]?.what === ACTED("Mail") && lines[0].facts === `${did[1].time} · 0.4% of your fuel`, `closed, the notice comes again when the app submits again, counting from one (${lines[0]?.what})`);
+    await pressOn(t, "#bg-notices .bg-notice .ask-x", "the notice's ×");
+    check(await linesAre(page, 0), "a press on the × closes the notice");
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
+async function actsMany(t) {
+    const { page, check, scheme } = t;
+    await linesAre(page, 2);
+    let lines = await noticesNow(page);
+    const did = await submitted(page);
+    check(same(lines.map((line) => line.what), [ACTED("Mail", 3), ACTED("Wallet")]), `one app submitted three and another one: each app has one line, the first with its count (${JSON.stringify(lines.map((line) => line.what))})`);
+    check(did.length === 4 && lines[0]?.facts === `${did[2].time} · 1.2% of your fuel · 1 was refused` && lines[1]?.facts === `${did[3].time} · 0.4% of your fuel`, `the facts of a line that stands for several: when the last was, the fuel they used together, and that one was refused (${lines[0]?.facts})`);
+    check(lines[0]?.said === DID.Mail && lines[1]?.said === DID.Wallet && lines.every((line) => line.apart), "each line has its own app's words, set apart");
+    const sideways = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    const first = await seen(t, '#bg-notices .bg-notice[data-app="mail"]', "the first notice", false);
+    const second = await seen(t, '#bg-notices .bg-notice[data-app="tokens"]', "the second notice", false);
+    const bar = await page.evaluate(() => document.getElementById("top").getBoundingClientRect().bottom);
+    check(Boolean(first && second) && !sideways && lines[0].top >= bar && lines[1].top > lines[0].top && lines.every((line) => line.x >= 44), `at 390 the notices are whole on the screen, one under the other under the bar, and each × is at least 44 points (${lines.map((line) => line.x).join(", ")})`);
+    check(lines.every((line) => line.ground === LOOK[scheme].ground), `the notices are in the device's scheme, ${scheme} (${lines[0]?.ground})`);
+    await t.picture("notices");
+
+    // ---- one line is closed: the other stays ----
+    await pressOn(t, '#bg-notices .bg-notice[data-app="mail"] .ask-x', "the × of Mail's notice");
+    await linesAre(page, 1);
+    lines = await noticesNow(page);
+    check(same(lines.map((line) => line.what), [ACTED("Wallet")]), `a line that is closed goes, and the other app's stays (${JSON.stringify(lines.map((line) => line.what))})`);
+
+    // ---- an app that is switched off submits nothing: the mock's "Acts" is only ever an app that may ----
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("mail"));
+    await pressOn(t, rowOf("mail"), "Mail's switch");
+    await rowIs(page, "mail", false, LOOK[scheme].accent);
+    await pressOn(t, "#mock-acts", `the mock's "Acts"`);
+    await pressOn(t, "#mock-acts", `the mock's "Acts", again`);
+    await until(page, () => JSON.parse(document.documentElement.dataset.acted ?? "[]").length === 6);
+    lines = await noticesNow(page);
+    check(same(lines.map((line) => line.what), [ACTED("Wallet", 3)]), `with Mail switched off, two more are submitted: both by the app that may, and Mail has no notice (${JSON.stringify(lines.map((line) => line.what))})`);
     check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
 }
 
@@ -468,6 +614,9 @@ const parts = [
         check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
     }),
     part("1280, markup", { width: 1280, height: 900, fragment: "#ask-markup", tag: "1280-markup" }, markup),
+    part("390, an app imitates Home", { width: 390, height: 844, touch: true, fragment: "#ask-imitates", tag: "390-imitates" }, imitates),
+    part("1280, an app acts", { width: 1280, height: 900, fragment: "#acts", tag: "1280-acts" }, actsOnce),
+    part("390 dark, apps act", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#acts-many", tag: "390-acts" }, actsMany),
     part("700 by 380, a scrolled page", { width: 700, height: 380, touch: true, fragment: "#settings/apps", tag: "short" }, overScrolled),
     part("1280, settings", { width: 1280, height: 900, fragment: "#settings/apps", tag: "1280-settings" }, settings),
     part("390 dark, settings", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#settings/apps", tag: "390-settings" }, settings),
