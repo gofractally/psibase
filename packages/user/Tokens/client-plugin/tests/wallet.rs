@@ -3022,9 +3022,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             "home" => psio::to_pssz(&()),
             "accounts" => psio::to_pssz(&(0u32, Page::first(10))),
             "waiting_rows" => psio::to_pssz(&(Page::first(10), false)),
-            "activity" => {
-                psio::to_pssz(&(0u32, Option::<api::Address>::None, Page::first(10)))
-            }
+            "activity" => psio::to_pssz(&(0u32, Option::<api::Address>::None, Page::first(10))),
             _ => psio::to_pssz(&(api::Draft::of(api::draft::SEND),)),
         };
         broker::request(plugin, "shop/view", 950, method, body);
@@ -3306,44 +3304,43 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
       {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"vserver","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"vserver","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"vserver","waited":null}}},
       {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
     ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
-    let read = |request: u64,
-                address: Option<api::Address>|
-     -> (String, Connection<api::ActivityRow>) {
-        broker::request(
-            plugin,
-            VIEW,
-            request,
-            "activity",
-            psio::to_pssz(&(0u32, address, Page::first(10))),
-        );
-        let asked = one(sent(), "read_at");
-        let query = String::from_utf8(
-            psio::from_pssz::<args::read_at>(&asked.body)
-                .unwrap()
-                .request
-                .body,
-        )
-        .unwrap();
-        let answer = psibase_client_plugin::stamp::Stamped {
-            body: history.as_bytes().to_vec(),
-            block: Some(psibase_client_plugin::stamp::Stamp {
-                number: 40,
-                id: "ab".repeat(32),
-            }),
-        };
-        broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
-        let reply = sent()
-            .into_iter()
-            .find(|e| e.in_reply_to == Some(request))
+    let read =
+        |request: u64, address: Option<api::Address>| -> (String, Connection<api::ActivityRow>) {
+            broker::request(
+                plugin,
+                VIEW,
+                request,
+                "activity",
+                psio::to_pssz(&(0u32, address, Page::first(10))),
+            );
+            let asked = one(sent(), "read_at");
+            let query = String::from_utf8(
+                psio::from_pssz::<args::read_at>(&asked.body)
+                    .unwrap()
+                    .request
+                    .body,
+            )
             .unwrap();
-        assert_eq!(
-            reply.method,
-            OK,
-            "{:?}",
-            psio::from_pssz::<String>(&reply.body)
-        );
-        (query, psio::from_pssz(&reply.body).unwrap())
-    };
+            let answer = psibase_client_plugin::stamp::Stamped {
+                body: history.as_bytes().to_vec(),
+                block: Some(psibase_client_plugin::stamp::Stamp {
+                    number: 40,
+                    id: "ab".repeat(32),
+                }),
+            };
+            broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
+            let reply = sent()
+                .into_iter()
+                .find(|e| e.in_reply_to == Some(request))
+                .unwrap();
+            assert_eq!(
+                reply.method,
+                OK,
+                "{:?}",
+                psio::from_pssz::<String>(&reply.body)
+            );
+            (query, psio::from_pssz(&reply.body).unwrap())
+        };
     // Of every token at once, newest first. THE SERVICE IS ASKED WITH NO
     // FILTER, AND NOTHING IS LEFT OUT OF THE PAGE READ: what the billing
     // service did with the user's own fuel (the third entry of the page)
@@ -3418,10 +3415,7 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     );
     assert!(!rows.page_info.has_next_page);
     // One account's, of every token: the rows of the page that touch it.
-    let (query, rows) = read(
-        962,
-        Some(api::Address::held("exchange", "alice", 16)),
-    );
+    let (query, rows) = read(962, Some(api::Address::held("exchange", "alice", 16)));
     assert!(!query.contains("address:"), "{query}");
     assert_eq!(
         rows.edges

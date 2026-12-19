@@ -1464,7 +1464,13 @@ pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
     // The service's list of what is held for the user, within one token
     // and ONE TRUSTEE, the asking app: read by that key, it has no row of
     // anybody else's.
-    let query = logic::mine_within_query(&user, token, &app, psibase_client_plugin::page::MAX_PAGE, "")?;
+    let query = logic::mine_within_query(
+        &user,
+        token,
+        &app,
+        psibase_client_plugin::page::MAX_PAGE,
+        "",
+    )?;
     let answer = match host::read(query.clone()).await {
         Ok(read) => String::from_utf8(read.body)
             .map_err(|_| Error::new("the wallet's answer is not text"))?,

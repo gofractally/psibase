@@ -25,7 +25,16 @@ pub mod live_schema;
 /// query's `heldBy`): a row of the token whose trustee is the app that
 /// asks and whose beneficiary is the person.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct HeldByRow {
     /// The token's number.
@@ -51,7 +60,16 @@ pub struct HeldByRow {
 /// What the asking app holds for the signed-in person in the tokens it
 /// named (a live query's `heldBy`).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct HeldBy {
     /// The rows, in the order of the tokens asked, each token's by kind
@@ -89,7 +107,16 @@ pub mod sync {
 /// most a hundred rows each), not of everything on the chain: the three
 /// `more_*` members say where a list goes on.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Summary {
     /// The signed-in account; empty for nobody (only what is public is shown).
@@ -133,7 +160,16 @@ pub struct Summary {
 /// written, how much of it exists, and which rights its issuer still has
 /// over it. Amounts in it are decimal text with `precision` places.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct TokenInfo {
     /// The token's number: given by the service when the token is created,
@@ -218,7 +254,16 @@ pub struct TokenHistory {
 /// A token's public totals (gofractally/psibase#2470). Counts as
 /// digits; amounts as decimals with the token's places.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct TokenStats {
     /// How many movements there were after which the tokens were another
@@ -262,7 +307,16 @@ pub mod state {
 /// the user's mentions, also where the user has not accepted the token
 /// (`accepted` false: something only waits or is held for them).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct BalanceLine {
     /// The token's details as the plugin holds them now.
@@ -299,7 +353,16 @@ pub struct BalanceLine {
 /// holds it for its receiver until the receiver accepts it or sends it
 /// back, or the sender takes it back. Each of the three takes all of it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct PendingTransfer {
     /// The token's number.
@@ -346,7 +409,16 @@ pub const ACCEPT_ALL_MOST: u32 = 16;
 /// tag}` whose beneficiary is the user, other than a transfer that waits.
 /// The custodian may be the user (a sub-account is one of these).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Held {
     /// The token's number.
@@ -377,7 +449,16 @@ pub struct Held {
 /// take funds out of it, who may put funds in, and how it behaves. Fixed
 /// when an escrow opens.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct EscrowTerms {
     /// The trustee may take funds out (bit 1). At least one of this and
@@ -404,7 +485,16 @@ pub struct EscrowTerms {
 /// its number (`named` false), and is put into and taken out of by its
 /// row like any other.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct SubAccount {
     /// The token's number.
@@ -591,7 +681,16 @@ pub fn typed_tag(typed: &str, kind: u8, own_pocket: bool) -> std::result::Result
 /// A tokens address, as text: the trustee holds for the beneficiary; an
 /// account's own balance is that account as both, type 0, no tag.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Address {
     /// The account that holds the amount: an account name.
@@ -682,7 +781,16 @@ impl Address {
 
 /// The limits of a standing permission, as asked for or as given.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Limits {
     /// The most one payment may be, as decimal text with the token's
@@ -700,7 +808,16 @@ pub struct Limits {
 /// (`request(id)`): everything an approval screen shows comes from here
 /// and nothing from an address or from the asking app's words.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Requested {
     /// The request's id: 32 hex digits (128 random bits). It names a
@@ -775,7 +892,16 @@ pub mod request_state {
 /// Where the user goes after a decision: see [`Requested::back`]. What
 /// `decide` and `decide_standing` answer.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Back {
     /// A path on the asking app's own origin (it begins with `/`) for the
@@ -843,7 +969,16 @@ pub mod accepted {
 /// One token the user has accepted, as an app with the read grant is
 /// told it (`acceptances`).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct AcceptanceOf {
     /// The token's number.
@@ -865,7 +1000,16 @@ pub mod read {
 /// Where the user stands with one token, as the node says now: what
 /// `acceptance_state` answers.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Acceptance {
     /// The token's details, read with the answer.
@@ -882,7 +1026,16 @@ pub struct Acceptance {
 /// A movement in the user's history: one stored transfer of the token
 /// service, from one address to another.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Activity {
     /// What the movement was, worked out from the two addresses it moved
@@ -960,7 +1113,16 @@ pub mod status {
 /// kept for as long as this instance of the plugin lives, not on the
 /// device.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Request {
     /// The command's number in this instance of the plugin: 1 for the
@@ -990,7 +1152,16 @@ pub struct Request {
 /// `revoke` and the like given through `place`, answer a receipt that has
 /// only `text` and `names`: `request` is 0 and `transaction` empty.)
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Receipt {
     /// The `Request` this was.
@@ -1023,7 +1194,16 @@ pub const NOT_KNOWN: &str = "it is not known whether it was applied";
 
 /// A payment an app took under a standing permission.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct StandingPayment {
     /// When it was counted (before its transaction was sent): seconds
@@ -1040,7 +1220,16 @@ pub struct StandingPayment {
 /// any `days` days. Kept on this device only (the chain holds nothing of
 /// it); taking it back needs no transaction.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct StandingPermission {
     /// The app that may take payments: its account name.
@@ -1081,7 +1270,16 @@ pub struct StandingPermission {
 /// the wallet's own view. Kept on this device until it is decided (and,
 /// for a permission, until the app that asked has heard the decision).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Asking {
     /// The request's id: 32 hex digits. `request`, `decide`,
@@ -1185,7 +1383,16 @@ pub const DECIDE_WITHIN: u64 = 86_400;
 
 /// An app the user decided about reading their balances.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct BalanceReader {
     /// The app that asked (`request_read`).
@@ -1199,7 +1406,16 @@ pub struct BalanceReader {
 /// per token the plugin holds a balance line for, including lines whose
 /// amount is zero (a token only held for the user, or only waiting).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct UserBalance {
     /// The token's number.
@@ -1227,7 +1443,16 @@ pub mod source {
 /// ONE PLACE A TOKEN OF THE USER'S CAN BE PAID FROM, as another app is
 /// told it: `from` is what the app names in `request_payment`.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Source {
     /// What kind of place it is, in the words of [`source`]: "balance",
@@ -1247,7 +1472,16 @@ pub struct Source {
 
 /// One balance of the user's, as another app is told it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct OneBalance {
     /// The amount in the token's smallest unit.
@@ -1261,7 +1495,16 @@ pub struct OneBalance {
 
 /// What is at an address of a token now.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct AddressState {
     /// What is there, as the token writes amounts.
@@ -1274,7 +1517,16 @@ pub struct AddressState {
 
 /// One account that accepted a token, as its issuer reads it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct HolderRow {
     /// The account that accepted the token.
@@ -1288,7 +1540,16 @@ pub struct HolderRow {
 /// A page of them; `next` is the `after` of the page that follows, empty
 /// at the end.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct HolderPage {
     /// The page's rows, in the service's order.
@@ -1304,7 +1565,16 @@ pub struct HolderPage {
 /// escrow's own where there is one, and otherwise those the custodian
 /// offers now (the service's rule).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct CustodyTerms {
     /// A deposit by the user would be taken there.
@@ -1327,7 +1597,16 @@ pub struct CustodyTerms {
 /// What an account says of itself, as the wallet shows it beside the
 /// account's name. Profiles' data, read through profiles' plugin.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Person {
     /// The account's name.
@@ -1412,7 +1691,16 @@ pub const RUN_BY_ISSUER: &str =
 /// does it. Which members a kind reads: [`kind`] (the order of a kind's
 /// fields is also the order of the words of its command line).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Draft {
     /// Which command this is a draft of: one of `draft::*` ("send",
@@ -1658,7 +1946,16 @@ pub mod claim {
 
 /// A value a field offers to choose among (the tokens the user can spend).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Choice {
     /// What is written into the field.
@@ -1669,7 +1966,16 @@ pub struct Choice {
 
 /// One thing a form asks for.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Field {
     /// The typed member of [`Draft`] it goes to ([`Draft::set`]).
@@ -1697,7 +2003,16 @@ pub struct Field {
 /// A command as a view lays it out: every view asks the same things in
 /// the same words. Asked again whenever the draft changes.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Form {
     /// `draft::*`: the kind of the draft the form is of.
@@ -1748,7 +2063,16 @@ pub struct Form {
 /// draft that does it. `form` false: the draft is complete, `place(draft)`
 /// does it. True: something is asked first, `form(draft)` says what.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct RowAction {
     /// The button's word ("Claim", "Send back", "Withdraw").
@@ -1764,7 +2088,16 @@ pub struct RowAction {
 
 /// A row as a view shows it: every word is here.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Shown {
     /// "psi", "savings", "@bob sent you".
@@ -1791,7 +2124,16 @@ pub struct Shown {
 /// groups: the user's own first (each balance, then that token's
 /// sub-accounts), then keeper by keeper.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct AccountRow {
     /// The token's details.
@@ -1856,7 +2198,16 @@ pub mod row {
 /// the fuel escrow. A view that was told passes it on; the wallet's
 /// plugin words it and asks nobody. (gofractally/psibase#2408.)
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct FuelSaid {
     /// The token fuel is bought with.
@@ -1872,7 +2223,16 @@ pub struct FuelSaid {
 /// A row's terms or state as a small mark in plain words: "Kept when
 /// empty", "Frozen", "Your standing order".
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Mark {
     /// The mark's words.
@@ -1883,7 +2243,16 @@ pub struct Mark {
 
 /// One address of a token the user is a party of, as a view shows it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct GroupRow {
     /// The address the amount is at.
@@ -1930,7 +2299,16 @@ pub struct GroupRow {
 
 /// One of the three groups of a token's balances.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Group {
     /// Which of the three groups: one of `group::*` ("yours",
@@ -1963,7 +2341,16 @@ pub struct Group {
 
 /// One token's balances as every view lays them out.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Groups {
     /// The token's details.
@@ -2014,7 +2401,16 @@ pub struct Groups {
 
 /// One of a token's three figures in the list of tokens.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Figure {
     /// Which group the figure is the total of: one of `group::*`.
@@ -2030,7 +2426,16 @@ pub struct Figure {
 /// A token in the list of the user's tokens: the same three figures as
 /// its screen's three groups.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct TokenFigures {
     /// The token's details.
@@ -2054,7 +2459,16 @@ pub struct TokenFigures {
 
 /// The head of the wallet's first screen.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Home {
     /// The signed-in account; empty for nobody.
@@ -2086,7 +2500,16 @@ pub struct Home {
 
 /// A transfer that waits, with its words and what can be done to it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct WaitingRow {
     /// The transfer itself, as `waiting` lists it.
@@ -2097,7 +2520,16 @@ pub struct WaitingRow {
 
 /// One movement as a view shows it.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct ActivityRow {
     /// The sentence: "Sent to @bob", "@bob sent this, for you to accept".
@@ -2143,7 +2575,16 @@ pub struct ActivityRow {
 /// Whether what the wallet shows is being kept current, from what the
 /// host gave: the blocks its subscription brought and when.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Liveness {
     /// The state as one word: one of `live::*` ("starting", "live",
@@ -2194,7 +2635,16 @@ pub mod live {
 
 /// An amount as it was typed, read.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Typed {
     /// As the token writes it ("0.1000"); for a token whose places are
@@ -2213,7 +2663,16 @@ pub struct Typed {
 
 /// What an address of the wallet's asks for (`link`).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Linked {
     /// `link::*`; empty: not a link the wallet reads.
