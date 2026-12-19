@@ -3561,3 +3561,24 @@ Vectors: 121 files change. 118 in that field only (the params objects and the fi
 params query); `cover-penalty-capped` and `loss-reaches-lost` in the field and the words of their
 note; `params-bad-each` loses the field's two refused steps and two accepted edges (56 steps to
 54). 83 files do not change.
+
+**F. K2a is NOT struck: a finding.** The reading it was to be struck on holds for a trade's
+legs (K1a ends them before their first) and misses `payBack`'s sale, which K1a never stops and
+K2 bounds. The case is the vector `payback-lend-level-held` (the crowd of `interest-bound` on a
+build with LEND): dave's `payBack` buys 4,615,191 base from the pool up to alice's lend level at
+98.75 and ends there, `stopped` 2, while bob's short, which has waited nine clock steps, is
+outside and does not count that level. Pressed again, the action's cover step is bob's and the
+sale goes on.
+
+| planted | what it does there | seen |
+|---|---|---|
+| `K2aOff` (now family `payback`) | the first press takes the lend level while bob is outside | red: `payback-lend-level-held`, `k2a_alone_ends_a_paybacks_sale` |
+| `K2Off` | nothing: bob does not count the level | asserted equal |
+| `HoldSkipped` (new) | K1a and K1b's last resort skipped: a trade's legs begin while bob is outside | the check panics: `the_check_at_k2a_trips_when_the_hold_is_skipped` |
+
+The check of the coordinator's answer 3 is built for a trade's legs (`Run::k2_ends2`, an
+`assert!`): the model panics if K2a's condition would end a trade's leg. Vectors, streams and
+walks run with it. It stands aside in K1b's trial (no leg) and where `LegsPastBacklog` is planted
+(the rule sets of earlier times in tests/k2.rs, where K2a is the rule). Shapes for the
+coordinator are at K2a in actions-2.md. Not measured: how often a stream reaches K2a through
+`payBack` (a probe on every real leg did not trip in the default streams).

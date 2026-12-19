@@ -1397,7 +1397,7 @@ impl Run {
                 break;
             }
             // K2 (stage 2): a trade does not take what the weakest position needs.
-            if self.k2_ends2(key, g, delivers) {
+            if self.k2_ends2(key, g, delivers, false) {
                 l.k2_cut = true;
                 break;
             }
@@ -2089,7 +2089,7 @@ impl Run {
                 // Nothing fits, or it would pay nothing (H2).
                 break;
             }
-            if self.k2_ends2(key, g, delivers) {
+            if self.k2_ends2(key, g, delivers, false) {
                 break;
             }
             let fe = fee(gives, ppm);

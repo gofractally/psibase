@@ -164,13 +164,14 @@ faults! {
     // Stage 2, run 2: the rate (C3) and its gate.
     RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
-    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` and
-    // `K2aOff` are held by tests/k2.rs, the others by their vector family.
+    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` is held by
+    // tests/k2.rs, the others by their vector family.
     // `LossFromOwed` waits for a vector ("later:"): nothing is owed to
     // lenders before 2e; until then a hand test on a state set by hand
     // holds it (tests/hand2.rs).
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
-    K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
+    K2aOff = "payback", "K2a not applied: a sale takes lendable levels while the weakest position is outside its line (since run 5 the one sale it can end is `payBack`'s; in the rule sets of earlier times, a trade's)";
+    HoldSkipped = "", "K1a and K1b's last resort both skipped on the rules as they stand: a trade's legs begin while a weakest position is outside (it trips the check at K2a: held by tests/hand2.rs)";
     K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
     PayBackCoversOwn = "payback", "payBack's K1 covers the sender's own position too";
     OwnCoverOverwritten = "cover-before", "a margin take writes back the position it read before K1 covered it (the cover of the sender's own position is lost)";

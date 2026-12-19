@@ -2966,21 +2966,22 @@ fn run5_small() -> Vec<(String, Value)> {
 
 /// C4's bound (B): no interest past what the weakest can pay; `penalty`: the market's
 /// `penaltyPpm` (1,000 the default; 100,000 where the bound's ppm more is 111, not 101).
-fn interest_bound(name: &str, note: &str, penalty: u64) -> (String, Value) {
+/// The crowd of `interest-bound`: bob's short (and dave's, with collateral to spare) behind
+/// carol's long, on a market with one cover step an action; `pokes` thirty-day pokes of bob's.
+fn starved_short(v: V, penalty: u64, pokes: usize) -> V {
     let v = short(
         short(
-            s2(name, &["C4", "C1", "I16", "K1", "19", "21"], note, DEBT)
-                .defaults(&[
-                    ("rateFloorPpm", 1_000_000),
-                    ("rateInitialPpm", 1_000_000),
-                    ("rateCeilingPpm", 1_000_000),
-                    ("accrueMax", 2_592_000),
-                    ("maintenanceMarginPpm", 1_830_000),
-                    ("creationMarginPpm", 1_830_000),
-                    ("coversPerAction", 1),
-                    ("penaltyPpm", penalty),
-                ])
-                .usual(),
+            v.defaults(&[
+                ("rateFloorPpm", 1_000_000),
+                ("rateInitialPpm", 1_000_000),
+                ("rateCeilingPpm", 1_000_000),
+                ("accrueMax", 2_592_000),
+                ("maintenanceMarginPpm", 1_830_000),
+                ("creationMarginPpm", 1_830_000),
+                ("coversPerAction", 1),
+                ("penaltyPpm", penalty),
+            ])
+            .usual(),
             "dave",
             2_500_000_000,
             5_000_000,
@@ -2999,9 +3000,18 @@ fn interest_bound(name: &str, note: &str, penalty: u64) -> (String, Value) {
             let n = v.most("carol", 1, 15_000_000, |n| to_spot(1, 1, n));
             vec![("carol", to_spot(1, 1, n))]
         });
-    for _ in 0..9 {
+    for _ in 0..pokes {
         v = v.wait(2_592_000).step("bob", poke(1));
     }
+    v
+}
+
+fn interest_bound(name: &str, note: &str, penalty: u64) -> (String, Value) {
+    let v = starved_short(
+        s2(name, &["C4", "C1", "I16", "K1", "19", "21"], note, DEBT),
+        penalty,
+        9,
+    );
     v.same()
         .step(
             "ex",
@@ -3027,6 +3037,24 @@ fn interest_bound(name: &str, note: &str, penalty: u64) -> (String, Value) {
 
 fn run5_clock() -> Vec<(String, Value)> {
     let mut out = vec![];
+    // F of 22:30: K2a, where it alone ends a leg: `payBack`'s sale while a position that
+    // has waited for its cover is outside.
+    out.push(
+        starved_short(
+            lend_build(s2("payback-lend-level-held", &["K2", "15", "K1", "6L", "W", "C4"], "K2a, WHERE IT ALONE ENDS A LEG (run 5, a finding on the coordinator's 22:30 decision, F): `payBack`'s sale, which K1a never stops, while a position that waits for its cover is outside. The crowd of `interest-bound` on a build with LEND: one cover step an action; carol's long takes the clock's step at every thirty-day poke; bob's short and dave's (dave with collateral to spare) owe base and are not reached. After the eighth poke alice places a lend order, 2,000,000 base at 98.75, three quarters of a percent over the pool. Thirty days after the ninth poke dave pays back all he owes: the clock step's one cover is carol's again (348,912 base sold), bob is still outside his line, and bob does not count alice's level (it is beyond what his line reaches). Dave's sale buys 4,615,191 base from the pool, up to the level's price, and ENDS there: `stopped` 2, 4,615,191 repaid; the level is not touched. He presses again in the same block: this action's one cover step is bob's, nobody is outside, and the sale goes on to the end of his debt (4,609,368 base more). (Planted, K2a off: the first press takes alice's level while bob is outside. K2's first sentence planted off changes nothing here: it is K2a alone that ends the leg.)", LENDS)),
+            1_000,
+            8,
+        )
+        .same()
+        .step("alice", lend(1, SELL, 2_000_000, p(790)))
+        .wait(2_592_000)
+        .step("bob", poke(1))
+        .wait(2_592_000)
+        .step("dave", pay_back(1, 0, ANY_BUY))
+        .same()
+        .step("dave", pay_back(1, 0, ANY_BUY))
+        .done(),
+    );
     // K1a for what is taken out of a margin row or a lend order (G and E of 22:30).
     out.push(
         long(

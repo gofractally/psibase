@@ -917,7 +917,9 @@ impl Run {
         // PLANTED (CausePastBound): the legs run although they leave somebody outside.
         // (LegsPastBacklog, K1a's fault, is the same failing seen from K1: where K1 left
         // somebody outside, the trial leaves them outside too, so it is planted here as well.)
-        let past = f.has(Fault::CausePastBound) || f.has(Fault::LegsPastBacklog);
+        let past = f.has(Fault::CausePastBound)
+            || f.has(Fault::LegsPastBacklog)
+            || f.has(Fault::HoldSkipped);
         loop {
             let mut trial = self.m.run(self.time, &self.sender);
             trial.x2.trial = true;
@@ -1025,7 +1027,10 @@ impl Run {
     /// legs END before their first (`stopped = 2`); the covers stand.
     /// PLANTED (LegsPastBacklog): the legs go on.
     fn hold_after_k1(&mut self, mk: u32) {
-        self.x2.hold_ends = !self.f().has(Fault::LegsPastBacklog) && self.somebody_outside(mk);
+        let f = self.f();
+        self.x2.hold_ends = !f.has(Fault::LegsPastBacklog)
+            && !f.has(Fault::HoldSkipped)
+            && self.somebody_outside(mk);
     }
 
     /// Rule 4: K1 and K2 before a conversion's legs (an entry whose amounts
@@ -1089,11 +1094,26 @@ impl Run {
     /// generation is lendable: the legs end. K2: whether the weakest would
     /// not be inside with `B` lowered by `ceil(counted size * q / R)`. If
     /// so the legs end before this leg; if not, `B` is lowered by it.
-    pub(crate) fn k2_ends2(&mut self, key: LevelKey, g: u32, q: u64) -> bool {
+    ///
+    /// WHERE K2a CAN BE THE RULE THAT ENDS A LEG (run 5, the coordinator's 22:30 decision, F,
+    /// and his answer 3; a finding, K2a is not struck): `sale`: the sale of `payBack`, which
+    /// K1a never stops (vector `payback-lend-level-held`). A TRADE's legs are ended before
+    /// their first by K1a, and by K1b's last resort, whenever somebody is outside, so there
+    /// K2a's condition can never be the one: THE CHECK: the model panics if it is. (A trial
+    /// of the legs, K1b's, is no leg. `LegsPastBacklog` planted is a rule set of earlier
+    /// times, where K2a was the rule that ended a trade's leg: the check stands aside.)
+    /// PLANTED (HoldSkipped): K1a and K1b's last resort are skipped: the check trips.
+    pub(crate) fn k2_ends2(&mut self, key: LevelKey, g: u32, q: u64, sale: bool) -> bool {
+        let earlier = self.f().has(Fault::LegsPastBacklog);
+        let trial = self.x2.trial;
         let Some(k) = &mut self.x2.k2 else {
             return false;
         };
         if k.backlog && self.m.s2.lend.contains_key(&(key, g)) {
+            assert!(
+                sale || trial || earlier,
+                "K2a's condition would end a trade's leg: the weakest position was outside when the legs began, and K1a did not end them"
+            );
             return true;
         }
         if !k.first {
@@ -1405,7 +1425,7 @@ impl Run {
                 even_ends(&mut s);
                 break;
             }
-            if o.bounded && self.k2_ends2(key, g, delivers) {
+            if o.bounded && self.k2_ends2(key, g, delivers, true) {
                 s.stopped = 2;
                 break;
             }

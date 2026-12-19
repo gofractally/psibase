@@ -2921,3 +2921,94 @@ fn the_interest_bound_takes_its_margin_of_the_whole_factor() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// F of the coordinator's 22:30 decisions, A FINDING: K2a is not unreachable. `payBack`'s sale
+/// is the one taking leg K1a never stops, and there K2a alone can end a leg: the vector
+/// `payback-lend-level-held`, step 25. The crowd of `interest-bound` on a build with LEND, one
+/// cover step an action: the clock step of dave's `payBack` covers carol's long (quote
+/// first), bob's short is still outside, and alice's lend order (2,000,000 base at 98.75) is
+/// beyond what bob's line reaches, so K2's first sentence does not count it. Dave's sale
+/// buys 4,615,191 base from the pool up to that price and ends: `stopped` 2.
+#[test]
+fn k2a_alone_ends_a_paybacks_sale() {
+    let name = "payback-lend-level-held";
+    let v = file(name);
+    let step = &v["steps"][25];
+    assert_eq!(
+        (step["sender"].as_str(), step["action"].as_str()),
+        (Some("dave"), Some("payBack"))
+    );
+    assert_eq!(
+        [
+            num(&result(&v, 25)["base"]),
+            num(&result(&v, 25)["levels"]),
+            num(&result(&v, 25)["stopped"])
+        ],
+        [4_615_191, 0, 2]
+    );
+    let play = |faults: Faults| {
+        let mut m = at(name, 25, Faults::NONE);
+        m.faults = faults;
+        let act = vector::action("payBack", &step["args"]).unwrap();
+        m.step(step["time"].as_u64().unwrap() as u32, "dave", &act)
+            .expect("dave's payBack")
+            .0
+    };
+    let of = |m: &Model, who: &str| m.s2.positions[&(who.to_string(), 1)].clone();
+    let owes = |m: &Model| m.debt(1, 0, of(m, "dave").ds[0]);
+    let lent = |m: &Model| m.s2.lend.values().map(|l| l.sl).sum::<u128>();
+    let before = at(name, 25, Faults::NONE);
+    assert_eq!(before.s2.lend.len(), 1);
+    let m = play(Faults::NONE);
+    // Bob is outside when the sale begins and after it; the level is whole.
+    assert!(!m.inside_position(1, &of(&m, "bob")));
+    assert!(m.inside_position(1, &of(&m, "carol")));
+    assert_eq!(lent(&m), lent(&before));
+    assert!(owes(&m) > 0);
+    // PLANTED (K2Off): K2's first sentence off changes nothing: bob does not count the level.
+    let first_off = play(Faults::one(Fault::K2Off));
+    assert_eq!(owes(&first_off), owes(&m));
+    assert_eq!(lent(&first_off), lent(&before));
+    // PLANTED (K2aOff): the sale goes on into the lend level while bob is outside.
+    let off = play(Faults::one(Fault::K2aOff));
+    assert!(owes(&off) < owes(&m));
+    assert!(lent(&off) < lent(&before));
+    assert!(!off.inside_position(1, &of(&off, "bob")));
+}
+
+/// THE CHECK beside it (the coordinator's answer 3): a TRADE's legs are ended before their
+/// first by K1a (and by K1b's last resort) whenever somebody is outside, so K2a's condition
+/// can never be the one that ends a trade's leg; the model panics if it is. Under the
+/// rules: carol's buy of 20,000,000 base at the state before step 25 is accepted and its
+/// legs end before their first (`stopped` 2).
+#[test]
+fn a_trades_legs_end_before_k2a_is_asked() {
+    let (m, time, buy) = a_buy_into_the_lend_level();
+    let (after, out) = m.step(time, "carol", &buy).expect("carol's take");
+    let take = out.more.take.expect("a take");
+    assert_eq!((take.stopped, out.more.covers.len()), (2, 1));
+    let bob = &after.s2.positions[&("bob".to_string(), 1)];
+    assert!(!after.inside_position(1, bob));
+}
+
+/// PLANTED (HoldSkipped): K1a and K1b's last resort are skipped; carol's legs begin while
+/// bob is outside, reach alice's lend level, and the check trips.
+#[test]
+#[should_panic(expected = "K2a's condition would end a trade's leg")]
+fn the_check_at_k2a_trips_when_the_hold_is_skipped() {
+    let (mut m, time, buy) = a_buy_into_the_lend_level();
+    m.faults = Faults::one(Fault::HoldSkipped);
+    let _ = m.step(time, "carol", &buy);
+}
+
+fn a_buy_into_the_lend_level() -> (Model, u32, Action) {
+    let name = "payback-lend-level-held";
+    let v = file(name);
+    let time = v["steps"][25]["time"].as_u64().unwrap() as u32;
+    let mut args = file("hold-take-out")["steps"][22]["args"].clone();
+    args["side"] = serde_json::json!(0);
+    args["amount"] = serde_json::json!("20000000");
+    args["worstPrice"] = serde_json::json!({ "quote": "18446744073709551615", "base": "1" });
+    let buy = vector::action("take", &args).unwrap();
+    (at(name, 25, Faults::NONE), time, buy)
+}
