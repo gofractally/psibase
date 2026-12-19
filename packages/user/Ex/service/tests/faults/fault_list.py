@@ -106,7 +106,7 @@ FAULTS_2AB = [
  ('PA2', 'setParams: anybody may set a market\'s parameters', [(TW, '    if w.sender() != w.ex() {\n        return Err("not owner");\n    }\n    if market == 0 {', '    if false {\n        return Err("not owner");\n    }\n    if market == 0 {')], 'stage2_params_set'),
  ('PA3', 'setParams: the market\'s clock step runs with the NEW values', [(TW, '    let mut act = Act::new(w, market)?;\n    // `cover_levels_max`', '    if w.market(market).is_some() {\n        w.put_params(market, &params);\n    }\n    let mut act = Act::new(w, market)?;\n    // `cover_levels_max`')], 'stage2_params_set'),
  ('PA4', 'setParams(0): the defaults are not stored', [(TW, '        c.defaults = params;\n', '')], 'stage2_params_set'),
- ('PA5', 'a new market starts with the constant defaults, not the service\'s', [(R, '    let params = w.config2().defaults;', '    let params = MarginParams::DEFAULTS;')], 'stage2_band_edge'),
+ ('PA5', 'a new market starts with the constant defaults, not the service\'s', [(R, '    let params = w.config2().defaults;', '    let params = MarginParams::DEFAULTS;')], 'stage2_params_set'),
  # ---- rule 20
  ('SO1', 'setOpen: anybody', [(TW, '    if w.sender() != w.ex() {\n        return Err("not owner");\n    }\n    if bits & !part::BUILT != 0 {', '    if false {\n        return Err("not owner");\n    }\n    if bits & !part::BUILT != 0 {')], 'set_open_is_exs'),
  ('SO2', 'setOpen: a part the build lacks can be opened', [(TW, '    if bits & !part::BUILT != 0 {\n        return Err("not built");', '    if false {\n        return Err("not built");')], 'set_open_is_exs'),
@@ -150,19 +150,19 @@ FAULTS_2F = [
  ('Q19', 'rule 21: the carried part of a share kept when exit_day changes', [(TW, '        act.drop_carry();', '        let _ = &act;')], 'stage2_exit_queue_carry_after_params'),
  ('Q20', 'event 12 says the shares that left, not the shares that wait', [(QU, 'self.w.emit(Event::QueueChanged { market, g, qr: a.1,', 'self.w.emit(Event::QueueChanged { market, g, qr: b.1.abs_diff(a.1),')], 'stage2_exit_'),
  # ---- what else the rules say
- ('Q21', '4n: the entry\'s slice moves paid_at', [(QU, '            Some(shares) => (shares as u128).min(waiting) as u64,', '            Some(shares) => {\n                q.paid_at = self.now;\n                (shares as u128).min(waiting) as u64\n            }')], 'stage2_exit_net'),
+ ('Q21b', '4n: the entry\'s slice drops the part of a share the rate carried (qcarry)', [(QU, '            Some(shares) => (shares as u128).min(waiting) as u64,', '            Some(shares) => {\n                q.qcarry = 0;\n                (shares as u128).min(waiting) as u64\n            }')], 'an_entry_that_nets_keeps_the_part_of_a_share_the_rate_carried'),
  ('Q22', '4n: no slice at an entry', [(R, NET, '        let _ = sh;')], 'stage2_exit_net'),
  ('Q23', '18b: claimExit runs no clock step', [(QU, '    let mut act = Act::new(w, market)?;\n    act.claim_exit(cancel)?;', '    let mut act = Act::quiet(w, market)?;\n    act.params = act.w.params(market).unwrap_or(MarginParams::DEFAULTS);\n    act.claim_exit(cancel)?;')], 'stage2_exit_claim'),
  ('Q24', 'event 14 is sent to everybody', [(C, 'stream(&Audience::of(&[x.account.value]), ui::EXIT_CHANGED,', 'stream(&Audience::Public, ui::EXIT_CHANGED,')], 'stage2_exit_claim'),
  ('Q25', 'exitPool pays at once (rule 5) although QUEUE is open', [(R, '    if act.open & part::QUEUE != 0 {\n        act.exit_queued(shares)?;', '    if false {\n        act.exit_queued(shares)?;')], 'stage2_exit_queue_pin'),
  ('Q26', 'claimExit while QUEUE is closed is not answered `not open`', [(QU, '    if w.config2().open & part::QUEUE == 0 {\n        return Err(NOT_OPEN);\n    }\n', '')], 'stage2_open_bits_closed_texts'),
- ('Q27', '18b: the last exit row does not burn all that is retired', [(QU, '        if goes && q.rows == 1 {\n            // The market\'s last EXIT row: nothing retired stays behind it.\n            burn = q.retired;\n        }\n', '')], 'stage2_exit_'),
+ ('Q27', '18b: the last exit row does not burn all that is retired', [(QU, '        if goes && q.rows == 1 {\n            // The market\'s last EXIT row: nothing retired stays behind it.\n            burn = q.retired;\n        }\n', '')], 'the_last_leaver_burns_every_retired_share'),
  ('Q28', '18b: `nothing to claim` is not answered', [(QU, '        if !goes && pays == [0, 0] && burn == 0 {\n            return Err("nothing to claim");\n        }\n', '')], 'stage2_exit_'),
  ('Q29', '18b: the burn counts what still waits rounded down', [(QU, 'w(e.stake).mul(w(gen.qr)).div_ceil(w(gen.qs))', 'w(e.stake).mul(w(gen.qr)).div_floor(w(gen.qs))')], 'stage2_exit_'),
  ('Q30', '18 (e): a row that moves leaves what it is owed in the old generation\'s due', [(QU, '                old.due[t] = old.due[t].checked_sub(e.owed[t]).ok_or(FAULT)?;', '                let _ = &old.due[t];')], 'stage2_exit_'),
  ('Q31', '18 (d): a first generation does not start the queue\'s clock (paid_at, qcarry)', [(QU, '                if q.live.is_empty() {\n                    q.paid_at = now;\n                    q.qcarry = 0;\n                }\n', '                let _ = now;\n')], 'stage2_exit_'),
- ('Q32', '18 (e): a further request always opens a new generation', [(QU, '        let stays = e.g != 0 && e.g == q.qg && newest.as_ref().is_some_and(|gen| takes(gen, shares));', '        let stays = false && newest.as_ref().is_some_and(|gen| takes(gen, shares));')], 'stage2_exit_'),
- ('Q33', '18s: 18s pays at the pool\'s figures AFTER the generations before it', [(QU, '            let outs = [(part(x, k), part(fx, k)), (part(y, k), part(fy, k))];', '            let part = |a: u64, k: u64| math::mul_div_floor64(a, k, t - retired) as u64;\n            let outs = [(part(x - out[0], k), part(fx - out[1], k)), (part(y - out[2], k), part(fy - out[3], k))];')], 'stage2_exit_'),
+ ('Q32', '18 (e): a further request always opens a new generation', [(QU, '        let stays = e.g != 0 && e.g == q.qg && newest.as_ref().is_some_and(|gen| takes(gen, shares));', '        let stays = false && newest.as_ref().is_some_and(|gen| takes(gen, shares));')], 'a_further_request_stays_in_the_generation_that_takes_joiners'),
+ ('Q33', '18s: 18s pays at the pool\'s figures AFTER the generations before it', [(QU, '            let outs = [(part(x, k), part(fx, k)), (part(y, k), part(fy, k))];', '            let part = |a: u64, k: u64| math::mul_div_floor64(a, k, t - retired) as u64;\n            let outs = [(part(x - out[0], k), part(fx - out[1], k)), (part(y - out[2], k), part(fy - out[3], k))];')], 'every_generation_of_a_slice_is_paid_at_the_figures_before_the_slice'),
  ('Q34', '18: the request\'s shares stay in the spot row', [(QU, SHARES_IN, '        let _ = (ex, sender, &leg);\n        Ok(())')], 'stage2_exit_queue_pin'),
  ('Q35', '18c: the shares returned stay in shares_in', [(QU, '            e.shares_in = e.shares_in.saturating_sub(returned).max(e.burnt);\n', '')], 'stage2_exit_claim'),
  # ---- I13, the transfers of section 6
@@ -178,7 +178,7 @@ FAULTS_2F = [
  ('Q44', 'audit: a slice does not count the shares it retires (I5\')', [(QU, RETIRE, '            let _ = add(q.retired, retired)?;')], 'stage2_exit_queue_pin'),
  ('Q45', 'audit: a generation is removed while a row of it is left', [(QU, '            if gen.n == 0 {\n                self.drop_generation(gen.g);\n                self.sweep_gen(&mut q, &gen)?;', '            if gen.n <= 1 {\n                self.drop_generation(gen.g);')], 'stage2_exit_claim'),
  # ---- the final queries (driver2::stored)
- ('Q46', 'query: what an exit may claim leaves out what it brought along (exit_figures)', [(QU, '.0.checked_sub(e.taken_base)?.checked_add(e.owed_base)?;', '.0.checked_sub(e.taken_base)?;')], 'stage2_exit_'),
+ ('Q46', 'query: what an exit may claim leaves out what it brought along (exit_figures)', [(QU, '.0.checked_sub(e.taken_base)?.checked_add(e.owed_base)?;', '.0.checked_sub(e.taken_base)?;')], 'what_an_exit_may_claim_is_what_the_claim_pays'),
  ('Q47', 'query: the queue\'s row is written only when a share was retired', [(QU, '        if now != stored {\n            self.w.put_queue(&now);\n        }', '        if (now.retired, &now.live, now.rows, now.qg, now.due_base, now.due_quote) != (stored.retired, &stored.live, stored.rows, stored.qg, stored.due_base, stored.due_quote) {\n            self.w.put_queue(&now);\n        }')], 'stage2_exit_'),
  # ---- the upgrade, and the build's own parts
  ('Q48', 'upgrade: on an upgraded chain exitPool pays at once although QUEUE is open', [(R, '    if act.open & part::QUEUE != 0 {\n        act.exit_queued(shares)?;', '    if false {\n        act.exit_queued(shares)?;')], 'a_stage_1_chain_upgrades'),
@@ -190,10 +190,32 @@ FAULTS_2F = [
 
 FAULTS = FAULTS_2F + FAULTS_2AB
 
-# WHAT HAS RUN, AND WHERE (2026-12-18).
-# Red on the first machine with the tree at ce4f2027b2 (2f built): not run again.
+# NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
+# so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.
+EQUIVALENT = [
+ ('Q21', '4n: the entry\'s slice moves paid_at', [(QU, '            Some(shares) => (shares as u128).min(waiting) as u64,', '            Some(shares) => {\n                q.paid_at = self.now;\n                (shares as u128).min(waiting) as u64\n            }')],
+  'WHY NOTHING CAN SHOW IT. The planted line sets `paid_at = now` in the entry\'s slice, after `slice` has '
+  'returned for a market with no live generation. Wherever it runs, `paid_at` is `now` already: '
+  '(1) every `enterPool` does C1 first (`Act::new`), and a clock step that runs ends in `slice(None)`, which '
+  'writes `paid_at = now` whenever a generation is live, paid or not; (2) when C1 does not step (an earlier '
+  'action of the same block stepped the market\'s clock: `now <= clock.time`), that earlier action left '
+  '`paid_at = now` if a generation was live, and a request made since then in the block either joined a live '
+  'generation or opened one while none was live, which sets `paid_at = now` (18 (d)); (3) nothing between the '
+  'C1 of an entry and its 4n slice can make a generation live (only `exitPool` does). So after any action of a '
+  'block on a market: no generation is live, or `paid_at` is the block\'s time. The half of the rule that CAN '
+  'be seen is `qcarry`: fault Q21b.'),
+]
+
+# WHAT HAS RUN, AND WHERE.
+# 2026-12-18, the first machine: Q1 to Q16 red with the tree at ce4f2027b2 (2f built); the 14 of
+# RED_BEFORE_2F red with the tree at 447a6dc661 (before 2f).
+# 2026-12-19, a second machine, the tree at 7be8bbc4bb, the 98 of `--todo` as it was then: 86 red, the 14
+# among them. Not caught there, and what became of each: Q21 is no fault (EQUIVALENT above; Q21b took its
+# place); Q27, Q32, Q33 and Q46 each have a test of their own since (tests/src/direct2f.rs, named as their
+# filter); PA5's filter named a vector that never sets the service's defaults (it is red under
+# stage2_params_set). UP1 as it was then did not build. Q48 and UP2 to UP5 did not run there for want of stage
+# 1's package; they are red on the first machine.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
-# Red on the first machine with the tree at 447a6dc661 (before 2f): to be run again on the tree with 2f.
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
 TODO = ([f[0] for f in FAULTS_2F if f[0] not in RED_WITH_2F]
