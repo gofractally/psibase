@@ -59,6 +59,36 @@ export type ChangedKeys = { keys: ChangedKey[]; more: boolean; full: string[] };
 /** The members of an account changed, as its auth service's plugin said: the block it is of, where it said one. */
 export type MembersChange = { block?: number };
 
+// ---- acting in the background: which apps may, the supervisor's own record (Supervisor BACKGROUND-SEND.md, "For Home") ----
+/** An app's page asks the person (`dock-background-ask`): the supervisor's number for the question, the app, and the app's reason in its own plain words (160 characters at most). */
+export type BackgroundAsked = { kind: "dock-background-ask"; session: number; ask: number; app: string; reason: string };
+/** That question is over (`dock-background-over`: the call it was asked in ended): it is taken down. */
+export type BackgroundOver = { kind: "dock-background-over"; session: number; ask: number };
+/** What the person did with a question. `undecided`: closed, nothing pressed (nothing is kept, and the app may ask again). */
+export type BackgroundAnswer = "allow" | "not-now" | "undecided";
+/** An app that asked: its switch, its reason when it asked, and when the switch last changed (ms). An app that never asked has no row. */
+export type BackgroundRow = { app: string; on: boolean; reason: string; at: number };
+/** Why the supervisor refused, in its own word. */
+export type BackgroundWhy = "not-the-dock" | "not-signed-in" | "not-an-answer" | "too-soon" | "not-a-page" | "not-an-app" | "not-asked" | "unavailable";
+/** The supervisor's word on an answer or on a switch that was turned. Refused: nothing changed. */
+export type BackgroundSaid = { ok: true } | { ok: false; why: BackgroundWhy };
+
+/**
+ * WHAT HOME'S QUESTION AND HOME'S SWITCHES ASK OF THE SUPERVISOR, each member one message of its contract. The dummy
+ * hooks answer them (a mock, the tests of the views). THE LIVE HOOKS DO NOT YET: when they do, `HomeHooks` has these
+ * four and the views (background.tsx, background-settings.ts) are as they are.
+ */
+export interface BackgroundHooks {
+    /** Each question that comes and each that is over, as the supervisor says them. The function returned stops it. */
+    backgroundAsks(onEvent: (event: BackgroundAsked | BackgroundOver) => void): () => void;
+    /** `background-answer`, on the channel the question came on: what the person did, and how long the question had been up (ms). */
+    backgroundAnswer(of: Pick<BackgroundAsked, "session" | "ask">, answer: BackgroundAnswer, shown_ms: number): Promise<BackgroundSaid>;
+    /** `background-list`, live: the apps that asked, of who is signed in, by name; again after every change (stopped: `background-unwatch`). */
+    backgroundList: Watch<BackgroundRow[]>;
+    /** `background-set`: the switch of an app that asked. */
+    backgroundSet(app: string, on: boolean): Promise<BackgroundSaid>;
+}
+
 /** The dock's way to the apps' plugins (carry.ts): a question, an event, a channel kept open for events, a live query. */
 export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live">;
 

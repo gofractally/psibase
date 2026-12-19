@@ -4,16 +4,22 @@
 // with something not yet confirmed, answered and not followed, not answered yet, and failed with a reason. What the
 // person does changes the sample (an app added is among the account's apps) and whoever watches is handed it again,
 // as a plugin's answer would change. Nothing is asked of anybody, and nothing runs on a clock.
-import type { ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
+//
+// ACTING IN THE BACKGROUND (hooks.ts `BackgroundHooks`) is answered as the supervisor answers Home: its record of the
+// apps that asked, its question when an app asks (`backgroundAsk`, here the test's or the mock's hand), and its own
+// refusals. The live hooks do not answer these yet.
+import type { BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider";
+export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet";
+/** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`). */
+export type Turned = "backgroundAnswer" | "backgroundSet";
 /**
  * THE STATE A VALUE IS SHOWN IN. "answered": its answer, followed. "pending": its answer, with something the network
  * has not confirmed yet. "not-followed": its answer, as of when it was read. "waiting": nothing has come yet.
@@ -59,7 +65,13 @@ const sample = () => ({
     myHosts: ["files4"],
     /** The invitation that made the account. */
     invite: 7,
+    /** The apps that asked to act in the background, each with its switch: the supervisor's record for the account. Nobody has asked. */
+    background: [] as BackgroundRow[],
 });
+/** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
+const SHOWN_AT_LEAST_MS = 1200;
+const ANSWERS: readonly unknown[] = ["allow", "not-now", "undecided"];
+const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 export type Sample = ReturnType<typeof sample>;
 
 export const hooksDummy = () => {
@@ -71,6 +83,21 @@ export const hooksDummy = () => {
     const answers = new Map<Done, Receipt>();
     const done: { did: Done; with: unknown }[] = [];
     const retried: Watched[] = [];
+    /** The questions that are up at the supervisor (one for an app), whoever listens for them, and what it refuses whatever is asked. */
+    let asks: BackgroundAsked[] = [];
+    let lastAsk = 0;
+    const SESSION = 1;
+    const heard = new Set<(event: BackgroundAsked | BackgroundOver) => void>();
+    const refusals = new Map<Turned, BackgroundWhy>();
+    const tell = (event: BackgroundAsked | BackgroundOver) => {
+        for (const hear of [...heard]) hear({ ...event });
+    };
+    /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
+    const turned = (what: Turned, args: unknown, turn: () => BackgroundWhy | undefined): Promise<BackgroundSaid> => {
+        done.push({ did: what, with: args });
+        const why = refusals.get(what) ?? turn();
+        return Promise.resolve(why ? { ok: false, why } : { ok: true });
+    };
 
     /** Whoever watches `value` is handed it as it is now. */
     const said = (value: Watched) => {
@@ -110,7 +137,7 @@ export const hooksDummy = () => {
             said("changedKeys");
         });
 
-    const hooks: HomeHooks = {
+    const hooks: HomeHooks & BackgroundHooks = {
         connect: () => undefined,
         began(account) {
             if (account !== null) data.account = account;
@@ -159,6 +186,37 @@ export const hooksDummy = () => {
                 data.settingsFile = bytes;
                 said("settingsFile");
             }),
+
+        // ---- acting in the background, as the supervisor keeps it (Supervisor BACKGROUND-SEND.md, "For Home") ----
+        backgroundAsks: (onEvent) => {
+            heard.add(onEvent);
+            return () => void heard.delete(onEvent);
+        },
+        backgroundAnswer: (of, answer, shown_ms) =>
+            turned("backgroundAnswer", { session: of.session, ask: of.ask, answer, shown_ms }, () => {
+                if (!Number.isSafeInteger(of.ask) || !ANSWERS.includes(answer) || typeof shown_ms !== "number" || Number.isNaN(shown_ms)) return "not-an-answer";
+                if (answer === "allow" && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";
+                // (An answer to a question that is over changes nothing, and is not refused.)
+                const up = asks.find((one) => one.session === of.session && one.ask === of.ask);
+                if (!up) return undefined;
+                asks = asks.filter((one) => one !== up);
+                // ("Allow" is kept as on and "Not now" as off, with the app's reason; closed with nothing pressed, nothing is kept.)
+                if (answer === "undecided") return undefined;
+                data.background = [...data.background.filter((row) => row.app !== up.app), { app: up.app, on: answer === "allow", reason: up.reason, at: Date.now() }];
+                said("backgroundList");
+                return undefined;
+            }),
+        // (The apps that asked, by name.)
+        backgroundList: watch("backgroundList", () => data.background.map((row) => ({ ...row })).sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0))),
+        backgroundSet: (app, on) =>
+            turned("backgroundSet", { app, on }, () => {
+                if (typeof app !== "string" || !APP_NAME.test(app) || typeof on !== "boolean") return "not-an-app";
+                // (The switch of an app that asked, and of no other.)
+                if (!data.background.some((row) => row.app === app)) return "not-asked";
+                data.background = data.background.map((row) => (row.app === app ? { ...row, on, at: Date.now() } : row));
+                said("backgroundList");
+                return undefined;
+            }),
     };
 
     return {
@@ -181,6 +239,35 @@ export const hooksDummy = () => {
         answer(did: Done, receipt: Receipt) {
             answers.set(did, receipt);
         },
+        /**
+         * AN APP'S PAGE ASKS to act in the background, with its reason (the plugin's `background_ask`). An app that was
+         * asked before is answered from its row, with no question: undefined. An app whose question is up asks nobody
+         * a second time: that question's number. Else the question is put to whoever listens, and its number said.
+         */
+        backgroundAsk(app: string, reason: string): number | undefined {
+            if (data.background.some((row) => row.app === app)) return undefined;
+            const up = asks.find((one) => one.app === app);
+            if (up) return up.ask;
+            const asked: BackgroundAsked = { kind: "dock-background-ask", session: SESSION, ask: ++lastAsk, app, reason };
+            asks = [...asks, asked];
+            tell(asked);
+            return asked.ask;
+        },
+        /** The call a question was asked in ended before the person answered: the question is over, and nothing is kept. */
+        backgroundOver(ask: number) {
+            const up = asks.find((one) => one.ask === ask);
+            if (!up) return;
+            asks = asks.filter((one) => one !== up);
+            tell({ kind: "dock-background-over", session: up.session, ask });
+        },
+        /** The questions that are up, in the order they were asked. */
+        get backgroundAsking() {
+            return asks.map((one) => ({ ...one }));
+        },
+        /** What the supervisor refuses from here on, whatever is asked: nothing changes. */
+        refuse(what: Turned, why: BackgroundWhy) {
+            refusals.set(what, why);
+        },
         /** What the person did, in order; and each "Try again" pressed on a value that failed. */
         done,
         retried,
@@ -189,8 +276,13 @@ export const hooksDummy = () => {
             data = sample();
             shown.clear();
             answers.clear();
+            refusals.clear();
             done.length = 0;
             retried.length = 0;
+            // (The questions that were up are over.)
+            const were = asks;
+            asks = [];
+            for (const one of were) tell({ kind: "dock-background-over", session: one.session, ask: one.ask });
             for (const value of [...open.keys()]) said(value);
         },
     };
@@ -198,4 +290,4 @@ export const hooksDummy = () => {
 
 /** The one dummy of a build: its hooks (`#hooks`), and the hand that puts them in a state. */
 export const dummy = hooksDummy();
-export const hooks: HomeHooks = dummy.hooks;
+export const hooks: HomeHooks & BackgroundHooks = dummy.hooks;

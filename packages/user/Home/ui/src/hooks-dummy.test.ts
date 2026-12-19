@@ -2,7 +2,7 @@
 // what the person does changes what is watched.
 import { describe, expect, it } from "vitest";
 
-import type { HomeHooks, Live, Watch } from "./hooks";
+import type { BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, Watch } from "./hooks";
 import { type ReadOnce, type Shown, type Watched, hooksDummy } from "./hooks-dummy";
 
 const watching = <T>(watch: Watch<T>) => {
@@ -10,7 +10,7 @@ const watching = <T>(watch: Watch<T>) => {
     return { items, stop: watch((now) => void items.push(now)) };
 };
 /** Everything watched, by its name. */
-const WATCHED: [Watched, (hooks: HomeHooks) => Watch<unknown>][] = [
+const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>][] = [
     ["fuel", (h) => h.fuel],
     ["money", (h) => h.money(1)],
     ["changedKeys", (h) => h.changedKeys],
@@ -22,6 +22,7 @@ const WATCHED: [Watched, (hooks: HomeHooks) => Watch<unknown>][] = [
     ["settingsFile", (h) => h.settingsFile],
     ["isContact", (h) => h.isContact("bob22")],
     ["provider", (h) => h.provider("dave4")],
+    ["backgroundList", (h) => h.backgroundList],
 ];
 const ONCE: [ReadOnce, (hooks: HomeHooks) => Promise<unknown>][] = [
     ["categories", (h) => h.categories()],
@@ -179,5 +180,154 @@ describe("what the person does changes the sample, and whoever watches is handed
         dummy.reset();
         expect(open[0].items[open[0].items.length - 1]).toEqual({ pending: false, followed: true, data: { enabled: true, token: 1, balance: "7200000", capacity: "10000000" } });
         expect([dummy.data.account, dummy.data.mine.includes("forum"), dummy.done, dummy.retried]).toEqual(["alice1", false, [], []]);
+    });
+});
+
+// ACTING IN THE BACKGROUND, as the supervisor answers Home (Supervisor BACKGROUND-SEND.md, "For Home"): the question an
+// app's page asks, what each answer keeps, the list of the apps that asked, and its own refusals.
+describe("acting in the background: the supervisor's side, as the dummy answers it", () => {
+    const listening = (hooks: BackgroundHooks) => {
+        const events: (BackgroundAsked | BackgroundOver)[] = [];
+        return { events, stop: hooks.backgroundAsks((event) => void events.push(event)) };
+    };
+    const rows = (hooks: BackgroundHooks) => (watching(hooks.backgroundList).items[0].data ?? []).map((row) => [row.app, row.on, row.reason]);
+
+    it("nobody has asked: the list is there and has no app in it", () => {
+        const { hooks } = hooksDummy();
+        expect(watching(hooks.backgroundList).items).toEqual([{ pending: false, followed: true, data: [] }]);
+    });
+    it("an app asks: the question is put to whoever listens, with its own number, the app and the reason as given; one question for an app", () => {
+        const dummy = hooksDummy();
+        const heard = listening(dummy.hooks);
+        const first = dummy.backgroundAsk("mail", "Fetch new mail while you are away");
+        const second = dummy.backgroundAsk("psitube", "Finish uploads");
+        expect(heard.events).toEqual([
+            { kind: "dock-background-ask", session: 1, ask: first, app: "mail", reason: "Fetch new mail while you are away" },
+            { kind: "dock-background-ask", session: 1, ask: second, app: "psitube", reason: "Finish uploads" },
+        ]);
+        expect(first).not.toBe(second);
+        // (Asked again while its question is up: that question, and nobody is asked twice.)
+        expect([dummy.backgroundAsk("mail", "Again"), heard.events.length]).toEqual([first, 2]);
+        expect(dummy.backgroundAsking.map((one) => [one.app, one.reason])).toEqual([
+            ["mail", "Fetch new mail while you are away"],
+            ["psitube", "Finish uploads"],
+        ]);
+        // (Who no longer listens is told nothing.)
+        heard.stop();
+        dummy.backgroundAsk("tokens", "Send what you scheduled");
+        expect(heard.events.length).toBe(2);
+    });
+    it('"Allow" is kept as on and "Not now" as off, each with the reason asked with; whoever watches the list is handed it, by name', async () => {
+        const dummy = hooksDummy();
+        const list = watching(dummy.hooks.backgroundList);
+        const tube = dummy.backgroundAsk("psitube", "Finish uploads")!;
+        const mail = dummy.backgroundAsk("mail", "Fetch new mail")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: tube }, "not-now", 0)).toEqual({ ok: true });
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: mail }, "allow", 1200)).toEqual({ ok: true });
+        expect(list.items.map((item) => item.data?.map((row) => [row.app, row.on, row.reason]))).toEqual([
+            [],
+            [["psitube", false, "Finish uploads"]],
+            [
+                ["mail", true, "Fetch new mail"],
+                ["psitube", false, "Finish uploads"],
+            ],
+        ]);
+        expect(list.items[2].data?.every((row) => Number.isFinite(row.at) && row.at > 0)).toBe(true);
+        expect(dummy.backgroundAsking).toEqual([]);
+        expect(dummy.done).toEqual([
+            { did: "backgroundAnswer", with: { session: 1, ask: tube, answer: "not-now", shown_ms: 0 } },
+            { did: "backgroundAnswer", with: { session: 1, ask: mail, answer: "allow", shown_ms: 1200 } },
+        ]);
+        // (An app that was asked is answered from its row: no question.)
+        const heard = listening(dummy.hooks);
+        expect([dummy.backgroundAsk("mail", "Fetch new mail"), dummy.backgroundAsk("psitube", "Finish uploads"), heard.events]).toEqual([undefined, undefined, []]);
+    });
+    it("closed with nothing pressed: nothing is kept, the question is done with, and the app may ask again", async () => {
+        const dummy = hooksDummy();
+        const list = watching(dummy.hooks.backgroundList);
+        const heard = listening(dummy.hooks);
+        const ask = dummy.backgroundAsk("mail", "Fetch new mail")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "undecided", 300)).toEqual({ ok: true });
+        expect([list.items.length, rows(dummy.hooks), dummy.backgroundAsking]).toEqual([1, [], []]);
+        const again = dummy.backgroundAsk("mail", "Fetch new mail");
+        expect([again !== undefined && again !== ask, heard.events.length]).toEqual([true, 2]);
+    });
+    it('"Allow" pressed on a question that was up for less than 1200 ms is refused as too soon, and the question stays; "Not now" is not', async () => {
+        const dummy = hooksDummy();
+        const ask = dummy.backgroundAsk("mail", "Fetch new mail")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "allow", 1199)).toEqual({ ok: false, why: "too-soon" });
+        expect([rows(dummy.hooks), dummy.backgroundAsking.length]).toEqual([[], 1]);
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "not-now", 1199)).toEqual({ ok: true });
+        expect(rows(dummy.hooks)).toEqual([["mail", false, "Fetch new mail"]]);
+    });
+    it("what is not an answer is refused; an answer to a question that is over, or to another session's, is taken and changes nothing", async () => {
+        const dummy = hooksDummy();
+        const ask = dummy.backgroundAsk("mail", "Fetch new mail")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "yes" as "allow", 5000)).toEqual({ ok: false, why: "not-an-answer" });
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "allow", Number.NaN)).toEqual({ ok: false, why: "not-an-answer" });
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: 1.5 }, "allow", 5000)).toEqual({ ok: false, why: "not-an-answer" });
+        expect(await dummy.hooks.backgroundAnswer({ session: 2, ask }, "allow", 5000)).toEqual({ ok: true });
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: ask + 7 }, "allow", 5000)).toEqual({ ok: true });
+        expect([rows(dummy.hooks), dummy.backgroundAsking.length]).toEqual([[], 1]);
+    });
+    it("the call a question was asked in ended: whoever listens is told it is over, once, and nothing is kept", async () => {
+        const dummy = hooksDummy();
+        const heard = listening(dummy.hooks);
+        const mail = dummy.backgroundAsk("mail", "Fetch new mail")!;
+        const tube = dummy.backgroundAsk("psitube", "Finish uploads")!;
+        dummy.backgroundOver(tube);
+        dummy.backgroundOver(tube);
+        expect(heard.events.slice(2)).toEqual([{ kind: "dock-background-over", session: 1, ask: tube }]);
+        expect(dummy.backgroundAsking.map((one) => one.ask)).toEqual([mail]);
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: tube }, "allow", 5000)).toEqual({ ok: true });
+        expect(rows(dummy.hooks)).toEqual([]);
+    });
+    it("a switch: turned for an app that asked, and whoever watches is handed the list; refused for one that never asked and for what is no app", async () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [
+            { app: "tokens", on: true, reason: "Send what you scheduled", at: 3 },
+            { app: "mail", on: true, reason: "Fetch new mail", at: 1 },
+        ];
+        const list = watching(dummy.hooks.backgroundList);
+        expect(list.items[0].data?.map((row) => row.app)).toEqual(["mail", "tokens"]);
+        expect(await dummy.hooks.backgroundSet("mail", false)).toEqual({ ok: true });
+        expect(list.items[1].data?.map((row) => [row.app, row.on, row.reason])).toEqual([
+            ["mail", false, "Fetch new mail"],
+            ["tokens", true, "Send what you scheduled"],
+        ]);
+        expect(await dummy.hooks.backgroundSet("mail", true)).toEqual({ ok: true });
+        expect(list.items[2].data?.map((row) => [row.app, row.on])).toEqual([
+            ["mail", true],
+            ["tokens", true],
+        ]);
+        expect(await dummy.hooks.backgroundSet("chat", true)).toEqual({ ok: false, why: "not-asked" });
+        expect(await dummy.hooks.backgroundSet("Not An App", true)).toEqual({ ok: false, why: "not-an-app" });
+        expect(await dummy.hooks.backgroundSet("mail", "yes" as unknown as boolean)).toEqual({ ok: false, why: "not-an-app" });
+        expect([list.items.length, rows(dummy.hooks).map(([app]) => app)]).toEqual([3, ["mail", "tokens"]]);
+        expect(dummy.done.map((one) => one.with)).toEqual([
+            { app: "mail", on: false },
+            { app: "mail", on: true },
+            { app: "chat", on: true },
+            { app: "Not An App", on: true },
+            { app: "mail", on: "yes" },
+        ]);
+    });
+    it("what the supervisor is put to refuse is refused in its word and changes nothing; from the start again nothing is refused and the questions that were up are over", async () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [{ app: "mail", on: true, reason: "Fetch new mail", at: 1 }];
+        const list = watching(dummy.hooks.backgroundList);
+        const heard = listening(dummy.hooks);
+        const ask = dummy.backgroundAsk("psitube", "Finish uploads")!;
+        dummy.refuse("backgroundAnswer", "not-signed-in");
+        dummy.refuse("backgroundSet", "unavailable");
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "allow", 5000)).toEqual({ ok: false, why: "not-signed-in" });
+        expect(await dummy.hooks.backgroundSet("mail", false)).toEqual({ ok: false, why: "unavailable" });
+        expect([list.items.length, rows(dummy.hooks), dummy.backgroundAsking.length]).toEqual([1, [["mail", true, "Fetch new mail"]], 1]);
+        dummy.reset();
+        expect(heard.events.slice(1)).toEqual([{ kind: "dock-background-over", session: 1, ask }]);
+        expect([dummy.backgroundAsking, list.items[list.items.length - 1].data]).toEqual([[], []]);
+        const next = dummy.backgroundAsk("psitube", "Finish uploads")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: next }, "allow", 5000)).toEqual({ ok: true });
+        expect(await dummy.hooks.backgroundSet("psitube", false)).toEqual({ ok: true });
     });
 });
