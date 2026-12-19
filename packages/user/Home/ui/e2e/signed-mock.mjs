@@ -8,8 +8,9 @@
 // fault. What is expected of the sample (the apps' names, who has a line) is written HERE, not read from the page.
 // The states are the page's own addresses (src/launcher-mock.tsx): #signed-ask, #signed-ask-long, #signed-ask-after,
 // #signed-ask-refused, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
-// #settings/apps/activity-failed, #settings/apps/activity-other, #signed-ask-settings, #signed-elsewhere,
-// #signed-elsewhere-many, #signed-elsewhere-none. A page that
+// #settings/apps/activity-failed, #settings/apps/activity-other, #settings/apps/activity-absent, #signed-ask-settings,
+// #signed-elsewhere, #signed-elsewhere-many, #signed-elsewhere-none, #signed-missed, #signed-missed-many,
+// #signed-missed-more, #signed-missed-asked. A page that
 // gives up its question is the strip's "Ends" at the foot of the page, an app that asks to act in the background its
 // "Ask", and one that submits a transaction in the background its "Acts".
 //
@@ -18,12 +19,17 @@
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
 //
 // THE WALK PRESSES ONLY WHAT IS IN SIGHT (launcher-steps.mjs `pressOn`), and counts its presses where a count is the
-// point. ONE THING WAITS ON A CLOCK, and is marked: a switch's row has to have been in view for the supervisor's
-// moment before "on" is taken (`inViewFor`).
+// point. TWO THINGS WAIT ON A CLOCK, and are marked: a switch's row has to have been in view for the supervisor's
+// moment before "on" is taken, and the notice's line is drawn for longer than Home's moment where the walk shows that
+// the supervisor is NOT told the person has seen it (`inViewFor`). Where it is told, the walk waits for the page's own
+// note of it (`data-told`), and holds the note's time against Home's moment.
 //
-// WHAT THIS CANNOT SHOW: the supervisor (the dummy answers in its place: nothing here is asked of it); a question
+// WHAT THIS CANNOT SHOW: the supervisor (the dummy answers in its place: nothing here is asked of it; what its frame
+// names, and that a notice without its row's name is dropped, are the carry's, held by its unit tests); a question
 // that comes from a real app's page; the device's own notification (a stand-in for the browser's `Notification` is
-// put in the page, and what is raised on it is read); a real finger; real Safari (Playwright's WebKit is not Safari).
+// put in the page, and what is raised on it is read); a page the person is really not looking at (a headless browser
+// has none: one part tells the page it is hidden, until the walk says it is looked at); a real finger; real Safari
+// (Playwright's WebKit is not Safari).
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -58,6 +64,9 @@ const SWITCH = "Can see your activity";
 const GROUP = "Your activity";
 const BACKGROUND_GROUP = "Background transactions";
 const ELSEWHERE = (count) => (count === 1 ? `A transaction was applied as @${ME} that was not sent from this browser.` : `${count} transactions were applied as @${ME} that were not sent from this browser.`);
+const MORE_THAN_LISTED = `More than 50 transactions were applied as @${ME} that were not sent from this browser.`;
+/** The id of the sample's `n`th transaction that was applied while Home was closed (src/launcher-mock.tsx `SENT_MISSED`). */
+const MISSED_ID = (n) => n.toString(16).padStart(64, "0");
 const HOLD_MS = 1200;
 /** The app whose page reads the record, and the one with the longest account and a long name: each as Home names it. */
 const READER = "@activity";
@@ -200,6 +209,21 @@ const noticeNow = (page) =>
     });
 const noticeIs = (page, count) => until(page, (count) => document.getElementById("signed-elsewhere")?.dataset.count === String(count), count);
 const noticeGone = (page) => until(page, () => !document.getElementById("signed-elsewhere"));
+/**
+ * What Home asked and said of what the person has seen (the page notes it): each time the supervisor was asked what was
+ * missed, by when (the page's own ms: `data-missed`); and each call that said the person has seen transactions, with
+ * their ids and when (`data-told`).
+ */
+const missedAsked = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.missed ?? "[]"));
+const toldSeen = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.told ?? "[]"));
+const toldIs = (page, calls) => until(page, (calls) => JSON.parse(document.documentElement.dataset.told ?? "[]").length >= calls, calls);
+/** The person looks at the page (it was told it is hidden: `open`, `hidden`): the page's ms then. */
+const looksAt = (page) =>
+    page.evaluate(() => {
+        window.walkLooked = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+        return performance.now();
+    });
 /** What the page shows in front: Home's launcher, Settings, or an open app by its name. */
 const inFront = (page) => page.evaluate(() => (document.getElementById("mock-app").hidden ? (document.getElementById("settings").hidden ? "home" : "settings") : document.querySelector("#mock-app-body h1")?.textContent));
 /** What was raised on the device, and how often its permission was asked for (the stand-in the walk put in the page). */
@@ -207,8 +231,15 @@ const device = (page) => page.evaluate(() => ({ raised: window.walkRaised ?? nul
 
 const ready = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === "1", null, { timeout: 5000 });
 /** A person's browser at the page, at one of its addresses. `notify`: the permission the device's notifications have there (none: the engine's own). */
-const open = async (browser, { width, height, scheme = "light", touch = false, reduced = false, fragment = "", tag, notify }) => {
+const open = async (browser, { width, height, scheme = "light", touch = false, reduced = false, fragment = "", tag, notify, hidden = false }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false, reducedMotion: reduced ? "reduce" : "no-preference" });
+    // (A page the person is not looking at: a headless browser has none, so the page is told it is hidden until the walk says it is looked at, `looksAt`.)
+    if (hidden)
+        await context.addInitScript(() => {
+            window.walkLooked = false;
+            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (window.walkLooked ? "visible" : "hidden") });
+            Object.defineProperty(document, "hidden", { configurable: true, get: () => !window.walkLooked });
+        });
     // (The device's own notification cannot be read from a page: a stand-in takes its place, and keeps what was raised.)
     if (notify)
         await context.addInitScript((permission) => {
@@ -644,6 +675,125 @@ async function nobodyReads(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// HOME IS OPENED AFTER TRANSACTIONS WERE APPLIED WHILE IT WAS CLOSED: the same line, and what the supervisor is told
+// the person has seen.
+// ---------------------------------------------------------------------------------------------------------
+async function oneMissed(t) {
+    const { page, check, scheme } = t;
+    await noticeIs(page, 1);
+    let now = await noticeNow(page);
+    const day = await page.evaluate(() => new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 - 60_000).toLocaleDateString([], { day: "numeric", month: "short" }));
+    check(
+        same(now.lines, ["signed-elsewhere"]) && now.line?.what === ELSEWHERE(1) && now.line.facts?.startsWith(`${day}, `) && /\d/.test(now.line.facts.slice(day.length)) && now.line.opens === `Open ${READER}`,
+        `Home is opened after a transaction was applied while it was closed, three days ago: Home's line says so in the sentence for one, with the day and the time it was heard of, and is the press that opens the app that may read the record (${now.line?.what} | ${now.line?.facts})`,
+    );
+    // ---- THE CLOCK: the line is drawn for longer than Home's moment, in a page the person is not looking at ----
+    await inViewFor(page, "#signed-elsewhere", HOLD_MS + 300);
+    let [asked, told, raised] = [await missedAsked(page), await toldSeen(page), await device(page)];
+    check(same(raised, { raised: [{ title: "Home", body: ELSEWHERE(1), tag: `signed-elsewhere ${ME}` }], asked: 0 }), `the device's own notifications were allowed to Home before: what was missed is raised there too, once, in the same sentence (${JSON.stringify(raised.raised?.map((one) => one.body))})`);
+    check(asked.length === 1 && told.length === 0, `the page is not the one the person is looking at: the supervisor is not told they have seen the line, however long it is drawn and though the device raised it (asked what was missed ${asked.length} time(s), said ${told.length})`);
+    // ---- the person looks at the page ----
+    const looked = await looksAt(page);
+    const said = await toldIs(page, 1);
+    told = await toldSeen(page);
+    check(said && same(told.map((call) => call.ids), [[MISSED_ID(1)]]) && told[0].at - looked >= HOLD_MS - 2, `the person looks at the page: when the line has been in view for Home's moment, and not before, the supervisor is told they have seen that transaction, by its id (${Math.round(told[0]?.at - looked)} ms after they looked)`);
+    now = await noticeNow(page);
+    check(same(now.lines, ["signed-elsewhere"]) && now.line?.what === ELSEWHERE(1), `told so, the line stays as it was (${now.line?.what})`);
+    await t.picture(`missed-${scheme}`);
+    // ---- one press on the line: as before, the app that may read the record opens ----
+    await pressOn(t, "#signed-elsewhere-open", "the notice");
+    const opened = (await noticeGone(page)) && (await inFront(page)) === "Activity";
+    [asked, told] = [await missedAsked(page), await toldSeen(page)];
+    check(opened && told.length === 1 && asked.length === 1, `one press on the line opens that app in Home, and the line goes; the supervisor is not told a second time of what it was told, and what was missed is not asked for again (said ${told.length}, asked ${asked.length})`);
+    noErrors(t);
+}
+
+async function manyMissed(t) {
+    const { page, check } = t;
+    const ids = [1, 2, 3, 4].map(MISSED_ID);
+    /** Whether what was said came before the line could have been in view for Home's moment: at the press, then, and not by the wait. */
+    const how = (told, asked) => (told[0]?.at - asked[0] < HOLD_MS ? `at the press: ${told[0].at - asked[0]} ms after Home asked what was missed` : `this walk pressed too late to show that it is at the press: ${told[0]?.at - asked[0]} ms after Home asked`);
+    const four = await noticeIs(page, 4);
+    const now = await noticeNow(page);
+    // ---- the ×, pressed at once ----
+    await pressOn(t, "#signed-elsewhere > .ask-x", "the × of Home's line");
+    const went = await noticeGone(page);
+    let [asked, told] = [await missedAsked(page), await toldSeen(page)];
+    const raised = await device(page);
+    check(four && same(now.lines, ["signed-elsewhere"]) && now.line?.what === ELSEWHERE(4), `three were applied while Home was closed, and two are told of now, one of them one of the three: one line, each counted once (${now.line?.what})`);
+    check(same(raised.raised?.map((one) => one.body), [ELSEWHERE(1), ELSEWHERE(2), ELSEWHERE(4)]), `on the device: the two that are told of now as each comes, then what was missed in one sentence for the line's count (${JSON.stringify(raised.raised?.map((one) => one.body.slice(0, 16)))})`);
+    check(went && same(told.flatMap((call) => call.ids).sort(), ids) && asked.length === 1, `the × closes the line and says to the supervisor that the person has seen what it counted: the four ids, each once (${told.length} call(s), ${how(told, asked)})`);
+    // ---- opened anew: a press on the line, at once ----
+    await t.address("#signed-missed-many");
+    await noticeIs(page, 4);
+    await pressOn(t, "#signed-elsewhere-open", "the notice");
+    const opened = (await noticeGone(page)) && (await inFront(page)) === "Activity";
+    [asked, told] = [await missedAsked(page), await toldSeen(page)];
+    check(opened && same(told.flatMap((call) => call.ids).sort(), ids) && asked.length === 1, `opened anew, a press on the line opens the app that may read the record and says the same to the supervisor: the four ids, each once (${told.length} call(s), ${how(told, asked)})`);
+    noErrors(t);
+}
+
+async function moreMissed(t) {
+    const { page, check, scheme } = t;
+    const all = await noticeIs(page, 70);
+    let now = await noticeNow(page);
+    check(all && same(now.lines, ["signed-elsewhere"]) && now.line?.what === MORE_THAN_LISTED, `more were applied while Home was closed than the supervisor lists, and twenty are told of now: one line, which says more than 50 (${now.line?.what})`);
+    const whole = await seen(t, "#signed-elsewhere", "the notice", false);
+    check(Boolean(whole) && now.line?.ground === LOOK[scheme].ground && Math.abs(lightOf(now.line.ground) - lightOf(now.line.words)) > 0.5, `the line is whole in the window, in the device's scheme, ${scheme} (${now.line?.ground})`);
+    const twice = await toldIs(page, 2);
+    const told = await toldSeen(page);
+    const said = told.flatMap((call) => call.ids);
+    const counted = [...Array.from({ length: 50 }, (_, i) => i + 1), ...Array.from({ length: 20 }, (_, i) => 121 + i)].map(MISSED_ID).sort();
+    check(twice && same(told.map((call) => call.ids.length), [64, 6]) && same([...said].sort(), counted), `in view for Home's moment: the supervisor is told the person has seen the seventy the line counts, 64 ids a call at the most, each id once (${told.map((call) => call.ids.length).join(" + ")})`);
+    now = await noticeNow(page);
+    check(now.line?.what === MORE_THAN_LISTED && now.line.count === "70", `told so, the line still says more than 50 (${now.line?.what})`);
+    await t.picture(`missed-more-${scheme}`);
+    await pressOn(t, "#signed-elsewhere > .ask-x", "the ×");
+    const went = await noticeGone(page);
+    const [calls, asked] = [(await toldSeen(page)).length, (await missedAsked(page)).length];
+    check(went && calls === 2 && asked === 1, `the × closes it: nothing is said to the supervisor that was said before, and what was missed was asked for once (said ${calls}, asked ${asked})`);
+    noErrors(t);
+}
+
+async function missedUnderSheet(t) {
+    const { page, check } = t;
+    await upIs(page, "explorer");
+    const one = await noticeIs(page, 1);
+    // ---- THE CLOCK: the line is drawn for longer than Home's moment, under Home's question ----
+    await inViewFor(page, "#signed-elsewhere", HOLD_MS + 300);
+    let told = await toldSeen(page);
+    check(one && told.length === 0 && same(await sheetsUp(page), ["signed-ask"]), `an app's page reads the record while the line of what was applied while Home was closed is up: under Home's question the line is not in view, and the supervisor is not told the person has seen it, however long (said ${told.length})`);
+    await whole(page);
+    const pressed = await page.evaluate(() => performance.now());
+    await pressOn(t, "#signed-ask-not-now", `"Not now"`);
+    await gone(page);
+    const said = await toldIs(page, 1);
+    told = await toldSeen(page);
+    check(said && same(told.map((call) => call.ids), [[MISSED_ID(1)]]) && told[0].at - pressed >= HOLD_MS - 2, `the question answered and gone, the line is in view: the supervisor is told once it has been for Home's moment (${Math.round(told[0]?.at - pressed)} ms after the press)`);
+    noErrors(t);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// SETTINGS UNDER A SUPERVISOR THAT HAS NO LEAVE TO GIVE (its frame names no such call).
+// ---------------------------------------------------------------------------------------------------------
+async function settingsAbsent(t) {
+    const { page, check, scheme } = t;
+    await until(page, (selector) => Boolean(document.querySelector(selector)), backgroundRow("mail"));
+    let pane = await paneNow(page);
+    const words = await page.evaluate(() => document.getElementById("settings").textContent);
+    check(
+        same(pane.groups, [BACKGROUND_GROUP]) && same(pane.rows.map((row) => `${row.kind} ${row.app}`), ["background mail", "background psitube", "background tokens"]) && !words.includes(SWITCH) && !words.includes(GROUP) && pane.said.length === 0 && pane.presses.length === 0,
+        `under a supervisor whose frame names no such call: no switch "${SWITCH}", no group "${GROUP}", and nothing said in their place; the other switches are as they are (${pane.groups.join(", ")}: ${pane.rows.map((row) => `${row.kind} ${row.app}`).join(", ")})`,
+    );
+    await t.picture(`settings-absent-${scheme}`);
+    await t.address("#settings/apps");
+    const there = await rowIs(page, "activity", true, LOOK[scheme].accent);
+    pane = await paneNow(page);
+    check(there && same(pane.groups, [BACKGROUND_GROUP, GROUP]) && pane.rows.filter((row) => row.kind === "activity").length === 2, `the same apps under a supervisor that names it: the two switches and their group are there (${pane.groups.join(", ")})`);
+    noErrors(t);
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // THE SHEET OVER A PAGE THAT IS SCROLLED: Settings in a window too short for it (a phone held sideways).
 // ---------------------------------------------------------------------------------------------------------
 async function overScrolled(t) {
@@ -688,6 +838,11 @@ const parts = [
     part("1280, a transaction not sent here", { width: 1280, height: 900, fragment: "#signed-elsewhere", tag: "1280-elsewhere", notify: "default" }, oneElsewhere),
     part("390 dark, several not sent here", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-elsewhere-many", tag: "390-elsewhere", notify: "granted" }, manyElsewhere),
     part("390, nobody may read", { width: 390, height: 844, touch: true, fragment: "#signed-elsewhere-none", tag: "390-none" }, nobodyReads),
+    part("1280, one applied while Home was closed", { width: 1280, height: 900, fragment: "#signed-missed", tag: "1280-missed", notify: "granted", hidden: true }, oneMissed),
+    part("390 dark, several while closed", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-missed-many", tag: "390-missed", notify: "granted" }, manyMissed),
+    part("1280 dark, more than are listed", { width: 1280, height: 900, scheme: "dark", fragment: "#signed-missed-more", tag: "1280-missed-more" }, moreMissed),
+    part("390, missed under a question", { width: 390, height: 844, touch: true, fragment: "#signed-missed-asked", tag: "390-missed-asked" }, missedUnderSheet),
+    part("1280, settings with no leave to give", { width: 1280, height: 900, fragment: "#settings/apps/activity-absent", tag: "1280-settings-absent" }, settingsAbsent),
     part("1280, motion reduced", { width: 1280, height: 900, reduced: true, fragment: "#signed-ask", tag: "calm" }, async (t) => {
         await upIs(t.page, "activity");
         const slides = await t.page.evaluate(() => ["#signed-ask > header", "#signed-ask-body"].map((selector) => getComputedStyle(document.querySelector(selector)).animationName));

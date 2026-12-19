@@ -1,5 +1,6 @@
 // HOME'S SIDE OF THE RECORD OF WHAT THIS BROWSER SENT (the question, the switch "Can see your activity", the notice of
-// a transaction that this browser did not send), WITH FAULTS PLANTED: which checks of the walk of the dummy-hooks page
+// a transaction that this browser did not send, what was applied while Home was closed, and what the supervisor is
+// told the person has seen), WITH FAULTS PLANTED: which checks of the walk of the dummy-hooks page
 // (signed-mock.mjs) does each fault turn red, and is there a fault for every check? How it is run, and what it says:
 // mock-faults.mjs.
 //
@@ -18,8 +19,9 @@ const BGCSS = "src/background.css";
 const BGROWS = "src/background-settings.ts";
 /** Home's own style sheet: the rows of Settings, and every press, are drawn with it. */
 const DOCK = "src/dock.css";
-/** The dummy-hooks page's own: what it hands the sheet, the rows and the notice. */
+/** The dummy-hooks page's own: what it hands the sheet, the rows and the notice. And the dummy that answers as the supervisor does. */
 const MOCK = "src/launcher-mock.tsx";
+const DUMMY = "src/hooks-dummy.ts";
 
 const THROW = `queueMicrotask(() => {\n            throw new Error("planted");\n        });\n`;
 /** The sheet waits its turn (signed.tsx), and the other sheet does (background.tsx). */
@@ -38,6 +40,11 @@ const NOTICE_GROUND = "border: 1px solid var(--line); border-radius: 12px; backg
 const SHEET_GROUND = "padding: 16px 14px 0; background: var(--bar); color: var(--text);";
 const HELD = "#signed-ask .row .press { animation: signed-held 1.25s steps(1, end); }";
 const RAISED = "const seen = signedNotices(hooks, account, (sentence) => void raiseOnDevice(typeof Notification === \"undefined\" ? undefined : Notification, account, sentence));";
+/** Whether the person can see the notice's line, as the view says it (signed.tsx); and what the notice does when its line has been in view (signed-core.ts). */
+const IN_VIEW = `const say = () => notices.seen(within && document.visibilityState === "visible" && !drawn.closest("[inert]"));`;
+const HELD_SEEN = "            shown(these);\n            hold();\n        }, SIGNED_HOLD_MS);\n";
+const SAYS = "        void hooks.signedTold(owed.splice(0, TOLD_MAX)).then(after, after);\n";
+const MISSED_JOIN = "                    if (mine !== starts || stopped || !said.ok) return;\n";
 
 /** The apps' lines in the list of notices, as background.tsx writes them. */
 const APPS_LINES = `            {lines.map((line) => {
@@ -173,8 +180,8 @@ const FAULTS = [
     // ---- the notice ----
     { name: "no notice of a transaction this browser did not send", file: CORE, find: "            const stop = hooks.signedElsewhere(heard);\n", put: "            const stop = () => undefined;\n" },
     { name: "the notice says the transaction was not sent by the person", file: CORE, find: "`A transaction was applied as @${account} that was not sent from this browser.`", put: "`A transaction was applied as @${account} that was not sent by you.`" },
-    { name: "the notice does not say when", file: TSX, find: `<small className="bg-notice-facts">{timeOf(seen.at)}</small>`, put: `<small className="bg-notice-facts" />` },
-    { name: "the notice always says one", file: TSX, find: "{SIGNED_WORDS.elsewhere(seen.account, seen.count)}", put: "{SIGNED_WORDS.elsewhere(seen.account, 1)}" },
+    { name: "the notice does not say when", file: TSX, find: `<small className="bg-notice-facts">{whenOf(seen.at)}</small>`, put: `<small className="bg-notice-facts" />` },
+    { name: "the notice always says one", file: TSX, find: "{SIGNED_WORDS.elsewhere(seen.account, seen.count, seen.more)}", put: "{SIGNED_WORDS.elsewhere(seen.account, 1)}" },
     { name: "an id told twice is counted twice", file: CORE, find: HEARD_ONCE, put: "if (event.account !== account) return;" },
     { name: "a transaction applied as another account is counted", file: CORE, find: HEARD_ONCE, put: "if (ids.has(event.id)) return;" },
     { name: "the notice takes the keyboard", file: TSX, find: X_OF_LINE, put: X_OF_LINE.replace(`type="button"`, `type="button" autoFocus`) },
@@ -189,7 +196,7 @@ const FAULTS = [
     { name: "the notice is never a press", file: TSX, find: "            {seen.open ? (\n", put: "            {seen.open && false ? (\n" },
     { name: "the notice is a press with no app to open", file: TSX, find: "            {seen.open ? (\n", put: "            {seen.open || true ? (\n" },
     { name: "a press on the notice opens nothing", file: TSX, find: "                        if (app) props.open(app);\n", put: "                        void app;\n" },
-    { name: "pressed, the notice stays", file: CORE, find: "            if (open) down();\n", put: "" },
+    { name: "pressed, the notice stays", file: CORE, find: "            shown(unseen());\n            down();\n            return open;\n", put: "            shown(unseen());\n            return open;\n" },
     { name: "a press on the words of a notice that opens nothing closes it", file: TSX, find: `                <div className="grow">{words}</div>\n`, put: `                <div className="grow" onClick={() => notices.close()}>\n                    {words}\n                </div>\n` },
     { name: "the × of Home's line does nothing", file: TSX, find: X_OF_LINE, put: X_OF_LINE.replace("onClick={() => notices.close()}", "onClick={() => undefined}") },
     { name: "the × of Home's line is a press on the line", file: TSX, find: X_OF_LINE, put: X_OF_LINE.replace("onClick={() => notices.close()}", "onClick={() => {\n                    const app = notices.press();\n                    if (app) props.open(app);\n                }}") },
@@ -200,10 +207,36 @@ const FAULTS = [
     { name: "the device is told nothing", file: TSX, find: RAISED, put: "const seen = signedNotices(hooks, account);" },
     { name: "the device is told whether or not the person allowed it", file: CORE, find: `    if (!device || device.permission !== "granted") return false;\n`, put: "    if (!device) return false;\n" },
     { name: "the device's permission is asked for", file: CORE, find: `    if (!device || device.permission !== "granted") return false;\n`, put: `    if (!device) return false;\n    if (device.permission !== "granted") {\n        void (device as unknown as { requestPermission(): Promise<string> }).requestPermission();\n        return false;\n    }\n` },
-    { name: "the device is told of the first only", file: CORE, find: "        raise?.(SIGNED_WORDS.elsewhere(account, told.count));\n", put: "        if (told.count === 1) raise?.(SIGNED_WORDS.elsewhere(account, told.count));\n" },
+    { name: "the device is told of the first only", file: CORE, find: "        raise?.(SIGNED_WORDS.elsewhere(account, told.count, told.more));\n", put: "        if (told.count === 1) raise?.(SIGNED_WORDS.elsewhere(account, told.count, told.more));\n" },
     { name: "each of the device's notifications is another", file: CORE, find: "{ body: sentence, tag: `signed-elsewhere ${account}` }", put: "{ body: sentence, tag: `signed-elsewhere ${account} ${sentence}` }" },
     { name: "the device's notification is not titled Home", file: CORE, find: "new device(SIGNED_WORDS.home, {", put: "new device(account, {" },
     { name: "an error is thrown whenever Home's notice is drawn", file: TSX, find: "    if (!seen) return null;\n    const words = (\n", put: `    if (!seen) return null;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n    const words = (\n` },
+    // ---- what was applied while Home was closed ----
+    { name: "what was applied while Home was closed is asked for and not shown", file: CORE, find: MISSED_JOIN, put: MISSED_JOIN.replace("!said.ok) return;", "said.ok) return;") },
+    { name: "what was missed is asked for twice", file: CORE, find: "            const missed = hooks.signedMissed();\n", put: "            void hooks.signedMissed();\n            const missed = hooks.signedMissed();\n" },
+    { name: "one that is told of now and is listed as missed is counted twice", file: CORE, find: "const fresh = said.missed.filter((row) => !ids.has(row.id));", put: "const fresh = said.missed;" },
+    { name: "that the supervisor has more than it lists is not said", file: CORE, find: "                    if (told && said.more) told.more = true;\n", put: "" },
+    { name: "the line says more than 50 whatever the supervisor said", file: CORE, find: "more: told?.more ?? false };", put: "more: true };" },
+    { name: "what was missed is not raised on the device", file: CORE, find: "                    if (fresh.length || (told && said.more)) counted();\n", put: "                    if (fresh.length || (told && said.more)) drawn();\n" },
+    { name: "the notice says the hour of another day and not the day", file: TSX, find: "    return `${then.toLocaleDateString(", put: "    return timeOf(at);\n    return `${then.toLocaleDateString(" },
+    // ---- the supervisor is told what the person has seen ----
+    { name: "the supervisor is never told what the person has seen", file: CORE, find: SAYS, put: "        owed.splice(0, TOLD_MAX);\n        after();\n" },
+    { name: "the person is said to have seen the line the moment it is in view", file: CORE, find: HELD_SEEN, put: HELD_SEEN.replace("SIGNED_HOLD_MS", "0") },
+    { name: "the line is said to be seen when it is drawn, in view or not", file: CORE, find: "        if (unheld || !inView) return;\n", put: "        if (unheld) return;\n" },
+    { name: "said to have been seen, the line goes", file: CORE, find: HELD_SEEN, put: HELD_SEEN.replace("hold();", "down();") },
+    { name: "the page never says the line is in view", file: TSX, find: IN_VIEW, put: IN_VIEW.replace("notices.seen(within &&", "notices.seen(false && within &&") },
+    { name: "a line in a page the person is not looking at counts as seen", file: TSX, find: IN_VIEW, put: IN_VIEW.replace(` && document.visibilityState === "visible"`, "") },
+    { name: "the line is not looked at again when the person looks at the page", file: TSX, find: `        document.addEventListener("visibilitychange", say);\n        return () => {\n            watched.disconnect();`, put: `        return () => {\n            watched.disconnect();` },
+    { name: "a line under Home's sheet counts as seen", file: TSX, find: IN_VIEW, put: IN_VIEW.replace(` && !drawn.closest("[inert]")`, "") },
+    { name: "the line is not looked at again when the sheet over it goes", file: TSX, find: `        stood.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });\n`, put: "" },
+    { name: "the × of the line says nothing to the supervisor", file: CORE, find: "        close() {\n            shown(unseen());\n", put: "        close() {\n" },
+    { name: "a press on the line says nothing to the supervisor", file: CORE, find: "            if (!open) return undefined;\n            shown(unseen());\n", put: "            if (!open) return undefined;\n" },
+    { name: "every id the person has seen goes in one call", file: CORE, find: SAYS, put: SAYS.replace("owed.splice(0, TOLD_MAX)", "owed.splice(0)") },
+    { name: "what the person was said to have seen is said again", file: CORE, find: "const unseen = () => [...rows.values()].filter((row) => !row.shown);", put: "const unseen = () => [...rows.values()];" },
+    { name: "the page's notice is not handed the way to say what was seen", file: MOCK, find: "signedMissed: reading.signedMissed, signedTold: reading.signedTold },", put: "signedMissed: reading.signedMissed, signedTold: () => Promise.resolve({ ok: true }) }," },
+    // ---- under a supervisor whose frame names no such call ----
+    { name: "a supervisor whose frame names no such call lists its lines all the same", file: DUMMY, find: `signedList: watch("signedList", () => (named.includes("signed") ? `, put: `signedList: watch("signedList", () => (named.length >= 0 ? ` },
+    { name: "the page says of every supervisor that it names everything", file: MOCK, find: `dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);`, put: `dummy.names(["signed", "signed-elsewhere"]);` },
 ];
 
 await faultRun({ faults: FAULTS, walk: "signed-mock.mjs", me: "signed-faults.mjs", scratchName: "signed-view-faults" });
