@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
+import { first } from "../lib/history";
 import { useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
 
@@ -180,39 +181,53 @@ export function OrderForm(props: {
     else if (nothingHeld && mg) [goText, goClass, action] = ["Transfer " + quote, "n", "transfer"];
     else if (full) goText = "Order limit reached";
 
+    /**
+     * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
+     * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
+     * for it and waits for the answer: an order leaves, or the word under the button says why not. Never nothing.
+     * Resolves to the words of why not, or null.
+     */
+    const place = async (text: string, noPrice: string): Promise<string | null> => {
+        const read = (type === "market" ? worstParsed : parsed) ?? (await first(hooks.parse_price(market.id, side, text)));
+        if (!read) return noPrice;
+        const limit = read.limit;
+        if (type === "stop") {
+            // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
+            const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
+            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: worstPrice, at_least: 0n, auto: true }), "Stop placed");
+            if (refused) return refused;
+            setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
+            return null;
+        }
+        // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
+        const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
+        const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
+        if (does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum, 6)} ${base} at this price`;
+        if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base, 6)} ${base} available at that price` : words(does.refused);
+        const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
+        const pendingKey = nextKey.current++;
+        if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
+        const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base, 6)} ${base}` : "Order placed";
+        // (plugin.schema's `take` has no mode: on the Margin account a market order goes as a limit order at its worst price.)
+        const refused = await page.act(type === "market" && !mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
+        if (rests) props.onPending(null, pendingKey);
+        if (refused) return refused;
+        setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
+        props.onPlaced(!!rests);
+        return null;
+    };
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
         if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id });
         if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
         if (!amount) return setMsg("Enter an amount");
-        if (!limit) return setMsg(type === "market" ? "Enter a worst price" : "Enter a price");
+        const text = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
+        if (!text) return setMsg(noPrice);
         setMsg("");
-        if (type === "stop") {
-            // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
-            const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
-            setBusy(true);
-            const refused = await page.act(hooks.place_stop({ market: market.id, side, trigger: limit, amount, worst_price: worstPrice, at_least: 0n, auto: true }), "Stop placed");
-            setBusy(false);
-            if (refused) return setMsg(refused);
-            setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
-            return;
-        }
-        if (!q || !order) return;
-        if (under) return setMsg(minimumText);
-        if (q.refused) return setMsg(q.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : q.refused === "filled too little" ? `Not filled: ${px.base(q.base, 6)} ${base} available at that price` : words(q.refused));
-        const sent: OrderInput = { ...order, expires: type === "limit" ? expiry() : null };
-        const rests = q.rests > 0n && q.rests_at ? { price: q.rests_at, base: q.rests } : null;
-        const pendingKey = nextKey.current++;
-        if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         setBusy(true);
-        const done = q.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(q.base, 6)} ${base}` : "Order placed";
-        // (plugin.schema's `take` has no mode: on the Margin account a market order goes as a limit order at its worst price.)
-        const refused = await page.act(type === "market" && !mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit(sent), done);
+        const refused = await place(text, noPrice);
         setBusy(false);
-        if (rests) props.onPending(null, pendingKey);
-        if (refused) return setMsg(refused);
-        setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
-        props.onPlaced(!!rests);
+        if (refused) setMsg(refused);
     };
 
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore

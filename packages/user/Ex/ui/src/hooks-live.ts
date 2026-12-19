@@ -55,6 +55,7 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
+const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null };
 const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =
@@ -99,14 +100,30 @@ export const hooks: H.ExHooks = {
         ),
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
-    quote: (order, at_least) =>
-        live<H.Quote>(quoteQuery, {
-            market: order.market, mode: order.mode, side: order.side, amount: u64(order.amount), limitQuote: u64(order.limit.quote), limitBase: u64(order.limit.base),
-            kind: order.kind, atLeast: at_least === null ? null : u64(at_least),
-        }, "quote"), // prettier-ignore
+    // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the
+    // quote is a refusal in the words of whoever failed it, and the price is not one.)
+    quote: (order, at_least) => (handler) =>
+        watch<object, { quote?: unknown }, H.Quote>(
+            quoteQuery,
+            {
+                market: order.market, mode: order.mode, side: order.side, amount: u64(order.amount), limitQuote: u64(order.limit.quote), limitBase: u64(order.limit.base),
+                kind: order.kind, atLeast: at_least === null ? null : u64(at_least),
+            }, // prettier-ignore
+            (data) => (data.quote === undefined || data.quote === null ? undefined : (shape(data.quote) as H.Quote)),
+            handler,
+            undefined,
+            (why) => ({ ...NO_QUOTE, refused: why || "no answer" }),
+        ),
     pool_entry: (market, base, quote) => live<H.PoolEntry>(poolEntryQuery, { market, base: u64(base), quote: u64(quote) }, "poolEntry"),
     parse_price: (market, side, text) => (handler) =>
-        watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(parsePriceQuery, { market, side, text }, (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)), handler),
+        watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(
+            parsePriceQuery,
+            { market, side, text },
+            (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)),
+            handler,
+            undefined,
+            () => null,
+        ),
 
     // ---- intents
     request_read: () => intent("request_read", {}),

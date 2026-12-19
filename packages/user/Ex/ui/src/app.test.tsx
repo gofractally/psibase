@@ -164,6 +164,71 @@ describe("the page", () => {
         // (the form opens on Buy)
         expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
     });
+    it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not", async () => {
+        const doc = await page("");
+        const { parsePrice } = await import("./lib/price");
+        const { first } = await import("./lib/history");
+        const { hooks } = await import("#hooks");
+        const { base: b, quote: q } = (await first(hooks.market(1)))!;
+        type Live<T> = (handler: (value: T) => void) => () => void;
+        type Sent = { market: number; side: string; amount: bigint; limit: { quote: bigint; base: bigint }; kind: string };
+        type Mock = { parse_price(...a: unknown[]): Live<unknown>; quote(...a: unknown[]): Live<unknown>; place_limit(o: Sent): Promise<unknown>; take(...a: unknown[]): Promise<unknown> };
+        const mock = (globalThis as unknown as { exMock: Mock }).exMock;
+        // THE PLUGIN ANSWERS A MOMENT AFTER IT IS ASKED, as a real one does: its reading of what is typed is not there at once.
+        const late = (ask: (...a: unknown[]) => Live<unknown>) => (...a: unknown[]): Live<unknown> => (handler) => {
+            let stop: (() => void) | null = null;
+            const timer = setTimeout(() => (stop = ask(...a)(handler)), 40);
+            return () => { clearTimeout(timer); stop?.(); }; // prettier-ignore
+        }; // prettier-ignore
+        mock.parse_price = late(mock.parse_price.bind(mock));
+        mock.quote = late(mock.quote.bind(mock));
+        const placed: Sent[] = [], taken: unknown[][] = []; // prettier-ignore
+        const place = mock.place_limit.bind(mock), take = mock.take.bind(mock); // prettier-ignore
+        mock.place_limit = (o) => (placed.push(o), place(o));
+        mock.take = (...a) => (taken.push(a), take(...a));
+        const go = doc.querySelector("#go") as HTMLButtonElement, msg = () => doc.querySelector("#msg")?.textContent; // prettier-ignore
+        // (Until the press is over: the button is not to be pressed while it is under way.)
+        const settle = async () => {
+            for (let i = 0; i < 200 && go.disabled; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const rows = () => doc.querySelectorAll("#acct tr[data-mark]").length;
+        const before = rows();
+
+        // Typed and pressed in one go: the form has no "Rests at" yet.
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000.5");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        expect(doc.querySelector("#rests")).toBeNull();
+        await act(async () => go.click());
+        expect([placed.length, go.disabled]).toEqual([0, true]);
+        await settle();
+        expect(msg()).toBe("");
+        expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
+        expect(placed[0].limit).toEqual(parsePrice("60000.5", b.precision, q.precision, "BUY"));
+        expect([rows() - before, go.disabled]).toEqual([1, false]);
+
+        // What the plugin answers to the order is looked at, though it came after the press: more than she has is said, and nothing leaves.
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000.5");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "900000");
+        await act(async () => go.click());
+        await settle();
+        expect([msg(), placed.length]).toEqual(["Not enough USD", 1]);
+
+        // A price that is none, the plugin says: the form says so. Nothing leaves.
+        await type(doc.querySelector("#price") as HTMLInputElement, "0");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        await act(async () => go.click());
+        await settle();
+        expect([msg(), placed.length]).toEqual(["Enter a price", 1]);
+
+        // A market order the same: pressed at once, it is sent at the worst price shown.
+        await act(async () => (doc.querySelectorAll(".types button")[1] as HTMLButtonElement).click());
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        const worst = (doc.querySelector("#worst") as HTMLInputElement).value;
+        await act(async () => go.click());
+        await settle();
+        expect(msg()).toBe("");
+        expect(taken.map((a) => [a[0], a[1], a[2], a[3], a[4]])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), parsePrice(worst, b.precision, q.precision, "BUY"), 0n]]);
+    });
     it("in a sheet, Show asks the wallet and what it answers is said in the sheet (the word at the foot of the page is under it); allowed, the figure is there to press", async () => {
         const doc = await page("show=nowallet");
         const mock = (globalThis as unknown as { exMock: { request_read(): Promise<unknown> } }).exMock;

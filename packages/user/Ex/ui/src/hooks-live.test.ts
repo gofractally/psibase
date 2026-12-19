@@ -249,6 +249,23 @@ describe("a live query", () => {
         expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
     });
 
+    it("the two readings a press of the form's button waits for ALWAYS answer: where the plugin's answer cannot be had, the quote is a refusal with the reason and the price is not one", () => {
+        const host = play();
+        const quotes: H.Quote[] = [], prices: (H.ParsedPrice | null)[] = []; // prettier-ignore
+        hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null)((q) => quotes.push(q));
+        hooks.parse_price(1, "SELL", "205.5")((p) => prices.push(p));
+        // (An answer that cannot be read at all.)
+        for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
+        expect(quotes.length).toBe(1);
+        expect(quotes[0].refused?.length).toBeGreaterThan(0);
+        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null });
+        expect(prices).toEqual([null]);
+        // (And the plugin's own answers are what they were.)
+        host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });
+        host.opened[1].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases["parse-price"].answer) });
+        expect([quotes[1].refused, typeof quotes[1].rests, prices[1]!.limit.quote * 1000n === prices[1]!.limit.base * 2055n]).toEqual([null, "bigint", true]);
+    });
+
     it("says who is signed in from the plugin's state", () => {
         const host = play("");
         const seen: (string | null)[] = [];
