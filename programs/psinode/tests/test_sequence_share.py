@@ -7,11 +7,13 @@
 # The service is made here, one module for each count: its action calls
 # getSequence that many times and nothing else. 1,024 calls are applied,
 # 1,025 fail that transaction alone and say why, and the transactions after
-# it are applied as before.
+# it are applied as before. Two transactions in one block take 1,024 each.
 
 from predicates import *
+from psibase import Transaction, Action
 from psinode import TransactionError
 import testutil
+import threading
 import unittest
 
 SHARE = 1024
@@ -90,6 +92,35 @@ class TestSequenceShare(unittest.TestCase):
         # The share is the service's own: one call fewer and bob's is applied
         self.install(a, 'bob', SHARE)
         self.run_once(a, 'bob')
+
+        # Two in ONE block: each has the whole share, whatever the other
+        # took. (Pushed together until a block holds both; a block a
+        # second, so the first tries nearly always do.)
+        for attempt in range(10):
+            a.wait(new_block())
+            replies = self.together(a, 'alice', 'bob')
+            for reply in replies:
+                self.assertEqual(reply['outcome'], 'ok', reply.get('error'))
+            if replies[0]['block'] == replies[1]['block']:
+                break
+        else:
+            self.fail('no block held both transactions in 10 tries')
+
+    def together(self, node, *accounts):
+        packed = [node.pack_signed_transaction(
+            Transaction(node.get_tapos(), actions=[Action(account, account, 'run', b'')], claims=[]), [])
+                  for account in accounts]
+        replies = [None] * len(packed)
+        def push(i):
+            with node.post('/push_transaction?wait_for=block', service='transact',
+                           headers={'Content-Type': 'application/octet-stream'}, data=packed[i]) as result:
+                replies[i] = result.json()
+        threads = [threading.Thread(target=push, args=(i,)) for i in range(len(packed))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return replies
 
 if __name__ == '__main__':
     testutil.main()
