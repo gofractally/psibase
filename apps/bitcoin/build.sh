@@ -36,7 +36,8 @@ need node "Install Node.js 22."
 need yarn "Run 'corepack enable' (it comes with Node.js)."
 need cargo "Install Rust: https://rustup.rs"
 need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree."
-case "$(node --version)" in v22.*) ;; *) echo "build.sh: Node.js 22 is needed; this is $(node --version)." >&2; exit 1 ;; esac
+# (22 to 24: what the repository's own build takes, web-apps.cmake)
+case "$(node --version)" in v22.*|v23.*|v24.*) ;; *) echo "build.sh: Node.js 22 to 24 is needed; this is $(node --version)." >&2; exit 1 ;; esac
 node tools/configure.mjs
 # The service links secp256k1 (C): the wasm build needs a C compiler for
 # wasm32-wasip1, which is the wasi-sdk's.
