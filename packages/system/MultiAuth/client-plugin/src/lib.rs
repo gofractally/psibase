@@ -39,6 +39,7 @@
 
 pub use auth_multi_client_api as api;
 
+pub mod names;
 pub mod picture;
 pub mod query;
 
@@ -759,9 +760,11 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
 
 /// The person's answer to the invite of `account`: one action, theirs.
 async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
-    let user = signed_in()?;
-    let data = psio::to_pssz(&(account(account_name)?,));
-    let change = picture::begin_answer(account_name, accepted);
+    signed_in()?;
+    // (The account as the page names it, a name or the text of a number: held and sent as its number.)
+    let role = account(account_name)?;
+    let data = psio::to_pssz(&(role,));
+    let change = picture::begin_answer(role.value, accepted);
     match one(
         if accepted {
             "acceptInvite"
@@ -774,9 +777,9 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     {
         Ok(applied) => picture::confirm_answer(
             change,
-            account_name,
+            role.value,
             accepted,
-            &user,
+            names::me(),
             applied.block.map(|block| block.number),
         ),
         Err(e) => {
@@ -793,26 +796,30 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
 /// (`auth-multi`'s `Event::MembersChanged`).
 pub const MEMBERS_CHANGED_EVENT: u8 = 6;
 
-/// An event's body as a subscriber is sent it: the account whose members
-/// changed, if it is `service`'s member-change event. Who was added or
-/// removed is not read: the event is told for every change that arrives,
-/// whoever it concerns and whoever is signed in.
-pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
+/// An event's body as a subscriber is sent it: the NUMBER of the account
+/// whose members changed, if it is `service`'s member-change event. Who was
+/// added or removed is not read: the event is told for every change that
+/// arrives, whoever it concerns and whoever is signed in.
+pub fn members_changed(body: &[u8], service: u64) -> Option<u64> {
     let (emitter, index, data) = event_wire::unpack_body(body)?;
     if emitter != service || index != MEMBERS_CHANGED_EVENT {
         return None;
     }
-    let account = event_wire::bytes::Reader(data).u64()?;
-    Some(AccountNumber::new(account).to_string())
+    event_wire::bytes::Reader(data).u64()
 }
 
 /// What the plugin tells its views for the events of one update: one
-/// `roles_members_changed` per member change in it, in order.
+/// `roles_members_changed` per member change in it, in order. The account
+/// is told by its NAME (`names::written`: for an account whose number does
+/// not give its name back, the spelling the host gave; whoever tells has it
+/// asked first, `picture::follow`).
 pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
     events
         .iter()
         .filter_map(|body| members_changed(body, service))
-        .map(|account| api::events::MembersChanged { account })
+        .map(|account| api::events::MembersChanged {
+            account: names::written(account),
+        })
         .collect()
 }
 
@@ -959,14 +966,17 @@ impl ApiHandler for AuthMulti {
 
     async fn approve(&self, id: u64) -> Result<bool> {
         own_view_only()?;
-        let user = signed_in()?;
+        signed_in()?;
         // It shows at once, as not yet confirmed; the chain's word (the
         // service's event, the transaction's outcome) replaces that.
         let change = picture::begin_approve(id);
         match one("approve", psio::to_pssz(&(id,))).await {
-            Ok(applied) => {
-                picture::confirm(change, id, &user, applied.block.map(|block| block.number))
-            }
+            Ok(applied) => picture::confirm(
+                change,
+                id,
+                names::me(),
+                applied.block.map(|block| block.number),
+            ),
             Err(e) => {
                 picture::drop_pending(change);
                 return Err(e);
@@ -1076,7 +1086,7 @@ impl ApiHandler for AuthMulti {
         let change = picture::begin_making(&name);
         match one("newAccount", data).await {
             Ok(applied) => {
-                picture::confirm_making(change, &user);
+                picture::confirm_making(change, names::me());
                 Ok(applied.id)
             }
             Err(e) => {
@@ -1304,16 +1314,27 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
 
 /// One answer of a live query: the query run over what is held, after
 /// what is held was read if it was not.
+///
+/// THE ACCOUNTS OF THE ANSWER ARE NAMED TOGETHER (`names::worded_now`): the
+/// answer is made, and where it had to write an account whose number does
+/// not give its name back and whose spelling is not known yet, the host is
+/// asked for all of those in one call and the answer is made again. The
+/// node is not asked, and what is held is not changed by it.
 async fn evaluate(query: &[u8]) -> Result<Live> {
     let user = host::user();
     if !user.is_empty() {
         picture::ensure().await?;
     }
-    let root = query::Root::new(user);
-    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    let (answer, pending) = names::worded_now(|| {
+        let root = query::Root::new(user.clone());
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        (answer, root.pending.get())
+    })
+    .await?;
     Ok(Live {
         block: picture::as_of(),
-        pending: root.pending.get(),
+        pending,
         // (False: the answer is as of when it was read, and is read again
         // only when a query is opened.)
         followed: picture::followed(),

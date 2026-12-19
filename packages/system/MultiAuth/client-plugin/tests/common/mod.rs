@@ -28,6 +28,13 @@ fn n(name: &str) -> AccountNumber {
     AccountNumber::from_exact(name).unwrap()
 }
 
+/// An account as `auth-multi+1` says one in an answer: THE TEXT OF ITS
+/// NUMBER. That is the name where the number gives it back, and `#` and 13
+/// characters where it does not (a hashed name; gofractally/psibase#2608).
+pub fn said(name: &str) -> String {
+    n(name).to_string()
+}
+
 /// An event's body as a subscriber is sent it: the emitting service, which
 /// of its events it is, and the event's data.
 pub fn body_of(service: &str, index: u8, data: &[u8]) -> Vec<u8> {
@@ -111,6 +118,9 @@ pub struct Node {
     /// Whose subscription the events are for: the node sends a subscriber
     /// the events it is among the readers of. Empty: alice.
     pub reader: String,
+    /// Names the Accounts service has no row for: the host has no spelling
+    /// for their numbers. (Every other name of the node is registered.)
+    pub unregistered: Vec<String>,
 }
 
 impl Node {
@@ -120,6 +130,27 @@ impl Node {
         } else {
             &self.reader
         })
+    }
+
+    /// Every account the node names, each once.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (name, record) in &self.accounts {
+            names.push(name.clone());
+            names.extend(record.members.iter().map(|(member, _)| member.clone()));
+            for (person, _, by) in &record.invites {
+                names.extend([person.clone(), by.clone()]);
+            }
+            for proposal in &record.proposals {
+                names.push(proposal.proposer.clone());
+                names.extend(proposal.approved.iter().cloned());
+                names.extend(proposal.rejected.iter().cloned());
+                names.extend(proposal.methods.iter().map(|(service, _)| service.clone()));
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
     }
 
     fn member_numbers(&self, account: &str) -> Vec<AccountNumber> {
@@ -489,46 +520,51 @@ impl Node {
         vec![acted(index, id, &account, actor, None)]
     }
 
-    /// `sharedOf(person)`, as `auth-multi+1` answers it.
+    /// `sharedOf(person)`, as `auth-multi+1` answers it: every account is
+    /// said as the text of its number ([`said`]), and the person asked
+    /// about is found by number (the service takes a name or that text).
     pub fn shared_of(&self, person: &str) -> String {
-        let invites: Vec<serde_json::Value> = self
-            .accounts
+        let person = n(person);
+        let texts = |names: &[String]| names.iter().map(|name| said(name)).collect::<Vec<_>>();
+        // (A table lists its accounts by number, which is not the alphabet.)
+        let mut by_number: Vec<(&String, &Account)> = self.accounts.iter().collect();
+        by_number.sort_by_key(|(name, _)| n(name).value);
+        let invites: Vec<serde_json::Value> = by_number
             .iter()
             .filter_map(|(name, record)| {
-                let (_, level, by) = record.invites.iter().find(|(p, _, _)| p == person)?;
+                let (_, level, by) = record.invites.iter().find(|(p, _, _)| n(p) == person)?;
                 Some(serde_json::json!({
-                    "account": name,
-                    "by": by,
+                    "account": said(name),
+                    "by": said(by),
                     "level": level,
-                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": account, "level": level})).collect::<Vec<_>>(),
+                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": said(account), "level": level})).collect::<Vec<_>>(),
                     "needed": record.needed,
                     "wanted": record.wanted.map_or(record.needed, |(needed, _)| needed.max(record.needed)),
                 }))
             })
             .collect();
-        let rows: Vec<serde_json::Value> = self
-            .accounts
+        let rows: Vec<serde_json::Value> = by_number
             .iter()
-            .filter(|(_, record)| record.members.iter().any(|(member, _)| member == person))
+            .filter(|(_, record)| record.members.iter().any(|(member, _)| n(member) == person))
             .map(|(name, record)| {
                 serde_json::json!({
-                    "account": name,
-                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": account, "level": level})).collect::<Vec<_>>(),
+                    "account": said(name),
+                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": said(account), "level": level})).collect::<Vec<_>>(),
                     "keys": record.keys,
                     "needed": record.needed,
                     "control": record.control,
                     "public": record.public,
                     "proposals": record.proposals.iter().map(|p| serde_json::json!({
                         "id": p.id.to_string(),
-                        "proposer": p.proposer,
+                        "proposer": said(&p.proposer),
                         "reason": p.reason,
                         "expires": p.expires,
                         "control": p.control,
-                        "approved": p.approved,
-                        "rejected": p.rejected,
-                        "methods": p.methods.iter().map(|(service, method)| serde_json::json!({"service": service, "method": method})).collect::<Vec<_>>(),
+                        "approved": texts(&p.approved),
+                        "rejected": texts(&p.rejected),
+                        "methods": p.methods.iter().map(|(service, method)| serde_json::json!({"service": said(service), "method": method})).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
-                    "invites": record.invites.iter().map(|(person, level, by)| serde_json::json!({"person": person, "level": level, "by": by})).collect::<Vec<_>>(),
+                    "invites": record.invites.iter().map(|(person, level, by)| serde_json::json!({"person": said(person), "level": level, "by": said(by)})).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -568,6 +604,16 @@ pub struct Host {
     held: Vec<u64>,
     /// The events the plugin told its views, by name.
     pub events: Vec<String>,
+    /// The same with what each said: (name, packed arguments), in order.
+    pub told_whole: Vec<(String, Vec<u8>)>,
+    /// THE HOST'S ANSWERS ABOUT NAMES (`account_names`, `account_of`), as
+    /// every host gives them: the node's rows are the node's names
+    /// (`Node::names`, less `Node::unregistered`).
+    pub names: psibase_client_plugin::names::testing::Played,
+    /// Every `account_names` the plugin asked the host: the numbers, in order.
+    pub name_calls: Vec<Vec<u64>>,
+    /// The host fails `account_names` with these words (a host without the call).
+    pub names_fail: Option<String>,
     /// How often the plugin asked the host for a pause.
     pub pauses: usize,
     /// Every subscription the plugin made: (request, query), in order.
@@ -637,6 +683,8 @@ impl Host {
                 }
                 if envelope.to == VIEWS {
                     self.events.push(envelope.method.clone());
+                    self.told_whole
+                        .push((envelope.method.clone(), envelope.body.clone()));
                 }
                 if envelope.to != HOST || envelope.request == 0 {
                     continue;
@@ -715,6 +763,35 @@ impl Host {
                             self.node.block += 1;
                         }
                         continue;
+                    }
+                    "account_names" | "account_of" => {
+                        if envelope.method == "account_names" {
+                            let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
+                            self.name_calls.push(a.numbers);
+                        }
+                        let answer = match &self.names_fail {
+                            Some(why) => Err(psibase_client_plugin::failure(
+                                psibase_client_plugin::kind::HOST,
+                                why,
+                            )),
+                            None => {
+                                for name in self.node.names() {
+                                    if !self.node.unregistered.contains(&name) {
+                                        self.names.register(&name);
+                                    }
+                                }
+                                self.names
+                                    .host_call(APP, &envelope.method, &envelope.body)
+                                    .unwrap()
+                            }
+                        };
+                        match answer {
+                            Ok(body) => body,
+                            Err(why) => {
+                                broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&why));
+                                continue;
+                            }
+                        }
                     }
                     other => panic!("the plugin asked the host for {other}"),
                 };
