@@ -1934,7 +1934,9 @@ fn a_changed_transfer_is_refused() {
         let after = made_up_header(&mut messages);
         cases.push((
             "a made-up header after one that was given",
-            |m| drop(made_up_header(m)),
+            |m| {
+                let _ = made_up_header(m);
+            },
             does_not_link(after),
         ));
     }

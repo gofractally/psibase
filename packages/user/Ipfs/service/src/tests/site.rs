@@ -69,7 +69,7 @@ fn publish(chain: &Chain, who: AccountNumber, folder: &str, files: &[(&str, &[u8
 fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_before_not_found(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (alice, bob) = people(&chain);
+    let (alice, _) = people(&chain);
 
     // Nothing anywhere: what was answered before the file store existed.
     let nothing = get(&chain, "alice", "/");

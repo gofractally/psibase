@@ -1523,7 +1523,7 @@ fn verify_schema() {
 #[cfg(test)]
 mod reserve_tag_tests {
     use super::*;
-    use crate::services::tokens::{Kind, Tag};
+    use crate::services::tokens::Tag;
 
     #[test]
     fn a_reserves_tag_is_made_from_its_name_and_no_two_of_these_names_share_one() {

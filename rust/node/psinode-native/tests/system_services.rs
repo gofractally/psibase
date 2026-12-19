@@ -341,7 +341,9 @@ fn refused(result: Result<Vec<u8>, String>, text: &str) {
     refused_by("db", result, text)
 }
 
-fn refused_by(service: &str, result: Result<Vec<u8>, String>, text: &str) {
+// (`_service` says which service refuses, for the reader: a service's abort
+// is its bytes alone, so the text does not name it)
+fn refused_by(_service: &str, result: Result<Vec<u8>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
         error == format!("{text}"),
@@ -2087,7 +2089,8 @@ fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
     transact_refused_by("transact", result, text)
 }
 
-fn transact_refused_by(service: &str, result: Result<Vec<Vec<u8>>, String>, text: &str) {
+// (`_service`: as for `refused_by`)
+fn transact_refused_by(_service: &str, result: Result<Vec<Vec<u8>>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
         error == format!("{text}"),

@@ -179,10 +179,15 @@ fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
 
 /// What KeySchedule gives in base mode (RFC 9180, 5.1).
 struct Schedule {
-    context: Vec<u8>,
-    secret: Vec<u8>,
     key: Vec<u8>,
     base_nonce: Vec<u8>,
+    // The rest of it, which nothing here uses: kept where the RFC's test
+    // vectors are checked.
+    #[cfg(test)]
+    context: Vec<u8>,
+    #[cfg(test)]
+    secret: Vec<u8>,
+    #[cfg(test)]
     exporter_secret: Vec<u8>,
 }
 
@@ -195,8 +200,11 @@ fn key_schedule(shared: &[u8], info: &[u8]) -> Schedule {
     Schedule {
         key: labeled_expand(HPKE_SUITE, &secret, b"key", &context, KEY_LEN),
         base_nonce: labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, NONCE_LEN),
+        #[cfg(test)]
         exporter_secret: labeled_expand(HPKE_SUITE, &secret, b"exp", &context, 32),
+        #[cfg(test)]
         context,
+        #[cfg(test)]
         secret,
     }
 }
@@ -455,6 +463,7 @@ pub fn no_core_file() -> Result<()> {
 }
 
 /// The largest core file this process may write, in bytes.
+#[cfg(test)]
 pub fn core_file_limit() -> u64 {
     let mut limit = libc::rlimit {
         rlim_cur: 1,

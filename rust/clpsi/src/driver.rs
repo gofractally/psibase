@@ -11,7 +11,7 @@ use crate::node::Node;
 use crate::vaultd::VaultClient;
 use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
-use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase::{AccountNumber, MethodNumber, TimePointSec, Transaction};
 use psibase_broker::broker::{
     Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
 };
@@ -919,7 +919,7 @@ pub enum Answer {
 /// transaction it was about is forgotten whole, as one the plugin never
 /// submitted). And it LEAVES THE REQUEST ASKABLE: the same call, made
 /// again for a terminal that is there, is asked there.
-pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
+pub use psibase_client_plugin::no_terminal;
 
 struct Sub {
     call: u64,
@@ -3605,6 +3605,7 @@ fn gone_with_the_terminal(passphrase: &mut Option<String>, kept: &mut crate::kee
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use psibase_client_plugin::NO_TERMINAL;
 
     #[test]
     fn a_subscriber_is_told_of_a_block_once() {
@@ -5283,7 +5284,7 @@ pub(crate) mod tests {
             .unwrap()
             .request;
         // Mall's plugin asks the other two as it asked shop's.
-        let mut asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
+        let asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
             mall.will_say(Envelope {
                 instance: mall.instance(),
                 request: number,

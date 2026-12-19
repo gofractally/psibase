@@ -360,7 +360,6 @@ pub fn spawn(future: impl Future<Output = Result<()>> + 'static) {
     );
 }
 
-/// Runs every task that can run until all of them wait.
 thread_local! {
     /// The module's tables were written since `card_changed` was last
     /// said, and when that was (ms).
@@ -403,6 +402,7 @@ fn run() {
     say_changed();
 }
 
+/// Runs every task that can run until all of them wait.
 fn run_tasks() {
     loop {
         let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else {

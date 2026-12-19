@@ -113,12 +113,19 @@ fn process_mod(
         tables = Some(quote! { #name })
     }
 
+    // What the module declares mirrors names on chain: actions, events and
+    // their arguments are spelled as the chain has them, in camelCase where
+    // it has them so. The argument records and the proxy made from them
+    // (`#[psio::interface]`) are items of this module too, beside the trait
+    // they come from, so the allow is the module's.
+    impl_mod.attrs.push(parse_quote! {#[allow(non_snake_case)]});
+
     let mod_name = &impl_mod.ident;
 
     let mut pre_action_info: PreAction = PreAction::default();
 
     let mut psio_event_reexports = Vec::new();
-    let mut psio_action_idents = None;
+    let psio_action_idents;
     if let Some((_, items)) = &mut impl_mod.content {
         let mut action_fns: Vec<usize> = Vec::new();
         let mut non_action_fns: Vec<usize> = Vec::new();
