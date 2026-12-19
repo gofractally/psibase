@@ -324,11 +324,14 @@ Quantity Invite::getGiftCost()
 namespace
 {
    // `giftInvite` and `hostInvite`: one invite, with or without the favor.
+   // `reserve`: what is set aside for the transaction that creates the
+   // account, taken from the deposit as it is given here.
    uint32_t makeGift(Invite&              self,
                      uint32_t             inviteId,
                      std::vector<uint8_t> payload,
                      Quantity             fuel,
                      Quantity             gift,
+                     Quantity             reserve,
                      bool                 fromHost);
 }  // namespace
 
@@ -337,15 +340,28 @@ uint32_t Invite::giftInvite(uint32_t             inviteId,
                             Quantity             fuel,
                             Quantity             gift)
 {
-   return makeGift(*this, inviteId, std::move(payload), fuel, gift, false);
+   return makeGift(*this, inviteId, std::move(payload), fuel, gift, getGiftCost(), false);
 }
 
 uint32_t Invite::hostInvite(uint32_t             inviteId,
                             std::vector<uint8_t> payload,
                             Quantity             fuel,
-                            Quantity             gift)
+                            Quantity             gift,
+                            Quantity             reserve)
 {
-   return makeGift(*this, inviteId, std::move(payload), fuel, gift, true);
+   // THE RESERVE IS THE SENDER'S, CHECKED HERE (gofractally/psibase#2673).
+   // The sender signed for a sum: what it was quoted, a block or more ago.
+   // Taking the price again now would take a sum the sender did not sign
+   // for, and the deposit it paid into in this transaction would be short
+   // by the difference, or keep it. The price of this block says only
+   // whether what was signed is still enough.
+   auto quote = getGiftCost();
+   // (`getGiftCost` is the expected cost and half as much again: less a
+   // third, it is the expected cost.)
+   check(reserve.value >= quote.value - quote.value / 3, reserveTooSmall.data());
+   check(reserve.value <= quote.value || reserve.value - quote.value <= quote.value,
+         reserveTooLarge.data());
+   return makeGift(*this, inviteId, std::move(payload), fuel, gift, reserve, true);
 }
 
 namespace
@@ -355,6 +371,7 @@ namespace
                      std::vector<uint8_t> payload,
                      Quantity             fuel,
                      Quantity             gift,
+                     Quantity             reserve,
                      bool                 fromHost)
    {
       std::vector<char> payloadChars(payload.begin(), payload.end());
@@ -391,7 +408,6 @@ namespace
 
       // The escrows opened below take their settings from these offers
       self.openDeposits();
-      auto reserve = self.getGiftCost();
       auto deposit = depositOf(sender);
       check(to<Tokens>().getEscrow(token, deposit).amount >= total + reserve.value,
             notEnoughDeposited.data());

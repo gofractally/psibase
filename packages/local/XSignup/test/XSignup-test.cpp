@@ -2336,6 +2336,47 @@ TEST_CASE("x-signup: an invite is made although the price rose between signing a
    f.settle();
    CHECK(held - balance() == gift.fuel.value + gift.gift.value + quoted);
    CHECK(unitsIn(funds().deposit) == 0);
+
+   // BEYOND WHAT IT SIGNED FOR, NOTHING IS TAKEN. The price rises between
+   // the signing and the block by more than the half a quote has over the
+   // cost: the invite is refused in words that say so, and the inviting
+   // account's balance and deposit are as they were.
+   // (The faults: an invite made at whatever the price had become; a
+   // payment into the deposit left there by a transaction that failed.)
+   {
+      Key        other;
+      auto       next     = f.begun("dev").ticket;
+      const auto before   = balance();
+      const auto signedAt = cost();
+      f.t.setAutoRun(false);
+      auto waiting = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(next, other)));
+      REQUIRE(!waiting.poll().has_value());
+      while (f.t.runQueueItem())
+      {
+      }
+      f.nextBlock();
+      {
+         auto trace = f.t.pushTransaction(f.t.makeTransaction(
+             {transactor<VirtualServer>{producer, VirtualServer::service}.is_billing_enabled(),
+              transactor<VirtualServer>{VirtualServer::service, VirtualServer::service}
+                  .net_min_unit(1)}));
+         INFO(trace.error.value_or(""));
+         REQUIRE(!trace.error);
+      }
+      const auto now = cost();
+      INFO("the invite's cost when signed: " << signedAt << ", when applied: " << now);
+      // (The cost without its margin is beyond the quote.)
+      REQUIRE(now - now / 3 > signedAt);
+      auto refused = f.t.pushNextTransaction();
+      f.t.setAutoRun(true);
+      REQUIRE(refused.has_value());
+      REQUIRE(refused->error.has_value());
+      CHECK(refused->error->find("is less than the transaction that creates the account") !=
+            std::string::npos);
+      f.settle();
+      CHECK(balance() == before);
+      CHECK(unitsIn(funds().deposit) == 0);
+   }
 }
 
 // The same with no parameter touched (gofractally/psibase#2673): megabytes
@@ -2363,6 +2404,7 @@ TEST_CASE("x-signup: invites are made while the price of disk climbs after large
    }
 
    auto last = cost();
+   int  rose = 0;
    for (int n = 0; n < 6; ++n)
    {
       Key  key;
@@ -2389,10 +2431,15 @@ TEST_CASE("x-signup: invites are made while the price of disk climbs after large
       REQUIRE(reply.has_value());
       INFO(textOf(*reply));
       REQUIRE(reply->status == HttpStatus::ok);
+      if (now > last)
+         ++rose;
       last = now;
    }
-   // (What this case rests on: the price did climb while the invites were made.)
-   CHECK(last >= calm + 6);
+   // (What this case rests on: the price did climb while the invites were
+   // made, and some of them were taken at a higher price than the block
+   // before had.)
+   CHECK(last > calm);
+   CHECK(rose > 0);
 }
 
 TEST_CASE("x-signup: the configuration says the callback address a provider is to be given")

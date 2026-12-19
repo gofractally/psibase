@@ -547,8 +547,10 @@ namespace LocalService
    ///   half sealed under the link's secret, as the invite's page opens it
    ///   (base64url; packages/user/Invite/ui/src/link.ts). The secret is not
    ///   sent. This service checks the limits, picks the invite's id, has
-   ///   the inviting account sign `invite::giftInvite` (with the payment of
-   ///   its cost into the account's deposit with the invite service) and
+   ///   the inviting account sign `invite::hostInvite` (with the payment of
+   ///   what it takes into the account's deposit with the invite service:
+   ///   the fuel, the gift and the reserve the action names, as quoted at
+   ///   the head block) and
    ///   hands the transaction to the node itself (RTransact::submit). The
    ///   request is held until the invite exists, or 18 seconds. The answer
    ///   is 200 `{"id": number, "address": text}` (`address`: the id as the

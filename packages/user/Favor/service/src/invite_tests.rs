@@ -285,13 +285,26 @@ impl World {
         });
         Invite::pack_from(INVITER).giftInvite(id, payload, Quantity::new(FUEL), Quantity::new(GIFT))
     }
-    /// The invite `id` as a host's sign-up makes it: `hostInvite`, the same
-    /// arguments. (By the action's name, as the sign-up service sends it.)
+    /// The action of an invite `id` as a host's sign-up makes it:
+    /// `hostInvite`, with the reserve its sender names.
+    fn host_invite_action(&self, id: u32, key: &Key, reserve: u64) -> Action {
+        let payload = psio::to_pssz(&InvPayload {
+            fingerprint: psibase::sha256(&key.public).to_vec(),
+            secret: "".to_string(),
+        });
+        Invite::pack_from(INVITER).hostInvite(
+            id,
+            payload,
+            Quantity::new(FUEL),
+            Quantity::new(GIFT),
+            Quantity::new(reserve),
+        )
+    }
+    /// The inviter pays for and makes the invite `id` as a host's sign-up
+    /// does, with the reserve it was quoted.
     fn host_invite(&self, id: u32, key: &Key) {
         self.pay_in(FUEL + GIFT + self.cost);
-        let mut action = self.gift_invite_action(id, key);
-        action.method = psibase::MethodNumber::from("hostInvite");
-        let trace = self.push(vec![action], &[]);
+        let trace = self.push(vec![self.host_invite_action(id, key, self.cost)], &[]);
         assert!(trace.error.is_none(), "{:?}", trace.error_text());
     }
     /// The inviter pays for and makes the invite `id`, whose key is `key`.
@@ -2122,6 +2135,36 @@ fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> 
     // (The fault: every gift invite marked as a host's.)
     w.gift_invite(2, &Key::new());
     assert_eq!(w.preview_of(2, "fromHost")["fromHost"], false);
+
+    // THE RESERVE IS ITS SENDER'S WORD, CHECKED (gofractally/psibase#2673).
+    // A reserve other than today's quote is taken as named, to the unit,
+    // and nothing stays in the deposit. (The fault: the price taken again
+    // when the action is applied, so that a sender who paid in what it was
+    // quoted a block before was short by a unit, or left one behind.)
+    let floor = w.cost - w.cost / 3;
+    for (id, reserve) in [(10, floor), (11, 2 * w.cost)] {
+        let before = w.balance(INVITER);
+        w.pay_in(FUEL + GIFT + reserve);
+        let trace = w.push(vec![w.host_invite_action(id, &Key::new(), reserve)], &[]);
+        assert!(
+            trace.error.is_none(),
+            "reserve {reserve}: {:?}",
+            trace.error_text()
+        );
+        assert_eq!(before - w.balance(INVITER), FUEL + GIFT + reserve);
+        assert_eq!(w.deposit(), 0);
+    }
+    // One that does not cover the creating transaction at today's prices is
+    // refused, and one beyond twice the quote: in the invite service's words
+    // about the reserve, before it looks at the deposit.
+    for (reserve, why) in [
+        (floor - 1, "is less than"),
+        (2 * w.cost + 1, "more than twice"),
+    ] {
+        let trace = w.push(vec![w.host_invite_action(13, &Key::new(), reserve)], &[]);
+        let said = trace.error_text().unwrap_or_default();
+        assert!(said.contains(why), "reserve {reserve}: {said:?}");
+    }
 
     let created = w.push(
         vec![w.new_account_action(newcomer, &owner, &active)],

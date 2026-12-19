@@ -1662,7 +1662,18 @@ namespace
    //   tokens.transfer               the account's own balance -> its deposit:
    //                                 exactly what this invite takes beyond
    //                                 what came back, never a float
-   //   invite.hostInvite             the invite, with the fuel and the gift
+   //   invite.hostInvite             the invite, with the fuel, the gift and
+   //                                 the reserve (`terms.cost`)
+   //
+   // WHAT IS PAID IN AND WHAT THE INVITE TAKES ARE THE SAME NUMBERS, signed
+   // together (gofractally/psibase#2673). `terms.cost` was quoted at the head
+   // block; the transaction is applied a block or more later, at that
+   // block's prices. The invite service takes the reserve this action names
+   // and checks it against its price then: it does not take the price
+   // again. (The fault: it did, the price had risen by a unit, the deposit
+   // was a unit short, and the invite was not made.) If prices rose by half
+   // since the quote, the action is refused and the transaction moves
+   // nothing.
    //
    // `refund`: what `replaced` holds (its fuel and gift), nothing without it.
    // If more comes back than the new invite takes (the operator lowered what
@@ -1688,9 +1699,10 @@ namespace
       std::vector<uint8_t> payload(packed.begin(), packed.end());
       // (`hostInvite`: the invite of a host's sign-up. It says so of itself,
       // and no favor toward the inviting account comes of it.)
-      actions.push_back(actionAs(inviter, Invite::service, "hostInvite",
-                           psio::to_pssz(std::tuple{id, std::move(payload), Quantity{terms.fuel},
-                                                    Quantity{terms.gift}})));
+      actions.push_back(
+          actionAs(inviter, Invite::service, "hostInvite",
+                   psio::to_pssz(std::tuple{id, std::move(payload), Quantity{terms.fuel},
+                                            Quantity{terms.gift}, Quantity{terms.cost}})));
       if (refund > takes)
          actions.push_back(pay(inviter, terms.token, depositOf(inviter),
                                 TokensAddress::own(inviter), refund - takes));

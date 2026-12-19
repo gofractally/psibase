@@ -202,11 +202,23 @@ mod service {
         unimplemented!()
     }
 
-    /// The invite a host's sign-up makes: `giftInvite` in everything but
-    /// the favor. None is recorded when the invite is used, and its record
-    /// says `fromHost`.
+    /// The invite a host's sign-up makes: `giftInvite` in what the new
+    /// account is given and in how it ends, but for two things. No favor is
+    /// recorded when the invite is used, and its record says `fromHost`.
+    /// And `reserve`, what is set aside for the transaction that creates
+    /// the account, is the sender's word, taken as named: the deposit must
+    /// hold `fuel + gift + reserve`. It is checked at the prices of the
+    /// block that applies the action: at least two thirds of
+    /// `getGiftCost()` (the expected cost without its margin), at most
+    /// twice `getGiftCost()`.
     #[action]
-    fn hostInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
+    fn hostInvite(
+        inviteId: u32,
+        payload: Vec<u8>,
+        fuel: Quantity,
+        gift: Quantity,
+        reserve: Quantity,
+    ) -> u32 {
         unimplemented!()
     }
 
