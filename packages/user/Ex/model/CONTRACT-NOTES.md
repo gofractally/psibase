@@ -2747,7 +2747,7 @@ adversarial 9, clock 3, fuzz 3, fuzz2 5 and 1 ignored, hand 15, hand2 37, k2 10,
 live 7, live2 3, math 10, vectors 5). After it one leftover print was taken out of
 tests/hand2.rs and hand2 run again: 37 passed.
 
-**The long runs, for another machine** (commit @@COMMIT@@):
+**The long runs, for another machine** (commit 63e5424327):
 
     cd packages/user/Ex/model
     EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
