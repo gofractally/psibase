@@ -1,29 +1,28 @@
 use custom_error::custom_error;
-use psio::compress_name::{method_to_number, number_to_method};
-use std::{num::ParseIntError, str::FromStr};
+use psio::compress_name::{is_hash_name, method_to_number, number_to_method};
+use std::str::FromStr;
 
 custom_error! { pub MethodNumberError
     Invalid{s:String} = "Invalid MethodNumber {s}",
 }
 
-/// A contract method number.
+/// A 64-bit contract method or event identifier.
 ///
-/// The `MethodNumber` is used to reference contract methods in psibase. This type
-/// is a convenient handler to allow consumers to parse and convert their readable
-/// names.
+/// PSIO folds ASCII letters to lowercase and preserves digits and underscores.
+/// A name can have up to 256 characters. If the complete spelling does not fit
+/// in the direct encoding, the ID holds a tagged XXH64 of that same lowercase
+/// spelling. Its text form is `#` followed by 16 lowercase hex digits.
 ///
-/// # Examples
-///
-/// You can create a `MethodNumber` from [a literal string][`&str`] with [`MethodNumber::from`]:
-///
-/// [`MethodNumber::from`]: From::from
+/// Use [`MethodNumber::from_name`] for a constant and [`str::parse`] to reject
+/// invalid user input. The empty name always denotes zero.
 ///
 /// ```
 /// use psibase::MethodNumber;
-/// let hello = MethodNumber::from("hello");
+/// const READ: MethodNumber = MethodNumber::from_name("Read_V2");
+/// assert_eq!(READ.to_string(), "read_v2");
+/// assert_eq!("read_v2".parse::<MethodNumber>().unwrap(), READ);
+/// assert!("bad name".parse::<MethodNumber>().is_err());
 /// ```
-// Ordered by value, as the C++ `operator<=>` orders it: the order of a
-// producer set, on which the BFT leader of a term depends.
 #[derive(
     Debug,
     Default,
@@ -55,24 +54,26 @@ impl psio::json::TextForm for MethodNumber {
         out.push_str(&number_to_method(self.value));
     }
     fn from_text(text: &str) -> Option<Self> {
-        if text.is_empty() {
-            return Some(MethodNumber { value: 0 });
-        }
-        let value = method_to_number(text);
-        let names_a_method = if text.starts_with('#') {
-            number_to_method(value) == text
-        } else {
-            value != 0
-        };
-        names_a_method.then_some(MethodNumber { value })
+        let id = Self::from_name(text);
+        (id.value != 0 || text.is_empty()).then_some(id)
     }
 }
 psio::json_text_form!(MethodNumber);
 psio::async_graphql_scalar!(MethodNumber, "MethodNumber");
 
 impl MethodNumber {
-    pub fn new(value: u64) -> Self {
-        MethodNumber { value }
+    /// Construct an ID from its binary representation without validation.
+    pub const fn new(value: u64) -> Self {
+        Self { value }
+    }
+
+    /// Encode a source name or tagged hash literal. Empty or invalid text gives zero.
+    pub const fn from_name(name: &str) -> Self {
+        Self::new(method_to_number(name))
+    }
+
+    pub const fn is_hashed(self) -> bool {
+        is_hash_name(self.value)
     }
 }
 
@@ -83,18 +84,17 @@ impl From<u64> for MethodNumber {
 }
 
 impl FromStr for MethodNumber {
-    type Err = ParseIntError;
+    type Err = MethodNumberError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(MethodNumber {
-            value: method_to_number(s),
-        })
+        <Self as psio::json::TextForm>::from_text(s)
+            .ok_or_else(|| MethodNumberError::Invalid { s: s.into() })
     }
 }
 
 impl From<&str> for MethodNumber {
     fn from(s: &str) -> Self {
-        MethodNumber::from_str(s).unwrap()
+        Self::from_name(s)
     }
 }
 
@@ -109,132 +109,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_name_is_zero() {
-        assert_eq!(MethodNumber::from_str("").unwrap(), MethodNumber::new(0));
+    fn zero_is_the_empty_name() {
+        let empty = MethodNumber::default();
+        assert_eq!(MethodNumber::from_name(""), empty);
+        assert_eq!("".parse::<MethodNumber>().unwrap(), empty);
+        assert_eq!(empty.to_string(), "");
+        assert!(!empty.is_hashed());
     }
 
     #[test]
-    fn any_unknown_char_returns_zero() {
-        assert_eq!(MethodNumber::from_str("?").unwrap(), MethodNumber::new(0));
-        assert_eq!(
-            MethodNumber::from_str("what?").unwrap(),
-            MethodNumber::new(0)
-        );
-        assert_eq!(
-            MethodNumber::from_str("?what").unwrap(),
-            MethodNumber::new(0)
-        );
-        assert_eq!(
-            MethodNumber::from_str("eaorintsl?").unwrap(),
-            MethodNumber::new(0)
-        );
-        assert_eq!(
-            MethodNumber::from_str("????").unwrap(),
-            MethodNumber::new(0)
-        );
+    fn parsing_rejects_malformed_text_while_the_numeric_codec_returns_zero() {
+        let overlong = "x".repeat(257);
+        let invalid_tail = "x".repeat(255) + "!";
+        for text in [
+            "?",
+            "what?",
+            "a-b",
+            "café",
+            "#1234",
+            "#7fffffffffffffff",
+            "#800000000000000G",
+            "#ABCDEF0123456789",
+            "#hneunophpilcroch",
+            &overlong,
+            &invalid_tail,
+        ] {
+            assert_eq!(MethodNumber::from(text).value, 0, "{text}");
+            assert!(text.parse::<MethodNumber>().is_err(), "{text}");
+        }
     }
 
     #[test]
-    fn parses_hash_successfully() {
-        assert_eq!(
-            MethodNumber::from_str("#hneunophpilcroch").unwrap(),
-            MethodNumber::new(13346021867974402139)
-        );
-
-        assert_eq!(
-            MethodNumber::from_str("#niiutpmlecuamehe").unwrap(),
-            MethodNumber::new(796603392265069093)
-        )
+    fn canonical_names_retain_underscores_and_digits() {
+        const READ: MethodNumber = MethodNumber::from_name("Read_V2");
+        assert_eq!(READ.to_string(), "read_v2");
+        assert_eq!(MethodNumber::from("read_v2"), READ);
+        for name in ["0", "_", "_A", "a", "a1", "abc123", "setCode", "closeP2P"] {
+            let id: MethodNumber = name.parse().unwrap();
+            assert!(!id.is_hashed(), "{name}");
+            assert_eq!(id.to_string(), name.to_ascii_lowercase());
+            assert_eq!(MethodNumber::new(id.value), id);
+        }
+        for (left, right) in [("a1", "aa"), ("a_b", "aqb"), ("a_b", "ab"), ("o", "0")] {
+            assert_ne!(MethodNumber::from(left), MethodNumber::from(right));
+        }
     }
 
     #[test]
-    fn returns_hash() {
-        assert_eq!(
-            MethodNumber::from_str("natasharomanoff").unwrap(),
-            MethodNumber::new(6905860632893337981)
-        );
-    }
-
-    #[test]
-    fn returns_proper_numbers_from_str() {
-        assert_eq!(
-            MethodNumber::from_str("a").unwrap(),
-            MethodNumber::new(32783)
-        );
-        assert_eq!(MethodNumber::from_str("b").unwrap(), MethodNumber::new(196));
-        assert_eq!(
-            MethodNumber::from_str("c").unwrap(),
-            MethodNumber::new(32884)
-        );
-        assert_eq!(
-            MethodNumber::from_str("abc123").unwrap(),
-            MethodNumber::new(691485674271)
-        );
-        assert_eq!(
-            MethodNumber::from_str("spiderman").unwrap(),
-            MethodNumber::new(311625498215)
-        );
-        assert_eq!(
-            MethodNumber::from_str("brucewayne").unwrap(),
-            MethodNumber::new(56488722015273161)
-        );
-        assert_eq!(
-            MethodNumber::from_str("anthonystark").unwrap(),
-            MethodNumber::new(50913722085663764)
-        );
-        assert_eq!(
-            MethodNumber::from_str("natasharomanoff").unwrap(),
-            MethodNumber::new(6905860632893337981)
-        );
-        assert_eq!(
-            MethodNumber::from_str("abcdefghijklmnopqrstuvwxyz").unwrap(),
-            MethodNumber::new(2393445670689189432)
-        );
-    }
-
-    #[test]
-    fn method_number_value_to_string_is_converted_successfully() {
-        let name = MethodNumber::from_str("a").unwrap();
-        assert_eq!(name.value, 32783);
-        assert_eq!(name.to_string(), "a");
-
-        let name = MethodNumber::from_str("b").unwrap();
-        assert_eq!(name.to_string(), "b");
-        let name = MethodNumber::from(196);
-        assert_eq!(name.to_string(), "b");
-
-        let name = MethodNumber::from_str("c").unwrap();
-        assert_eq!(name.to_string(), "c");
-        let name = MethodNumber::from(32884);
-        assert_eq!(name.to_string(), "c");
-
-        let name = MethodNumber::from_str("spiderman").unwrap();
-        assert_eq!(name.to_string(), "spiderman");
-        let name = MethodNumber::from(311625498215);
-        assert_eq!(name.to_string(), "spiderman");
-
-        let name = MethodNumber::from_str("anthonystark").unwrap();
-        assert_eq!(name.to_string(), "anthonystark");
-        let name = MethodNumber::from(50913722085663764);
-        assert_eq!(name.to_string(), "anthonystark");
-
-        let name = MethodNumber::from_str("natasharomanoff").unwrap();
-        assert_eq!(name.to_string(), "#psaoryoiluhlrpyn");
-        let name = MethodNumber::from(6905860632893337981);
-        assert_eq!(name.to_string(), "#psaoryoiluhlrpyn");
-
-        let name = MethodNumber::from(0);
-        assert_eq!(name.to_string(), "");
-    }
-
-    #[test]
-    fn case_sensitivity() {
-        // regular compression ignores case
-        let name = MethodNumber::from_str("A").unwrap();
-        assert_eq!(name.value, 32783);
-
-        // but weirdly, hash names are case sensitive
-        let name = MethodNumber::from_str("NATASHAROMANOFF").unwrap();
-        assert_eq!(name.value, 679355919866582572);
+    fn sea_hash_fallback_uses_the_same_case_folding() {
+        const ID: MethodNumber = MethodNumber::from_name("someVeryLongMethodNameThatHashes");
+        const HASHED: bool = ID.is_hashed();
+        assert!(HASHED);
+        assert_eq!(ID.value, 0xaa2477df01860b76);
+        assert_eq!(ID.to_string(), "#kujdx34aymc3w");
+        assert_eq!(ID, MethodNumber::from("SOMEVERYLONGMETHODNAMETHATHASHES"));
+        let longest = "x".repeat(256);
+        assert_eq!(MethodNumber::from_name(&longest).value, 0x826c8b9bc5af4750);
+        for value in [1 << 63, ID.value, u64::MAX] {
+            let text = MethodNumber { value }.to_string();
+            assert!(text.starts_with('#') && text.len() == 14, "{text}");
+            let parsed: MethodNumber = text.parse().unwrap();
+            assert_eq!(parsed.value, value);
+            assert_eq!(parsed.to_string(), text);
+        }
     }
 }

@@ -218,9 +218,9 @@ export const standingAsked = async (account: string, authOf: (account: string) =
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 /** An account's name as an owner may have it: a service's second account has a `+` and a digit after its name. */
-const OWNED_NAME = /^[a-z][a-z0-9-]{0,17}(\+[0-9])?$/;
+const OWNED_NAME = /^[a-z][a-z0-9-]{0,23}(\+[0-9])?$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
@@ -362,7 +362,7 @@ export const roles: RolesHooks = {
                     const id = m.id;
                     const asked = m.action as { service?: unknown; method?: unknown; rawData?: unknown } | undefined;
                     const mine = handed.whole.find((a) => a.service === asked?.service && a.method === asked?.method && a.data === asked?.rawData);
-                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 18)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
+                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 24)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
                     void (mine ? request("roles-render", { account: handed.account, actions: [wire(mine)] }) : Promise.resolve(null)).then(
                         (said) => {
                             const line = said as { headline?: unknown; detail?: unknown } | null;

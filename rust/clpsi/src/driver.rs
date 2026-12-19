@@ -17,6 +17,7 @@ use psibase_broker::broker::{
 };
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::host::{self, api::args, Evidence};
+use psibase_client_plugin::names;
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
 use psibase_client_plugin::{failure, kind};
@@ -184,6 +185,13 @@ pub enum Msg {
         id: u64,
         result: Result<Vec<u8>>,
     },
+    /// What the Accounts service said of the stored spellings a plugin's
+    /// `account_names` or `account_of` waits for ([`Naming`]): one entry
+    /// for each number asked, none where no row is stored.
+    Names {
+        id: u64,
+        said: Result<Vec<Option<String>>>,
+    },
     /// The tapos a transaction waited for.
     Tapos {
         id: u64,
@@ -229,6 +237,53 @@ pub enum Msg {
         app: String,
         turn: u64,
     },
+}
+
+/// A plugin's `account_names` or `account_of` that waits for the node: the
+/// one request it made, and what its answer is made of when the node's
+/// comes ([`Msg::Names`]).
+pub(crate) struct Naming {
+    /// The app whose plugin asked, as the broker says: the part of the
+    /// names ([`names::Directory`]) that is read and that the answer is
+    /// kept in. Never another app's.
+    pub(crate) app: String,
+    /// The numbers the node is asked for, in one request.
+    pub(crate) numbers: Vec<u64>,
+    /// The block the read is made at or after ([`Driver::floor`]).
+    pub(crate) at_least: u32,
+    what: NamingOf,
+}
+
+enum NamingOf {
+    /// `account_names`: what was asked and what was known already.
+    Names(names::Asked),
+    /// `account_of`: the spelling a person typed.
+    Spelling(String),
+}
+
+/// What the Accounts service answered to [`names::names_query`], read:
+/// `{"data":{"accountNames":[...]}}`, an entry a spelling or null. Whatever
+/// else an entry is (a node that answers a number, a list) is read as no
+/// spelling. An answer that has no such list is a failure: nothing was read.
+fn names_said(body: &[u8]) -> Result<Vec<Option<String>>> {
+    let unreadable = |why: &str| {
+        anyhow!(
+            "{}",
+            failure(kind::HOST, format!("the names could not be read: {why}"))
+        )
+    };
+    let answer: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| unreadable("the answer is no JSON"))?;
+    match answer.pointer("/data/accountNames") {
+        Some(serde_json::Value::Array(entries)) => Ok(entries
+            .iter()
+            .map(|entry| entry.as_str().map(str::to_string))
+            .collect()),
+        _ => Err(unreadable(match answer.pointer("/errors/0/message") {
+            Some(serde_json::Value::String(said)) => said,
+            _ => "the answer has no accountNames",
+        })),
+    }
 }
 
 /// An installed package, as the chain's `packages` service records it
@@ -733,9 +788,24 @@ async fn read_at_least(
     at_least: u32,
     why: &str,
 ) -> Result<psibase_client_plugin::stamp::Stamped> {
-    let mut answer = node
-        .read(service, &request.content_type, request.body.clone())
-        .await?;
+    answer_at_least(service, at_least, why, || {
+        node.read(service, &request.content_type, request.body.clone())
+    })
+    .await
+}
+
+/// [`read_at_least`], whichever way the node is asked (`read`).
+async fn answer_at_least<Read, Answer>(
+    service: &str,
+    at_least: u32,
+    why: &str,
+    read: Read,
+) -> Result<psibase_client_plugin::stamp::Stamped>
+where
+    Read: Fn() -> Answer,
+    Answer: std::future::Future<Output = Result<psibase_client_plugin::stamp::Stamped>>,
+{
+    let mut answer = read().await?;
     for _ in 0..ASK_AGAIN.0 {
         match &answer.block {
             Some(block) if block.number < at_least => {
@@ -743,9 +813,7 @@ async fn read_at_least(
                 // answered as of an earlier one.)
                 crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {}: asked again", block.number));
                 tokio::time::sleep(ASK_AGAIN.1).await;
-                answer = node
-                    .read(service, &request.content_type, request.body.clone())
-                    .await?;
+                answer = read().await?;
             }
             _ => break,
         }
@@ -1179,6 +1247,13 @@ pub struct Driver {
     /// command's run: `clpsi <app> <command>`, `call`, `session`): this
     /// process's error stream, behind `clpsi: `. A test has its own.
     pub(crate) to_error_stream: Box<dyn FnMut(&str) + Send>,
+    /// The stored spellings of accounts this session has read, KEPT APART
+    /// FOR EACH ASKING APP ([`names::Directory`] says why): what answers a
+    /// plugin's `account_names` without a request.
+    pub(crate) names: names::Directory,
+    /// The `account_names` and `account_of` that wait for the node, by the
+    /// host call each answers.
+    pub(crate) naming: HashMap<u64, Naming>,
     /// Since when (on this driver's clock, [`Driver::now`]) a question is
     /// open on ANY terminal and the broker has not been told of the time
     /// yet, and the time spent on questions that it has not been told of.
@@ -1883,6 +1958,8 @@ impl Driver {
             waiting: HashMap::new(),
             acting: HashMap::new(),
             to_error_stream: Box::new(|line| eprintln!("clpsi: {line}")),
+            names: names::Directory::new(),
+            naming: HashMap::new(),
             question_since: None,
             paused_ms: 0,
             ahead_ms: 0,
@@ -2308,6 +2385,15 @@ impl Driver {
                 }
                 self.done(id, result)
             }
+            // The node's answer to a plugin's `account_names` or
+            // `account_of`. (None waits: the answer of a lookup that is
+            // over, which nobody is told.)
+            Msg::Names { id, said } => {
+                if let Some(naming) = self.naming.remove(&id) {
+                    let result = said.and_then(|said| self.named(naming, &said));
+                    self.handle(Msg::Done { id, result });
+                }
+            }
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
             Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
@@ -2398,6 +2484,9 @@ impl Driver {
                     // what it will say on the next (a reset: another
                     // branch): the next answers say where it is.
                     self.told_of = 0;
+                    // And an account's row may not be there on another
+                    // branch: the spellings are read again, for every app.
+                    self.names.forget();
                 }
                 self.connection = state;
             }
@@ -2549,6 +2638,11 @@ impl Driver {
                 }
             }
             events::Event::Ended { sub, reason } => {
+                // The chain switched forks (or the node cannot say what
+                // happened since): the spellings read are another chain's.
+                if psibase_client_plugin::failure_parts(&reason).0 == kind::RESET {
+                    self.names.forget();
+                }
                 if let Some(entry) = self.subs.remove(&sub) {
                     self.broker.host_fail(entry.call, &reason);
                 }
@@ -3182,6 +3276,60 @@ impl Driver {
                     },
                 );
             }
+            // What accounts are called (`psibase_client_plugin::names`
+            // has the rule every host answers by). A readable number and
+            // one whose spelling THIS APP's askings brought before need no
+            // request: answered here. More than 64 are refused, and nothing
+            // is asked. Otherwise ONE read of the Accounts service, as the
+            // signed-in user and at the session's floor like every read.
+            "account_names" => {
+                let a: args::account_names = psio::from_pssz(&call.body).map_err(bad)?;
+                // (Said with nobody to answer: nothing is read.)
+                if call.notification {
+                    return Ok(());
+                }
+                let asked = self
+                    .names
+                    .ask(&call.app, &a.numbers)
+                    .map_err(|why| anyhow!("{why}"))?;
+                if asked.unknown().is_empty() {
+                    let names = self
+                        .names
+                        .answer(&call.app, asked, &[])
+                        .map_err(|why| anyhow!("{why}"))?;
+                    self.broker.host_reply(id, OK, psio::to_pssz(&names));
+                } else {
+                    let naming = Naming {
+                        app: call.app.clone(),
+                        numbers: asked.unknown().to_vec(),
+                        at_least: self.floor(self.whose(call.root)),
+                        what: NamingOf::Names(asked),
+                    };
+                    self.read_names(id, naming);
+                }
+            }
+            // The account a person means by a name they typed: its number
+            // where a row is stored under exactly that spelling, none
+            // otherwise. Text that is no name is none with nothing asked;
+            // a name is one read each time (nothing of it is kept).
+            "account_of" => {
+                let a: args::account_of = psio::from_pssz(&call.body).map_err(bad)?;
+                if call.notification {
+                    return Ok(());
+                }
+                match names::typed_number(&a.spelling) {
+                    None => self.broker.host_reply(id, OK, psio::to_pssz(&None::<u64>)),
+                    Some(number) => {
+                        let naming = Naming {
+                            app: call.app.clone(),
+                            numbers: vec![number],
+                            at_least: self.floor(self.whose(call.root)),
+                            what: NamingOf::Spelling(a.spelling),
+                        };
+                        self.read_names(id, naming);
+                    }
+                }
+            }
             "sleep" => {
                 let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
                 let tx = self.tx.clone();
@@ -3430,6 +3578,45 @@ impl Driver {
             }
         }
         Ok(())
+    }
+
+    /// Asks the Accounts service for the stored spellings `naming` waits
+    /// for: one request, as the signed-in user, whose answer comes as
+    /// [`Msg::Names`] for the host call `id`. The query's text goes to the
+    /// service as it is ([`Node::read_text_as_is`]): what the session
+    /// knows of services' doors, which all apps share, is neither used nor
+    /// added to, so the request is the same whichever app it is for.
+    fn read_names(&mut self, id: u64, naming: Naming) {
+        let (node, tx) = (self.node.clone(), self.tx.clone());
+        let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
+        self.naming.insert(id, naming);
+        tokio::spawn(async move {
+            let said = answer_at_least(
+                names::ACCOUNTS,
+                at_least,
+                "the session's own last transaction, or --at-least-block",
+                || node.read_text_as_is(names::ACCOUNTS, &query),
+            )
+            .await
+            .and_then(|answer| names_said(&answer.body));
+            let _ = tx.send(Msg::Names { id, said });
+        });
+    }
+
+    /// The packed answer to the call `naming` was, given what the node
+    /// said for its numbers.
+    fn named(&mut self, naming: Naming, said: &[Option<String>]) -> Result<Vec<u8>> {
+        match naming.what {
+            NamingOf::Names(asked) => self
+                .names
+                .answer(&naming.app, asked, said)
+                .map(|names| psio::to_pssz(&names)),
+            NamingOf::Spelling(spelling) => {
+                names::account_of_answer(&spelling, naming.numbers[0], said)
+                    .map(|number| psio::to_pssz(&number))
+            }
+        }
+        .map_err(|why| anyhow!("{why}"))
     }
 
     /// A running module is no longer what its app has. A client plugin is
@@ -8482,5 +8669,334 @@ pub(crate) mod tests {
             &(options(false),),
         );
         assert!(refusal(&plugin, 26).contains("one is asked for, and 2 were named"));
+    }
+
+    // -----------------------------------------------------------------
+    // What accounts are called (`account_names`, `account_of`)
+
+    /// The cases every host is held to: the SDK's played host and the
+    /// browser's host read the same file.
+    const NAME_VECTORS: &str =
+        include_str!("../../psibase_client_plugin/tests/data/host-account-names.json");
+
+    /// A runtime that is entered and never run: the driver's read of the
+    /// node is a task that never starts. Nothing here reaches a node, and
+    /// the test says what the node answers ([`node_answers`]).
+    fn never_run() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
+    /// The plugin of one more app on the driver.
+    fn plugin_of(driver: &mut Driver, app: &str) -> Fake {
+        let plugin = Fake::default();
+        assert!(driver.broker.add_plugin(app, Box::new(plugin.clone())));
+        driver.settle();
+        plugin
+    }
+
+    /// The node answers every request for names that waits, from `rows`
+    /// (what it says for a number; none: it has no row). The requests it
+    /// was made: (the app they are for, the numbers, the block to read at).
+    fn node_answers(
+        driver: &mut Driver,
+        rows: &HashMap<u64, String>,
+    ) -> Vec<(String, Vec<u64>, u32)> {
+        let mut waiting: Vec<u64> = driver.naming.keys().copied().collect();
+        waiting.sort();
+        let mut asked = Vec::new();
+        for id in waiting {
+            let naming = &driver.naming[&id];
+            asked.push((naming.app.clone(), naming.numbers.clone(), naming.at_least));
+            let said = naming
+                .numbers
+                .iter()
+                .map(|number| rows.get(number).cloned())
+                .collect();
+            driver.handle(Msg::Names { id, said: Ok(said) });
+        }
+        driver.settle();
+        asked
+    }
+
+    #[test]
+    fn the_driver_answers_every_case_of_the_shared_name_vectors() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let vectors: serde_json::Value = serde_json::from_str(NAME_VECTORS).unwrap();
+        let number = |digits: &serde_json::Value| digits.as_str().unwrap().parse::<u64>().unwrap();
+        let mut calls = 0;
+        for (n, case) in vectors["cases"].as_array().unwrap().iter().enumerate() {
+            let (mut driver, _shop, _home) = a_driver(&format!("names-{n}"), false);
+            let mut plugins: HashMap<String, Fake> = HashMap::new();
+            let mut rows: HashMap<u64, String> = HashMap::new();
+            for (at, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                let what = format!("{}: step {at}", case["name"]);
+                if let Some(node) = step.get("node") {
+                    for row in node.as_array().unwrap() {
+                        match row["said"].as_str() {
+                            Some(said) => rows.insert(number(&row["number"]), said.to_string()),
+                            None => rows.remove(&number(&row["number"])),
+                        };
+                    }
+                    continue;
+                }
+                calls += 1;
+                let app = step["app"].as_str().unwrap();
+                if !plugins.contains_key(app) {
+                    let plugin = plugin_of(&mut driver, app);
+                    plugins.insert(app.to_string(), plugin);
+                }
+                let plugin = plugins[app].clone();
+                let request = 100 + at as u64;
+                // What the node is asked for this call: each entry one request, for this app.
+                let asked: Vec<(String, Vec<u64>, u32)> = step["asked"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|batch| {
+                        let numbers = batch.as_array().unwrap().iter().map(number).collect();
+                        (app.to_string(), numbers, 0)
+                    })
+                    .collect();
+                if let Some(numbers) = step.get("names") {
+                    let numbers: Vec<u64> =
+                        numbers.as_array().unwrap().iter().map(number).collect();
+                    asks_host(
+                        &mut driver,
+                        &plugin,
+                        app,
+                        None,
+                        request,
+                        "account_names",
+                        &(numbers,),
+                    );
+                    assert_eq!(node_answers(&mut driver, &rows), asked, "{what}");
+                    if step["refused"] == true {
+                        let why = psibase_client_plugin::Error::new(refusal(&plugin, request));
+                        assert_eq!(why.kind(), kind::HOST, "{what}: {why}");
+                        assert!(!why.is_unknown_method(), "{what}: a plain failure");
+                    } else {
+                        let answer: Vec<String> = step["answer"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|name| name.as_str().unwrap().to_string())
+                            .collect();
+                        assert_eq!(answer_of::<Vec<String>>(&plugin, request), answer, "{what}");
+                    }
+                } else {
+                    let spelling = step["of"].as_str().unwrap().to_string();
+                    asks_host(
+                        &mut driver,
+                        &plugin,
+                        app,
+                        None,
+                        request,
+                        "account_of",
+                        &(spelling,),
+                    );
+                    assert_eq!(node_answers(&mut driver, &rows), asked, "{what}");
+                    let found = Some(number(&step["number"])).filter(|_| step["found"] == true);
+                    assert_eq!(answer_of::<Option<u64>>(&plugin, request), found, "{what}");
+                }
+                assert!(driver.naming.is_empty(), "{what}: nothing waits any more");
+            }
+        }
+        // The file was read as written: a step that was not read would be a call not made.
+        assert!(calls >= 55, "every call of the file was made ({calls})");
+    }
+
+    #[test]
+    fn a_name_is_read_at_the_sessions_floor_and_a_node_that_cannot_be_read_fails_the_call() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, _home) = a_driver("names-floor", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let long = names::typed_number(&spelling).unwrap();
+        let rows = HashMap::from([(long, spelling.clone())]);
+        let once_at_77 = [("shop".to_string(), vec![long], 77)];
+        // The session's own last transaction: no read of it is answered below that block.
+        driver.last_applied = Some(LastApplied {
+            block: psibase_client_plugin::stamp::Stamp {
+                number: 77,
+                id: String::new(),
+            },
+        });
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            1,
+            "account_of",
+            &(spelling.clone(),),
+        );
+        assert_eq!(node_answers(&mut driver, &rows), once_at_77);
+        assert_eq!(answer_of::<Option<u64>>(&plugin, 1), Some(long));
+
+        // The node cannot be read: the call fails with what went wrong, and nothing waits or is kept.
+        let names_of = (vec![long],);
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            2,
+            "account_names",
+            &names_of,
+        );
+        let id = *driver.naming.keys().next().expect("the node is asked");
+        assert_eq!(driver.naming[&id].at_least, 77);
+        driver.handle(Msg::Names {
+            id,
+            said: Err(anyhow!("the node is not there")),
+        });
+        driver.settle();
+        assert!(refusal(&plugin, 2).contains("the node is not there"));
+        assert!(driver.naming.is_empty());
+        // An answer that comes for a call that is over is nobody's: not told, not kept.
+        driver.handle(Msg::Names {
+            id,
+            said: Ok(vec![Some(spelling.clone())]),
+        });
+        driver.settle();
+        assert_eq!(plugin.replies(2).len(), 1);
+        assert_eq!(driver.names.kept("shop"), 0);
+        // An answer of the node that is not one entry for the one number asked: a failure too.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            3,
+            "account_names",
+            &names_of,
+        );
+        let id = *driver
+            .naming
+            .keys()
+            .next()
+            .expect("the node is asked again");
+        driver.handle(Msg::Names {
+            id,
+            said: Ok(vec![]),
+        });
+        driver.settle();
+        let why = psibase_client_plugin::Error::new(refusal(&plugin, 3));
+        assert_eq!(why.kind(), kind::HOST, "{why}");
+        // Asked again, the node is asked again, and its answer is the call's.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            4,
+            "account_names",
+            &names_of,
+        );
+        assert_eq!(node_answers(&mut driver, &rows), once_at_77);
+        assert_eq!(answer_of::<Vec<String>>(&plugin, 4), [spelling.clone()]);
+        // Said with nobody to answer, nothing is read.
+        let other = names::typed_number("another-long-name-12345").unwrap();
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            0,
+            "account_names",
+            &(vec![other],),
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            0,
+            "account_of",
+            &(spelling,),
+        );
+        assert!(driver.naming.is_empty());
+    }
+
+    #[test]
+    fn the_names_are_read_again_after_a_fork_and_when_the_socket_is_gone() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, _home) = a_driver("names-fork", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let long = names::typed_number(&spelling).unwrap();
+        let rows = HashMap::from([(long, spelling.clone())]);
+        let mut request = 0;
+        // How many requests the node is made when the plugin asks the name once more.
+        let mut asked_again = |driver: &mut Driver| {
+            request += 1;
+            asks_host(
+                driver,
+                &plugin,
+                "shop",
+                None,
+                request,
+                "account_names",
+                &(vec![long],),
+            );
+            let requests = node_answers(driver, &rows).len();
+            assert_eq!(
+                answer_of::<Vec<String>>(&plugin, request),
+                [spelling.clone()]
+            );
+            requests
+        };
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+        // A subscription that ends for another reason says nothing of the chain.
+        driver.socket_event(events::Event::Ended {
+            sub: 999,
+            reason: failure(kind::HOST, "the service refused the query"),
+        });
+        assert_eq!(asked_again(&mut driver), 0);
+        // The chain switched forks: an account's row may not be there any more.
+        driver.socket_event(events::Event::Ended {
+            sub: 999,
+            reason: failure(kind::RESET, "the chain switched forks"),
+        });
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+        // The socket is gone: what the node says on the next may be another branch's.
+        driver.socket_event(events::Event::State(Connection::Reconnecting(
+            "the connection closed".to_string(),
+        )));
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+    }
+
+    #[test]
+    fn the_accounts_services_answer_for_names_is_read_entry_by_entry_and_anything_else_fails() {
+        let read = |text: &str| names_said(text.as_bytes());
+        // A spelling, no row, and what is neither: no spelling.
+        assert_eq!(
+            read(r#"{"data":{"accountNames":["alice",null,5,["bob"],{"name":"bob"}]}}"#).unwrap(),
+            [Some("alice".to_string()), None, None, None, None]
+        );
+        assert!(read(r#"{"data":{"accountNames":[]}}"#).unwrap().is_empty());
+        for (answer, says) in [
+            (
+                r#"{"errors":[{"message":"no such field"}]}"#,
+                "no such field",
+            ),
+            (r#"{"data":{"accountNames":"alice"}}"#, ""),
+            (r#"{"data":null}"#, ""),
+            ("<html>", ""),
+        ] {
+            let why = format!("{:#}", read(answer).expect_err(answer));
+            assert_eq!(
+                psibase_client_plugin::failure_parts(&why).0,
+                kind::HOST,
+                "{answer}: {why}"
+            );
+            assert!(why.contains(says), "{answer}: {why}");
+        }
     }
 }

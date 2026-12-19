@@ -84,7 +84,7 @@ namespace
    {
       std::vector<ProducerConfirm> result;
       for (auto p : producers)
-         result.push_back(ProducerConfirm{AccountNumber{p}, {}});
+         result.push_back(ProducerConfirm{scriptProducer(p), {}});
       return result;
    }
 
@@ -300,7 +300,7 @@ namespace
       TempDatabase db = node.nodes.nodes[0]->db;
       node.nodes.nodes[0].reset();
       node.nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
-          ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), std::move(db));
+          ctx, scriptProducer("a"), std::make_shared<CompoundProver>(), std::move(db));
    }
 }  // namespace
 
@@ -601,7 +601,7 @@ TEST_CASE("the node's own count of a block's commits replaces the row and report
       INFO("the commits counted: " << producers.size());
       CHECK(producers.size() >= 3);
       for (auto p : {"b", "c", "d"})
-         CHECK(std::ranges::find(producers, AccountNumber{p}) != producers.end());
+         CHECK(std::ranges::find(producers, scriptProducer(p)) != producers.end());
       CHECK(!counted.nextCommits.has_value());
    }
    CHECK(chain.blockDataReplaced() == 1);
@@ -1167,7 +1167,7 @@ TEST_CASE("a packed signed block without its data", "[block-data]")
 {
    SignedBlock block;
    block.block.header.blockNum = 7;
-   block.block.header.producer = AccountNumber{"b"};
+   block.block.header.producer = scriptProducer("b");
    for (const auto& signature : {std::vector<char>{}, std::vector<char>{1, 2, 3}})
    {
       block.signature = signature;
@@ -1259,7 +1259,7 @@ TEST_CASE("the counts of a block confirm are read from its bytes", "[block-data]
         {BlockConfirm{3, by({"b", "c", "d"}), std::nullopt},
          BlockConfirm{4, by({"b", "c", "d"}), by({"b", "c", "e"})},
          BlockConfirm{0xfffffffe, {}, std::nullopt},
-         BlockConfirm{6, {ProducerConfirm{AccountNumber{"b"}, std::vector<char>(70, 9)}},
+         BlockConfirm{6, {ProducerConfirm{scriptProducer("b"), std::vector<char>(70, 9)}},
                       std::vector<ProducerConfirm>{}}})
    {
       const auto bytes = psio::to_pssz(made);
@@ -1724,7 +1724,8 @@ TEST_CASE("the consensus data a block arrives with is held to its signatures",
    REQUIRE(chain.get_head_state()->nextProducers->size() == 4);
    const TermNum view = chain.get_head_state()->info.header.term;
    // (the leader of the view, by the order of the set)
-   const char* const order[] = {"b", "c", "d", "e"};
+   // (by account number, which is not the order of the letters: e < d < c < b)
+   const char* const order[] = {"e", "d", "c", "b"};
    const std::string leader  = order[view % 4];
    auto              send    = [&](const TestBlock& block)
    {
@@ -1886,7 +1887,8 @@ TEST_CASE("a verify service the node could not run says nothing of the data",
    auto& chain = node.chain();
    REQUIRE(chain.get_head_state()->blockNum() == 2);
    const TermNum     view    = chain.get_head_state()->info.header.term;
-   const char* const order[] = {"b", "c", "d", "e"};
+   // (by account number, which is not the order of the letters: e < d < c < b)
+   const char* const order[] = {"e", "d", "c", "b"};
    const std::string leader  = order[view % 4];
    auto              send    = [&](const TestBlock& block)
    {

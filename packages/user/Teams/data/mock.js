@@ -285,7 +285,7 @@
         /** Asks an account to join the team. The answer is a sentence for the person. */
         invite(team, account) {
             const t = teamOf(team);
-            if (!/^[a-z][a-z0-9-]{0,17}$/.test(account)) return Promise.reject(new Error(`"${account}" is not an account name`));
+            if (!/^[a-z][a-z0-9-]{0,23}$/.test(account)) return Promise.reject(new Error(`"${account}" is not an account name`));
             if (t.members.includes(account)) return Promise.reject(new Error(`${account} is already on the team`));
             people[account] = people[account] || { account, name: account, here: false };
             t.members.push(account);

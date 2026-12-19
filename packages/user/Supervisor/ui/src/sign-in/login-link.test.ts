@@ -17,7 +17,7 @@ describe("the log-in form, reached by a link", () => {
     });
 
     it("takes nothing that is not an account's name to the letter", () => {
-        for (const bad of ["Prod", "1abc", "pro d", "prod-", "a".repeat(19), "prod%0Aevil", "<b>x</b>", "prod&name=other", "@prod", "prod.evil"]) {
+        for (const bad of ["Prod", "1abc", "pro d", "prod-", "a".repeat(25), "prod%0Aevil", "<b>x</b>", "prod&name=other", "@prod", "prod.evil"]) {
             expect(of(`step=account&intent=login&name=${bad}`), bad).toEqual({ screen: true, name: "" });
         }
     });

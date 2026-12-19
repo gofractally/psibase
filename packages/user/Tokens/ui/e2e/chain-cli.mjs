@@ -35,6 +35,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { numberText } from "./names.mjs";
+
 /**
  * The kind the network's billing service (`vserver`) holds an account's
  * fuel under: its own (`psibase::services::virtual_server::KIND_FUEL`),
@@ -221,7 +223,9 @@ export function findCli(port) {
     const pushed = (actions, service, method) => {
         const trace = JSON.parse(signed(["push", "--trace", "json", "-"], JSON.stringify(actions)));
         if (trace.error) throw new Error(trace.error);
-        const senders = new Set(actions.filter((a) => a.service === service && a.method === method).map((a) => a.sender));
+        // (A trace names an account by the text of its NUMBER, which for an account whose name is hashed is
+        // `#...` and not the name it was pushed under: both are looked for. gofractally/psibase#2608)
+        const senders = new Set(actions.filter((a) => a.service === service && a.method === method).flatMap((a) => [a.sender, numberText(a.sender)]));
         let found;
         const walk = (node) => {
             if (Array.isArray(node)) return node.forEach(walk);

@@ -29,6 +29,7 @@
 // So the worst a forged one could do (it would take a script running on
 // this origin) is make a frame read again what it would read anyway.
 // No other type is taken from such a window, here or anywhere.
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { serviceFromOrigin } from "./host/origin";
 
 export const ENTERED = "psibase/entered";
@@ -40,7 +41,7 @@ export interface Entered {
     statement?: string;
 }
 
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 
 /** Whether `event` came from this origin's own switching page, open as a top-level page. */
 const fromSwitchingPage = (event: MessageEvent): boolean => {
