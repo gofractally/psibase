@@ -300,7 +300,10 @@ fn read_all(chain: &Chain) -> (serde_json::Value, serde_json::Value) {
         .graphql(APP, plugin::RELAY_QUERY)
         .unwrap_or_else(|error| panic!("{}: {error}", plugin::RELAY_QUERY));
     assert!(reply["errors"].is_null(), "{reply}");
-    (reply["data"]["relay"].clone(), reply["data"]["headers"].clone())
+    (
+        reply["data"]["relay"].clone(),
+        reply["data"]["headers"].clone(),
+    )
 }
 fn read(chain: &Chain) -> serde_json::Value {
     read_all(chain).0
@@ -402,7 +405,11 @@ fn the_relay_says_its_state_as_it_changes_and_a_read_says_the_same(
     // A fork with no more work changes nothing shown: nothing is said.
     let fork = chain_of(tip, time, 3, 1);
     alice().headers(fork[..2].iter().map(raw).collect()).get()?;
-    assert_eq!(ui_events(&chain), [], "a fork with no more work says nothing");
+    assert_eq!(
+        ui_events(&chain),
+        [],
+        "a fork with no more work says nothing"
+    );
     // With more work it is the chain: EVERY block it put in place of
     // another is said, and its newest.
     alice().headers(vec![raw(&fork[2])]).get()?;
@@ -429,7 +436,11 @@ fn the_relay_says_its_state_as_it_changes_and_a_read_says_the_same(
     // A header the relay already has changes nothing, whether it is
     // taken again or refused: nothing is said. Nor by a refused change.
     let _ = alice().headers(vec![raw(&fork[2])]).get();
-    assert_eq!(ui_events(&chain), [], "a header it already has says nothing");
+    assert_eq!(
+        ui_events(&chain),
+        [],
+        "a header it already has says nothing"
+    );
     assert!(alice().setRequired(3).get().is_err());
     assert_eq!(ui_events(&chain), [], "a refused change says nothing");
     // The confirmations, changed by the relay's own account.

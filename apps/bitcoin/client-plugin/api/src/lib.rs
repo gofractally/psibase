@@ -27,7 +27,16 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// The bridge, and the Bitcoin relay it reads.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Bridge {
     /// False until the bridge is set up on this network: the rest is empty.
@@ -72,7 +81,16 @@ pub struct Bridge {
 /// A deposit address of the signed-in account: bitcoin paid to it is
 /// credited to that account and to nobody else.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct DepositAddress {
     /// Its number among all the bridge's deposit addresses.
@@ -82,7 +100,16 @@ pub struct DepositAddress {
 
 /// A withdrawal of the signed-in account that is not settled yet.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Withdrawal {
     /// The request's number.
@@ -115,7 +142,16 @@ pub struct Withdrawal {
 
 /// What is the signed-in account's own at the bridge.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Mine {
     /// What the bridge holds for the account, in satoshis: the account's
@@ -129,7 +165,16 @@ pub struct Mine {
 
 /// A Bitcoin block of the chain the relay selected.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct RelayBlock {
     pub height: u32,
@@ -147,7 +192,16 @@ pub struct RelayBlock {
 /// The Bitcoin relay the bridge reads, as the relay's own app says it:
 /// the block headers it has, and which of them a proof may name.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Relay {
     /// The relay's app is told each block as the relay takes it. False:

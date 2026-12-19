@@ -63,7 +63,15 @@ use ui::RelayUi;
 /// The relay as a page shows it: what [`ui::RelayUi::State`] says, and
 /// what `shown` answers the relay's query service.
 #[derive(
-    Clone, Debug, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
 )]
 pub struct Shown {
     pub network: String,
@@ -82,7 +90,15 @@ pub const MAX_SHOWN_HEADERS: u32 = 100;
 /// A block of the selected chain as a page lists it: what
 /// [`ui::RelayUi::Header`] says, and what `shownHeaders` answers.
 #[derive(
-    Clone, Debug, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
 )]
 pub struct ShownHeader {
     pub height: u32,

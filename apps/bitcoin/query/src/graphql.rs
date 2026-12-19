@@ -38,7 +38,9 @@ type Answer<T> = Result<T, String>;
 /// The id of the Bitcoin transaction a batch's revision plans, as Bitcoin
 /// shows it (the plan's own word: no signature changes it).
 fn planned_txid(batch: u32, revision: u32) -> Option<String> {
-    let r = RevisionTable::read().get_index_pk().get(&(batch, revision))?;
+    let r = RevisionTable::read()
+        .get_index_pk()
+        .get(&(batch, revision))?;
     serde_json::from_str::<serde_json::Value>(&r.plan)
         .ok()?
         .get("txid")?

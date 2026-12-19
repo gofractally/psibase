@@ -21,7 +21,13 @@ mod service {
     /// The relay: which Bitcoin network it follows, the newest block of
     /// the chain it selected, and what a proof needs.
     #[derive(
-        Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::GraphqlObject,
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::GraphqlObject,
     )]
     pub struct Relay {
         /// The Bitcoin network it follows: `bitcoin`, `signet` or `regtest`.
@@ -42,7 +48,13 @@ mod service {
 
     /// A block of the chain the relay selected.
     #[derive(
-        Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::GraphqlObject,
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::GraphqlObject,
     )]
     pub struct Header {
         pub height: u32,

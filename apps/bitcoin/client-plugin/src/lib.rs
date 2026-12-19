@@ -125,10 +125,7 @@ pub fn query_of(need: &Need, user: &str) -> Result<String> {
         Need::Credited(outpoints) => {
             let mut list = Vec::new();
             for outpoint in outpoints {
-                if !outpoint
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || b == b':')
-                {
+                if !outpoint.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
                     return Err(Error::new("an output is <txid>:<index>"));
                 }
                 list.push(format!("\"{outpoint}\""));
@@ -323,7 +320,9 @@ fn proof_checked(headers: &[String], raw: &str, block: &str, siblings: &[String]
     let raw = hex_of(raw, 0, "a Bitcoin transaction")?;
     let block = hex_of(block, 32, "a Bitcoin block's hash")?;
     if siblings.len() > MAX_SIBLINGS {
-        return Err(Error::new("That is not a Merkle branch of a Bitcoin block."));
+        return Err(Error::new(
+            "That is not a Merkle branch of a Bitcoin block.",
+        ));
     }
     let siblings = siblings
         .iter()
@@ -339,7 +338,11 @@ fn proof_checked(headers: &[String], raw: &str, block: &str, siblings: &[String]
 
 /// The headers the relay lacks first (if any), then `proof`: and the
 /// sentence that says what was done (`what`: "the deposit").
-fn headers_then(headers: Vec<String>, proof: psibase::Action, what: &str) -> (Vec<psibase::Action>, String) {
+fn headers_then(
+    headers: Vec<String>,
+    proof: psibase::Action,
+    what: &str,
+) -> (Vec<psibase::Action>, String) {
     let mut actions = Vec::new();
     let mut said = format!("Proved {what}");
     if !headers.is_empty() {
@@ -565,7 +568,10 @@ mod tests {
     #[test]
     fn an_amount_of_the_wallets_is_read_exactly_as_satoshis() {
         assert_eq!(live::satoshis("0.00990000"), Some(990_000));
-        assert_eq!(live::satoshis("21000000.00000000"), Some(2_100_000_000_000_000));
+        assert_eq!(
+            live::satoshis("21000000.00000000"),
+            Some(2_100_000_000_000_000)
+        );
         assert_eq!(live::satoshis("1"), Some(100_000_000));
         assert_eq!(live::satoshis("0.5"), Some(50_000_000));
         assert_eq!(live::satoshis("0"), Some(0));
@@ -629,14 +635,29 @@ mod tests {
     #[test]
     fn a_proof_is_the_headers_first_and_then_the_deposit() {
         let header = "0a".repeat(80);
-        let (raw, block, sibling) = ("02000000".to_string() + &"ab".repeat(60), "CD".repeat(32), "ef".repeat(32));
-        let (actions, did) = proving(&[header.clone(), header.clone()], &raw, &block, &[sibling.clone()], 1, 0).unwrap();
+        let (raw, block, sibling) = (
+            "02000000".to_string() + &"ab".repeat(60),
+            "CD".repeat(32),
+            "ef".repeat(32),
+        );
+        let (actions, did) = proving(
+            &[header.clone(), header.clone()],
+            &raw,
+            &block,
+            &[sibling.clone()],
+            1,
+            0,
+        )
+        .unwrap();
         let methods: Vec<String> = actions.iter().map(|a| a.method.to_string()).collect();
         // (A method's name as the chain compresses it: without capitals.)
         assert_eq!(methods, ["relayheaders", "deposit"]);
         assert_eq!(
             actions[0].rawData.to_vec(),
-            Service::pack().relayHeaders(vec![header.clone(), header.clone()]).rawData.to_vec()
+            Service::pack()
+                .relayHeaders(vec![header.clone(), header.clone()])
+                .rawData
+                .to_vec()
         );
         // (A hash is written in small letters, as the chain's own text is.)
         assert_eq!(
@@ -646,7 +667,10 @@ mod tests {
                 .rawData
                 .to_vec()
         );
-        assert_eq!(did, "Brought 2 Bitcoin block headers to the relay and proved the deposit");
+        assert_eq!(
+            did,
+            "Brought 2 Bitcoin block headers to the relay and proved the deposit"
+        );
         // The relay has the blocks: the proof alone.
         let (actions, did) = proving(&[], &raw, &block, &[sibling.clone()], 1, 0).unwrap();
         assert_eq!(actions.len(), 1);
@@ -660,17 +684,35 @@ mod tests {
         let many = vec![header.clone(); MAX_HEADERS + 1];
         assert!(proving(&many, &raw, &block, &[], 0, 0).is_err());
         assert!(bringing(&many).is_err());
-        for bad in ["", "0a", &"0a".repeat(81), &"zz".repeat(80), &format!("{}\"}}", "0a".repeat(79))] {
-            assert!(bringing(&[bad.to_string()]).is_err(), "{bad:?} was taken as a header");
+        for bad in [
+            "",
+            "0a",
+            &"0a".repeat(81),
+            &"zz".repeat(80),
+            &format!("{}\"}}", "0a".repeat(79)),
+        ] {
+            assert!(
+                bringing(&[bad.to_string()]).is_err(),
+                "{bad:?} was taken as a header"
+            );
         }
         assert!(proving(&[], "", &block, &[], 0, 0).is_err());
         assert!(proving(&[], "abc", &block, &[], 0, 0).is_err());
         assert!(proving(&[], &raw, "cd", &[], 0, 0).is_err());
         assert!(proving(&[], &raw, &block, &["ef".to_string()], 0, 0).is_err());
-        assert!(proving(&[], &raw, &block, &vec![sibling.clone(); MAX_SIBLINGS + 1], 0, 0).is_err());
+        assert!(proving(
+            &[],
+            &raw,
+            &block,
+            &vec![sibling.clone(); MAX_SIBLINGS + 1],
+            0,
+            0
+        )
+        .is_err());
 
         // A batch's payment is proven the same way: headers first.
-        let (actions, did) = proving_payout(&[header.clone()], &raw, &block, &[sibling.clone()], 1).unwrap();
+        let (actions, did) =
+            proving_payout(&[header.clone()], &raw, &block, &[sibling.clone()], 1).unwrap();
         let methods: Vec<String> = actions.iter().map(|a| a.method.to_string()).collect();
         assert_eq!(methods, ["relayheaders", "complete"]);
         assert_eq!(
@@ -680,7 +722,10 @@ mod tests {
                 .rawData
                 .to_vec()
         );
-        assert_eq!(did, "Brought 1 Bitcoin block header to the relay and proved the payment");
+        assert_eq!(
+            did,
+            "Brought 1 Bitcoin block header to the relay and proved the payment"
+        );
         let (actions, did) = proving_payout(&[], &raw, &block, &[sibling], 1).unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(did, "Proved the payment");
@@ -731,8 +776,18 @@ mod tests {
         assert!(query_of(&Need::Credited(vec![asked]), "")
             .unwrap()
             .contains(&format!("\"{txid}:1\"")));
-        for bad in ["", "ab:0", &format!("{txid}"), &format!("{txid}:"), &format!("{txid}:x"), &format!("{txid}:1\") {{")] {
-            assert!(live::outpoint_asked(bad).is_err(), "{bad:?} was taken as an output");
+        for bad in [
+            "",
+            "ab:0",
+            &format!("{txid}"),
+            &format!("{txid}:"),
+            &format!("{txid}:x"),
+            &format!("{txid}:1\") {{"),
+        ] {
+            assert!(
+                live::outpoint_asked(bad).is_err(),
+                "{bad:?} was taken as an output"
+            );
         }
         assert!(query_of(&Need::Credited(vec!["ab:0\") { x }".into()]), "").is_err());
     }

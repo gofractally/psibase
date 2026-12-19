@@ -113,14 +113,17 @@ struct Answer {
 
 /// The data of a GraphQL answer, or the service's refusal in words.
 pub fn data(text: &str) -> Result<Data, String> {
-    let answer: Answer =
-        serde_json::from_str(text).map_err(|_| "the bridge's answer could not be read".to_string())?;
+    let answer: Answer = serde_json::from_str(text)
+        .map_err(|_| "the bridge's answer could not be read".to_string())?;
     // (No refusal is no `errors`, a null, or an empty list.)
-    let refused = answer
-        .errors
-        .filter(|errors| !errors.is_null() && errors.as_array().map_or(true, |list| !list.is_empty()));
+    let refused = answer.errors.filter(|errors| {
+        !errors.is_null() && errors.as_array().map_or(true, |list| !list.is_empty())
+    });
     match (answer.data, refused) {
         (Some(data), None) => Ok(data),
-        (_, errors) => Err(format!("the bridge refused: {}", errors.unwrap_or_default())),
+        (_, errors) => Err(format!(
+            "the bridge refused: {}",
+            errors.unwrap_or_default()
+        )),
     }
 }

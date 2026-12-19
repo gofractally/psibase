@@ -642,12 +642,19 @@ pub fn satoshis(amount: &str) -> Option<u64> {
     let (whole, part) = amount.split_once('.').unwrap_or((amount, ""));
     if whole.is_empty()
         || part.len() > 8
-        || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit())
+        || !whole
+            .bytes()
+            .chain(part.bytes())
+            .all(|b| b.is_ascii_digit())
     {
         return None;
     }
     let part: u64 = format!("{part:0<8}").parse().ok()?;
-    whole.parse::<u64>().ok()?.checked_mul(100_000_000)?.checked_add(part)
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(100_000_000)?
+        .checked_add(part)
 }
 
 /// What an answer of the wallet's query says the bridge holds for the
@@ -809,7 +816,11 @@ pub fn relay_answer(ready: bool, height: u32, time: u32, required: u32, paused: 
             required: required as _,
             first: PLAYED_FIRST as _,
             paused,
-            reason: if paused { "stopped for a test".to_string() } else { String::new() },
+            reason: if paused {
+                "stopped for a test".to_string()
+            } else {
+                String::new()
+            },
         })),
         headers: Some(headers),
     });
@@ -824,10 +835,11 @@ pub fn relay_answer(ready: bool, height: u32, time: u32, required: u32, paused: 
 /// up, or the answer says nothing usable.
 fn relay_state(answer: &[u8]) -> Option<RelaySaid> {
     let Ok(relay::state::Answer::Data {
-        data: Some(relay::state::Data {
-            relay: Some(Some(relay)),
-            headers,
-        }),
+        data:
+            Some(relay::state::Data {
+                relay: Some(Some(relay)),
+                headers,
+            }),
         ..
     }) = relay::state::read(answer)
     else {
@@ -941,7 +953,12 @@ impl Root {
     /// The read's value; `None`: it is not kept (noted, and made before
     /// the next run).
     fn get(&self, need: Need) -> std::result::Result<Option<Value>, String> {
-        let held = KEPT.with(|kept| kept.borrow().reads.get(&need).map(|read| read.value.clone()));
+        let held = KEPT.with(|kept| {
+            kept.borrow()
+                .reads
+                .get(&need)
+                .map(|read| read.value.clone())
+        });
         match held {
             Some(Ok(value)) => Ok(Some(value)),
             Some(Err(why)) => Err(why),
@@ -1326,14 +1343,21 @@ pub fn ui_event(body: &[u8]) -> Option<(u64, &[u8])> {
         return None;
     }
     let service = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
-    if psibase::AccountNumber::from_exact(&host::service()).ok().map(|s| s.value) != Some(service) {
+    if psibase::AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
         return None;
     }
     let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
     if ty & psibase::UI_EVENT_KIND_BIT == 0 {
         return None;
     }
-    Some((ty & psibase::UI_EVENT_TYPE_BITS, body.get(2 + u16_at(18)?..)?))
+    Some((
+        ty & psibase::UI_EVENT_TYPE_BITS,
+        body.get(2 + u16_at(18)?..)?,
+    ))
 }
 
 /// One subscription to the service as `user`: every event it is sent is

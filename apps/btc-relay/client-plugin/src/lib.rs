@@ -178,9 +178,9 @@ pub fn value_of(text: &str) -> Result<Shown> {
     let answer: Answer = serde_json::from_str(text)
         .map_err(|_| Error::new("the relay's answer could not be read"))?;
     // (No refusal is no `errors`, a null, or an empty list.)
-    let refused = answer
-        .errors
-        .filter(|errors| !errors.is_null() && errors.as_array().map_or(true, |list| !list.is_empty()));
+    let refused = answer.errors.filter(|errors| {
+        !errors.is_null() && errors.as_array().map_or(true, |list| !list.is_empty())
+    });
     match (answer.data, refused) {
         (Some(data), None) => Ok(Shown {
             relay: data.relay.map_or_else(Relay::default, |raw| Relay {
@@ -226,7 +226,10 @@ async fn read() -> Result<(Shown, u32)> {
     };
     let text = String::from_utf8(stamped.body)
         .map_err(|_| Error::new("the relay's answer could not be read"))?;
-    Ok((value_of(&text)?, stamped.block.map_or(0, |block| block.number)))
+    Ok((
+        value_of(&text)?,
+        stamped.block.map_or(0, |block| block.number),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -536,14 +539,21 @@ pub fn ui_event(body: &[u8]) -> Option<(u64, &[u8])> {
         return None;
     }
     let service = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
-    if psibase::AccountNumber::from_exact(&host::service()).ok().map(|s| s.value) != Some(service) {
+    if psibase::AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
         return None;
     }
     let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
     if ty & psibase::UI_EVENT_KIND_BIT == 0 {
         return None;
     }
-    Some((ty & psibase::UI_EVENT_TYPE_BITS, body.get(2 + u16_at(18)?..)?))
+    Some((
+        ty & psibase::UI_EVENT_TYPE_BITS,
+        body.get(2 + u16_at(18)?..)?,
+    ))
 }
 
 fn followed(now: bool) {
@@ -660,26 +670,46 @@ mod tests {
 
     #[test]
     fn a_relay_that_is_not_set_up_is_a_state_and_a_refusal_is_a_failure() {
-        assert_eq!(value_of(r#"{"data":{"relay":null,"headers":[]}}"#).unwrap(), Shown::default());
+        assert_eq!(
+            value_of(r#"{"data":{"relay":null,"headers":[]}}"#).unwrap(),
+            Shown::default()
+        );
         let shown = value_of(
             r#"{"data":{"relay":{"network":"regtest","height":14,"time":1700000000,"required":2,"first":11,"paused":false,"reason":""},"headers":[{"height":13,"id":"0d","time":1699999400},{"height":14,"id":"0e","time":1700000000}]},"errors":[]}"#,
         )
         .unwrap();
         let relay = &shown.relay;
         assert_eq!(
-            (relay.ready, relay.network.as_str(), relay.height, relay.time, relay.required, relay.first),
+            (
+                relay.ready,
+                relay.network.as_str(),
+                relay.height,
+                relay.time,
+                relay.required,
+                relay.first
+            ),
             (true, "regtest", 14, 1_700_000_000, 2, 11)
         );
         // Kept newest first, however they were answered.
-        assert_eq!(shown.blocks.iter().map(|b| b.height).collect::<Vec<_>>(), [14, 13]);
+        assert_eq!(
+            shown.blocks.iter().map(|b| b.height).collect::<Vec<_>>(),
+            [14, 13]
+        );
         assert!(value_of(r#"{"errors":[{"message":"no"}]}"#).is_err());
         assert!(value_of("not json").is_err());
     }
 
     #[test]
     fn only_the_newest_blocks_are_kept_one_at_a_height() {
-        let block = |height: u32, id: &str| Block { height, id: id.to_string(), time: height };
-        let many: Vec<Block> = (0..150).map(|h| block(h, "a")).chain([block(149, "b")]).collect();
+        let block = |height: u32, id: &str| Block {
+            height,
+            id: id.to_string(),
+            time: height,
+        };
+        let many: Vec<Block> = (0..150)
+            .map(|h| block(h, "a"))
+            .chain([block(149, "b")])
+            .collect();
         let kept = ordered(many);
         assert_eq!(kept.len(), WINDOW);
         assert_eq!((kept[0].height, kept[WINDOW - 1].height), (149, 50));

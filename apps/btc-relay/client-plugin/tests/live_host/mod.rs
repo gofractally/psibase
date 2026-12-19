@@ -140,7 +140,14 @@ pub fn id_of(height: u32, fork: u8) -> String {
 /// 11), and its newest three blocks, ten minutes apart.
 pub fn relay(height: u32, time: u32, required: u32) -> String {
     let blocks: Vec<String> = (0..3u32)
-        .map(|back| format!(r#"{{"height":{},"id":"{}","time":{}}}"#, height - back, id_of(height - back, 0), time - 600 * back))
+        .map(|back| {
+            format!(
+                r#"{{"height":{},"id":"{}","time":{}}}"#,
+                height - back,
+                id_of(height - back, 0),
+                time - 600 * back
+            )
+        })
         .collect();
     format!(
         r#""relay":{{"network":"regtest","height":{height},"time":{time},"required":{required},"first":11,"paused":false,"reason":""}},"headers":[{}]"#,
@@ -155,7 +162,12 @@ fn body_of(event: btcrelay::ui::RelayUi) -> Vec<u8> {
     let data = event.into_data();
     let mut body = Vec::new();
     body.extend_from_slice(&18u16.to_le_bytes());
-    body.extend_from_slice(&psibase::AccountNumber::from_exact(APP).unwrap().value.to_le_bytes());
+    body.extend_from_slice(
+        &psibase::AccountNumber::from_exact(APP)
+            .unwrap()
+            .value
+            .to_le_bytes(),
+    );
     body.extend_from_slice(&((1u64 << 56) | bit).to_le_bytes());
     body.extend_from_slice(&18u16.to_le_bytes());
     body.extend_from_slice(&data);
@@ -242,8 +254,14 @@ impl Prepared {
     pub fn new(text: &str) -> Prepared {
         let schema = psio::graphql::GqlSchema::from_bytes(include_bytes!("../../api/schema.bin"))
             .expect("the published schema");
-        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None)
-            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
         Prepared { schema, query }
     }
 
@@ -255,7 +273,13 @@ impl Prepared {
 
     /// What an answer says, as the GraphQL response it is.
     pub fn read(&self, answer: &[u8]) -> serde_json::Value {
-        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }
 

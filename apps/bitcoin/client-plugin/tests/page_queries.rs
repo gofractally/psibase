@@ -21,7 +21,10 @@ const PAYOUT: &str = include_str!("../../site/src/queries/payout.graphql");
 const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 fn kept(name: &str, bytes: &[u8]) {
-    let file = format!("{}/../site/src/fixtures/{name}.bin", env!("CARGO_MANIFEST_DIR"));
+    let file = format!(
+        "{}/../site/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
         std::fs::write(&file, bytes).unwrap();
     }
@@ -58,10 +61,17 @@ fn node(query: &str) -> Result<String, String> {
 fn the_pages_queries_and_what_the_plugin_answers_them() {
     start("alice");
     let (bridge, credited) = (Prepared::new(BRIDGE), Prepared::new(CREDITED));
-    let outpoints = format!(r#"{{"outpoints":["{}:0","{}:1"]}}"#, "aa".repeat(32), "bb".repeat(32));
+    let outpoints = format!(
+        r#"{{"outpoints":["{}:0","{}:1"]}}"#,
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
     kept("bridge.request", &bridge.request("{}"));
     kept("credited.request", &credited.request(&outpoints));
-    let (b, c) = (open(7, bridge.request("{}")), open(8, credited.request(&outpoints)));
+    let (b, c) = (
+        open(7, bridge.request("{}")),
+        open(8, credited.request(&outpoints)),
+    );
     let subscription = subscription();
     serve_with(&node);
     let said = |query: &Prepared, request: u64, name: &str| {
@@ -75,9 +85,16 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(read["data"]["user"], "alice", "{read}");
     assert_eq!(read["data"]["bridge"]["network"], "regtest", "{read}");
     assert_eq!(read["data"]["mine"]["held"], 999_000, "{read}");
-    assert_eq!(read["data"]["mine"]["withdrawals"][0]["canCancel"], false, "{read}");
+    assert_eq!(
+        read["data"]["mine"]["withdrawals"][0]["canCancel"], false,
+        "{read}"
+    );
     let read = said(&credited, c, "credited.answer");
-    assert_eq!(read["data"]["credited"], serde_json::json!([false, true]), "{read}");
+    assert_eq!(
+        read["data"]["credited"],
+        serde_json::json!([false, true]),
+        "{read}"
+    );
 
     // The second signer signs, and the wallet says what is held now: the
     // page as the events leave it.
@@ -94,7 +111,10 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
             txid: text(&"cd".repeat(32)),
         })],
     );
-    kept("bridge.signed.answer", &items(b).pop().expect("signed twice").answer);
+    kept(
+        "bridge.signed.answer",
+        &items(b).pop().expect("signed twice").answer,
+    );
     // Paid: nothing is on its way, and the unused fee allowance is held again.
     block(
         subscription,
@@ -118,13 +138,24 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     // Bitcoin: none while it is being signed, then its hex.
     let payout = Prepared::new(PAYOUT);
     kept("payout.request", &payout.request(r#"{"batch":3}"#));
-    let (unsigned, whole) = (open(10, payout.request(r#"{"batch":4}"#)), open(11, payout.request(r#"{"batch":3}"#)));
+    let (unsigned, whole) = (
+        open(10, payout.request(r#"{"batch":4}"#)),
+        open(11, payout.request(r#"{"batch":3}"#)),
+    );
     serve_with(&node);
-    kept("payout.waiting.answer", &items(unsigned).pop().expect("not whole yet").answer);
+    kept(
+        "payout.waiting.answer",
+        &items(unsigned).pop().expect("not whole yet").answer,
+    );
     let item = items(whole).pop().expect("the whole transaction");
     let read = payout.read(&item.answer);
     assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
-    assert!(read["data"]["payout"].as_str().is_some_and(|raw| raw.starts_with("02000000")), "{read}");
+    assert!(
+        read["data"]["payout"]
+            .as_str()
+            .is_some_and(|raw| raw.starts_with("02000000")),
+        "{read}"
+    );
     kept("payout.answer", &item.answer);
 
     // The Relay screen: nothing until the relay's app has answered, then
@@ -133,23 +164,39 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     kept("relay.request", &relay.request("{}"));
     let r = open(9, relay.request("{}"));
     serve_with(&node);
-    kept("relay.waiting.answer", &items(r).pop().expect("no relay yet").answer);
+    kept(
+        "relay.waiting.answer",
+        &items(r).pop().expect("no relay yet").answer,
+    );
     let watch = relay_queries()[0].0;
     relay_says(watch, 44, true, 14, 1_700_001_200, 2);
     let item = items(r).pop().expect("the relay's blocks");
     let read = relay.read(&item.answer);
     assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
-    assert_eq!(read["data"]["relay"]["blocks"][1]["provable"], true, "{read}");
+    assert_eq!(
+        read["data"]["relay"]["blocks"][1]["provable"], true,
+        "{read}"
+    );
     kept("relay.answer", &item.answer);
-    reply(watch, ERROR, psio::to_pssz(&"the relay's plugin stopped".to_string()));
+    reply(
+        watch,
+        ERROR,
+        psio::to_pssz(&"the relay's plugin stopped".to_string()),
+    );
     serve_with(&node);
-    kept("relay.failed.answer", &items(r).pop().expect("the relay's failure").answer);
+    kept(
+        "relay.failed.answer",
+        &items(r).pop().expect("the relay's failure").answer,
+    );
 
     // A read the node refuses: the field's failure, in words.
     start("alice");
     let failing = open(13, bridge.request("{}"));
     serve_with(&|_| Err("the node is not answering".to_string()));
-    kept("bridge.failed.answer", &items(failing).pop().expect("the failure").answer);
+    kept(
+        "bridge.failed.answer",
+        &items(failing).pop().expect("the failure").answer,
+    );
 
     // A bridge that is not set up, for a visitor.
     start("");
@@ -157,5 +204,8 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     serve_with(&|_| {
         Ok(r#""bridge":{"ready":false,"network":"","token":0,"paused":false,"reason":"","required":0,"relayHeight":0,"relayTime":0,"relayPaused":false,"minDeposit":0,"minWithdrawal":0,"serviceFee":0,"depositFeeBps":0,"nextFeeBps":0,"nextFeeAt":0}"#.to_string())
     });
-    kept("bridge.not-set-up.answer", &items(nobody).pop().expect("not set up").answer);
+    kept(
+        "bridge.not-set-up.answer",
+        &items(nobody).pop().expect("not set up").answer,
+    );
 }

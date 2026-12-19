@@ -149,9 +149,7 @@ fn headers(chain: &Chain, world: &World, headers: &[Header]) -> Result<(), psiba
 /// service with three providers whose keys the bridge owns, and the bridge
 /// set up on a policy made of those keys.
 fn world(chain: &Chain) -> Result<World, psibase::Error> {
-    chain.start_block_at(
-        psibase::BlockTime::from_ticks(NOW as u32),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     let (alice, treasury, publisher) = (
         account!("alice"),
         account!("treasury"),
@@ -410,7 +408,9 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
 /// a proof going to anybody but who brought it; a header taken through the
 /// bridge that the relay itself would refuse.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
-fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(chain: Chain) -> Result<(), Error> {
+fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut world = world(&chain)?;
     let token = set_up(&chain, &world)?;
     let alice = || Wrapper::push_from(&chain, world.alice);
@@ -437,13 +437,24 @@ fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(chain: Chain) -
     while forged.validate_pow(forged.target()).is_ok() {
         forged.nonce = forged.nonce.wrapping_add(1);
     }
-    assert!(alice().relayHeaders(vec![raw(&block), raw(&forged)]).get().is_err());
-    assert_eq!(btcrelay::Wrapper::push(&chain).getState().get()?.height, before);
+    assert!(alice()
+        .relayHeaders(vec![raw(&block), raw(&forged)])
+        .get()
+        .is_err());
+    assert_eq!(
+        btcrelay::Wrapper::push(&chain).getState().get()?.height,
+        before
+    );
 
     // Alice brings them herself, and her proof: the relay has both
     // blocks, and the bridge holds the deposit for her.
-    alice().relayHeaders(vec![raw(&block), raw(&on_top)]).get()?;
-    assert_eq!(btcrelay::Wrapper::push(&chain).getState().get()?.height, before + 2);
+    alice()
+        .relayHeaders(vec![raw(&block), raw(&on_top)])
+        .get()?;
+    assert_eq!(
+        btcrelay::Wrapper::push(&chain).getState().get()?.height,
+        before + 2
+    );
     // (Brought again by somebody else meanwhile: passed over, not refused.)
     alice().relayHeaders(vec![raw(&on_top)]).get()?;
     alice().deposit(raw_tx, id, siblings, 1, 0).get()?;
@@ -883,12 +894,18 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
             },
         )
     };
-    assert!(alice().withdraw(to.clone(), 2_000_000, 10_000).get().is_err());
+    assert!(alice()
+        .withdraw(to.clone(), 2_000_000, 10_000)
+        .get()
+        .is_err());
     assert_eq!(ui_events(&chain), [], "a refused withdrawal says nothing");
     let first = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
     assert_eq!(ui_events(&chain), [request(first, status::QUEUED, 0, "")]);
     alice().cancel(first).get()?;
-    assert_eq!(ui_events(&chain), [request(first, status::CANCELLED, 0, "")]);
+    assert_eq!(
+        ui_events(&chain),
+        [request(first, status::CANCELLED, 0, "")]
+    );
 
     // Asked again, and put into a batch.
     let second = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
@@ -946,7 +963,13 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
     };
     assert_eq!(
         (w.id, w.address.clone(), w.amount, w.max_fee, w.service_fee),
-        (second, to.to_string(), 500_000, 10_000, world.policy.service_fee),
+        (
+            second,
+            to.to_string(),
+            500_000,
+            10_000,
+            world.policy.service_fee
+        ),
         "{read}"
     );
     assert_eq!(
@@ -1031,12 +1054,15 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
     assert_eq!(ui_events(&chain), [(None, terms(30, 30, 0))]);
     Wrapper::push_from(&chain, APP).setDepFees(50, 10).get()?;
     let said = ui_events(&chain);
-    let [(None, BridgeUi::Terms {
-        deposit_fee_bps: 30,
-        next_fee_bps: 50,
-        next_fee_at,
-        ..
-    })] = said.as_slice()
+    let [(
+        None,
+        BridgeUi::Terms {
+            deposit_fee_bps: 30,
+            next_fee_bps: 50,
+            next_fee_at,
+            ..
+        },
+    )] = said.as_slice()
     else {
         panic!("the fee that applies, and the one announced: {said:?}");
     };

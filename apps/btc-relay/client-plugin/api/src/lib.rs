@@ -18,7 +18,16 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 /// The relay: which Bitcoin network it follows, the newest block of the
 /// chain it selected, and what a proof needs.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Relay {
     /// False until the relay is set up on this network: the rest is empty.
@@ -43,7 +52,16 @@ pub struct Relay {
 
 /// A block of the chain the relay selected.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Header {
     pub height: u32,

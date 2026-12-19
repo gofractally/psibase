@@ -7,7 +7,8 @@ use live_host::*;
 use psibase_client_plugin::envelope::ERROR;
 
 const WHOLE: &str = "{ relay { ready network height time required first paused reason } }";
-const BLOCKS: &str = "{ relay { height required } headers { height id time confirmations provable } }";
+const BLOCKS: &str =
+    "{ relay { height required } headers { height id time confirmations provable } }";
 
 /// THE FAULT THIS CATCHES: the relay's state read again for every block it
 /// takes (or for every query that shows it), where the service's own
@@ -22,7 +23,11 @@ fn the_state_is_read_once_and_then_follows_what_the_service_says_with_no_read() 
     let reads = queries();
     assert_eq!(reads.len(), 1, "{reads:?}");
     assert_eq!(reads[0].1, btcrelay_client_plugin::RELAY_QUERY);
-    reply(reads[0].0, psibase_client_plugin::envelope::OK, data(&relay(14, 1_700_000_000, 2)));
+    reply(
+        reads[0].0,
+        psibase_client_plugin::envelope::OK,
+        data(&relay(14, 1_700_000_000, 2)),
+    );
     for request in [a, b] {
         let item = items(request).pop().expect("an answer");
         let read = asked.read(&item.answer);
@@ -41,22 +46,55 @@ fn the_state_is_read_once_and_then_follows_what_the_service_says_with_no_read() 
     for request in [a, b] {
         let item = items(request).pop().expect("the next answer");
         let read = asked.read(&item.answer);
-        assert_eq!([&read["data"]["relay"]["height"], &read["data"]["relay"]["time"]], [15, 1_700_000_600u32]);
+        assert_eq!(
+            [
+                &read["data"]["relay"]["height"],
+                &read["data"]["relay"]["time"]
+            ],
+            [15, 1_700_000_600u32]
+        );
         assert_eq!((item.block, item.followed), (32, true));
     }
     // Stopped, and why.
-    block(subscription, 33, vec![said(15, 1_700_000_600, 2, "Higher-work fork removes accepted Bitcoin state at height 12")]);
+    block(
+        subscription,
+        33,
+        vec![said(
+            15,
+            1_700_000_600,
+            2,
+            "Higher-work fork removes accepted Bitcoin state at height 12",
+        )],
+    );
     let read = asked.read(&items(a).pop().expect("stopped").answer);
     assert_eq!(read["data"]["relay"]["paused"], true);
-    assert!(read["data"]["relay"]["reason"].as_str().unwrap().starts_with("Higher-work fork"));
+    assert!(read["data"]["relay"]["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("Higher-work fork"));
     assert_eq!(items(b).len(), 1);
     // Said again as it is: nothing new, nothing sent.
-    block(subscription, 34, vec![said(15, 1_700_000_600, 2, "Higher-work fork removes accepted Bitcoin state at height 12")]);
+    block(
+        subscription,
+        34,
+        vec![said(
+            15,
+            1_700_000_600,
+            2,
+            "Higher-work fork removes accepted Bitcoin state at height 12",
+        )],
+    );
     assert!(items(a).is_empty() && items(b).is_empty());
     // A third query, opened while followed: answered from what is kept.
     let c = open(3, asked.request());
-    assert_eq!(asked.read(&items(c).pop().expect("at once").answer)["data"]["relay"]["height"], 15);
-    assert!(queries().is_empty(), "nothing was read after the first read");
+    assert_eq!(
+        asked.read(&items(c).pop().expect("at once").answer)["data"]["relay"]["height"],
+        15
+    );
+    assert!(
+        queries().is_empty(),
+        "nothing was read after the first read"
+    );
 }
 
 /// THE FAULT THIS CATCHES: an event from before the read put over what the
@@ -70,10 +108,15 @@ fn an_older_event_does_not_undo_a_read_and_a_read_does_not_undo_a_newer_event() 
     let subscription = subscription();
     head(40);
     assert_eq!(node_answers(&relay(20, 1_700_003_000, 2)), 1);
-    assert_eq!(asked.read(&items(a).pop().unwrap().answer)["data"]["relay"]["height"], 20);
+    assert_eq!(
+        asked.read(&items(a).pop().unwrap().answer)["data"]["relay"]["height"],
+        20
+    );
     // The node now sends the events of a block before the read's.
     block(subscription, 39, vec![said(19, 1_700_002_400, 2, "")]);
-    assert!(items(a).iter().all(|item| asked.read(&item.answer)["data"]["relay"]["height"] == 20));
+    assert!(items(a)
+        .iter()
+        .all(|item| asked.read(&item.answer)["data"]["relay"]["height"] == 20));
 
     // A read on its way while the service says something newer.
     start("alice");
@@ -86,13 +129,23 @@ fn an_older_event_does_not_undo_a_read_and_a_read_does_not_undo_a_newer_event() 
     // (What the service said was one event of the relay's, not the whole
     // of what is kept: the relay is read once more, as of after it.)
     head(49);
-    reply(reads[0].0, psibase_client_plugin::envelope::OK, data(&relay(24, 1_700_005_400, 2)));
+    reply(
+        reads[0].0,
+        psibase_client_plugin::envelope::OK,
+        data(&relay(24, 1_700_005_400, 2)),
+    );
     assert!(items(a).is_empty(), "the older read was shown");
     head(50);
-    assert_eq!(node_answers(&relay(25, 1_700_006_000, 2)), 1, "read once more");
+    assert_eq!(
+        node_answers(&relay(25, 1_700_006_000, 2)),
+        1,
+        "read once more"
+    );
     let given = items(a);
     assert!(!given.is_empty(), "answered once the newer read came back");
-    assert!(given.iter().all(|item| asked.read(&item.answer)["data"]["relay"]["height"] == 25));
+    assert!(given
+        .iter()
+        .all(|item| asked.read(&item.answer)["data"]["relay"]["height"] == 25));
     assert!(queries().is_empty(), "and nothing more is read for it");
 }
 
@@ -112,24 +165,50 @@ fn not_set_up_is_a_state_a_refused_read_is_the_fields_failure_and_opening_anew_r
     // one by one, so the relay is read, once.
     block(subscription, 31, vec![said(11, 1_700_000_000, 2, "")]);
     head(31);
-    assert_eq!(node_answers(&relay(11, 1_700_000_000, 2)), 1, "set up: read once");
+    assert_eq!(
+        node_answers(&relay(11, 1_700_000_000, 2)),
+        1,
+        "set up: read once"
+    );
     let read = asked.read(&items(a).pop().expect("set up").answer);
-    assert_eq!([&read["data"]["relay"]["ready"], &read["data"]["relay"]["height"]], [&serde_json::json!(true), &serde_json::json!(11)]);
+    assert_eq!(
+        [
+            &read["data"]["relay"]["ready"],
+            &read["data"]["relay"]["height"]
+        ],
+        [&serde_json::json!(true), &serde_json::json!(11)]
+    );
     assert!(queries().is_empty());
 
     start("alice");
     let a = open(1, asked.request());
     let reads = queries();
-    reply(reads[0].0, ERROR, psio::to_pssz(&"the node is not answering".to_string()));
+    reply(
+        reads[0].0,
+        ERROR,
+        psio::to_pssz(&"the node is not answering".to_string()),
+    );
     let read = asked.read(&items(a).pop().expect("the failure").answer);
     assert_eq!(read["data"]["relay"], serde_json::Value::Null);
-    assert!(read["errors"].to_string().contains("the node is not answering"), "{read}");
-    assert!(queries().is_empty(), "a failed read is not made again by itself");
+    assert!(
+        read["errors"]
+            .to_string()
+            .contains("the node is not answering"),
+        "{read}"
+    );
+    assert!(
+        queries().is_empty(),
+        "a failed read is not made again by itself"
+    );
     // Opened anew (a view's "Try again"): read again.
     let b = open(2, asked.request());
     assert_eq!(node_answers(&relay(14, 1_700_000_000, 2)), 1);
     for request in [a, b] {
-        assert_eq!(asked.read(&items(request).pop().expect("read again").answer)["data"]["relay"]["height"], 14);
+        assert_eq!(
+            asked.read(&items(request).pop().expect("read again").answer)["data"]["relay"]
+                ["height"],
+            14
+        );
     }
 }
 
@@ -138,7 +217,8 @@ fn not_set_up_is_a_state_a_refused_read_is_the_fields_failure_and_opening_anew_r
 /// first query was opened; and after a lost subscription, the state kept
 /// as if no event could have been missed.
 #[test]
-fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscription_reads_again() {
+fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscription_reads_again()
+{
     start("");
     let asked = Prepared::new("{ relay { height } }");
     let a = open(1, asked.request());
@@ -147,9 +227,16 @@ fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscri
     let item = items(a).pop().unwrap();
     assert!(!item.followed);
     let b = open(2, asked.request());
-    assert_eq!(node_answers(&relay(16, 1_700_001_200, 2)), 1, "opened anew while not followed: read again");
+    assert_eq!(
+        node_answers(&relay(16, 1_700_001_200, 2)),
+        1,
+        "opened anew while not followed: read again"
+    );
     for request in [a, b] {
-        assert_eq!(asked.read(&items(request).pop().unwrap().answer)["data"]["relay"]["height"], 16);
+        assert_eq!(
+            asked.read(&items(request).pop().unwrap().answer)["data"]["relay"]["height"],
+            16
+        );
     }
 
     start("alice");
@@ -159,7 +246,11 @@ fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscri
     block(first, 31, vec![]);
     items(a);
     // The stream ends; the plugin subscribes again, and what it kept is read again once the node follows anew.
-    reply(first, ERROR, psio::to_pssz(&"the connection was lost".to_string()));
+    reply(
+        first,
+        ERROR,
+        psio::to_pssz(&"the connection was lost".to_string()),
+    );
     let second = subscription();
     assert!(items(a).iter().all(|item| !item.followed));
     block(second, 60, vec![]);
@@ -262,7 +353,10 @@ fn the_blocks_follow_what_the_service_says_of_each_with_no_read() {
     // A block said again as it is: nothing new, nothing sent.
     block(subscription, 34, vec![said_block(15, 1, 1_700_000_700)]);
     assert!(items(a).is_empty());
-    assert!(queries().is_empty(), "nothing was read after the first read");
+    assert!(
+        queries().is_empty(),
+        "nothing was read after the first read"
+    );
 }
 
 /// THE FAULT THIS CATCHES: a block before the relay's trusted block shown
@@ -281,7 +375,12 @@ fn a_block_before_the_trusted_block_is_no_proofs_to_name() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|h| (h["height"].as_u64().unwrap(), h["provable"].as_bool().unwrap()))
+        .map(|h| {
+            (
+                h["height"].as_u64().unwrap(),
+                h["provable"].as_bool().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(provable, [(12, false), (11, true), (10, false)]);
 }
