@@ -50,3 +50,11 @@ impl From<u64> for AccountNumber {
         AccountNumber { value }
     }
 }
+
+/// The number of an account's text: of a spelling, or of the `#` text of a
+/// number. 0 for the empty text and for what is neither. No call (it is
+/// the way from a number to its spelling that needs the Accounts row).
+/// For COMPARING accounts where a record holds them as text.
+pub fn account_number_of(text: &str) -> AccountNumber {
+    AccountNumber::new(crate::account_number::account_number_from_str(text))
+}

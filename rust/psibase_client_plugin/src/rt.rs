@@ -142,7 +142,7 @@ pub fn user() -> String {
 /// Accounts row). What a plugin compares an account with to know whether
 /// it is the user's.
 pub fn user_number() -> crate::AccountNumber {
-    crate::AccountNumber::new(crate::account_number::account_number_from_str(&user()))
+    crate::account_number_of(&user())
 }
 
 /// The service this wasm was fetched from: the module's own name.
@@ -654,6 +654,8 @@ pub mod testing {
         /// The played host's Accounts rows: number -> stored spelling.
         static ACCOUNTS: RefCell<std::collections::BTreeMap<u64, String>> =
             const { RefCell::new(std::collections::BTreeMap::new()) };
+        /// A suite that is not about names: see [`play_accounts`].
+        static PLAYED: Cell<Option<Dispatcher>> = const { Cell::new(None) };
     }
 
     /// A module as new: no tasks, no waits, nothing sent, nobody signed in.
@@ -664,6 +666,7 @@ pub mod testing {
         LOG.with(|l| l.borrow_mut().clear());
         NOW.with(|n| n.set(1_000));
         ACCOUNTS.with(|a| a.borrow_mut().clear());
+        PLAYED.with(|p| p.set(None));
         crate::table::reset_transient();
     }
 
@@ -671,8 +674,7 @@ pub mod testing {
     /// its number is the spelling's, as the chain's coder numbers it.
     /// Returns the number.
     pub fn store_account(spelling: &str) -> crate::AccountNumber {
-        let number =
-            crate::AccountNumber::new(crate::account_number::account_number_from_str(spelling));
+        let number = crate::account_number_of(spelling);
         store_account_as(number, spelling);
         number
     }
@@ -743,6 +745,11 @@ pub mod testing {
                             .find(|(_, stored)| **stored == spelling)
                             .map(|(number, _)| crate::AccountNumber::new(*number))
                     });
+                    let every = PLAYED.with(|p| p.get()).is_some();
+                    let coded = crate::account_number_of(&spelling);
+                    let number = number.or_else(|| {
+                        (every && coded.value != 0 && !spelling.starts_with('#')).then_some(coded)
+                    });
                     (OK, psio::to_pssz(&number))
                 };
                 reply(dispatcher, envelope.request, method, body);
@@ -758,8 +765,22 @@ pub mod testing {
         NOW.with(|n| n.set(n.get() + ms));
     }
 
+    /// FOR A SUITE THAT IS NOT ABOUT NAMES: from here to the next
+    /// [`reset`], EVERY well-formed spelling is an account (stored under
+    /// that spelling, with the number the chain's coder gives it), and
+    /// what the module asks of the accounts is answered by [`sent`] itself
+    /// before it gives what else was sent. A suite about names fills the
+    /// table ([`store_account`]) and answers by hand or with
+    /// [`answer_accounts`].
+    pub fn play_accounts(dispatcher: Dispatcher) {
+        PLAYED.with(|p| p.set(Some(dispatcher)));
+    }
+
     /// What the module sent since the last call, in order.
     pub fn sent() -> Vec<Envelope> {
+        if let Some(dispatcher) = PLAYED.with(|p| p.get()) {
+            answer_accounts(dispatcher);
+        }
         OUTBOX.with(|o| o.borrow_mut().drain(..).collect())
     }
 

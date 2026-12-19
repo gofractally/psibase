@@ -62,7 +62,7 @@ pub mod store;
 pub mod table;
 pub mod term;
 
-pub use accounts::AccountNumber;
+pub use accounts::{account_number_of, AccountNumber};
 pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
 
