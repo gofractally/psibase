@@ -13,7 +13,7 @@ import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
 import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { GRAPHQL, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
+import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 
@@ -112,9 +112,26 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         expect((await read()).json).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
         await read();
         expect(calls).toEqual(['{ accountNames(accountNames:["#ozfpdizuzqoya"]) }']);
-        pql.resetNames();
+        // A subscription of the app's plugin is read with the app's part too: what its read brought, and nothing asked.
+        const subscribed = await pql.compile("forum", owner.text.replace("alice", name + "+255"));
+        expect(text(await subscribed!.read(fromHex(replace(owner.answer)), 61)!)).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        expect(calls).toHaveLength(1);
+        // WHO IS ANSWERED decides whose names are used, not which service was asked: the host's own question
+        // of the same service, with the same account in its answer, has Accounts asked for the host's own part.
+        const own = async () => text((await pql.post("forum", GRAPHQL, bytes(owner.text.replace("alice", name + "+255")), true, undefined, OWN_NAMES)).body);
+        expect(await own()).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        expect(calls).toHaveLength(2);
+        await own();
         await read();
         expect(calls).toHaveLength(2);
+        // The app's plugin's `account_names` is answered from the app's own part, and another app's is not.
+        expect(await pql.accountNames("forum", [accountNumber(name)], 61)).toEqual([name]);
+        expect(calls).toHaveLength(2);
+        expect(await pql.accountNames("tokens", [accountNumber(name) + 3n], 61)).toEqual([name + "+3"]);
+        expect(calls).toHaveLength(3);
+        pql.resetNames();
+        await read();
+        expect(calls).toHaveLength(4);
     });
     it("restores account fields a plugin formatted again without touching memos, nested JSON in text or numbers", async () => {
         const { pql, sent } = service("root");
@@ -131,8 +148,16 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         expect(pql.displayAccounts("other", "{}")).toBe("{}");
         expect(await first).toBe(answer(name));
         expect(await next).toBe("{}");
-        expect(pql.displayAccounts("exchange", answer(id))).toBe(answer(name).replace(name + "+7", id + "+7"));
         expect(sent).toHaveLength(1);
+        // ANOTHER APP's pages are not answered from what tokens' asking brought: Accounts is asked again, for it.
+        const exchange = pql.displayAccounts("exchange", answer(id));
+        expect(exchange).toBeInstanceOf(Promise);
+        expect(await exchange).toBe(answer(name).replace(name + "+7", id + "+7"));
+        expect(sent).toHaveLength(2);
+        // Each again: from its own part, at once.
+        expect(pql.displayAccounts("exchange", answer(id))).toBe(answer(name).replace(name + "+7", id + "+7"));
+        expect(pql.displayAccounts("tokens", answer(id))).toBe(answer(name));
+        expect(sent).toHaveLength(2);
     });
     it("a signed-in query is the same text; who asks is the session's, which goes with the request", async () => {
         const { pql } = service("root", "root", "alice");
@@ -324,6 +349,75 @@ describe("over HTTP (deps.ts)", () => {
             { url: "https://tokens.example/pql-schema", method: "GET", headers: { Authorization: "Bearer alices-token" } },
             { url: "https://tokens.example/graphql", method: "POST", headers: { "Content-Type": "application/graphql", Authorization: "Bearer alices-token" } },
         ]);
+    });
+});
+
+describe("whose account names an answer is read with, over HTTP (deps.ts)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("a plugin's read uses its app's part; the host's own questions (`query`, `stamped`) use the host's own, which no app shares", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const [first, second] = ["abcdefghijklmnopqrstuvwx", "another-long-name-12345"];
+        const wire = (id: bigint) => {
+            const data = new Uint8Array(8);
+            new DataView(data.buffer).setBigUint64(0, id, true);
+            return toHex(data);
+        };
+        /** The service's answer names this account, whatever is asked. */
+        let owned = first;
+        const accounts: string[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { body?: Uint8Array }) => {
+                const reply = (status: number, body: Uint8Array) => ({
+                    ok: status === 200,
+                    status,
+                    headers: { get: () => null },
+                    arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+                    text: async () => "The resource was not found",
+                });
+                if (url === "https://forum.example/pql-schema") return reply(200, schemas.root);
+                if (url === "https://forum.example/pql") return reply(200, fromHex(owner.answer.replace(wire(accountNumber("alice")), wire(accountNumber(owned)))));
+                if (url === "https://accounts.example/graphql") {
+                    accounts.push(text(init!.body!));
+                    return reply(200, bytes(JSON.stringify({ data: { accountNames: [owned] } })));
+                }
+                return reply(404, new Uint8Array());
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => "alices-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        const query = bytes(owner.text);
+        const named = (name: string) => JSON.stringify({ data: { owner: name } });
+        // forum's plugin reads its service: the account in the answer is read from Accounts, once, for forum.
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(accounts).toEqual(['{ accountNames(accountNames:["#ozfpdizuzqoya"]) }']);
+        // The host's own question of the same service: not answered from forum's part, so Accounts is asked for the host.
+        expect(text(await deps.query("forum", GRAPHQL, query))).toBe(named(first));
+        expect(accounts).toHaveLength(2);
+        // Its other way of asking shares that part: nothing is asked.
+        expect(text((await deps.stamped("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(accounts).toHaveLength(2);
+        // Another account, first met by the host's own stamped question: asked for the host,
+        owned = second;
+        expect(text((await deps.stamped("forum", GRAPHQL, query)).body)).toBe(named(second));
+        expect(accounts).toHaveLength(3);
+        expect(text(await deps.query("forum", GRAPHQL, query))).toBe(named(second));
+        expect(accounts).toHaveLength(3);
+        // and forum's plugin, which the host's asking told nothing, has Accounts asked for itself.
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(second));
+        expect(accounts).toHaveLength(4);
+        // forum's plugin asking the accounts' names is answered from forum's part.
+        expect(await deps.pql!.accountNames!("forum", [accountNumber(first), accountNumber(second)])).toEqual([first, second]);
+        expect(accounts).toHaveLength(4);
     });
 });
 
