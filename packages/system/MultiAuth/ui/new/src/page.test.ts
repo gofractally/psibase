@@ -254,24 +254,24 @@ describe("the person's shared accounts", () => {
         // (Every press what waits has, pressed: none approves, and the hooks have no such thing to ask.)
         for (const control of page.root.querySelectorAll<HTMLElement>("[data-waiting] button")) control.click();
         await settle();
-        expect(page.hooks.calls).toEqual(["review treasury"]);
+        expect(page.hooks.calls).toEqual(["review treasury 7"]);
         expect(Object.keys(page.hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
         expect(page.q('[data-waiting="7"] small')!.textContent).toBe("@bob · 1 of 2 approved");
     });
-    it("Review asks for the account's own page, of the account the notice is in", async () => {
+    it("Review asks for the page of the proposal the notice is of, in the account the notice is in", async () => {
         const FAMTRUST: SampleGroup = { account: "famtrust", people: ["alice", "carol"], needed: 2, approvers: 2, waiting: [{ id: 9, proposer: "carol", reason: "", approvals: 1, needed: 2 }] };
         const page = await open({ groups: [TREASURY, FAMTRUST] });
         await page.press('[data-group="famtrust"] [data-waiting="9"] button');
-        expect(page.hooks.calls).toEqual(["review famtrust"]);
+        expect(page.hooks.calls).toEqual(["review famtrust 9"]);
         await page.press('[data-group="treasury"] [data-waiting="7"] button');
-        expect(page.hooks.calls).toEqual(["review famtrust", "review treasury"]);
+        expect(page.hooks.calls).toEqual(["review famtrust 9", "review treasury 7"]);
     });
     it("says at the notice why the account's page was not opened, and invites Review again", async () => {
         const page = await open({ groups: [TREASURY], reviewFails: "That page was not opened here." });
         await page.press('[data-waiting="7"] button');
         expect(page.q('[data-waiting="7"] .bad')!.textContent).toBe("That page was not opened here.");
         expect(texts(page.q('[data-waiting="7"]')!)).toEqual(["Review"]);
-        expect(page.hooks.calls).toEqual(["review treasury"]);
+        expect(page.hooks.calls).toEqual(["review treasury 7"]);
     });
     it("is invited to review what is the person's to approve, and may look at what is not", async () => {
         const mine = await open({ groups: [TREASURY] });

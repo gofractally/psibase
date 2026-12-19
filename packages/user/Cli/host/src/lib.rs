@@ -77,6 +77,17 @@ pub mod events {
     }
 }
 
+/// `rust/clpsi/src/told.rs` ITSELF (by path): what a person is told of a
+/// transaction an app sent in the background, which [`screen`] draws on the
+/// bars. clpsi reaches it as `crate::background`, so it has that name here
+/// too. This shell never has one to draw: under Home such a transaction is
+/// told by Home's own notice, to the person and not to a page.
+#[path = "../../../../../rust/clpsi/src/told.rs"]
+pub mod told;
+pub mod background {
+    pub use crate::told::{Acted, Told};
+}
+
 #[path = "../../../../../rust/clpsi/src/screen.rs"]
 pub mod screen;
 

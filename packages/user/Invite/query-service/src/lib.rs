@@ -854,7 +854,10 @@ mod service {
 
     #[test]
     fn signup_preserves_the_spelling_only_for_a_hashed_name() {
-        let query = Query { user: None };
+        let query = Query {
+            user: None,
+            host: "invite.chain.example".to_string(),
+        };
         let key =
             "3059301306072a8648ce3d020106082a8648ce3d03010703420004".to_owned() + &"11".repeat(64);
         let creation = |name: &str| {

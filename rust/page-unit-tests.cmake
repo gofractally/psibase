@@ -1,0 +1,57 @@
+# The unit tests of the pages that had no entry: no gate, train or nightly ran
+# them; they ran by hand only. Each is the folder's own `test` script, with the
+# project's installed packages (nothing is fetched), and is run from the
+# folder, as a person runs it.
+#
+# All of them passed on the gate machine at f4f4d366e5 (19 Dec) before they
+# were entered here. A page whose tests need a built module finds it where the
+# build leaves it, as the entries before these do: they run after the build.
+#
+# PAGE_UNIT_TESTS_PACKAGES: the `packages` folder (set by rust/CMakeLists.txt).
+
+# A folder that is a workspace of the repository's yarn project: `yarn test`.
+function(add_page_unit_tests name dir)
+    add_test(
+        NAME ${name}
+        COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn test
+        WORKING_DIRECTORY ${PAGE_UNIT_TESTS_PACKAGES}/${dir}
+    )
+    set_tests_properties(${name} PROPERTIES TIMEOUT 600)
+endfunction()
+
+# A folder that is NOT a workspace of the yarn project (yarn refuses to run a
+# script there), or that has no `test` script: its test command itself.
+function(add_page_node_tests name dir)
+    add_test(
+        NAME ${name}
+        COMMAND node ${ARGN}
+        WORKING_DIRECTORY ${PAGE_UNIT_TESTS_PACKAGES}/${dir}
+    )
+    set_tests_properties(${name} PROPERTIES TIMEOUT 600)
+endfunction()
+
+add_page_unit_tests(common-lib-tests       user/CommonApi/common/packages/common-lib)
+add_page_unit_tests(XAdmin-ui-tests        local/XAdmin/ui)
+add_page_unit_tests(XProxy-ui-tests        local/XProxy/ui)
+add_page_unit_tests(VirtualServer-ui-tests system/VirtualServer/ui)
+add_page_unit_tests(AppStore-ui-tests      user/AppStore/ui)
+add_page_unit_tests(Bridge-ui-tests        user/Bridge/ui)
+add_page_unit_tests(Chat-ui-tests          user/Chat/ui)
+add_page_unit_tests(Cli-ui-tests           user/Cli/ui)
+add_page_unit_tests(Config-ui-tests        user/Config/ui)
+add_page_unit_tests(Escrow-ui-tests        user/Escrow/ui)
+add_page_unit_tests(Forum-ui-tests         user/Forum/ui)
+add_page_unit_tests(Invite-ui-tests        user/Invite/ui)
+add_page_unit_tests(Ipfs-ui-tests          user/Ipfs/ui)
+add_page_unit_tests(Mail-ui-tests          user/Mail/ui)
+add_page_unit_tests(Mining-ui-tests        user/Mining/ui)
+add_page_unit_tests(Relay-ui-tests         user/Relay/ui)
+add_page_unit_tests(Tokens-ui-tests        user/Tokens/ui)
+add_page_unit_tests(Vault-ui-tests         user/Vault/ui)
+add_page_unit_tests(Www-ui-tests           user/Www/ui)
+
+# Explorer has no `test` script; the sign-up page and Favor's page are outside
+# the yarn project.
+add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.test.mjs)
+add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
+add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)

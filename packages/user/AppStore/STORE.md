@@ -163,7 +163,7 @@ the new site.
 
 Each of the network's own apps keeps its listing in its package
 (`<package>/listing`: `profile.json` and `appstore/`), carried into its
-site, and lists itself this way: Cli, Contacts, Exchange, Favor, Forum,
+site, and lists itself this way: Cli, Contacts, Favor, Forum,
 Invite. Three cannot name AppStore, and for them the call is in the
 AppStore package's own scripts, sent as `tokens`, `ipfs` and `vserver`
 beside the store's own (`service/Cargo.toml`); each still carries its
