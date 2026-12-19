@@ -234,8 +234,20 @@ once its line has been in view. Home's rule for "in view" (its code, pull reques
 line shown in a visible page for 1200 ms, or pressed, or closed by the person; a system
 notification alone does not count. It sends the ids 64 at a time, each call after the answer
 to the one before, and does not send a refused call again in that load. A notice whose `name`
-is missing or malformed Home drops and logs: the two ship together. A row that was told keeps when (`told`, ms) and is not listed
-again; it stays in the log. Refusals are the table's above (`not-the-dock` on any channel but
+is missing or malformed Home drops and logs: the two ship together. An answer to `signed-missed`
+that is not in the table's shape (a row that is no row, more than 50 rows, a `more` that is not true or
+false) Home takes as no answer at all: it shows nothing, logs it, and says `signed-told` of none of
+it, so every row is listed again at the next load. A row that was told keeps when (`told`, ms) and is not listed
+again; it stays in the log.
+
+**Whose rows, and in which spelling.** `signed-missed` is answered for who is signed in, read by
+the frame, never for a role: entering a role is no reason to ask again, and Home does not (it asks
+once for each entry of the account, and again after leaving it and coming back). The notice's
+`account` is the name as Home's own page said it when it connected (its hello), whole: a name too
+long to be spelled in its number comes as its 24 or so characters, not shortened. Home must read
+an account of any length the chain takes there, and by the shared account pattern, not an app's
+(checked against Home's reader at `e0445848f1`: it reads the answers for every kind of name, and
+drops the notice for a name longer than 18 characters). Refusals are the table's above (`not-the-dock` on any channel but
 `dock`). What was applied while no page at all was open is not found by either (#2719).
 
 **The press is Home's word**, as for the outside hosts and for the same reason
@@ -320,6 +332,9 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
   whose answer was lost and that lands later would be called "not sent from this browser".
 - A log in the command-line client.
 - A push in a role is filed under the role's account, not the person's.
+- A role's rows "elsewhere" are posted as they are found, to the page entered as the role, and are
+  not in `signed-missed` (that is the signed-in person's): one found for a role while Home was
+  closed is a row in the log and is never listed for Home.
 - Rows are plain at rest in the browser.
 - A NAME WITH NO SPELLING IN ITS NUMBER (long names: an account or a method whose name does
   not fit the number is a hash of it) is written in an action as the codec writes such a
