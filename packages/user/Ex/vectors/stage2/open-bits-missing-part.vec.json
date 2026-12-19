@@ -1,0 +1,143 @@
+{
+  "v": 1,
+  "name": "open-bits-missing-part",
+  "rules": ["20"],
+  "note": "Rule 20's `missing part`, each case: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32), one lacking at a time; LEND (16) needs BORROW; SUPPORT (128), CLOSE (256), REST (512) need COVER; COVER is never cleared once set; BORROW, LEND and DISCIPLINE (64) may be cleared. 1024 is no part. Only `setOpen` is sent: the parts opened here do nothing in this vector.",
+  "config": { "max_levels": 32, "open": 0, "built": 1023 },
+  "tokens": [],
+  "accounts": [],
+  "funds": [],
+  "steps": [
+    { "time": 1000, "sender": "ex", "action": "setOpen", "args": { "bits": 4 }, "expect": { "refused": "missing part" } },
+    { "time": 1001, "sender": "ex", "action": "setOpen", "args": { "bits": 14 }, "expect": { "refused": "missing part" } },
+    { "time": 1002, "sender": "ex", "action": "setOpen", "args": { "bits": 38 }, "expect": { "refused": "missing part" } },
+    { "time": 1003, "sender": "ex", "action": "setOpen", "args": { "bits": 44 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1004,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 46 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [46, 1023, 1004]
+          }
+        ]
+      }
+    },
+    { "time": 1005, "sender": "ex", "action": "setOpen", "args": { "bits": 58 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1006,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 62 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [62, 1023, 1004]
+          }
+        ]
+      }
+    },
+    { "time": 1007, "sender": "ex", "action": "setOpen", "args": { "bits": 130 }, "expect": { "refused": "missing part" } },
+    { "time": 1008, "sender": "ex", "action": "setOpen", "args": { "bits": 288 }, "expect": { "refused": "missing part" } },
+    { "time": 1009, "sender": "ex", "action": "setOpen", "args": { "bits": 512 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1010,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 958 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [958, 1023, 1004]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1011,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 1023 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [1023, 1023, 1004]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1012,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 1003 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [1003, 1023, 1004]
+          }
+        ]
+      }
+    },
+    { "time": 1013, "sender": "ex", "action": "setOpen", "args": { "bits": 98 }, "expect": { "refused": "missing part" } },
+    { "time": 1014, "sender": "ex", "action": "setOpen", "args": { "bits": 35 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1015,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 43 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [43, 1023, 1004]
+          }
+        ]
+      }
+    },
+    { "time": 1016, "sender": "ex", "action": "setOpen", "args": { "bits": 1024 }, "expect": { "refused": "not built" } }
+  ],
+  "modelOnly": "`config.built` is 1023: no build has these parts yet, and a build cannot be told it has them. A build that has them all plays it as it stands.",
+  "final": {
+    "rows": [],
+    "queries": [
+      {
+        "query": "public { config { open built } }",
+        "answer": {
+          "public": { "config": { "open": 43, "built": 1023 } }
+        }
+      },
+      {
+        "query": "public { config { borrowSince } }",
+        "answer": {
+          "public": { "config": { "borrowSince": 1004 } }
+        }
+      }
+    ]
+  }
+}

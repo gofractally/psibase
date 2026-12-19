@@ -17,9 +17,12 @@ fn fail<T>(text: String) -> Result<T, String> {
 pub fn check_state(m: &Model) -> Result<(), String> {
     let l = &m.ledger;
     for (id, mk) in &m.markets {
-        // I1.
-        if l.balance(&Address::pool(*id), mk.base) as u128 != mk.x as u128 + mk.fx as u128
-            || l.balance(&Address::pool(*id), mk.quote) as u128 != mk.y as u128 + mk.fy as u128
+        // I1, and what stage 2 makes of it (I1': less what is lent, plus what
+        // is owed to lenders and leavers, less what was lost).
+        let more = crate::check2::pool_more(m, *id);
+        if l.balance(&Address::pool(*id), mk.base) as i128 != mk.x as i128 + mk.fx as i128 + more[0]
+            || l.balance(&Address::pool(*id), mk.quote) as i128
+                != mk.y as i128 + mk.fy as i128 + more[1]
         {
             return fail(format!(
                 "I1: market {id}: pool rows differ from reserves plus pot"
@@ -45,8 +48,9 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 ));
             }
         }
-        // I5.
-        if l.tokens[&mk.share_token].supply != mk.t as u128 {
+        // I5 (I5': shares a slice retired are burnt at their owner's claim).
+        if l.tokens[&mk.share_token].supply != mk.t as u128 + crate::check2::retired(m, *id) as u128
+        {
             return fail(format!(
                 "I5: market {id}: supply of the share token is not T"
             ));
@@ -126,7 +130,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                     (a.tag >> 24) as u8,
                     a.tag as u32 & 0xff_ffff,
                 )),
-                _ => false,
+                _ => crate::check2::known_row(m, a, *token),
             };
             if !known {
                 return fail(format!("a row the model does not know: {a} token {token}"));
@@ -143,7 +147,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    crate::check2::check_state(m)
 }
 
 /// What must hold of one accepted step.
@@ -210,11 +214,14 @@ pub fn check_step(
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
-        Action::Cancel { order } | Action::Claim { order } => {
+        Action::Cancel { order }
+        | Action::Claim { order }
+        | Action::Two(crate::stage2::Action2::GiveNotice { order })
+        | Action::Two(crate::stage2::Action2::EndNotice { order }) => {
             before.orders.get(order).map(|o| o.market)
         }
         Action::CreateMarket { .. } => Some(before.next_market),
-        _ => None,
+        other => crate::check2::named(other),
     };
     if touched.iter().any(|mk| Some(*mk) != named) {
         return fail(format!(
@@ -226,6 +233,10 @@ pub fn check_step(
         let Some(b) = before.markets.get(id) else {
             continue;
         };
+        if out.more.losses.iter().any(|(mk, ..)| mk == id) {
+            // K6 (stage 2): a debt nobody's collateral paid is the pool's loss, its pot first.
+            continue;
+        }
         let (t0, t1) = (w(b.t), w(a.t));
         if w(a.x).mul(w(a.y)).mul(t0).mul(t0) < w(b.x).mul(w(b.y)).mul(t1).mul(t1) {
             return fail(format!(
@@ -239,7 +250,7 @@ pub fn check_step(
             return fail(format!("I6: market {id}: X*Y fell"));
         }
     }
-    Ok(())
+    crate::check2::check_step(before, sender, action, after, out, named)
 }
 
 /// Everything, after one accepted step.

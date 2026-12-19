@@ -101,6 +101,8 @@ pub struct Model {
     pub block: u32,
     pub trades_in_block: u32,
     pub faults: Faults,
+    /// Stage 2 (actions-2.md section 2): everything it adds to the state.
+    pub s2: crate::stage2::State,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -190,6 +192,8 @@ pub enum Action {
         token: u32,
         on: bool,
     },
+    /// Stage 2: the actions actions-2.md adds (src/stage2.rs).
+    Two(crate::stage2::Action2),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -251,7 +255,7 @@ pub struct Data {
 }
 
 impl Data {
-    fn new(w: &'static str, mk: u32) -> Data {
+    pub(crate) fn new(w: &'static str, mk: u32) -> Data {
         Data {
             w,
             mk,
@@ -265,25 +269,25 @@ impl Data {
         }
     }
     /// Names the trade, where the action traded.
-    fn trade(mut self, t: Option<u64>) -> Data {
+    pub(crate) fn trade(mut self, t: Option<u64>) -> Data {
         self.t = t;
         self
     }
-    fn order(mut self, s: u8, o: u64) -> Data {
+    pub(crate) fn order(mut self, s: u8, o: u64) -> Data {
         self.s = Some(s);
         self.o = Some(o);
         self
     }
-    fn at(mut self, p: Price) -> Data {
+    pub(crate) fn at(mut self, p: Price) -> Data {
         self.price = Some(p);
         self
     }
-    fn deal(mut self, b: u64, q: u64) -> Data {
+    pub(crate) fn deal(mut self, b: u64, q: u64) -> Data {
         self.b = Some(b);
         self.q = Some(q);
         self
     }
-    fn fee(mut self, f: u64) -> Data {
+    pub(crate) fn fee(mut self, f: u64) -> Data {
         self.f = Some(f);
         self
     }
@@ -297,6 +301,12 @@ impl Data {
             "cancel" => "Order cancelled",
             "enter" => "Pool entry",
             "exit" => "Pool exit",
+            "move" => "Margin transfer",
+            "borrow" => "Margin borrow",
+            "repay" => "Margin repayment",
+            "cover" => "Margin cover",
+            "reward" => "Cover reward",
+            "interest" => "Lending interest",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -383,59 +393,69 @@ pub enum Event {
 pub struct Outcome {
     pub result: Answer,
     pub transfers: Vec<Transfer>,
+    /// Events 0 to 6.
     pub events: Vec<Event>,
+    /// Stage 2: events 7 to 17, the new fields of a take's result, the pool legs made.
+    pub more: crate::stage2::More,
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
-fn no<T>(text: &str) -> R<T> {
+pub(crate) fn no<T>(text: &str) -> R<T> {
     Err(text.to_string())
 }
 
-fn add(a: u64, b: u64) -> R<u64> {
+pub(crate) fn add(a: u64, b: u64) -> R<u64> {
     a.checked_add(b).ok_or_else(|| "overflow".to_string())
 }
 
-fn narrow(v: u128) -> R<u64> {
+pub(crate) fn narrow(v: u128) -> R<u64> {
     u64::try_from(v).map_err(|_| "overflow".to_string())
 }
 
 /// What the legs of a take did.
 #[derive(Default, Debug)]
-struct Legs {
-    base: u64,
+pub(crate) struct Legs {
+    pub(crate) base: u64,
     /// Without the fee.
-    quote: u64,
-    fee: u64,
-    pool_base: u64,
-    pool_quote: u64,
-    level_base: u64,
-    level_quote: u64,
+    pub(crate) quote: u64,
+    pub(crate) fee: u64,
+    pub(crate) pool_base: u64,
+    pub(crate) pool_quote: u64,
+    pub(crate) level_base: u64,
+    pub(crate) level_quote: u64,
     /// Level legs that traded.
-    levels: u32,
+    pub(crate) levels: u32,
     /// Levels crossed or passed over (N7).
-    used: u32,
-    left: u64,
+    pub(crate) used: u32,
+    pub(crate) left: u64,
     /// Per level leg: the price and what the level's row delivers.
-    fills: Vec<(Price, u64)>,
+    pub(crate) fills: Vec<(Price, u64)>,
     /// The final fill so far: a level's price, or nothing for the pool.
-    last_level: Option<Price>,
+    pub(crate) last_level: Option<Price>,
     /// `max_levels` ended it with base left.
-    capped: bool,
+    pub(crate) capped: bool,
+    /// Stage 2 (9b): the pool leg last worked out was cut short by the band.
+    pub(crate) band_cut: bool,
+    /// Stage 2 (K1): the covers before the first leg were looked for, and how many were made.
+    pub(crate) k1: bool,
+    pub(crate) covers: u32,
+    /// Stage 2 (K2): the legs ended before a lend level the weakest position needs.
+    pub(crate) k2_cut: bool,
 }
 
-struct Run {
-    m: Model,
-    sender: String,
-    time: u32,
-    transfers: Vec<Transfer>,
+pub(crate) struct Run {
+    pub(crate) m: Model,
+    pub(crate) sender: String,
+    pub(crate) time: u32,
+    pub(crate) transfers: Vec<Transfer>,
     /// Markets whose PAID row a transfer touched (E4).
     paid: BTreeSet<u32>,
     /// Generations closed in this action, with their last figures.
     closed: Vec<(LevelKey, u32, Gen)>,
     /// Orders that went, with their last `taken`.
     gone: Vec<(u64, Order)>,
-    traded: Option<Event>,
+    pub(crate) traded: Option<Event>,
     created: Option<Event>,
     /// Generations in the order the action first touched them.
     touched: Vec<(LevelKey, u32)>,
@@ -445,6 +465,8 @@ struct Run {
     emptied: Vec<(LevelKey, u32, u128)>,
     /// Event 6: after everything else.
     extra: Vec<Event>,
+    /// Stage 2: what the action noted for its events and its result.
+    pub(crate) x2: crate::stage2::Scratch,
 }
 
 impl Model {
@@ -460,6 +482,7 @@ impl Model {
             block: 0,
             trades_in_block: 0,
             faults: Faults::NONE,
+            s2: crate::stage2::State::new(),
         }
     }
 
@@ -473,13 +496,9 @@ impl Model {
 
     /// One action: the refusal's text (nothing changed), or the state after
     /// it and what it did.
-    pub fn step(
-        &self,
-        time: u32,
-        sender: &str,
-        action: &Action,
-    ) -> Result<(Model, Outcome), String> {
-        let mut run = Run {
+    /// An action of `sender` at `time` about to run on a copy of the state.
+    pub(crate) fn run(&self, time: u32, sender: &str) -> Run {
+        Run {
             m: self.clone(),
             sender: sender.to_string(),
             time,
@@ -493,7 +512,17 @@ impl Model {
             left_closed: vec![],
             emptied: vec![],
             extra: vec![],
-        };
+            x2: Default::default(),
+        }
+    }
+
+    pub fn step(
+        &self,
+        time: u32,
+        sender: &str,
+        action: &Action,
+    ) -> Result<(Model, Outcome), String> {
+        let mut run = self.run(time, sender);
         let result = run.act(action)?;
         // E4: the PAID check.
         for mk in &run.paid {
@@ -509,12 +538,14 @@ impl Model {
         if events.iter().any(|e| matches!(e, Event::Traded { .. })) {
             run.m.trades_in_block += 1;
         }
+        let more = run.more2(self);
         Ok((
             run.m,
             Outcome {
                 result,
                 transfers: run.transfers,
                 events,
+                more,
             },
         ))
     }
@@ -634,13 +665,13 @@ impl Model {
 }
 
 impl Run {
-    fn f(&self) -> Faults {
+    pub(crate) fn f(&self) -> Faults {
         self.m.faults
     }
-    fn mk(&mut self, id: u32) -> &mut Market {
+    pub(crate) fn mk(&mut self, id: u32) -> &mut Market {
         self.m.markets.get_mut(&id).expect("market")
     }
-    fn gen(&mut self, key: LevelKey, g: u32) -> &mut Gen {
+    pub(crate) fn gen(&mut self, key: LevelKey, g: u32) -> &mut Gen {
         if !self.touched.contains(&(key, g)) {
             self.touched.push((key, g));
         }
@@ -652,16 +683,23 @@ impl Run {
             .get_mut(&g)
             .expect("generation")
     }
-    fn seq(&self) -> u64 {
+    pub(crate) fn seq(&self) -> u64 {
         (self.m.block as u64) << 32 | self.m.trades_in_block as u64
     }
-    fn spot(&self, token: u32) -> u64 {
+    pub(crate) fn spot(&self, token: u32) -> u64 {
         self.m.ledger.balance(&Address::spot(&self.sender), token)
     }
 
     /// EVERY transfer `ex` sends goes through here, and so does the one
     /// debit of a spot row (S1).
-    fn send(&mut self, token: u32, from: Address, to: Address, amount: u64, data: Data) -> R<()> {
+    pub(crate) fn send(
+        &mut self,
+        token: u32,
+        from: Address,
+        to: Address,
+        amount: u64,
+        data: Data,
+    ) -> R<()> {
         if amount == 0 {
             return Ok(());
         }
@@ -669,7 +707,15 @@ impl Run {
         {
             return no("fault: spot");
         }
-        let mut to = to;
+        // S2 (stage 2): the one debit of a margin row.
+        if from.is_margin()
+            && from.beneficiary != self.sender
+            && !self.covers2(&from)
+            && !self.f().has(Fault::GuardS2Removed)
+        {
+            return no("fault: margin");
+        }
+        let mut to = self.to2(to, &data);
         if self.f().has(Fault::PayOwnBalance) && to.is_spot() && data.w == "claim" {
             to = Address::wallet(&to.beneficiary);
         }
@@ -678,6 +724,8 @@ impl Run {
             kind::POOL => terms::POOL,
             kind::LEVEL => terms::LEVEL,
             kind::PAID => terms::PAID,
+            kind::MARGIN => self.margin_terms2(),
+            kind::QUEUE => terms::QUEUE,
             _ => terms::OWN,
         };
         self.m
@@ -699,9 +747,31 @@ impl Run {
         Ok(())
     }
 
-    fn act(&mut self, action: &Action) -> R<Answer> {
+    pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
+        // Stage 2: the clock step first (C1) and the actions actions-2.md
+        // adds or replaces; then what it does after stage 1's effects.
+        // 2e (L1): the lend generations as the action found them.
+        if !self.x2.trial {
+            // K1b (run 5): the legs of a taking action are tried before they are made.
+            self.x2.action = Some(action.clone());
+        }
+        self.lend_start();
+        let answer = match self.before2(action) {
+            Some(answer) => answer?,
+            None => self.act1(action)?,
+        };
+        // PLANTED (CoverAfterCause) only: K1 after the legs.
+        if let Some(mk) = self.x2.after_cause.take() {
+            self.k1(mk, true)?;
+        }
+        self.after2(action, &answer)?;
+        Ok(answer)
+    }
+
+    fn act1(&mut self, action: &Action) -> R<Answer> {
         let sender = self.sender.clone();
         match action {
+            Action::Two(_) => unreachable!("stage 2 answers its own actions"),
             Action::Open { token } => self.open(*token).map(|_| Answer::None),
             Action::CreateMarket {
                 base,
@@ -725,6 +795,17 @@ impl Run {
                 token,
                 amount,
             } => {
+                // Stage 2 (K1a's list): a read does no clock step and no cover, and is
+                // never stopped. PLANTED (ProportionStepsClock): C1 first, as a taking
+                // action. PLANTED (ProportionHeld): stopped while somebody is outside.
+                if self.m.markets.contains_key(market) {
+                    if self.f().has(Fault::ProportionStepsClock) {
+                        self.clock_step(*market)?;
+                    }
+                    if self.f().has(Fault::ProportionHeld) && self.somebody_outside(*market) {
+                        return no("covers come first");
+                    }
+                }
                 // A READ: `Model::in_proportion` cannot write (`&self`).
                 let said = self.m.in_proportion(*market, *token, *amount)?;
                 if self.f().has(Fault::ProportionSaysPool) {
@@ -937,7 +1018,13 @@ impl Run {
     /// List 13: `px`, the price reached by a trade's final fill: that
     /// level's grid price, or the pool's price after the trade. Every trade
     /// sets the market's last price to it.
-    fn print(&mut self, mk: u32, last_level: Option<Price>, base: u64, quote: u64) -> Px {
+    pub(crate) fn print(
+        &mut self,
+        mk: u32,
+        last_level: Option<Price>,
+        base: u64,
+        quote: u64,
+    ) -> Px {
         let m = &self.m.markets[&mk];
         let px = if self.f().has(Fault::LastFromAmounts) {
             Px::floor(quote, base).unwrap_or(Px { m: 0, x: 0 })
@@ -949,7 +1036,7 @@ impl Run {
     }
 
     /// A generation stops being offered: frozen as it is (TS A5).
-    fn close(&mut self, key: LevelKey, g: u32) -> R<()> {
+    pub(crate) fn close(&mut self, key: LevelKey, g: u32) -> R<()> {
         let gen = self.gen(key, g);
         gen.open = false;
         gen.final_r = gen.r;
@@ -1113,7 +1200,7 @@ impl Run {
     }
 
     /// Rule 9's legs (TS 9 with A1, A8, G1, H2, N1, Q1, X2).
-    fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
+    pub(crate) fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
         let f = self.f();
         let (ppm, bp, pays) = {
             let m = &self.m.markets[&mk];
@@ -1127,7 +1214,7 @@ impl Run {
                 if buy { m.quote } else { m.base },
             )
         };
-        let funds = self.spot(pays) as u128;
+        let mut funds = self.funds2(mk, pays);
         let mut spent = 0u128;
         let max = self.m.max_levels + f.has(Fault::LevelLimitOffByOne) as u32;
         let (side, book) = if buy { (BUY, ASK) } else { (SELL, BID) };
@@ -1148,6 +1235,9 @@ impl Run {
             }
             let level = found.filter(|(k, _)| within(side, Price::from_rank(k.2), limit, f));
             let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+            // 9b (stage 2): one more bound on the pool leg.
+            let band = self.band2(mk, x, y);
+            l.band_cut = false;
             let (yb, xq) = (w(y).mul(w(limit.base)), w(x).mul(w(limit.quote)));
             let pool_beats_limit = if buy { yb < xq } else { yb > xq };
             if level.is_none() && !pool_beats_limit {
@@ -1177,9 +1267,23 @@ impl Run {
                             bounds.iter().all(|b| buy_within(x, y, dx, *b, f))
                         })
                     } else {
-                        buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true)
+                        buy_pool_leg(x, y, l.left, low, &bounds, f, |dx, dy| {
+                            band.buy(x, y, dx, dy)
+                        })
                     };
+                    l.band_cut = low != 255
+                        && band.bounds()
+                        && dx < buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true);
                     if dx > 0 {
+                        // K1 (stage 2): the covers come before the action's first leg.
+                        if self.k1_first2(mk, buy, &mut l)? {
+                            funds = self.funds2(mk, pays);
+                            continue;
+                        }
+                        if self.x2.hold_ends {
+                            l.k2_cut = true;
+                            break;
+                        }
                         let dy = narrow(buy_cost(x, y, dx, f))?;
                         let fee = fee(dy, ppm);
                         spent += dy as u128 + fee as u128;
@@ -1204,13 +1308,25 @@ impl Run {
                         l.pool_quote += dy;
                         l.left -= dx;
                         l.used += f.has(Fault::CountPoolLegs) as u32;
+                        self.leg2(mk, buy, x, y);
                         continue;
                     }
                 } else {
-                    let dx = sell_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
+                    let dx =
+                        sell_pool_leg(x, y, l.left, &bounds, f, |dx, dy| band.sell(x, y, dx, dy));
+                    l.band_cut =
+                        band.bounds() && dx < sell_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
                     let dy = sell_proceeds(x, y, dx, f);
                     // A pool leg that would pay nothing is not made (H2, N1).
                     if dx > 0 && dy > 0 {
+                        if self.k1_first2(mk, buy, &mut l)? {
+                            funds = self.funds2(mk, pays);
+                            continue;
+                        }
+                        if self.x2.hold_ends {
+                            l.k2_cut = true;
+                            break;
+                        }
                         let fee = fee(dx, ppm);
                         spent += dx as u128 + fee as u128;
                         if spent > funds {
@@ -1234,6 +1350,7 @@ impl Run {
                         l.pool_quote += dy;
                         l.left -= dx;
                         l.used += f.has(Fault::CountPoolLegs) as u32;
+                        self.leg2(mk, buy, x, y);
                         continue;
                     }
                 }
@@ -1241,6 +1358,10 @@ impl Run {
             // The level leg; a round that makes no leg ends the loop.
             let Some((key, g)) = level else { break };
             let p = Price::from_rank(key.2);
+            if f.has(Fault::BandOnLevelLegs) && band.beyond(buy, p.scaled()) {
+                // PLANTED: 9b bounds the pool leg only; a level beyond the band still fills.
+                break;
+            }
             let gen = self.m.levels[&key].gens[&g].clone();
             // What the taker gives the level (to PAID), what the level's row
             // delivers, the fee and its base.
@@ -1267,6 +1388,19 @@ impl Run {
                 }
                 (d, d, q)
             };
+            if self.k1_first2(mk, buy, &mut l)? {
+                funds = self.funds2(mk, pays);
+                continue;
+            }
+            if self.x2.hold_ends {
+                l.k2_cut = true;
+                break;
+            }
+            // K2 (stage 2): a trade does not take what the weakest position needs.
+            if self.k2_ends2(key, g, delivers) {
+                l.k2_cut = true;
+                break;
+            }
             let fee = fee(gives, ppm);
             spent += gives as u128 + fee as u128;
             if spent > funds {
@@ -1356,17 +1490,23 @@ impl Run {
             }
         }
         l.capped = l.left > 0 && l.used >= max;
+        self.stopped2(&l);
+        // PLANTED (CoversAfterLegs): K1's cover steps come here, after the action's own legs.
+        if l.k1 && self.f().has(Fault::CoversAfterLegs) {
+            l.covers = self.k1(mk, true)?;
+        }
         Ok(l)
     }
 
     /// The transfers of rule 9: one per level, one into PAID, one each way
     /// for the pool.
-    fn pay_legs(&mut self, mk: u32, buy: bool, l: &Legs, order: u64) -> R<()> {
+    pub(crate) fn pay_legs(&mut self, mk: u32, buy: bool, l: &Legs, order: u64) -> R<()> {
         let (base, quote) = (self.m.markets[&mk].base, self.m.markets[&mk].quote);
         let (side, book) = if buy { (BUY, ASK) } else { (SELL, BID) };
         // What the taker receives and what it pays with.
         let (gets, pays) = if buy { (base, quote) } else { (quote, base) };
-        let me = Address::spot(&self.sender);
+        // Stage 2 (9m): a margin take is paid from and into the margin account.
+        let me = self.pocket2(mk, pays);
         // Every transfer of a trade names it (list (17)): the seq its `traded` carries.
         let t = (l.base > 0 && !self.f().has(Fault::TradeNotNamed)).then(|| self.seq());
         let fill = Data::new("fill", mk)
@@ -1453,6 +1593,10 @@ impl Run {
             return no("filled too little");
         }
         if l.base == 0 {
+            if self.ended_first2(&l) {
+                // Run 4 (v): accepted with nothing traded; K1's covers and the clock step stand.
+                return Ok(TakeResult::default());
+            }
             return no("nothing done");
         }
         self.pay_legs(mk, side == BUY, &l, 0)?;
@@ -1471,13 +1615,13 @@ impl Run {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
-        if o.mode != 0 {
+        if o.mode != 0 && !(o.kind == 2 && f.has(Fault::LendInMargin)) {
             return no("margin not open");
         }
         if o.side > 1 {
             return no("bad side");
         }
-        if o.kind > 1 {
+        if o.kind > self.kinds2() {
             return no("bad kind");
         }
         if o.amount == 0 {
@@ -1499,7 +1643,7 @@ impl Run {
         let buy = o.side == BUY;
         let (book, pays) = if buy { (BID, quote) } else { (ASK, base) };
         let me = Address::spot(&self.sender);
-        if o.kind == 1 {
+        if o.kind >= 1 {
             let offered = if buy {
                 quote_ceil(o.amount, g).ok_or("overflow")?
             } else {
@@ -1508,10 +1652,17 @@ impl Run {
             if self.spot(pays) < offered {
                 return no("insufficient funds");
             }
+            if o.kind == 2 {
+                // 6L (stage 2).
+                self.lend_checks2(mk, book, offered)?;
+            }
             if self.m.crosses(mk, book, g) && !f.has(Fault::PostOnlyCrosses) {
                 return no("would cross");
             }
             let id = self.join(mk, book, g, offered, o.kind)?;
+            if o.kind == 2 {
+                self.lent2(id)?;
+            }
             self.send(
                 pays,
                 me,
@@ -1543,6 +1694,7 @@ impl Run {
         }
         let mut placed = None;
         if l.left > 0
+            && !l.k2_cut
             && (!l.capped || f.has(Fault::RestAfterLimit))
             && (!too_small(l.left, at, bp, f) || f.has(Fault::RestUnderMinimum))
             && !self.m.crosses(mk, book, at)
@@ -1575,6 +1727,10 @@ impl Run {
             }
         }
         if l.base == 0 && placed.is_none() {
+            if self.ended_first2(&l) {
+                // Run 4 (v): accepted, nothing traded and nothing resting; all of it is `returned`.
+                return Ok(out);
+            }
             return no("nothing done");
         }
         self.pay_legs(mk, buy, &l, out.order)?;
@@ -1718,7 +1874,14 @@ impl Run {
     // Rule 7.
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
-        self.settle(id, true).map(|_| ())
+        // 7L (stage 2): a lendable order leaves only when free; it is paid as stage 1 plus its interest.
+        self.leave2(id)?;
+        let interest = self.interest_due2(id)?;
+        self.settle(id, true)?;
+        if !self.f().has(Fault::CancelKeepsInterest) {
+            self.pay_interest2(id, interest)?;
+        }
+        Ok(())
     }
 
     // Rule 7b.
@@ -1727,11 +1890,18 @@ impl Run {
             return no("no market");
         }
         let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
+        self.lenders_clock2(mk)?;
         let mine: Vec<u64> = self
             .m
             .orders
             .iter()
-            .filter(|(_, o)| o.market == mk && o.owner == self.sender)
+            .filter(|(id, o)| {
+                o.market == mk
+                    && o.owner == self.sender
+                    && (self.free2(**id) || self.f().has(Fault::CancelAllTakesLocked))
+                    // K1a: a lend order somebody outside may need stays (7L, run 5).
+                    && !self.held2(**id)
+            })
             .map(|(id, _)| *id)
             .take(most)
             .collect();
@@ -1739,7 +1909,9 @@ impl Run {
             return no("nothing done");
         }
         for id in &mine {
+            let interest = self.interest_due2(*id)?;
             self.settle(*id, true)?;
+            self.pay_interest2(*id, interest)?;
         }
         Ok(mine.len() as u32)
     }
@@ -1747,11 +1919,13 @@ impl Run {
     // Rule 8.
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
-        if !self.settle(id, false)? {
+        // 7L (stage 2): `claim` also pays an order of kind LEND its interest.
+        let interest = self.interest_due2(id)?;
+        if !self.settle(id, false)? && interest == 0 {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");
         }
-        Ok(())
+        self.pay_interest2(id, interest)
     }
 
     // Rule 4.
@@ -1763,11 +1937,16 @@ impl Run {
         if base == 0 && quote == 0 {
             return no("zero amount");
         }
+        {
+            let m = &self.m.markets[&mk];
+            if self.spot(m.base) < base || self.spot(m.quote) < quote {
+                return no("insufficient funds");
+            }
+        }
+        // K1, K2 (stage 2): before a conversion's legs.
+        self.k1_enter2(mk, base, quote)?;
         let before = self.m.markets[&mk].clone();
         let (ppm, bp) = (before.fee_ppm, before.bp);
-        if self.spot(before.base) < base || self.spot(before.quote) < quote {
-            return no("insufficient funds");
-        }
         let (mut a, mut b) = (base, quote);
         let mut out = EnterResult::default();
         // What the levels' rows deliver into the pool, and what PAID gets.
@@ -1781,10 +1960,14 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
-        while used < max && excess.is_ne() {
+        // K1a (run 5): a weakest position not inside after K1: no conversion.
+        while used < max && excess.is_ne() && !self.x2.hold_ends {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
             let (rx, ry) = rows(&m);
+            // 9b (stage 2): the band bounds the conversion's pool legs.
+            let band = self.band2(mk, m.x, m.y);
+            let was = (m.x, m.y);
             let (have, want) = (w(a).mul(w(ry)), w(b).mul(w(rx)));
             if (sell && have <= want) || (!sell && have >= want) {
                 break;
@@ -1816,7 +1999,9 @@ impl Run {
                         && w(a as u128 - s).mul(w(ry - dy as u128))
                             >= w(b as u128 + dy as u128).mul(w(rx + s))
                 };
-                let dx = sell_pool_leg(m.x, m.y, a, &bounds, f, more);
+                let dx = sell_pool_leg(m.x, m.y, a, &bounds, f, |dx, dy| {
+                    more(dx, dy) && band.sell(m.x, m.y, dx, dy)
+                });
                 let dy = sell_proceeds(m.x, m.y, dx, f);
                 stop = dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, dx + 1, f));
                 if dx > 0 && dy > 0 {
@@ -1833,6 +2018,7 @@ impl Run {
                     pool_base += dx;
                     last_level = None;
                     made = true;
+                    self.leg2(mk, !sell, was.0, was.1);
                 }
             } else {
                 let more = |dx: u64, dy: u128| {
@@ -1841,7 +2027,9 @@ impl Run {
                         && w(b as u128 - s).mul(w(rx - dx as u128))
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
-                let dx = buy_pool_leg(m.x, m.y, u64::MAX, bp, &bounds, f, more);
+                let dx = buy_pool_leg(m.x, m.y, u64::MAX, bp, &bounds, f, |dx, dy| {
+                    more(dx, dy) && band.buy(m.x, m.y, dx, dy)
+                });
                 stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, dx + 1, f));
                 if dx > 0 {
                     let dy = narrow(buy_cost(m.x, m.y, dx, f))?;
@@ -1858,6 +2046,7 @@ impl Run {
                     pool_base += dx;
                     last_level = None;
                     made = true;
+                    self.leg2(mk, !sell, was.0, was.1);
                 }
             }
             if stop {
@@ -1898,6 +2087,9 @@ impl Run {
             };
             if d == 0 || delivers == 0 {
                 // Nothing fits, or it would pay nothing (H2).
+                break;
+            }
+            if self.k2_ends2(key, g, delivers) {
                 break;
             }
             let fe = fee(gives, ppm);
@@ -1943,6 +2135,10 @@ impl Run {
             if d < cap {
                 break;
             }
+        }
+        // PLANTED (CoversAfterLegs): K1's cover steps come here, after the conversion's legs.
+        if f.has(Fault::CoversAfterLegs) && excess.is_ne() && self.m.s2.markets.contains_key(&mk) {
+            self.k1(mk, true)?;
         }
         // Rule 4 (list 8): a conversion that traded is on the tape.
         let (cb, cq) = (

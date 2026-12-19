@@ -10,8 +10,11 @@ macro_rules! faults {
         impl Fault {
             pub const ALL: &'static [Fault] = &[$(Fault::$name),*];
             pub fn name(self) -> &'static str { match self { $(Fault::$name => stringify!($name)),* } }
-            /// The vector family that must catch it ("" = caught by a test of the crate only).
+            /// The vector family that must catch it ("" = caught by a test of the crate only;
+            /// "later:x" = waits for the family x of a sub-stage not built, held by nothing yet).
             pub fn family(self) -> &'static str { match self { $(Fault::$name => $family),* } }
+            /// Whether a vector family of this build must catch it.
+            pub fn has_family(self) -> bool { !self.family().is_empty() && !self.family().starts_with("later:") }
             pub fn what(self) -> &'static str { match self { $(Fault::$name => $what),* } }
         }
     };
@@ -93,26 +96,206 @@ faults! {
     ProportionZeroAnswered = "proportion", "inProportion answers a zero amount";
     ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
     ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
+    ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
+    ClockTwice = "proportion", "an action's clock step is made again in the instant of an earlier one, as if an hour had passed: an entry that follows a poke in the same block charges the interest a second time, and the answer of the read between them is no longer exact";
+    ProportionHeld = "hold", "K1a: the read inProportion is stopped while a weakest position is not inside";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
+    // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2a to 2d, 2f).
+    BorrowOpensWithoutQueue = "open-bits", "BORROW opening without QUEUE";
+    CushionNotTied = "tie", "rule 21's tie: accepting a cushion that, at the debt limit, is under 1.1 times the speed limit";
+    TieBandOff = "tie", "rule 21's tie: accepting the band off where borrowing is possible";
+    TieInterest = "tie", "rule 21's tie: accepting a clock step whose interest at the ceiling is over a tenth of the cushion";
+    LeastUnderFloor = "least", "rule 21: a least position under its floor is taken";
+    LeastOff = "least", "M4: a position may be opened or left under the least position";
+    CoverLeavesDust = "least", "K3: a cover step may leave a position under the least position";
+    CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
+    CausePastBound = "ahead", "K1b: the legs run although they leave somebody outside";
+    NoCoverAhead = "ahead", "K1b: the rule before it: no trial of the legs, no cover before them";
+    AheadPaysSender = "ahead", "K1b: the sender is paid the reward of the cover his own action causes (the rule before 19 Dec)";
+    MarginOtherTerms = "m-open", "a margin row opened on 0x21";
+    MarginBeneficiaryTerms = "m-open", "a margin row opened on 0x23";
+    HeldByAmountNamed = "m-credit", "held raised by the amount named instead of by reading the row";
+    MarginDeliveryToSpot = "m-take", "a margin take's delivery paid into SPOT";
+    SpotTakeFromMargin = "wall", "a spot take paid from MARGIN";
+    AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
+    BandOnLevelLegs = "band", "the band applied to level legs";
+    ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
+    EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
+    BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";
+    // Stage 2, more: one per rule at least.
+    OpenAnySender = "open-bits", "setOpen by anybody";
+    KeptBitCleared = "open-bits", "MARGIN, BAND, COVER or QUEUE cleared once set";
+    ParamsAnySender = "params", "setParams by anybody";
+    ParamsBeforeClock = "params", "the clock step of setParams run with the new values";
+    MoveKeepsHeld = "m-move", "held not lowered by a move out of the margin account";
+    WithdrawToSpot = "m-move", "withdrawMargin paid into SPOT";
+    MoveAnyToken = "m-move", "a move of a token that is not the market's";
+    MakerMarginDebit = "wall", "a take debiting somebody else's margin row (stopped by the guard S2)";
+    GuardS2Removed = "", "the assertion of S2 removed (with MakerMarginDebit: a stranger's action debits a margin row)";
+    ClockIgnoresGap = "clock", "the average moved as if one second had passed, whatever the gap";
+    RefFromPool = "band", "the band measured from the pool's own price instead of the average";
+    BandFarPoolFrozen = "band", "a pool beyond its band trades nothing, not even toward the average";
+    StoppedNotSaid = "band", "stopped = 3 not said when the band left pool trade undone";
+    LegIgnoresLent = "band", "a pool leg may pay out what the pool has lent";
+    SliceIgnoresGapCap = "exit-queue", "a slice paid for the whole gap";
+    SliceIgnoresFloor = "exit-queue", "a slice may take a reserve under its floor";
+    UnitsNotProRata = "exit-queue", "a later leaver's stake not scaled by the queue's units per share";
+    ClaimPaysAgain = "exit-claim", "taken not raised by a claim";
+    CancelKeepsStake = "exit-claim", "cancelExit returns the shares and keeps them in the queue's figures";
+    ExitDustKept = "exit-claim", "the last row of a closed queue generation does not sweep its rounding";
+    SlicePaysLeavers = "bounds", "a slice sends every leaver their part";
+    QueueEventDifference = "events-2", "event 12 carrying the shares that left instead of the shares that wait";
+    PositionEventMissing = "events-2", "event 10 not sent for a margin take";
+    ClockEventOnlyOnMove = "events-2", "event 8 not sent when the clock step left the average where it was";
+    CarryKeptAcrossParams = "exit-queue", "the queue's carried fraction kept when exit_day changes (worth many shares under a shorter day)";
+    ExitAccNarrow = "exit-queue", "the queue's accumulator kept in 64 fraction bits: a slice of a generation with many units pays nothing";
+    ExitRemainderDropped = "exit-queue", "what a slice cannot state in the queue's accumulator dropped, not carried";
+    ExitCapIgnored = "exit-queue", "a generation takes a request that carries its stake units past the bound";
+    ExitBusyIgnored = "exit-queue", "a new queue generation opened beyond exit_generations_max";
+    SliceOldestOnly = "exit-queue", "a slice paid to the oldest generation first, not pro rata over those with shares waiting";
+    SliceLeftoverNewest = "exit-queue", "the share a slice cannot split given to the newest generation";
+    ExitMoveDoubles = "exit-queue", "a row that moves to the joining generation keeps its waiting shares in the old one too";
+    SliceLeftoverToOne = "exit-queue", "the shares a slice cannot split all given to the oldest generation, not one each";
+    ExitDustToReserve = "exit-claim", "the rounding a generation leaves added to the reserves, not to the fee pots";
+    // Stage 2, run 2: the rate (C3) and its gate.
+    RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
+    RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
+    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` and
+    // `K2aOff` are held by tests/k2.rs, the others by their vector family.
+    // `LossFromOwed` waits for a vector ("later:"): nothing is owed to
+    // lenders before 2e; until then a hand test on a state set by hand
+    // holds it (tests/hand2.rs).
+    K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
+    K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
+    K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
+    PayBackCoversOwn = "payback", "payBack's K1 covers the sender's own position too";
+    OwnCoverOverwritten = "cover-before", "a margin take writes back the position it read before K1 covered it (the cover of the sender's own position is lost)";
+    LineAtPool = "", "M3 read at the pool as it stands instead of the reference reserves (a push inside one block moves the line)";
+    DepthNotReached = "line", "depth counted from a level the position does not reach";
+    CreationAtReference = "creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
+    DebtLimitOff = "creation", "M4 (d) not tested: a borrow may take SD over the debt limit";
+    LeastDebtOff = "creation", "M4 (e) not tested: a debt under the least debt may be created";
+    PositionCapOff = "creation", "M4 (f) not tested: one position may owe more than the cap";
+    ProtectWeakestOff = "creation", "M4 (g) not tested: a borrow may put another account's weakest outside its line";
+    RepayLowersByAmount = "repay", "SD lowered by r instead of drop";
+    ToMarginRepaysTwice = "repay", "toMargin repays a counted deposit apart from what it moved (two repayments)";
+    SharesAfterDebt = "borrow", "a borrow's shares worked out after SD was raised";
+    CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
+    CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
+    K1Unbounded = "hold", "K1 without its limit";
+    // Run 5, the coordinator's 21:00 decisions, points 1 and 2 (K3's least cover; K1a).
+    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (`cover_step_ppm`), not the least that leaves the position inside";
+    CoverOneShort = "cover", "K3: the search's last failing amount is taken, not the least that passed (rounded away from inside)";
+    LegsPastBacklog = "hold", "K1a: a trade's own legs go on while a weakest position is not inside after K1";
+    TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
+    PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
+    BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
+    CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
+    EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
+    AverageNotCarried = "cover-step", "the average not moved by the cover";
+    CoverLevelsUnbounded = "cover-step", "a cover step takes from more than cover_levels_max levels";
+    RewardFromPool = "cover-penalty", "the reward paid out of the pool's row";
+    PenaltyUncapped = "cover-penalty", "the penalty not capped by what is left of the collateral";
+    PenaltyToReserve = "", "K5: what a cover leaves of the penalty is added to the reserve, not the fee pot (held by tests/hand2.rs: I12's fee-pot equation in a leaver's step)";
+    RewardInTwo = "", "K5: a cover's reward sent in two transfers (one more than section 6 allows a cover step; held by tests/hand2.rs)";
+    WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
+    CoverFromSpot = "wall", "a cover step taking from a SPOT row";
+    LossFromOwed = "later:loss", "the loss taken from OWED";
+    LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
+    LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
+    LostUnanswered = "loss", "the query answers `lost` as 0";
+    PayBackPenalty = "payback", "a penalty charged on payBack";
+    InterestAfterStep = "interest", "interest charged at the rate after the step";
+    InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";
+    ToSpotByCreation = "m-move", "toSpot tested by the creation test";
+    // Stage 2, run 4: the families `timeless-2`, `shares-2`, `rounding-2`.
+    LineProduct128 = "rounding-2", "a 128-bit product in M3 (both sides of the line kept to their low 128 bits)";
+    RepayBurnRoundsUp = "rounding-2", "a repayment burns debt shares rounded up";
+    ShareTokenNotLent = "shares-2", "a market on a share token refuses borrowing (a test of what a token is)";
+    ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (interest and a queue slice applied by a sweep)";
+    // Stage 2, run 4: lending by people (2e).
+    LendInMargin = "lend-place", "a lend order accepted in margin mode";
+    LendTooSmallOff = "lend-place", "6L's least lend order not tested";
+    LendCountKept = "role", "the count of lend orders not lowered at a cancel";
+    LenderBorrows = "role", "a lender may borrow (9m's `lender cannot borrow` not tested)";
+    ThresholdAtPool = "threshold", "the pool's part taken at the pool's price instead of the reference";
+    EarnStepUnbounded = "threshold", "the earning set jumps to the threshold at once (earn_step not applied)";
+    FillNotSettled = "lend-earn", "a fill that does not settle the generation first (L1 at the size the change left)";
+    EquityCutOff = "lend-earn", "the pool's cut of the interest not taken: the lenders get all of it";
+    InterestNotTaken = "lend-earn", "a claim does not record the interest it paid (it is paid again)";
+    OwedKept = "lend-earn", "OWED not lowered by the interest paid";
+    InterestPoolUnchecked = "", "the interest paid without asking whether the POOL row holds it";
+    LinKeepsClosed = "lend-earn", "a generation that closed keeps its size in LIN";
+    LeaveNotFree = "lend-leave", "a cancel accepted when not free";
+    CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
+    CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
+    NoticeNotThinned = "notice", "the whole commitment kept until the notice's end and dropped at once";
+    NoticeRateOff = "notice", "notice_until not kept: the rate does not climb under a notice";
+    EndNoticeEarly = "notice", "endNotice accepted before the notice has ended";
+    LendEventsMissing = "lend-place", "events 9 and 11 not sent";
+    // Stage 2, run 5: the coordinator's (xi) to (xv); (xii) withdrawn, W as written.
+    RepayForNothing = "repay", "a repayment the action itself brought that lowers the debt by nothing is accepted (the rule before run 5: the atom goes to the pot)";
+    // Run 5, the 19:40 line: a noticed order earns nothing, and the level's notices re-base.
+    NoRebase = "notice", "a notice always joins the level's notices: one that ran out and was left takes from the warning of the next (the rule before the re-base)";
+    RebaseWhenAllOut = "notice", "the level's notices re-base only when the formula counts them at 0, not when the earliest has run out: a run-out notice hidden by one that still runs shortens the next";
+    RebaseEarly = "notice", "the level's notices re-base at every giveNotice, also while the earliest still runs: a running notice loses its count at once";
+    RebaseWrongSide = "notice", "an order's own end or cancel takes its shares from the wrong side of the level's notice figures";
+    NoticedEarns = "notice", "an order goes on earning under its notice (the rule before run 5's shape (c))";
+    NoticeNotSettled = "notice", "giveNotice does not fix what the order earned so far: it is lost";
+    // Run 5, the 20:00 line: two batches of notices side by side.
+    OldBatchDropped = "notice", "when a new batch of notices starts, the batch before it goes straight out of the count (one batch only, the shape built first): its notices that still run lose their count at once";
+    OlderNotCounted = "notice", "the level's count leaves its older batch of notices out";
+    FoldNever = "notice", "when a new batch starts, the older batch is overwritten and its shares are not kept as run out: they come back as shares that gave no notice";
+    NoticeSpillOff = "", "a noticed order's leaving takes from its own side only: after notice_secs was lowered the level's notice figures keep shares that are gone";
+    NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out takes from the orders of its level that gave no notice";
+    EndNoticeKeepsWeight = "notice", "endNotice does not take the order out of its level's SN and E: ending a run-out notice does not mend the level's count";
+    FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
+    // Run 5, the coordinator's 22:30 decisions A, B, C.
+    ClockNoCover = "clock", "a clock step that charged interest is not followed by K1 (the rule before run 5's 22:30 decision): a position the interest put outside waits for an action that takes";
+    ClockPassesOwn = "clock", "K1c passes over the sender's own position (the rule before the coordinator's 19 Dec 01:20 decision): a sender the clock step's interest put outside is not covered by his own action";
+    InterestBoundOff = "interest", "a clock step charges its interest in full, also past what the weakest position can pay (the rule between 21:00 and 22:30)";
+    InterestBoundAtLine = "interest", "the interest's bound is read at the weakest position's line (M3), not at what covers it in full: a position at its line stops the interest of everybody";
+    InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
+    InterestBoundExact = "interest", "C4b: the interest's bound asks I16's own test of the weakest, without the ppm more that covers the rounding of the positions beside it (the rule before 19 Dec 01:20)";
+    InterestBoundOfOne = "interest", "C4b: the ppm more of the interest's bound is taken of 1,000,000, `ceil(1,000,000 / (min_position - 1))`, not of FF0 (the form before run 5's derivation, R1): 101 where 111 is needed at a penalty of 10%";
+    SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
+    // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
+    RepayAnyPrice = "payback", "rule 15 as it was before run 5's word on it: `payBack` sells collateral at any price `worstPrice` lets it, under the position's own break-even too, and may leave its sender weaker";
+    EvenWithoutFee = "payback", "rule 15's break-even is taken without the fee: the pool leg of a `payBack` runs on to the bare break-even";
+    NothingSoldRefused = "payback", "rule 15 before the coordinator's readings of 19 Dec: a `payBack` whose sale sells nothing is refused `nothing done`, and its clock step and the covers that step made go with the refusal";
+    EvenCodeOff = "payback", "a `payBack` its sender's own break-even ended says `stopped` 0, not 4";
+    EvenCodeFirst = "payback", "where the band left pool trade undone and the own break-even ended the sale too, `stopped` says 4, not 3";
+    EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
+    ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
+    InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }
 
-/// A set of planted faults.
+/// A set of planted faults (the enum has more than 128 of them).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub u128);
+pub struct Faults(pub [u128; 2]);
 
 impl Faults {
-    pub const NONE: Faults = Faults(0);
+    pub const NONE: Faults = Faults([0, 0]);
+    fn place(f: Fault) -> (usize, u128) {
+        let i = f as u8 as usize;
+        (i / 128, 1u128 << (i % 128))
+    }
     pub fn has(self, f: Fault) -> bool {
-        self.0 & (1u128 << f as u8) != 0
+        let (word, bit) = Faults::place(f);
+        self.0[word] & bit != 0
     }
-    pub fn with(self, f: Fault) -> Faults {
-        Faults(self.0 | (1u128 << f as u8))
+    pub fn with(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] |= bit;
+        self
     }
-    pub fn without(self, f: Fault) -> Faults {
-        Faults(self.0 & !(1u128 << f as u8))
+    pub fn without(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] &= !bit;
+        self
     }
     pub fn one(f: Fault) -> Faults {
         Faults::NONE.with(f)

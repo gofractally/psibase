@@ -111,6 +111,8 @@ pub fn setup(v: &Value) -> R<Model> {
     {
         m.max_levels = n as u32;
     }
+    // Stage 2 (vectors-2.md): `config.open`, `config.params`.
+    crate::vector2::setup(v, &mut m)?;
     Ok(m)
 }
 
@@ -202,7 +204,10 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             token: small(a, "token")?,
             on: field(a, "on")?.as_bool().ok_or("`on`")?,
         },
-        other => return Err(format!("unknown action `{other}`")),
+        other => {
+            return crate::vector2::action(other, a)?
+                .ok_or_else(|| format!("unknown action `{other}`"))
+        }
     })
 }
 
@@ -301,6 +306,7 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
         Action::TokensSetReject { token, on } => {
             ("tokens.setReject", json!({ "token": token, "on": on }))
         }
+        Action::Two(a) => crate::vector2::action_json(a),
     }
 }
 
@@ -461,15 +467,26 @@ fn event(e: &Event) -> Value {
     json!({ "name": name, "fields": fields })
 }
 
-fn expect(r: &Result<Outcome, String>) -> Value {
+/// `stage2`: the vector states `config.open` (vectors-2.md): events 7 to 17
+/// are merged into the fixed order and a take's result has its new fields.
+fn expect(r: &Result<Outcome, String>, stage2: bool) -> Value {
     match r {
         Err(text) => json!({ "refused": text }),
-        Ok(out) => json!({
-            "refused": null,
-            "result": answer(&out.result),
-            "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
-            "events": out.events.iter().map(event).collect::<Vec<_>>(),
-        }),
+        Ok(out) => {
+            let mut result = answer(&out.result);
+            let events = if stage2 {
+                crate::vector2::take_more(out, &mut result);
+                crate::vector2::events(out, event)
+            } else {
+                out.events.iter().map(event).collect::<Vec<_>>()
+            };
+            json!({
+                "refused": null,
+                "result": result,
+                "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
+                "events": events,
+            })
+        }
     }
 }
 
@@ -601,6 +618,9 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     m.faults = faults;
     let mut out = v.clone();
     let mut clock = 0u32;
+    let stage2 = crate::vector2::is_stage2(v);
+    let (mut block, mut block_time) = (0u32, None);
+    let mut tied = crate::check2::tied(&m);
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()
@@ -618,23 +638,42 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
             field(step, "args").map_err(at)?,
         )
         .map_err(at)?;
-        // One block a step: block numbers are the step's place, from 1.
-        m.at_block(i as u32 + 1);
+        // One block a step: block numbers are the step's place, from 1. In a
+        // stage 2 vector two steps with one `time` are one block.
+        if block_time != Some(time) || !stage2 {
+            block = if stage2 { block + 1 } else { i as u32 + 1 };
+            block_time = Some(time);
+        }
+        m.at_block(block);
         let r = m.step(time, sender, &act);
         let r = match r {
             Ok((next, outcome)) => {
                 if checked {
                     check_invariants(&m, sender, &act, &next, &outcome)
                         .map_err(|t| Trouble::Invariant(i, t))?;
+                    // I16 (run 5): while the parameters keep the tie.
+                    tied = tied && crate::check2::tied(&next);
+                    if tied {
+                        crate::check2::held_as_written(&next, &outcome)
+                            .map_err(|t| Trouble::Invariant(i, t))?;
+                    }
                 }
                 m = next;
                 Ok(outcome)
             }
             Err(text) => Err(text),
         };
-        out["steps"][i]["expect"] = expect(&r);
+        out["steps"][i]["expect"] = expect(&r, stage2);
     }
     out["final"] = finals(&m);
+    if stage2 {
+        let mut more = vec![];
+        crate::vector2::finals(&m, &mut more);
+        out["final"]["queries"]
+            .as_array_mut()
+            .expect("queries")
+            .extend(more);
+    }
     Ok(out)
 }
 
@@ -833,5 +872,12 @@ pub fn uncovered(all: &[Value]) -> Vec<String> {
             missing.push(format!("text `{text}`"));
         }
     }
+    // Stage 2: the rules and refusals of the sub-stages built.
+    missing.extend(
+        crate::vector2::coverage(all)
+            .into_iter()
+            .filter(|(_, by)| by.is_none())
+            .map(|(what, _)| format!("stage 2: {what}")),
+    );
     missing
 }

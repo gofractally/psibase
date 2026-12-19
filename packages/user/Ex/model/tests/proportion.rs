@@ -43,10 +43,12 @@
 //! `too few shares`.
 
 use ex_model::check::{check_invariants, check_state};
+use ex_model::clock::slow_at;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::math::{back, can_buy, cmp_price_ratio, min_x, ASK, BID, BUY, MIN_Y, PRICES};
 use ex_model::model::{Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput};
+use ex_model::stage2::{Debt, Market2, Queue};
 use ex_model::wide::w;
 use ex_model::{Address, Ledger, Model, Pair, Price, Ratio, Token};
 use std::collections::BTreeMap;
@@ -213,6 +215,26 @@ fn planted(rng: &mut Rng) -> Model {
     m.next_order = orders.len() as u64 + 1;
     m.max_levels = [1, 2, 32][rng.below(3) as usize];
     (m.markets, m.levels, m.orders) = (markets, levels, orders);
+    // Stage 2: a market has its figures from its creation (actions-2.md rule 3):
+    // the defaults, the clock at the pool's own price, nothing owed, no queue.
+    let params = m.s2.defaults;
+    for (id, market) in &m.markets {
+        let debt = || Debt {
+            rate: params.rate_initial_ppm,
+            stepped: TIME,
+            ..Debt::default()
+        };
+        m.s2.markets.insert(
+            *id,
+            Market2 {
+                params,
+                time: TIME,
+                slow: slow_at(market.x, market.y),
+                debt: [debt(), debt()],
+                queue: Queue::default(),
+            },
+        );
+    }
     m.at_block(1);
     check_state(&m).unwrap_or_else(|t| panic!("a planted state is no state: {t}"));
     m

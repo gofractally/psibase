@@ -1,0 +1,256 @@
+//! The port of the paper model's `dirfee.rs` (src/clock.rs) against the
+//! paper model's own outputs on its own inputs: every line and every digest
+//! of `vectors/clock-functions.txt`, which a program that includes the paper
+//! model's source by path wrote. Nothing here is typed from the port.
+
+mod common;
+use ex_model::clock::{
+    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, ref_reserves, slow_after, slow_at,
+};
+
+struct Digest(u64);
+impl Digest {
+    fn new() -> Digest {
+        Digest(0xcbf29ce484222325)
+    }
+    fn line(&mut self, s: &str) {
+        for b in s.bytes().chain(std::iter::once(b'\n')) {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+/// The lines of the table as THIS crate's functions give them, in the
+/// table's order (the comment lines left out).
+fn ours() -> Vec<String> {
+    let mut out = vec![];
+    // 1. The paper model's test `logs_and_powers_against_floats`: its stream.
+    let mut s = 0x9e3779b97f4a7c15u64;
+    let (mut d1, mut d2, mut d3) = (Digest::new(), Digest::new(), Digest::new());
+    let mut samples = vec![];
+    for i in 0..20_000 {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        let v = (s >> (s % 60)) as u128 + 1;
+        let l = log2_q32(v);
+        let e = (s % (40u64 << 32)) as i128 - (8i128 << 32);
+        let (m, w) = exp2_q32(e);
+        let x = exp2_int(e, u64::MAX as u128);
+        d1.line(&format!("{v} {l}"));
+        d2.line(&format!("{e} {m} {w}"));
+        d3.line(&format!("{e} {x}"));
+        if i % 100 == 0 {
+            samples.push(format!("sample {i} {v} {l} {e} {m} {w} {x}"));
+        }
+    }
+    out.push(format!("stream log2 {}", d1.0));
+    out.push(format!("stream exp2 {}", d2.0));
+    out.push(format!("stream exp2int {}", d3.0));
+    out.extend(samples);
+    // 2. Its exact checks at whole powers.
+    for n in 0..100u32 {
+        out.push(format!(
+            "whole {n} {} {}",
+            log2_q32(1u128 << n),
+            exp2_int((n as i128) << 32, u128::MAX)
+        ));
+    }
+    // 3. Its windows and gaps, and the exchange's own window.
+    for w in [1u64, 2, 60, 3600, 86_400, 1 << 40] {
+        let g = decay(w);
+        for n in [0u64, 1, 2, 7, 1000, 123_456] {
+            out.push(format!("pow {w} {n} {g} {}", pow_q64(g, n)));
+        }
+    }
+    for n in [1u64, 600, 31_536_000] {
+        out.push(format!(
+            "pow 600 {n} {} {}",
+            decay(600),
+            pow_q64(decay(600), n)
+        ));
+    }
+    // 4. Not the paper model's inputs: exp2_int past 2^62 and `ema`.
+    let mut r = 0x2545F4914F6CDD1Du64;
+    let mut next = || {
+        r ^= r >> 12;
+        r ^= r << 25;
+        r ^= r >> 27;
+        r.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    let (mut d4, mut d5) = (Digest::new(), Digest::new());
+    let mut samples = vec![];
+    for i in 0..20_000 {
+        let e = (next() % (140u64 << 32)) as i128 - (4i128 << 32);
+        let max = if next() % 2 == 0 {
+            u64::MAX as u128
+        } else {
+            u128::MAX
+        };
+        let x = exp2_int(e, max);
+        d4.line(&format!("{e} {max} {x}"));
+        let avg = (next() % (1u64 << 56)) as i64 - (1i64 << 55);
+        let to = if next() % 4 == 0 {
+            avg + (next() % 2001) as i64 - 1000
+        } else {
+            (next() % (1u64 << 56)) as i64 - (1i64 << 55)
+        };
+        let w = [1u64, 2, 60, 600, 3600, 86_400][(next() % 6) as usize];
+        let n = [0u64, 1, 2, 7, 600, 1000, 86_400, 31_536_000][(next() % 8) as usize];
+        let factor = pow_q64(decay(w), n);
+        let a = ema(avg, to, factor);
+        d5.line(&format!("{avg} {to} {factor} {a}"));
+        if i % 250 == 0 {
+            samples.push(format!("big {i} {e} {max} {x}"));
+            samples.push(format!("ema {i} {avg} {to} {factor} {a}"));
+        }
+    }
+    out.push(format!("stream big {}", d4.0));
+    out.push(format!("stream ema {}", d5.0));
+    out.extend(samples);
+    // 5. The edges (ours): around the powers of two, around the whole parts
+    // where exp2_int changes its way, windows that 2^64 does not divide by.
+    for k in [1u32, 2, 3, 31, 32, 33, 62, 63, 64, 65, 100, 126, 127] {
+        for v in [(1u128 << k) - 1, 1u128 << k, (1u128 << k) + 1] {
+            out.push(format!("edge log2 {v} {}", log2_q32(v)));
+        }
+    }
+    for v in [
+        3u128,
+        5,
+        10,
+        100,
+        1_000_000,
+        u64::MAX as u128,
+        u128::MAX,
+        13043817825332782212,
+        13043817825332782213,
+    ] {
+        out.push(format!("edge log2 {v} {}", log2_q32(v)));
+    }
+    for whole in [
+        -2i128, -1, 0, 1, 61, 62, 63, 64, 65, 125, 126, 127, 128, 200,
+    ] {
+        for e in [
+            (whole << 32) - 1,
+            whole << 32,
+            (whole << 32) + 1,
+            (whole << 32) + 0x8000_0000,
+            (whole << 32) + 0xFFFF_FFFF,
+        ] {
+            for max in [u64::MAX as u128, u128::MAX] {
+                out.push(format!("edge exp2 {e} {max} {}", exp2_int(e, max)));
+            }
+        }
+    }
+    for w in [3u64, 7, 9, 18, 27, 599, 601, 86_399] {
+        for n in [1u64, 2, 3, 600, 86_400] {
+            out.push(format!(
+                "edge pow {w} {n} {} {}",
+                decay(w),
+                pow_q64(decay(w), n)
+            ));
+        }
+    }
+    out
+}
+
+/// Every line of the paper model's table, in order: 100,000 inputs under
+/// the five digests, the sampled rounds, the whole powers, the powers and
+/// the edges.
+#[test]
+fn the_port_gives_the_paper_models_outputs_on_its_own_inputs() {
+    let text = std::fs::read_to_string(common::dir().join("clock-functions.txt"))
+        .expect("vectors/clock-functions.txt");
+    let theirs: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect();
+    let ours = ours();
+    for (i, (a, b)) in theirs.iter().zip(ours.iter()).enumerate() {
+        assert_eq!(
+            a, b,
+            "line {i} of the table: the paper model's, then the port's"
+        );
+    }
+    assert_eq!(
+        theirs.len(),
+        ours.len(),
+        "the table and the port's run differ in length"
+    );
+    assert!(
+        theirs.iter().filter(|l| l.starts_with("stream ")).count() == 5 && theirs.len() > 730,
+        "the table was cut short: {} lines",
+        theirs.len()
+    );
+}
+
+/// Typed, and worked out outside the port: C2's figures of the usual pool.
+/// log2(100) = 6.643856189774724..., times 2^32 = 28,535,145,055.26: the
+/// average at `createMarket` is 28,535,145,055 << 16.
+#[test]
+fn the_average_of_the_usual_pool_and_its_steps() {
+    // The paper model's logarithm is within one unit of the last place.
+    assert!(
+        (log2_q32(100) - 28_535_145_055).abs() <= 1,
+        "{}",
+        log2_q32(100)
+    );
+    assert_eq!(
+        slow_at(1_000_000_000, 100_000_000_000),
+        28_535_145_055i64 << 16
+    );
+    assert_eq!(
+        slow_at(1_000_000_000, 100_000_000_000),
+        1_870_079_266_324_480
+    );
+    // Against floats, to the last digits a double holds: a pool that moved
+    // to price 105 pulls an average of 100 by 1 - (1 - 1/600)^dt of the way
+    // (the paper model's `decay`: a 600th of the distance a second).
+    let (from, to) = (
+        slow_at(1_000_000_000, 100_000_000_000),
+        slow_at(1_000_000_000, 105_000_000_000),
+    );
+    for dt in [1u32, 10, 600, 6000] {
+        let got = slow_after(from, 1_000_000_000, 105_000_000_000, 600, dt);
+        let want =
+            from as f64 + (to - from) as f64 * (1.0 - (1.0 - 1.0 / 600.0f64).powi(dt as i32));
+        assert!(
+            (got as f64 - want).abs() < (to - from) as f64 * 1e-9 + 2.0,
+            "dt {dt}: {got} against {want}"
+        );
+        assert!(got > from && got <= to);
+    }
+    // No time, no step; a year, the pool's own.
+    assert_eq!(
+        slow_after(from, 1_000_000_000, 105_000_000_000, 600, 0),
+        from
+    );
+    assert_eq!(
+        slow_after(from, 1_000_000_000, 105_000_000_000, 600, 31_536_000),
+        to
+    );
+}
+
+/// The reference reserves (C2): the pool's product at the average's price.
+/// Typed: at its own average the usual pool's are (999,999,999,
+/// 99,999,999,995), not (X, Y): the logarithm and the power round down.
+/// At an average 5% under a pool at 105 they are sqrt(K / 100), sqrt(K * 100).
+#[test]
+fn the_reference_reserves_are_the_product_at_the_average() {
+    let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+    assert_eq!(
+        ref_reserves(x, y, slow_at(x, y)),
+        [999_999_999, 99_999_999_995]
+    );
+    let [rb, rq] = ref_reserves(x, 105_000_000_000, slow_at(x, y));
+    let k = x as f64 * 105_000_000_000.0;
+    assert!(
+        (rb as f64 - (k / 100.0).sqrt()).abs() < 4.0
+            && (rq as f64 - (k * 100.0).sqrt()).abs() < 400.0,
+        "({rb}, {rq})"
+    );
+    // Never more than the product they stand for.
+    assert!(rb as u128 * rq as u128 <= x as u128 * 105_000_000_000);
+}

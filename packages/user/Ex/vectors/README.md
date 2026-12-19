@@ -222,3 +222,58 @@ The same driver exports any run as vectors for a chain driver to replay
    transfers come after the cancel's or claim's own payments, LEVEL -> POOL if anything is left
    of `R`, then PAID -> POOL if anything is left of `due` (`data.w = "dust"`; a transfer of 0 is
    not made). Vectors: `claim-open-generation-swept`, `events-closed-generation`.
+
+## Stage 2 (package A2, run 1, 2026-12-18): what `vectors-2.md` adds, as these files hold it
+
+The contract is `mocks/trade/build2/vectors-2.md` with its dated lines `A2 2026-12-18`. This run
+wrote the families of sub-stages 2a (the margin account, no debt), 2b (the clock and the band),
+2f (the exit queue) and of rules 20 and 21: `open-bits`, `params`, `m-open`, `m-move`, `m-credit`,
+`m-take`, `wall`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `events-2`, `bounds`:
+39 files. `ex-vec coverage` prints, for every rule and every refusal (action and text) of these
+sub-stages, the vector that reaches it, then the texts no action can reach until a later
+sub-stage is built, then what is not built.
+
+- **Where.** The stage 2 files are in `stage2/` beside this file, not in the folder itself: the
+  stage 1 service's tests and its chain driver play EVERY `.vec.json` of the folder itself and
+  stop at an action they do not know. `ex-vec` and the model's tests read both folders; a stage 2
+  build plays both (the stage 1 files with every part closed).
+- **Stage 1 or stage 2.** A file WITHOUT `config.open` is a stage 1 vector: play it with every
+  part closed and leave what stage 2 adds out of the comparison (events 7 to 17; `borrowed`,
+  `repaid`, `covers`, `stopped` of a take's result). A file WITH `config.open` (0 counts) is a
+  stage 2 vector: before step 0 the driver sends `setParams(0, config.params over the defaults)`
+  if `config.params` is there, then `setOpen(config.open)`.
+- **`config.params`**: the DEFAULTS new markets start with, as the fields that differ from
+  actions-2.md's table, in the schema's names (`exitRatePpm`, ...). A `setParams` step carries
+  all 36 fields.
+- **`config.built`** (with `modelOnly`): the parts a later build has, so that rule 20's
+  `missing part` can be reached over parts this build lacks.
+- **Time.** Steps with one `time` are one block: the clock step of a market runs in the first
+  of them that names it. `block` in the files advances when `time` does.
+- **Events**, as stage 1's `{name, fields}`, in the fixed order of actions-2.md section 5:
+  `clockChanged [market, slow, time]`; `positionChanged [account, market, heldBase, heldQuote,
+  sharesBase, sharesQuote, lendOrders]`; `queueChanged [market, generation, QR, QS, accBase,
+  accQuote, retired, paidAt, open]`; `exitChanged [account, market, generation, stake, acc0Base,
+  acc0Quote, takenBase, takenQuote, owedBase, owedQuote, sharesIn, burnt]`; `paramsChanged
+  [market, {36 fields}]`; `openChanged [open, built]`. 64-bit and wider numbers are strings.
+- **A refusal with Tokens' own text** (`withdrawMargin` to a balance that rejects): compare
+  only that the step was refused.
+- **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
+  `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
+- **Final queries** gain `config { open built }`, `market.clock { time slow referenceReserves }`,
+  `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
+  `claimable`, and `params` when they are not the defaults. Not in the files:
+  `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.
+- **`clock-functions.txt`**: the paper model's own outputs of `log2_q32`, `exp2_q32`,
+  `exp2_int`, `decay`, `pow_q64`, `ema` (its test's inputs, and edges). A build that has its own
+  copy of these functions recomputes every line; `model/tests/clock.rs` does it for the model.
+- **Run 2 (A2 2026-12-18): rule 18 repaired.** `exit-queue-late-joiner` keeps its steps and now
+  shows the joiner paid his part; `exit-queue-overflow` is gone. New in `exit-queue`:
+  `-last-joiner`, `-bound`, `-busy`, `-generations`, `-three-generations`. `MarginParams` has 37
+  fields (`exitGenerationsMax` after `exitGapCap`), so a `setParams` step and `paramsChanged`
+  carry 37. `accBase`, `accQuote` (event 12, `market.queue`) and `acc0Base`, `acc0Quote` (event
+  14, `me.exit`) are 256-bit numbers as decimal strings: 2^-160 of an atom per stake unit.
+  `market.queue` answers `{ generation waiting retired paidAt live [{ generation waiting units
+  accBase accQuote }] }`: the newest generation's number, the shares waiting over all
+  generations, and the generations that hold waiting shares, oldest first. Event 12's `open` is
+  `QR > 0`; several generations may be open at once, and an action sends one event 12 for each
+  it touched, oldest first.

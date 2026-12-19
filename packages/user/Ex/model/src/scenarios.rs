@@ -10,11 +10,11 @@
 use serde_json::{json, Value};
 
 pub struct V {
-    v: Value,
-    clock: u32,
+    pub(crate) v: Value,
+    pub(crate) clock: u32,
 }
 
-type Step = (&'static str, Value);
+pub(crate) type Step = (&'static str, Value);
 
 const RICH: u64 = 10_000_000_000_000;
 
@@ -205,6 +205,8 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(proportions());
     out.extend(edges());
     out.extend(adversarial());
+    // Stage 2 (vectors-2.md): the families of the sub-stages built.
+    out.extend(crate::scenarios2::all());
     out
 }
 
