@@ -45,6 +45,7 @@ apps/btc-relay/
 | `getState() -> Relay` | anyone | the state; fails before `init` |
 | `findState() -> Option<Relay>`, `findHeader(block) -> Option<HeaderRow>`, `findAt(height) -> Option<HeaderRow>` | anyone | the same rows (by hash, or by height on the selected chain), or none. For another app's query service, which cannot open this service's tables |
 | `shown() -> Option<Shown>` | anyone | the relay as a page shows it (network, newest block's height and time, confirmations, stopped and why), or none before `init`: what the UI event says. For the relay's own query service |
+| `shownHeaders(count) -> Vec<ShownHeader>` | anyone | the newest blocks of the selected chain as a page lists them (height, hash, the block's own time), newest first, at most 100, none before the trusted block: what the `Header` UI event says of each. For the relay's own query service |
 
 ## What a page shows of it: one way, and live
 

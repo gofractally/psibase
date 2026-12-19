@@ -1,9 +1,10 @@
 //! THE CLIENT PLUGIN'S INTERFACE: what anybody reads of the Bitcoin relay.
 //!
 //! The relay has no page. Its plugin is where another app's plugin (the
-//! Bitcoin app's, which shows the relay's newest block beside the bridge)
-//! reads the relay's state AS IT CHANGES, without reading it again and
-//! without following another service's events: it opens a live query here
+//! Bitcoin app's, which shows the relay's newest blocks beside the bridge)
+//! reads the relay's state and the blocks of its chain AS THEY CHANGE,
+//! without reading them again and without following another service's
+//! events: it opens a live query here
 //! (`psibase_client_plugin::live::watch("btcrelay", ...)`).
 //!
 //! READING IS A LIVE QUERY (`live`, gofractally/psibase#2583), prepared
@@ -31,10 +32,31 @@ pub struct Relay {
     pub time: u32,
     /// The confirmations a block needs before a proof in it counts.
     pub required: u32,
+    /// The height of the relay's trusted block: the first block a proof
+    /// may name.
+    pub first: u32,
     /// The relay is stopped: no header is taken and no proof counts.
     pub paused: bool,
     /// Why it stopped, in the service's words; empty while it runs.
     pub reason: String,
+}
+
+/// A block of the chain the relay selected.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
+pub struct Header {
+    pub height: u32,
+    /// The block's hash as Bitcoin shows it.
+    pub id: String,
+    /// The block's own time, as its header says it (seconds since 1970).
+    pub time: u32,
+    /// How deep it is: 1 for the newest block.
+    pub confirmations: u32,
+    /// A proof may name it: it is the trusted block or after it, and it
+    /// has the confirmations a proof needs. (Whether the relay is
+    /// stopped is the relay's to say: `relay.paused`.)
+    pub provable: bool,
 }
 
 /// A LIVE QUERY'S SCHEMA (`live(query)`): the file `schema.bin` beside this

@@ -15,6 +15,8 @@ pub mod ui {
     pub const MAX_NETWORK: usize = 16;
     /// The most bytes of the sentence that says why the relay stopped.
     pub const MAX_REASON: usize = 160;
+    /// The bytes of a block's hash as text.
+    pub const MAX_ID: usize = 64;
 
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,14 +30,31 @@ pub mod ui {
         /// everybody. `height` and `time`: the newest block's height and
         /// its own time (seconds since 1970). `required`: the
         /// confirmations a block needs before a proof in it counts.
+        /// `first`: the trusted block's height, the first a proof may
+        /// name. A block of the selected chain above `height` is no
+        /// longer of it.
         #[bit(0)]
         State {
             network: BoundedString<MAX_NETWORK>,
             height: u32,
             time: u32,
             required: u32,
+            first: u32,
             paused: bool,
             reason: BoundedString<MAX_REASON>,
+        },
+        /// THE BLOCK AT `height` OF THE SELECTED CHAIN IS NOW THIS ONE: a
+        /// header was taken onto the chain with the most work, or a fork
+        /// with more work put another block at a height that had one. To
+        /// everybody, one for each block, before the transaction's
+        /// `State`. `id`: the block's hash as Bitcoin shows it. `time`:
+        /// the block's own (seconds since 1970). (The blocks `init` is
+        /// given are not said one by one: they are read.)
+        #[bit(1)]
+        Header {
+            height: u32,
+            id: BoundedString<MAX_ID>,
+            time: u32,
         },
     }
 }
@@ -51,8 +70,26 @@ pub struct Shown {
     pub height: u32,
     pub time: u32,
     pub required: u32,
+    /// The trusted block's height: the first a proof may name.
+    pub first: u32,
     pub paused: bool,
     pub reason: String,
+}
+
+/// The most blocks `shownHeaders` answers.
+pub const MAX_SHOWN_HEADERS: u32 = 100;
+
+/// A block of the selected chain as a page lists it: what
+/// [`ui::RelayUi::Header`] says, and what `shownHeaders` answers.
+#[derive(
+    Clone, Debug, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
+pub struct ShownHeader {
+    pub height: u32,
+    /// The block's hash as Bitcoin shows it.
+    pub id: String,
+    /// The block's own time (seconds since 1970).
+    pub time: u32,
 }
 
 #[psibase::service_tables]
@@ -162,8 +199,17 @@ pub fn shown(c: &Relay) -> Shown {
         height: c.height,
         time: btc::header(&row(&c.tip).raw).map_or(0, |h| h.time),
         required: c.required,
+        first: c.checkpoint_height,
         paused: c.paused,
         reason: c.reason.clone(),
+    }
+}
+/// A block of the selected chain as a page lists it.
+fn shown_header(h: &HeaderRow) -> ShownHeader {
+    ShownHeader {
+        height: h.height,
+        id: h.id.clone(),
+        time: btc::header(&h.raw).map_or(0, |header| header.time),
     }
 }
 /// A text as an event says it: one that is too long is said empty.
@@ -179,8 +225,20 @@ fn say_state(c: &Relay) {
         height: s.height,
         time: s.time,
         required: s.required,
+        first: s.first,
         paused: s.paused,
         reason: said(&s.reason),
+    }
+    .emit_public();
+}
+/// Says that the block at a height of the selected chain is now this one,
+/// to everybody.
+fn say_header(h: &HeaderRow) {
+    let s = shown_header(h);
+    RelayUi::Header {
+        height: s.height,
+        id: said(&s.id),
+        time: s.time,
     }
     .emit_public();
 }
@@ -323,6 +381,7 @@ fn accept(
         }
     }
     for h in path {
+        say_header(&h);
         CanonicalTable::read_write()
             .put(&Canonical {
                 height: h.height,
@@ -512,6 +571,27 @@ pub mod service {
             .get_index_pk()
             .get(&())
             .map(|c| super::shown(&c))
+    }
+    /// The newest blocks of the selected chain as a page lists them,
+    /// newest first: at most `count`, and at most 100. What
+    /// `RelayUi::Header` says of each block as it is taken. For the
+    /// relay's own query service.
+    #[action]
+    fn shownHeaders(count: u32) -> Vec<ShownHeader> {
+        let Some(c) = RelayTable::read().get_index_pk().get(&()) else {
+            return Vec::new();
+        };
+        // (From the trusted block on: the headers before it are kept for
+        // the next block's time and difficulty rules, and no proof may
+        // name one.)
+        CanonicalTable::read()
+            .get_index_pk()
+            .range(c.checkpoint_height..=c.height)
+            .rev()
+            .take(count.min(MAX_SHOWN_HEADERS) as usize)
+            .filter_map(|at| HeaderTable::read().get_index_pk().get(&at.id))
+            .map(|h| shown_header(&h))
+            .collect()
     }
     /// A stored header by its block hash, or none. It says nothing of
     /// whether the block is confirmed or the relay live: `check` does.

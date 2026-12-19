@@ -130,22 +130,27 @@ pub fn data(members: &str) -> Vec<u8> {
     })
 }
 
-/// The relay's state as the node answers a read of it.
-pub fn relay(height: u32, time: u32, required: u32) -> String {
-    format!(r#""relay":{{"network":"regtest","height":{height},"time":{time},"required":{required},"paused":false,"reason":""}}"#)
+/// The hash this suite gives the block at a height (`fork`: another block
+/// at that height).
+pub fn id_of(height: u32, fork: u8) -> String {
+    format!("{fork:02x}{height:062x}")
 }
 
-/// The relay's state as its service says it: the body a subscriber is sent.
-pub fn said(height: u32, time: u32, required: u32, paused: &str) -> Vec<u8> {
+/// The relay as the node answers a read of it: its state (trusted block
+/// 11), and its newest three blocks, ten minutes apart.
+pub fn relay(height: u32, time: u32, required: u32) -> String {
+    let blocks: Vec<String> = (0..3u32)
+        .map(|back| format!(r#"{{"height":{},"id":"{}","time":{}}}"#, height - back, id_of(height - back, 0), time - 600 * back))
+        .collect();
+    format!(
+        r#""relay":{{"network":"regtest","height":{height},"time":{time},"required":{required},"first":11,"paused":false,"reason":""}},"headers":[{}]"#,
+        blocks.join(",")
+    )
+}
+
+/// The body a subscriber is sent for a UI event of the relay's service.
+fn body_of(event: btcrelay::ui::RelayUi) -> Vec<u8> {
     use psibase::UiEvents;
-    let event = btcrelay::ui::RelayUi::State {
-        network: psio::pssz::BoundedString::try_from_string("regtest".to_string()).unwrap(),
-        height,
-        time,
-        required,
-        paused: !paused.is_empty(),
-        reason: psio::pssz::BoundedString::try_from_string(paused.to_string()).unwrap(),
-    };
     let bit = 1u64 << event.ui_event_bit();
     let data = event.into_data();
     let mut body = Vec::new();
@@ -155,6 +160,28 @@ pub fn said(height: u32, time: u32, required: u32, paused: &str) -> Vec<u8> {
     body.extend_from_slice(&18u16.to_le_bytes());
     body.extend_from_slice(&data);
     body
+}
+
+/// A block of the relay's chain as its service says it.
+pub fn said_block(height: u32, fork: u8, time: u32) -> Vec<u8> {
+    body_of(btcrelay::ui::RelayUi::Header {
+        height,
+        id: psio::pssz::BoundedString::try_from_string(id_of(height, fork)).unwrap(),
+        time,
+    })
+}
+
+/// The relay's state as its service says it: the body a subscriber is sent.
+pub fn said(height: u32, time: u32, required: u32, paused: &str) -> Vec<u8> {
+    body_of(btcrelay::ui::RelayUi::State {
+        network: psio::pssz::BoundedString::try_from_string("regtest".to_string()).unwrap(),
+        height,
+        time,
+        required,
+        first: 11,
+        paused: !paused.is_empty(),
+        reason: psio::pssz::BoundedString::try_from_string(paused.to_string()).unwrap(),
+    })
 }
 
 /// Another app's plugin opens a live query, as request `request`.
