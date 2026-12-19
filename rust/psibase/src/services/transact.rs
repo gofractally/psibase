@@ -406,7 +406,10 @@ mod service {
     }
 
     /// A transaction was applied: to the accounts its top-level actions
-    /// were sent as, and nobody else
+    /// were sent as, and nobody else. An event names at most 64 accounts:
+    /// a transaction with more distinct senders is announced with one
+    /// event for each 64 of them, in action order, each with the same id,
+    /// so every sender is in exactly one (gofractally/psibase#2720).
     #[event(history)]
     fn applied(who: crate::Audience, id: crate::Checksum256) {
         unimplemented!()
