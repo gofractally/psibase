@@ -25,7 +25,8 @@ apps/bitcoin/
     src/lib.rs          `ui`: what it says as it changes (UI events), to whom it concerns
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
   query/              btc+1                                                -> server/query.wasm
-    src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account
+    src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account;
+                        one schema, served as pql only (`/pql`, `/pql-schema`)
     src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live queries (schema.bin, schema.graphql)
@@ -242,8 +243,10 @@ held for the owner, and the service fee to what is held for the treasury.
   (`site/src/slots.tsx`, gofractally/psibase#2514).
 - **An answer never says it is pending** (`pending` is always false): a
   withdrawal asked for appears when its transaction is in a block.
-- **The query service is still a GraphQL text door** (`btc+1`), which the
-  plugin reads; it publishes no schema of its own.
+- **The plugin still sends the query service text** (`host::read`), which
+  its host compiles against the schema `btc+1` publishes (`/pql-schema`;
+  the service parses no text and links no async-graphql). The service's
+  tables still derive async-graphql's object for their history events.
 - **The service's history events** (`Deposited`, `Requested`, ...) are
   still the node's history events; nothing of the page reads them.
 - **The plugin's lists are the newest 50 rows, not connections**, and it has
@@ -255,7 +258,7 @@ held for the owner, and the service fee to what is held for the treasury.
   outside hosts a person sets (gofractally/psibase#2456) is not used.
 - **The REST query answers everybody** the addresses, requests and batches
   of any account (`/snapshot?owner=`), as it did; the page no longer uses
-  it. The GraphQL door answers an account its own rows only.
+  it. The pql door answers an account its own rows only.
 - **The relay's `protect` is called by this account by name.**
 - **Nobody is paid to bring headers and proofs or to broadcast**, and
   nothing in the page does it: somebody with a Bitcoin node must.

@@ -544,7 +544,6 @@ dependencies = [
 name = "btcbridge-query"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "btcbridge",
  "btcbridge-core",
  "btcrelay",

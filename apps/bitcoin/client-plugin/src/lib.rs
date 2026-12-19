@@ -34,7 +34,6 @@ use live::{Need, Value};
 use psibase::ServiceWrapper;
 use psibase_client_plugin::{envelope, host, kind, Error, Result};
 use queries::{BRIDGE_QUERY, MINE_FIELDS};
-use serde::Deserialize;
 
 struct Bitcoin;
 
@@ -97,78 +96,11 @@ pub fn btc(sats: u64) -> String {
 // answer of the query service looks like.
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct RawBridge {
-    ready: bool,
-    network: String,
-    token: u32,
-    paused: bool,
-    reason: String,
-    required: u32,
-    relay_height: u32,
-    relay_time: u32,
-    relay_paused: bool,
-    min_deposit: u64,
-    min_withdrawal: u64,
-    service_fee: u64,
-    deposit_fee_bps: u32,
-    next_fee_bps: u32,
-    next_fee_at: u64,
+/// The data of a GraphQL answer, or the service's refusal in words. (The
+/// answer's shape is read in `queries.rs`, beside the texts that ask it.)
+fn data(text: &str) -> Result<queries::Data> {
+    queries::data(text).map_err(Error::new)
 }
-
-#[derive(Deserialize)]
-struct RawAddress {
-    index: u32,
-    address: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawWithdrawal {
-    id: u64,
-    address: String,
-    amount: u64,
-    max_fee: u64,
-    service_fee: u64,
-    status: u8,
-    batch: u32,
-    signed: u8,
-}
-
-#[derive(Deserialize)]
-struct RawMine {
-    held: u64,
-    addresses: Vec<RawAddress>,
-    withdrawals: Vec<RawWithdrawal>,
-}
-
-#[derive(Deserialize)]
-struct Data {
-    bridge: Option<RawBridge>,
-    mine: Option<RawMine>,
-    credited: Option<Vec<bool>>,
-}
-
-#[derive(Deserialize)]
-struct Answer {
-    data: Option<Data>,
-    errors: Option<serde_json::Value>,
-}
-
-/// The data of a GraphQL answer, or the service's refusal in words.
-fn data(text: &str) -> Result<Data> {
-    let answer: Answer = serde_json::from_str(text)
-        .map_err(|_| Error::new("the bridge's answer could not be read"))?;
-    match (answer.data, answer.errors) {
-        (Some(data), None) => Ok(data),
-        (_, errors) => Err(Error::new(format!(
-            "the bridge refused: {}",
-            errors.unwrap_or_default()
-        ))),
-    }
-}
-
 
 /// The text of the query a read is made by. `user` is an account name the
 /// host gave, and an output is one the plugin wrote ([`live::outpoint`]):
@@ -449,6 +381,26 @@ mod tests {
         for bad in ["", ".5", "1.123456789", "-1", "1e3", "1,5", " 1"] {
             assert_eq!(live::satoshis(bad), None, "{bad:?} was taken as an amount");
         }
+    }
+
+    /// A 64-bit number of an answer is a JSON number or its digits in a
+    /// string, by who compiled the query; and an answer with nothing
+    /// refused may say so with an empty list.
+    #[test]
+    fn a_64_bit_number_of_an_answer_is_read_in_either_form() {
+        for held in ["1500", "\"1500\""] {
+            for errors in ["", r#","errors":[]"#, r#","errors":null"#] {
+                let text = format!(
+                    r#"{{"data":{{"mine":{{"held":{held},"addresses":[],"withdrawals":[]}}}}{errors}}}"#
+                );
+                let Ok(Value::Mine(mine)) = value_of(&Need::Mine, &text) else {
+                    panic!("{text} was not read");
+                };
+                assert_eq!(mine.held, 1500, "{text}");
+            }
+        }
+        let refused = r#"{"data":null,"errors":[{"message":"only that account may read it"}]}"#;
+        assert!(value_of(&Need::Mine, refused).is_err());
     }
 
     #[test]

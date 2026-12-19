@@ -1,6 +1,9 @@
-//! What the Bitcoin app's page shows of the bridge, as GraphQL: the door
-//! the app's client plugin asks at (`host::query`), as the signed-in
-//! account.
+//! What the Bitcoin app's page shows of the bridge: ONE GraphQL schema,
+//! SERVED AS pql AND NOTHING ELSE (`psibase::serve_pql`: `POST /pql`,
+//! `GET /pql-schema`). No query text is parsed here: the app's client
+//! plugin sends text (`host::read`), which its host compiles against the
+//! published schema; a tool that posts text to `/graphql` is answered by
+//! the node's virtual door. Asked as the signed-in account.
 //!
 //! `bridge`: the bridge's and the relay's state. Anybody's to read.
 //! `mine(owner)`: what is one account's own (what the bridge holds for it,
@@ -10,7 +13,6 @@
 //! The bridge's outputs are public on Bitcoin; it says nothing of whose.
 //!
 //! Every list is bounded: the newest rows, at most the stated number.
-use async_graphql::{Object, SimpleObject};
 use btcbridge::{
     AddressTable, BatchTable, ConfigTable, RequestTable, SignatureTable, UtxoTable,
 };
@@ -28,8 +30,11 @@ pub struct Query {
     pub user: Option<AccountNumber>,
 }
 
+/// What a resolver answers: its value, or why not, in words.
+type Answer<T> = Result<T, String>;
+
 /// The bridge and the Bitcoin relay it reads.
-#[derive(SimpleObject, Default)]
+#[derive(psio::GraphqlObject, Default)]
 pub struct Bridge {
     /// False until the bridge is set up: then the rest is empty.
     pub ready: bool,
@@ -61,13 +66,13 @@ pub struct Bridge {
     pub next_fee_at: u64,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct MyAddress {
     pub index: u32,
     pub address: String,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct MyWithdrawal {
     pub id: u64,
     pub address: String,
@@ -87,7 +92,7 @@ pub struct MyWithdrawal {
 }
 
 /// What is one account's own.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct Mine {
     /// What the bridge holds for the account, in satoshis.
     pub held: u64,
@@ -97,9 +102,10 @@ pub struct Mine {
     pub withdrawals: Vec<MyWithdrawal>,
 }
 
-#[Object]
+#[psio::graphql_object]
 impl Query {
-    async fn bridge(&self) -> Bridge {
+    /// The bridge's and the relay's state. Anybody's to read.
+    fn bridge(&self) -> Bridge {
         let Some(config) = ConfigTable::read().get_index_pk().get(&()) else {
             return Bridge::default();
         };
@@ -141,11 +147,9 @@ impl Query {
     }
 
     /// Only `owner` may ask.
-    async fn mine(&self, owner: AccountNumber) -> async_graphql::Result<Mine> {
+    fn mine(&self, owner: AccountNumber) -> Answer<Mine> {
         if self.user != Some(owner) {
-            return Err(async_graphql::Error::new(
-                "this is the account's own: only that account may read it",
-            ));
+            return Err("this is the account's own: only that account may read it".to_string());
         }
         let held = if ConfigTable::read().get_index_pk().get(&()).is_some() {
             btcbridge::Wrapper::call().heldFor(owner)
@@ -210,9 +214,9 @@ impl Query {
 
     /// For each output (`<txid>:<index>`, the id as Bitcoin shows it):
     /// whether the bridge has credited it. At most 32 at a time.
-    async fn credited(&self, outpoints: Vec<String>) -> async_graphql::Result<Vec<bool>> {
+    fn credited(&self, outpoints: Vec<String>) -> Answer<Vec<bool>> {
         if outpoints.len() > MAX_OUTPOINTS {
-            return Err(async_graphql::Error::new("at most 32 outputs at a time"));
+            return Err("at most 32 outputs at a time".to_string());
         }
         outpoints
             .iter()
@@ -223,7 +227,7 @@ impl Query {
                     .filter(|(txid, _)| {
                         txid.len() == 64 && txid.bytes().all(|b| b.is_ascii_hexdigit())
                     })
-                    .ok_or_else(|| async_graphql::Error::new("an output is <txid>:<index>"))?;
+                    .ok_or_else(|| "an output is <txid>:<index>".to_string())?;
                 Ok(UtxoTable::read()
                     .get_index_pk()
                     .get(&format!("{}:{:08x}", txid.to_lowercase(), vout))
