@@ -231,9 +231,12 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
 - is written down, by the id, in every browser of the person that has a page of the network
   open as the account at that time; Home there, if it is open, is told within about half a
   second of the node's answer to the sender (261 to 390 ms on a node);
-- is NOT seen where no page was open (below, "Not built"), and NOT where the transaction has
-  more than 64 other senders before the account: the chain tells the first 64
-  (`maxUiEventAudience`; `Transact.cpp`). That one is the chain's to close;
+- is NOT seen where no page was open (below, "Not built"), and, on a chain without
+  gofractally/psibase#2720's fix, NOT where the transaction has more than 64 other senders
+  before the account: such a chain tells the first 64 (`maxUiEventAudience`; `Transact.cpp`).
+  With the fix the chain says it in one event for each 64 senders, all of the same id, and
+  every sender is in one of them; the reader takes the one that names its account and needs
+  no change (`signed-applied.test.ts`, "MORE THAN 64 SENDERS");
 - can crowd the log: each transaction is a row, and past 5,000 the person's oldest go.
 
 ## Not built
@@ -256,7 +259,8 @@ WHO HOLDS A KEY OF THE ACCOUNT and sends from elsewhere:
 - Home's notification itself (its words, the system notification) is Home's. With Home
   closed, nothing is shown until Activity is opened; a notice with no page open is the push
   service's.
-- More than 64 senders in one transaction: the chain tells the first 64.
+- More than 64 senders in one transaction: the chain tells the first 64, until
+  gofractally/psibase#2720's fix is on it.
 - An action a service takes AS the account inside another's transaction is not announced:
   the event is about who sent.
 - A sign-up's first transaction as the new account is sent by the invite's page (above) and

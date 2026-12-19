@@ -220,7 +220,10 @@ export const appliedReader = (deps: AppliedDeps): { listener: Listener; end(): v
             event: (block, body) => {
                 if (ended) return;
                 const applied = appliedOf(body);
-                // (The node sends an account only what it is among the readers of; what it is not, is not this account's.)
+                // (The node sends an account only what it is among the readers of; what it is not, is not this account's.
+                // A transaction with more senders than one event names is said in SEVERAL events of the same id, each
+                // sender in one of them, gofractally/psibase#2720: so this is asked BEFORE the id is remembered below,
+                // and an event of that id for the other senders takes nothing from the one that names this account.)
                 if (!applied || !applied.readers.includes(deps.number)) return;
                 // Handed again (events.ts `Listener.event`): nothing is done twice for one block.
                 if (handled.get(applied.id) === block) return;

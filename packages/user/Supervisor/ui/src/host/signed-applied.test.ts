@@ -328,6 +328,48 @@ describe("a transaction applied as the account that this browser did not send", 
         expect(h.told).toHaveLength(1);
         expect(await rowsOf(store)).toEqual([{ path: "elsewhere", id, applied: 407, state: "in-block" }]);
     });
+    it("MORE THAN 64 SENDERS: the chain says it in several events of ONE id, each sender in exactly one of them (gofractally/psibase#2720): the one that names this account is dealt with, once, whichever comes first", async () => {
+        /** The first 64 senders, none of them alice; alice is the 65th and is named in the second event. */
+        const others = Array.from({ length: 64 }, (_, i) => 5000n + BigInt(i));
+        for (const order of ["the others' first", "this account's first"]) {
+            // One nobody here sent.
+            const store = memorySigned();
+            const time = clock();
+            const net = origin();
+            page(store, net);
+            const h = host(store, time, net);
+            const id = "c4".repeat(32);
+            const heard = time.now();
+            const events = [event(id, others), event(id, [ALICE])];
+            for (const body of order === "the others' first" ? events : events.reverse()) h.hear(410, body);
+            await time.pass(LAST_MS + 10);
+            await h.reader.settled();
+            expect(h.told, order).toEqual([{ account: "alice", id, block: 410, at: heard }]);
+            expect(await rowsOf(store), order).toEqual([{ path: "elsewhere", id, applied: 410, state: "in-block" }]);
+            // One this browser sent: the event is written on its row, and nobody is told.
+            const own = memorySigned();
+            const tx = signed(65);
+            await own.put(CHAIN, rowOf("cc65", noteOf(tx.bytes, time.now() - 500), tx.bytes));
+            const mine = host(own, time);
+            const said = [event(tx.id, others), event(tx.id, [ALICE])];
+            for (const body of order === "the others' first" ? said : said.reverse()) mine.hear(411, body);
+            await mine.reader.settled();
+            expect(mine.told, order).toEqual([]);
+            expect(await rowsOf(own), order).toEqual([{ path: "plugin", id: tx.id, applied: 411, state: "in-block" }]);
+        }
+    });
+    it("an event of that id that does NOT name this account (the other senders' part of it) is not this account's, though this browser has the row", async () => {
+        const store = memorySigned();
+        const time = clock();
+        const tx = signed(66);
+        await store.put(CHAIN, rowOf("cc66", noteOf(tx.bytes, time.now() - 500), tx.bytes));
+        const h = host(store, time);
+        h.hear(412, event(tx.id, [BOB]));
+        await time.pass(LAST_MS + 10);
+        await h.reader.settled();
+        expect(h.told).toEqual([]);
+        expect(await rowsOf(store)).toEqual([{ path: "plugin", id: tx.id, applied: undefined, state: "sent" }]);
+    });
     it("what was applied as ANOTHER account is not this one's: nothing is written and nobody is told", async () => {
         const store = memorySigned();
         const time = clock();
