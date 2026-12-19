@@ -5,7 +5,6 @@ use bindings::exports::accounts::query::api::{Account, Guest as API};
 use bindings::host::http::api as Server;
 use bindings::host::types::types::Error;
 use psibase::plugin_error;
-use psibase::services::accounts as AccountsService;
 use psibase::AccountNumber;
 use rand::prelude::*;
 use serde::Deserialize;
@@ -28,24 +27,49 @@ struct ResponseRoot {
 #[allow(non_snake_case)]
 #[derive(Deserialize, Debug)]
 struct Data {
-    getAccount: Option<AccountsService::Account>,
+    getAccount: Option<QueryAccount>,
+}
+
+// Query fields carry the registered names. Converting these to numeric
+// IDs and formatting them again would discard hash-backed spellings.
+#[derive(Deserialize, Debug)]
+#[allow(non_snake_case)]
+struct QueryAccount {
+    accountNum: String,
+    authService: String,
+    #[serde(deserialize_with = "read_sequence")]
+    authSequence: u64,
+    txSequence: u32,
+}
+
+fn read_sequence<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sequence {
+        Text(String),
+        Number(u64),
+    }
+    match Sequence::deserialize(d)? {
+        Sequence::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        Sequence::Number(n) => Ok(n),
+    }
 }
 
 fn lookup_account(name: String) -> Result<Option<Account>, Error> {
     Ok(lookup_row(name)?.map(|acct_val| Account {
-        account_num: acct_val.accountNum.to_string(),
-        auth_service: acct_val.authService.to_string(),
+        account_num: acct_val.accountNum,
+        auth_service: acct_val.authService,
         auth_sequence: acct_val.authSequence,
     }))
 }
 
-fn lookup_row(name: String) -> Result<Option<AccountsService::Account>, Error> {
-    let acct_num = AccountNumber::from_exact(&name)
+fn lookup_row(name: String) -> Result<Option<QueryAccount>, Error> {
+    AccountNumber::from_exact(&name)
         .map_err(|err| ErrorType::InvalidAccountName(err.to_string()))?;
 
     let query = format!(
         "query {{ getAccount(accountName: \"{}\") {{ accountNum, authService, authSequence, txSequence }} }}",
-        acct_num
+        name
     );
 
     let response_str =

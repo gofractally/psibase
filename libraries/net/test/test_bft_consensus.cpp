@@ -185,6 +185,7 @@ TEST_CASE("bft latency", "[bft]")
 TEST_CASE("commit before prepare", "[bft]")
 {
    TEST_START(logger);
+   ScriptedProducers roles;
    boost::asio::io_context ctx;
    NodeSet<node_type>      nodes(ctx);
    auto                    producers = makeAccounts({"a", "b", "c", "d"});
@@ -195,7 +196,7 @@ TEST_CASE("commit before prepare", "[bft]")
 
    auto send = [&](auto&& message)
    {
-      nodes[1].sendto(AccountNumber{"a"}, message);
+      nodes[1].sendto(scriptProducer("a"), message);
       ctx.poll();
    };
    auto boot_block = nodes.nodes[0]->head();
@@ -387,7 +388,7 @@ TEST_CASE("producer fork 1", "[bft]")
    runFor(node.ctx, 1s);
    // The block should be built off fork1
    CHECK(node.head().header.previous == fork1info.blockId);
-   CHECK(node.head().header.producer.str() == "a");
+   CHECK(node.head().header.producer == scriptProducer("a"));
 }
 
 //     ------ B --- X
@@ -422,7 +423,7 @@ TEST_CASE("producer cancel fork switch")
    while (node.head().blockId == fork1.id())
       runFor(node.ctx, 1s);
    CHECK(node.head().header.previous == fork1.id());
-   CHECK(node.head().header.producer.str() == "a");
+   CHECK(node.head().header.producer == scriptProducer("a"));
 }
 
 TEST_CASE("better block after commit", "[bft]")
@@ -759,14 +760,14 @@ namespace
    {
       std::vector<ProducerConfirm> result;
       for (auto name : names)
-         result.push_back(ProducerConfirm{AccountNumber{name}});
+         result.push_back(ProducerConfirm{scriptProducer(name)});
       return result;
    }
    std::vector<ProducerConfirm> confirmsOf(const std::vector<std::string_view>& names)
    {
       std::vector<ProducerConfirm> result;
       for (auto name : names)
-         result.push_back(ProducerConfirm{AccountNumber{name}});
+         result.push_back(ProducerConfirm{scriptProducer(name)});
       return result;
    }
 }  // namespace
@@ -1095,7 +1096,7 @@ TEST_CASE("a block that ends a producer change keeps its proof across a restart"
    TempDatabase db = node.nodes.nodes[0]->db;
    node.nodes.nodes[0].reset();
    node.nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
-       ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), std::move(db));
+       ctx, scriptProducer("a"), std::make_shared<CompoundProver>(), std::move(db));
 
    auto& chain = node.nodes[0].chain();
    REQUIRE(chain.get_head_state()->blockId() == id);
@@ -1175,7 +1176,7 @@ TEST_CASE("a repeated prepare is stored once", "[bft][proof]")
                    std::make_shared<ProducerSet>(bft("a", "b", "c")), std::shared_ptr<ProducerSet>()})
    {
       node_type::block_info info{p0, p1};
-      PrepareMessage        prepare{Checksum256{}, AccountNumber{"b"}};
+      PrepareMessage        prepare{Checksum256{}, scriptProducer("b")};
       SignedMessage<PrepareMessage> msg{prepare};
       auto idx0 = p0->getIndex(prepare.producer, prepare.signer);
       auto idx1 = p1 ? p1->getIndex(prepare.producer, prepare.signer) : std::optional<std::size_t>();
@@ -1206,7 +1207,7 @@ TEST_CASE("snapshot signatures count distinct producers", "[bft][proof]")
    {
       std::vector<snapshot::StateSignature> result;
       for (auto name : names)
-         result.push_back({AccountNumber{name}});
+         result.push_back({scriptProducer(name)});
       return result;
    };
    CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "b"})));
@@ -1801,7 +1802,7 @@ TEST_CASE("a leader that learned of a commit from a block names what it can prov
    CHECK(viewChange.best_prepared == block1.id());
    auto head = node.head().header;
    CHECK(head.blockNum > block3.info().header.blockNum);
-   CHECK(head.producer == AccountNumber{"a"});
+   CHECK(head.producer == scriptProducer("a"));
    CHECK(head.term == 8);
    CHECK(n.chain().get_block_id(block3.info().header.blockNum) == block3.id());
 }

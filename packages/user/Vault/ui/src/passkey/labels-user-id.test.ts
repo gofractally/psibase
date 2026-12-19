@@ -39,7 +39,10 @@ describe("the account a passkey says it is for", () => {
         expect(accountOfUserId(fresh, CHAIN)).toEqual({ account: "alice", here: true, own: false });
     });
     it("fits the longest name", () => {
-        expect(userIdFor("a".repeat(18), CHAIN, true).length).toBeLessThanOrEqual(64);
+        const account = "a".repeat(24);
+        const id = userIdFor(account, CHAIN, true);
+        expect(id.length).toBe(64);
+        expect(accountOfUserId(id, CHAIN)).toEqual({ account, here: true, own: false });
     });
     it("is nothing for a passkey made before passkeys said so, or for none", () => {
         expect(accountOfUserId(new Uint8Array(16).fill(7), CHAIN)).toBeUndefined();

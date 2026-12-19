@@ -72,8 +72,8 @@ interface app {
 }
 
 interface development {
-    /// Check whether a string is a valid name for a service method 
-    /// and roundtrips the name compression algorithm
+    /// Returns true if the method ID recovers the complete lowercase name.
+    /// Empty names, malformed text and hash IDs return false.
     is-valid-method-name: func(name: string) -> bool;
 }
 

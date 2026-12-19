@@ -6,7 +6,7 @@ import { type FieldWords, leaveField, quietField } from "../../../CommonApi/comm
 export { leaveField };
 
 /** The longest a name can be at all (few are: a name is packed into 64 bits, and the service says which fit). */
-export const LONGEST = 18;
+export const LONGEST = 24;
 
 /** What the field's label says. */
 export const LABEL = "Choose your handle";

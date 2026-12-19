@@ -539,6 +539,28 @@ pub mod service {
         active: KeySpec,
         partner: Option<AccountNumber>,
     ) {
+        create_account(name, None, owner, active, partner);
+    }
+
+    #[action]
+    fn newNamed(name: String, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
+        let Ok(id) = AccountNumber::from_exact(&name) else {
+            abort_message("expected a hashed account name")
+        };
+        check(
+            psibase::is_account_name(&name) && id.is_hashed(),
+            "expected a hashed account name",
+        );
+        create_account(id, Some(name), owner, active, partner);
+    }
+
+    fn create_account(
+        name: AccountNumber,
+        spelling: Option<String>,
+        owner: KeySpec,
+        active: KeySpec,
+        partner: Option<AccountNumber>,
+    ) {
         // The partner is who the caller names: the rules of requestPartnerChange.
         if let Some(partner) = partner {
             check(
@@ -557,7 +579,11 @@ pub mod service {
             .put(&AuthRecord::new(name, owner, active, partner))
             .unwrap();
         // Aborts, and with it the record above, if the account exists.
-        accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
+        if let Some(spelling) = spelling {
+            accounts::Wrapper::call().newNamed(spelling, get_service(), NewAccountMode::RequireNew);
+        } else {
+            accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
+        }
         erase_recovery_requests(name);
     }
 
