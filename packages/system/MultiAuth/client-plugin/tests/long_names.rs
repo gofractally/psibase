@@ -19,9 +19,14 @@
 mod common;
 
 use auth_multi_client_plugin::api::events::MembersChanged;
-use auth_multi_client_plugin::api::{Invite, Member};
-use auth_multi_client_plugin::{hex, invite_members_args, set_record_args};
+use auth_multi_client_plugin::api::{
+    Act, Invite, Member, Proposal, Rendered, Working, WrapAsk, PUBLIC_MEANS,
+};
+use auth_multi_client_plugin::{
+    hex, invite_members_args, propose_args, set_record_args, wrap_id, PackedInvited,
+};
 use common::{fresh, fresh_all, said as said_by_the_node, Host, Node, Prepared, APP, SHARED, VIEW};
+use psibase_client_plugin::envelope::HOST;
 use serde_json::{json, Value};
 
 /// A short name that is hashed, a name of 24 characters, and another: all
@@ -741,5 +746,448 @@ fn a_host_that_fails_the_names_fails_the_asking_for_them() {
     assert_eq!(
         names_of(&mut host, &["alice", "Keys"]),
         Ok(vec!["alice".to_string(), "Keys".to_string()])
+    );
+}
+
+// ---------------------------------------------------------------------
+// WHAT THE HOST IS TOLD OF AN ACTION (`render`, `wrap`, `working_on`,
+// `page`): the line of a question the host asks the person, and the
+// address of the page that shows it. An action holds accounts as NUMBERS;
+// the line says each by its NAME, asked of the host for the whole line
+// together, and the address is written with the account's NAME, which is
+// what the page's address takes. An account the host has no name for is
+// said as the text of its number and gets NO address: never one that
+// opens nothing.
+
+/// One of this service's own actions, as the host hands it.
+fn own(sender: &str, method: &str, data: Vec<u8>) -> Act {
+    Act {
+        sender: sender.to_string(),
+        service: APP.to_string(),
+        method: method.to_string(),
+        data,
+    }
+}
+
+/// `account` proposes to itself what `service` is to do.
+fn proposal_to(account: &str, sends: &[(&str, &str)]) -> Act {
+    let actions: Vec<Act> = sends
+        .iter()
+        .map(|(service, method)| Act {
+            sender: account.to_string(),
+            service: service.to_string(),
+            method: method.to_string(),
+            data: vec![1, 2, 3],
+        })
+        .collect();
+    own(
+        "alice",
+        "propose",
+        propose_args(account, &actions, "", None).unwrap(),
+    )
+}
+
+/// What the host is told of an action: (its line, the address that shows it).
+fn rendered(host: &mut Host, action: &Act) -> Result<(String, String), String> {
+    let request = host.send("home", HOST, "render", psio::to_pssz(&(action.clone(),)));
+    host.reply(request).expect("an answer").map(|bytes| {
+        let said = psio::from_pssz::<Rendered>(&bytes).unwrap();
+        (said.headline, said.detail)
+    })
+}
+
+fn line(host: &mut Host, action: &Act) -> String {
+    rendered(host, action).unwrap().0
+}
+
+#[test]
+fn the_line_of_an_action_says_every_account_by_its_name_and_the_host_is_asked_once_for_the_line() {
+    let mut host = Host::start(three());
+    host.names.register(LONGEST);
+    // The account proposed to and the service of what it would send: two accounts, ONE asking.
+    assert_eq!(
+        rendered(&mut host, &proposal_to(TEAM, &[(HASHED, "credit")])),
+        Ok((
+            "Propose to our-team-of-2026-treasur: tkbznonku · credit".to_string(),
+            "/#/our-team-of-2026-treasur/waiting".to_string()
+        ))
+    );
+    assert_eq!(host.name_calls.len(), 1);
+    assert_eq!(
+        sorted(host.name_calls[0].clone()),
+        sorted(vec![number(TEAM), number(HASHED)])
+    );
+    // What the host said is kept: the lines below that name the same accounts ask it nothing.
+    assert_eq!(
+        line(
+            &mut host,
+            &proposal_to(TEAM, &[("tokens", "credit"), ("tokens", "debit")])
+        ),
+        "Propose to our-team-of-2026-treasur: 2 actions"
+    );
+    let teams = psio::to_pssz(&(psibase::AccountNumber::from_exact(TEAM).unwrap(),));
+    assert_eq!(
+        line(&mut host, &own(HASHED, "acceptInvite", teams.clone())),
+        "Join our-team-of-2026-treasur"
+    );
+    assert_eq!(
+        line(&mut host, &own(HASHED, "declineInvite", teams)),
+        "Decline to join our-team-of-2026-treasur"
+    );
+    let taken_back = psio::to_pssz(&(
+        psibase::AccountNumber::from_exact(TEAM).unwrap(),
+        psibase::AccountNumber::from_exact(HASHED).unwrap(),
+    ));
+    // (A line is at most 60 characters: the end of this one is cut.)
+    assert_eq!(
+        line(&mut host, &own(TEAM, "withdrawInvite", taken_back)),
+        "Take back the invitation of tkbznonku to our-team-of-2026-t…"
+    );
+    let member = |account: &str, level: &str| Member {
+        account: account.to_string(),
+        level: level.to_string(),
+        ..Member::default()
+    };
+    let members = [
+        member("alice", "approve"),
+        member(HASHED, "approve"),
+        member("bob", "view"),
+    ];
+    assert_eq!(
+        line(
+            &mut host,
+            &own(
+                TEAM,
+                "setRecord",
+                set_record_args(TEAM, &members, 2, 2, false, 604_800).unwrap()
+            )
+        ),
+        "Change who controls our-team-of-2026-treasur: 2 of 2, 3 lis…"
+    );
+    assert_eq!(host.name_calls.len(), 1);
+    // Somebody no line named before.
+    let invite = |person: &str| Invite {
+        person: person.to_string(),
+        level: "view".to_string(),
+    };
+    assert_eq!(
+        line(
+            &mut host,
+            &own(
+                TEAM,
+                "inviteMembers",
+                invite_members_args(TEAM, &[invite(LONGEST)]).unwrap()
+            )
+        ),
+        "Invite abcdefghijklmnopqrstuvwx to our-team-of-2026-treasur"
+    );
+    assert_eq!(
+        line(
+            &mut host,
+            &own(
+                TEAM,
+                "inviteMembers",
+                invite_members_args(TEAM, &[invite(LONGEST), invite("bob")]).unwrap()
+            )
+        ),
+        "Invite 2 people to our-team-of-2026-treasur"
+    );
+    // (A new account's name is said the same way where the host has it.)
+    let made = psio::to_pssz(&(
+        psibase::AccountNumber::from_exact(TEAM).unwrap(),
+        2u8,
+        2u8,
+        vec![PackedInvited {
+            person: psibase::AccountNumber::from_exact(LONGEST).unwrap(),
+            level: 3,
+        }],
+    ));
+    assert_eq!(
+        line(&mut host, &own("alice", "newAccount", made)),
+        "Make the shared account our-team-of-2026-treasur: 2 to appr…"
+    );
+    // One asking more over all of these, for the one account that was new.
+    assert_eq!(host.name_calls[1..], [vec![number(LONGEST)]]);
+    // Nothing was asked of the node for any line.
+    assert_eq!((host.reads.len(), host.queries.len()), (0, 0));
+}
+
+#[test]
+fn an_account_the_host_cannot_name_is_said_as_the_text_of_its_number_and_gets_no_address() {
+    let mut node = three();
+    node.unregistered = vec![TEAM.to_string()];
+    let mut host = Host::start(node);
+    // An account whose number gives its name back: by that name, and the host is not asked.
+    assert_eq!(
+        rendered(
+            &mut host,
+            &proposal_to("larimerllc", &[("tokens", "credit")])
+        ),
+        Ok((
+            "Propose to larimerllc: tokens · credit".to_string(),
+            "/#/larimerllc/waiting".to_string()
+        ))
+    );
+    assert_eq!(host.name_calls, Vec::<Vec<u64>>::new());
+    // The account the host has no name for: the line stands with the text of the number, and there is NO
+    // address (`/#/#kqeh.../waiting` opens nothing). The host was asked.
+    assert_eq!(
+        rendered(&mut host, &proposal_to(TEAM, &[("tokens", "credit")])),
+        Ok((
+            format!("Propose to {}: tokens · credit", said_by_the_node(TEAM)),
+            String::new()
+        ))
+    );
+    assert_eq!(host.name_calls, [vec![number(TEAM)]]);
+    // A numbered account's text is no name the page's address takes: no address either.
+    assert_eq!(
+        rendered(
+            &mut host,
+            &proposal_to("larimerllc+3", &[("tokens", "credit")])
+        ),
+        Ok((
+            "Propose to larimerllc+3: tokens · credit".to_string(),
+            String::new()
+        ))
+    );
+}
+
+#[test]
+fn a_host_that_fails_the_names_fails_the_line_that_had_one_to_name() {
+    let mut host = Host::start(three());
+    host.names_fail = Some("this host names no account".to_string());
+    assert_eq!(
+        rendered(&mut host, &proposal_to(TEAM, &[("tokens", "credit")]))
+            .map_err(|why| why.contains("this host names no account")),
+        Err(true)
+    );
+    // (Where nothing needs the host, nothing fails.)
+    assert_eq!(
+        line(
+            &mut host,
+            &proposal_to("larimerllc", &[("tokens", "credit")])
+        ),
+        "Propose to larimerllc: tokens · credit"
+    );
+}
+
+/// What `page` answers the host: the address of the account's own page.
+fn page_of_account(host: &mut Host, account: &str) -> Result<String, String> {
+    let request = host.send("home", HOST, "page", psio::to_pssz(&(account.to_string(),)));
+    host.reply(request)
+        .expect("an answer")
+        .map(|bytes| psio::from_pssz::<String>(&bytes).unwrap())
+}
+
+#[test]
+fn the_address_of_an_accounts_page_is_written_with_its_name_whichever_text_the_host_hands() {
+    let mut host = Host::start(three());
+    assert_eq!(
+        page_of_account(&mut host, "larimerllc"),
+        Ok("/#/larimerllc/people".to_string())
+    );
+    let people = "/#/our-team-of-2026-treasur/people".to_string();
+    assert_eq!(
+        page_of_account(&mut host, &said_by_the_node(TEAM)),
+        Ok(people.clone())
+    );
+    assert_eq!(page_of_account(&mut host, TEAM), Ok(people));
+    // What a send of the account is waiting on: the proposal that is open, on the account's page.
+    let act = Act {
+        sender: TEAM.to_string(),
+        service: "tokens".to_string(),
+        method: "credit".to_string(),
+        data: vec![1, 2, 3],
+    };
+    let working = |host: &mut Host, account: &str| -> String {
+        let request = host.send(
+            "home",
+            HOST,
+            "working_on",
+            psio::to_pssz(&(account.to_string(), act.clone())),
+        );
+        let bytes = host.reply(request).expect("an answer").unwrap();
+        psio::from_pssz::<Working>(&bytes).unwrap().link
+    };
+    host.answers.push((
+        "working(".to_string(),
+        json!({ "data": { "working": { "state": "deciding", "line": "tokens · credit",
+            "proposals": [{ "proposal": "31", "state": "deciding" }] } } })
+        .to_string(),
+    ));
+    assert_eq!(
+        working(&mut host, &said_by_the_node(TEAM)),
+        "/#/our-team-of-2026-treasur/waiting/31"
+    );
+    host.answers.clear();
+    host.answers.push((
+        "working(".to_string(),
+        json!({ "data": { "working": { "state": "none", "line": "", "proposals": [] } } })
+            .to_string(),
+    ));
+    assert_eq!(
+        working(&mut host, &said_by_the_node(TEAM)),
+        "/#/our-team-of-2026-treasur/waiting"
+    );
+    // The host was asked for the account's name once, for all of these.
+    assert_eq!(host.name_calls, [vec![number(TEAM)]]);
+}
+
+#[test]
+fn an_account_the_host_cannot_name_has_no_address_of_a_page() {
+    let mut node = three();
+    node.unregistered = vec![TEAM.to_string()];
+    let mut host = Host::start(node);
+    assert_eq!(
+        page_of_account(&mut host, &said_by_the_node(TEAM)),
+        Ok(String::new())
+    );
+    host.answers.push((
+        "working(".to_string(),
+        json!({ "data": { "working": { "state": "deciding", "line": "tokens · credit",
+            "proposals": [{ "proposal": "31", "state": "deciding" }] } } })
+        .to_string(),
+    ));
+    let act = Act {
+        sender: TEAM.to_string(),
+        service: "tokens".to_string(),
+        method: "credit".to_string(),
+        data: vec![1, 2, 3],
+    };
+    let request = host.send(
+        "home",
+        HOST,
+        "working_on",
+        psio::to_pssz(&(said_by_the_node(TEAM), act)),
+    );
+    let bytes = host.reply(request).expect("an answer").unwrap();
+    let working = psio::from_pssz::<Working>(&bytes).unwrap();
+    // What it is waiting on is said all the same; only the address is none.
+    assert_eq!(
+        (working.state.as_str(), working.link.as_str()),
+        ("deciding", "")
+    );
+}
+
+/// A send of a shared account waits for the person's word on the approval
+/// page, which is shown what each action says (`WrapAsk::headlines`): an
+/// action of this service by its line, another service's by its service
+/// and method. The accounts of all of them are said by name, asked of the
+/// host together.
+#[test]
+fn what_a_send_would_do_is_said_to_the_approval_page_by_name() {
+    let mut host = Host::start(three());
+    host.answers.push((
+        "mayAct(".to_string(),
+        json!({ "data": { "mayAct": "approve" } }).to_string(),
+    ));
+    let actions = vec![
+        own(
+            "larimerllc",
+            "acceptInvite",
+            psio::to_pssz(&(psibase::AccountNumber::from_exact(TEAM).unwrap(),)),
+        ),
+        Act {
+            sender: "larimerllc".to_string(),
+            service: said_by_the_node(HASHED),
+            method: "vote".to_string(),
+            data: vec![7],
+        },
+    ];
+    let request = host.send(
+        "home",
+        HOST,
+        "wrap",
+        psio::to_pssz(&("larimerllc".to_string(), String::new(), actions.clone())),
+    );
+    assert!(host
+        .reply(request)
+        .expect("an answer")
+        .is_err_and(|said| said.starts_with("needs-user: auth-multi ")));
+    let id = wrap_id("larimerllc", "alice", &actions);
+    let request = host.send(APP, VIEW, "pending_wrap", psio::to_pssz(&(id,)));
+    let ask = psio::from_pssz::<Option<WrapAsk>>(&host.reply(request).unwrap().unwrap())
+        .unwrap()
+        .expect("the send that waits");
+    assert_eq!(
+        ask.headlines,
+        ["Join our-team-of-2026-treasur", "tkbznonku · vote"]
+    );
+    assert_eq!(host.name_calls.len(), 1);
+    assert_eq!(
+        sorted(host.name_calls[0].clone()),
+        sorted(vec![number(TEAM), number(HASHED)])
+    );
+}
+
+/// What an approver must be told of a proposal beyond its line (a record
+/// that would be public: `Proposal::cautions`) is a sentence of this
+/// plugin's, shown as it is (the terminal's view shows it under the
+/// proposal): it says the account by its name, in every read that answers
+/// proposals. (Each read is asked of a plugin that knows no name yet.)
+#[test]
+fn what_an_approver_is_warned_of_says_the_account_by_its_name() {
+    let members = [Member {
+        account: "alice".to_string(),
+        level: "approve".to_string(),
+        ..Member::default()
+    }];
+    let public = set_record_args(TEAM, &members, 1, 1, true, 604_800).unwrap();
+    let rows: Value = serde_json::from_str(&listed(
+        &[(41, &said_by_the_node(TEAM))],
+        "setrecord",
+        &public,
+    ))
+    .unwrap();
+    let rows = &rows["data"]["proposedBy"];
+    let one = |text: &str| psio::to_pssz(&(text.to_string(),));
+    let mut warned: Vec<(&str, Vec<String>, Vec<Vec<u64>>)> = Vec::new();
+    for (read, field, args, answer) in [
+        ("awaiting", "awaiting", one("alice"), rows.clone()),
+        ("proposals_of", "proposalsOf", one(TEAM), rows.clone()),
+        ("proposed_by", "proposedBy", one("alice"), rows.clone()),
+        ("ready_of", "readyOf", one(TEAM), rows.clone()),
+        (
+            "proposal",
+            "proposal",
+            psio::to_pssz(&(41u64,)),
+            rows[0].clone(),
+        ),
+    ] {
+        auth_multi_client_plugin::names::as_new();
+        let mut host = Host::start(three());
+        host.answers.push((
+            format!("{field}("),
+            json!({ "data": { field: answer } }).to_string(),
+        ));
+        let request = host.send(APP, VIEW, read, args);
+        let answer = host.reply(request).unwrap().unwrap();
+        let cautions = match read {
+            "proposal" => {
+                psio::from_pssz::<Option<Proposal>>(&answer)
+                    .unwrap()
+                    .unwrap()
+                    .cautions
+            }
+            _ => psio::from_pssz::<Vec<Proposal>>(&answer).unwrap()[0]
+                .cautions
+                .clone(),
+        };
+        warned.push((read, cautions, host.name_calls.clone()));
+    }
+    // By name, and the host was asked once for the name.
+    let by_name = vec![format!(
+        "our-team-of-2026-treasur would be public. {PUBLIC_MEANS}"
+    )];
+    assert_eq!(
+        warned,
+        [
+            "awaiting",
+            "proposals_of",
+            "proposed_by",
+            "ready_of",
+            "proposal"
+        ]
+        .map(|read| (read, by_name.clone(), vec![vec![number(TEAM)]]))
     );
 }

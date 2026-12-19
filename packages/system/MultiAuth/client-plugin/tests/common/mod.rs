@@ -750,6 +750,8 @@ impl Host {
                         self.pauses += 1;
                         continue;
                     }
+                    // (A page of the app is shown: the approval page of a send that waits.)
+                    "present" => psio::to_pssz(&()),
                     "subscribe" => {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body).unwrap();
