@@ -28,9 +28,29 @@
 //!     of theirs. Whether or not it approved (a member that is itself an
 //!     account sends by a proposal of its own). The member brings no
 //!     authority and gets none. A View member and somebody who is no
-//!     member are refused: they do not pick the moment an account acts,
-//!     or put actions of their own around the account's in one
-//!     transaction.
+//!     member are refused: they do not pick the moment an account acts.
+//!
+//!   A MEMBER'S SEND IS ALONE: nobody puts actions of their own around
+//!   the account's in one transaction, which would be something the
+//!   member gets (where what was approved moves a price, a sure gain
+//!   taken from it). It is accepted in two shapes and no other:
+//!   - the transaction's actions are exactly one,
+//!     `member -> auth-multi::sendPreApproved(id)`. An action before it
+//!     or after it, another send, and the same send made from inside
+//!     another action (a service's code, the member's own included)
+//!     are refused, whole;
+//!   - for a member that is itself an account under this service: this
+//!     service is running a proposal of that member's whose actions are
+//!     exactly one, `member -> auth-multi::sendPreApproved(id)`, and the
+//!     send of THAT proposal was alone in the same way (the member's own
+//!     unsigned send, a transaction of one action, or again the one
+//!     action of such a proposal). So a member account does not wrap it
+//!     either: not with other actions in the proposal that sends, and
+//!     not with other actions around the send of that proposal.
+//!
+//!   The account's own send has no such rule: what is around it in a
+//!   transaction of the account is the account's own, by its own
+//!   approvals or its members' keys.
 //!
 //!   A send that aborts leaves the proposal and its approvals as they
 //!   were (and nothing else of its transaction is applied); they expire
@@ -1043,6 +1063,9 @@ pub mod service {
     const NOT_PROPOSER: &str = "not authorized: only a member who may propose";
     const NOT_SENDER: &str = "not authorized: only a member who may propose or approve may send";
     const ONLY_VIEW: &str = "you can view this account but not act for it";
+    const NOT_ALONE: &str = "a member's send must be the only action of its transaction";
+    const NOT_ALONE_IN_PROPOSAL: &str =
+        "a member's send must be the only action of its proposal, and that proposal sent alone";
     const NO_PROPOSAL: &str = "no such proposal";
     const EXPIRED_TEXT: &str = "proposal expired";
     const NOT_CONTROLLED: &str = "account is not controlled by auth-multi";
@@ -1068,10 +1091,33 @@ pub mod service {
     // own send is not counted: its transaction has no claim, or the
     // claims of its own members, by which it acts as it always does.)
     static mut SENDING: u32 = 0;
+    // The proposals whose actions this service is running now, innermost
+    // last (an action of a send may be a send): what a MEMBER'S SEND made
+    // from inside one is held to (`around`).
+    static mut RUNNING: Vec<Running> = Vec::new();
+
+    struct Running {
+        /// The account whose proposal it is.
+        account: u64,
+        /// The one send that is ALONE from inside this run: this
+        /// proposal's actions are exactly one,
+        /// `account -> auth-multi::sendPreApproved(that id)`, and this
+        /// proposal's own send was alone. If that is the account's send
+        /// as a member of another account, it is taken; if it is of a
+        /// proposal of the account's own, what that one runs is alone
+        /// on the same terms. None: no member's send is taken from
+        /// inside this run.
+        only: Option<u64>,
+    }
 
     #[allow(static_mut_refs)]
     fn asking() -> &'static mut Vec<u64> {
         unsafe { &mut ASKING }
+    }
+
+    #[allow(static_mut_refs)]
+    fn running() -> &'static mut Vec<Running> {
+        unsafe { &mut RUNNING }
     }
 
     fn check(condition: bool, message: &str) {
@@ -1229,6 +1275,57 @@ pub mod service {
         }
         let set = read::set_of(record);
         set.approvals_of(&proposal) >= set.needed_for(&proposal)
+    }
+
+    // ---- a member's send is alone ----------------------------------------
+
+    /// The proposal `action` sends, if it is exactly
+    /// `sender -> auth-multi::sendPreApproved(id)`.
+    fn send_of(action: &Action, sender: AccountNumber) -> Option<u64> {
+        if action.sender != sender
+            || action.service != SERVICE
+            || action.method != MethodNumber::from("sendPreApproved")
+        {
+            return None;
+        }
+        psio::from_pssz::<crate::action_structs::sendPreApproved>(&action.rawData)
+            .ok()
+            .map(|args| args.id)
+    }
+
+    /// WHAT IS AROUND THE SEND `sender -> sendPreApproved(id)` that is
+    /// being asked for now, in the words it is refused with to a member;
+    /// None: it is ALONE. Read from what cannot be made up by whoever
+    /// calls: the transaction that runs, and the proposals this service
+    /// is running.
+    ///
+    /// - No proposal is being run: alone when the transaction's actions
+    ///   are exactly one, this send by this sender. (The same send made
+    ///   from inside another action, by a service's code or through
+    ///   `transact::runAs`, is not: the transaction's one action is then
+    ///   something else. And a send of ANOTHER proposal made from inside
+    ///   the auth check of a transaction that is one send is not: the
+    ///   id is read.)
+    /// - A proposal is being run: alone when the innermost is the
+    ///   sender's own, holds this send and nothing else, and was itself
+    ///   sent alone (`Running::only`).
+    ///
+    /// (What this does not see: code of the member's own that runs in
+    /// the transaction BEFORE its one action, which is the auth check of
+    /// a member whose auth service is code of its own. Nothing of a
+    /// member's runs after its send.)
+    fn around(sender: AccountNumber, id: u64) -> Option<&'static str> {
+        if let Some(run) = running().last() {
+            let alone = run.account == sender.value && run.only == Some(id);
+            return (!alone).then_some(NOT_ALONE_IN_PROPOSAL);
+        }
+        let transact = transact::Wrapper::call();
+        let alone = transact.isTransaction()
+            && matches!(
+                &transact.getTransaction().actions[..],
+                [action] if send_of(action, sender) == Some(id)
+            );
+        (!alone).then_some(NOT_ALONE)
     }
 
     // ---- the record ------------------------------------------------------
@@ -2176,11 +2273,16 @@ pub mod service {
     ///   test of the sender in the members of the proposal's account as
     ///   they are now that `propose` makes, whether or not it approved
     ///   (an account that is a member sends by a proposal of its own).
+    ///   A MEMBER'S SEND IS ALONE (`around`): the one action of its
+    ///   transaction, or, for a member that is an account under this
+    ///   service, the one action of a proposal of its own that was sent
+    ///   alone. Anything else of anybody's in the transaction, before or
+    ///   after, and the send made from inside another action, are
+    ///   refused: the member pays, and gets nothing by sending.
     ///
     /// Anybody else is refused, before anything is said of the proposal
     /// but that it exists: a View member and somebody who is no member do
-    /// not pick the moment the account acts, and nothing of theirs runs
-    /// in one transaction with what it does.
+    /// not pick the moment the account acts.
     ///
     /// Aborts unless the proposal has the approvals it needs now;
     /// otherwise erases it and runs its actions as the account, in
@@ -2192,10 +2294,29 @@ pub mod service {
         let proposal = proposal(id);
         let set = read::set_of(&controlling(proposal.account));
         let by_the_account = sender == proposal.account;
+        // The proposal this one sends as a member of another account, if
+        // its actions are exactly that one send.
+        let lone = match &proposal.actions[..] {
+            [action] => send_of(action, proposal.account),
+            _ => None,
+        };
+        // What is around this send. (Asked where it is used: of a
+        // member's send, and of the send of a proposal that is one send.
+        // The account's own send of anything else reads nothing more
+        // than it did.)
+        let around = if by_the_account && lone.is_none() {
+            None
+        } else {
+            around(sender, id)
+        };
         if !by_the_account {
             let level = set.level_of(sender);
             check(level != VIEW, ONLY_VIEW);
             check(level >= PROPOSE, NOT_SENDER);
+            // A MEMBER'S SEND IS ALONE.
+            if let Some(not_alone) = around {
+                abort_message(not_alone);
+            }
         }
         check(now() < proposal.expires, EXPIRED_TEXT);
         let (have, needed) = (set.approvals_of(&proposal), set.needed_for(&proposal));
@@ -2238,9 +2359,17 @@ pub mod service {
         // (`SENDING`); sent by the account, they are its own.
         let members = u32::from(!by_the_account);
         unsafe { SENDING += members };
+        // (What a send made from inside these actions finds: whose
+        // proposal runs, and the one send it may make as a member, if it
+        // is one send and nothing was around this one.)
+        running().push(Running {
+            account: proposal.account.value,
+            only: lone.filter(|_| around.is_none()),
+        });
         for action in proposal.actions {
             transact::Wrapper::call().runAs(action, Vec::new());
         }
+        running().pop();
         unsafe {
             SENDING -= members;
             CONTROL_PASS = pass;
