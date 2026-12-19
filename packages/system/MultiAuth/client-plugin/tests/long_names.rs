@@ -616,3 +616,90 @@ fn an_invite_proposed_to_an_account_whose_name_is_long_is_found_again_by_the_acc
     );
     assert_eq!(host.reply(request), Some(Ok(psio::to_pssz(&43u64))));
 }
+
+/// THE NAMES OF ACCOUNTS, FOR A PAGE (`names`): a page of the app that was
+/// handed accounts as texts (a name, or the text of a number: what the
+/// service's one-shot reads and the old plugin's `describe` say) asks for
+/// all of them together and is answered each account's NAME, in order.
+/// Whichever text an account came as, its answer is the same one.
+fn names_of(host: &mut Host, accounts: &[&str]) -> Result<Vec<String>, String> {
+    let asked: Vec<String> = accounts.iter().map(|text| text.to_string()).collect();
+    let request = host.send(APP, VIEW, "names", psio::to_pssz(&(asked,)));
+    host.reply(request)
+        .expect("an answer")
+        .map(|bytes| psio::from_pssz::<Vec<String>>(&bytes).unwrap())
+}
+
+#[test]
+fn a_page_is_told_the_names_of_accounts_it_holds_as_the_texts_of_numbers() {
+    let mut host = Host::start(three());
+    // Somebody a proposal would add: in no record of the service, and an account all the same.
+    host.names.register(LONGEST);
+    let before = host.name_calls.len();
+    let asked = [
+        said_by_the_node(HASHED),
+        "alice".to_string(),
+        said_by_the_node(TEAM),
+        said_by_the_node(LONGEST),
+        // (What is no account's text is answered as it came.)
+        "Keys".to_string(),
+        // (An account given by its name is that account.)
+        HASHED.to_string(),
+    ];
+    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    assert_eq!(
+        names_of(&mut host, &asked),
+        Ok([HASHED, "alice", TEAM, LONGEST, "Keys", HASHED]
+            .map(str::to_string)
+            .to_vec())
+    );
+    // ONE asking of the host, for the accounts whose numbers give no name, each once.
+    assert_eq!(host.name_calls.len(), before + 1);
+    assert_eq!(
+        sorted(host.name_calls[before].clone()),
+        sorted(vec![number(HASHED), number(TEAM), number(LONGEST)])
+    );
+    // What the host said is kept: the same asked again asks the host nothing.
+    assert_eq!(
+        names_of(&mut host, &[&said_by_the_node(TEAM)]),
+        Ok(vec![TEAM.to_string()])
+    );
+    assert_eq!(host.name_calls.len(), before + 1);
+    // Nothing was asked of the node for any of it.
+    assert_eq!((host.reads.len(), host.queries.len()), (0, 0));
+}
+
+#[test]
+fn an_account_the_host_cannot_name_is_answered_as_the_text_of_its_number_whichever_text_it_came_as()
+{
+    let mut node = three();
+    node.unregistered = vec![HASHED.to_string()];
+    let mut host = Host::start(node);
+    assert_eq!(
+        names_of(
+            &mut host,
+            &[&said_by_the_node(HASHED), HASHED, &said_by_the_node(TEAM)]
+        ),
+        Ok(vec![
+            said_by_the_node(HASHED),
+            said_by_the_node(HASHED),
+            TEAM.to_string()
+        ])
+    );
+}
+
+#[test]
+fn a_host_that_fails_the_names_fails_the_asking_for_them() {
+    let mut host = Host::start(three());
+    host.names_fail = Some("this host names no account".to_string());
+    assert_eq!(
+        names_of(&mut host, &[&said_by_the_node(TEAM)])
+            .map_err(|why| why.contains("this host names no account")),
+        Err(true)
+    );
+    // (Where nothing needs the host, nothing fails.)
+    assert_eq!(
+        names_of(&mut host, &["alice", "Keys"]),
+        Ok(vec!["alice".to_string(), "Keys".to_string()])
+    );
+}

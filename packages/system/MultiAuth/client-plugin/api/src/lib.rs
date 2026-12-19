@@ -5,6 +5,10 @@
 //!
 //! - READS, each the query of the same name of `auth-multi+1`, answered
 //!   to whoever is signed in under that service's own rules;
+//! - THE NAMES OF ACCOUNTS (`names`): those reads, and the service, say an
+//!   account as the text of its number, which is no name where the name
+//!   does not fit the number (`#...`); a page asks here for the names of
+//!   the accounts it holds, all of one drawing together;
 //! - COMMANDS, each one action of `auth-multi` sent by the signed-in
 //!   person: `approve`, `reject`, `withdraw`, `propose_set_record`,
 //!   `propose_invite_members`, `create`, `accept_invite`,
@@ -315,6 +319,20 @@ interface! {
         fn ready_of(account: String) -> Vec<Proposal>;
         fn ready_count(person: String, role: String) -> u32;
         fn send_outcome(account: String, person: String) -> Outcome;
+
+        // ---- what accounts are called ----
+        /// THE NAMES OF ACCOUNTS, for the app's own view. Each of
+        /// `accounts` is an account's text as a page holds it: a name, or
+        /// the text of a number (`#...`: how the reads above and the
+        /// service say an account whose name does not fit its number).
+        /// The answer is each one's NAME, in the same order, and it is the
+        /// same whichever of its texts an account came as: so two texts
+        /// are of one account exactly if their answers are equal. An
+        /// account the host has no spelling for is answered as the text of
+        /// its number; a text that is no account's, as it came. The host
+        /// is asked for all of them together (one call for every 64
+        /// accounts it has not named yet); the node is not asked.
+        fn names(accounts: Vec<String>) -> Vec<String>;
 
         // ---- what is read live ----
         /// A LIVE QUERY (the module [`live`]): `query` is a prepared

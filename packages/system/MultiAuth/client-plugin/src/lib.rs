@@ -14,7 +14,7 @@
 //! | `login`                                                  | the host            |
 //! | `may_act` `record` `awaiting` `proposals_of`             | the app's own view  |
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
-//! | `ready_of` `ready_count` `send_outcome`                  |                     |
+//! | `ready_of` `ready_count` `send_outcome` `names`          |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
 //! | `propose_invite_members`                                 | the app's own view  |
 //! | `create` `accept_invite` `decline_invite`                | the app's own view  |
@@ -995,6 +995,20 @@ impl ApiHandler for AuthMulti {
             approvals_needed_after: number(o, "approvalsNeededAfter") as u32,
             can_approve: names(o, "canApprove"),
         })
+    }
+
+    // ---- what accounts are called ----
+
+    async fn names(&self, accounts: Vec<String>) -> Result<Vec<String>> {
+        own_view_only()?;
+        // (Worded as every answer is: the host is asked once, for all it has not named yet.)
+        names::worded_now(|| {
+            accounts
+                .iter()
+                .map(|text| names::number_of(text).map_or_else(|| text.clone(), names::written))
+                .collect()
+        })
+        .await
     }
 
     // ---- what is read live ----
