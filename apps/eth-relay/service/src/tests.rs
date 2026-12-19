@@ -59,9 +59,7 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
 /// The chain's clock at a slot of the fixture's test beacon chain.
 fn at(chain: &Chain, slot: u64) {
     chain.start_block_at(
-        TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
+        psibase::block_time_from_seconds((1_700_000_000 + slot * 12) as i64).unwrap(),
     );
 }
 fn init(f: &Value, sender: AccountNumber) -> Action {
