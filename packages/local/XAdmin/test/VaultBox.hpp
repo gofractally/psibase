@@ -14,8 +14,14 @@
 
 #include <botan/auto_rng.h>
 #include <botan/entropy_src.h>
+// Botan's internal headers include public ones that announce, with a
+// #pragma message, that they will be internal one day. Nothing to act on
+// here: these two headers are the internal interface this file is written on.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-W#pragma-messages"
 #include <botan/internal/pcurves.h>
 #include <botan/internal/pcurves_instance.h>
+#pragma clang diagnostic pop
 #include <psibase/crypto.hpp>
 
 #include <array>

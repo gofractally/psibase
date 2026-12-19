@@ -249,7 +249,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 
 - `programs/psinode/tests/test_tokens_live.py` (ctest `psinode_test_tokens_live`): one
   test on a real node, who is sent which event over WebSockets; writes the recording for
-  `replay.rs` to `TOKENS_RECORDING` (default `/tmp/tokens-recording.json`).
+  `replay.rs` to `TOKENS_RECORDING` when that names a path (no recording without it).
 - `rust/clpsi/tests/wallet_test.py`: the terminal client against a real node, phases M1
   to C9. `wallet_test.py [--keep] [--tcp]`; `CLPSI` and `CLPSI_NODE` must be given.
 - `packages/user/Tokens/ui/e2e/wallet.mjs`: the wallet in Chromium with virtual
