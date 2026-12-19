@@ -1,8 +1,9 @@
 //! The screen of Shared accounts on a terminal, as lines: what is in which
-//! group, what `a` would approve, and that "not read" is never "nothing".
+//! group, what `a` would approve (and whether it sends too), what `s` would
+//! send, what is said afterwards, and that "not read" is never "nothing".
 
 use auth_multi_cli_view::*;
-use auth_multi_client_api::{Act, Approval, Proposal, Record};
+use auth_multi_client_api::{Act, Approval, Approved, Proposal, Record};
 
 fn proposal(id: u64, proposer: &str, approved: &[&str], can: &[&str], complete: bool) -> Proposal {
     Proposal {
@@ -86,8 +87,22 @@ fn proposals_are_shown_in_three_groups_waiting_for_you_first() {
     assert!(all.contains("proposed by alice   1 of 2 approvals"));
     assert!(all.contains("proposed by you   1 of 2 approvals"));
     assert!(all.contains("\"reason 9\""));
-    // The send is not this terminal's, and the screen says where it is done.
-    assert!(all.contains("a terminal cannot send for an account yet"));
+    // BEFORE A KEY IS PRESSED the screen says what it sends and who pays: under the proposal
+    // bob's approval would complete (9: 1 of 2), that `a` approves AND sends; under what is ready,
+    // that `s` sends. Each once: 7 (his own, waiting for others) says neither.
+    assert_eq!(all.matches(LAST_APPROVAL).count(), 1);
+    assert!(at("    9  union-vote · vote") < at(LAST_APPROVAL));
+    assert!(at(LAST_APPROVAL) < at("Ready to send"));
+    assert!(LAST_APPROVAL.contains("a approves it and sends it. Sending uses your fuel."));
+    assert_eq!(all.matches(SEND_HINT).count(), 1);
+    assert!(at("    8  union-vote · vote") < at(SEND_HINT));
+    assert!(at(SEND_HINT) < at("Waiting for others"));
+    assert!(SEND_HINT.contains("s sends the one selected. Sending uses your fuel."));
+    assert!(HINT.contains("a: approve   s: send"));
+    // An approval that is not the last says nothing of sending.
+    let mut far = proposal(5, "alice", &["alice"], &["bob", "carol"], false);
+    far.approvals_needed = 3;
+    assert!(!text(&model(vec![far])).contains("sends"));
     assert!(all.contains("Live data from this network."));
     // The first shown is the one selected.
     assert!(all.contains("  >    9  union-vote"));
@@ -97,11 +112,15 @@ fn proposals_are_shown_in_three_groups_waiting_for_you_first() {
 #[test]
 fn a_approves_only_what_still_waits_for_you() {
     let mut m = model(three());
-    assert_eq!(to_approve(&m), Ok(9));
+    // (9 is at 1 of 2: his approval is the last, so `a` sends it too.)
+    assert_eq!(to_approve(&m), Ok((9, true)));
+    let mut far = proposal(5, "alice", &["alice"], &["bob", "carol"], false);
+    far.approvals_needed = 3;
+    assert_eq!(to_approve(&model(vec![far])), Ok((5, false)));
     m.selected = 1;
     assert_eq!(
         to_approve(&m).unwrap_err(),
-        "Proposal 8 has the approvals it needs; it waits to be sent."
+        "Proposal 8 has the approvals it needs: s sends it."
     );
     m.selected = 2;
     assert_eq!(
@@ -232,5 +251,45 @@ fn what_public_opens_is_said_with_the_account_and_with_the_proposal_not_behind_d
         text(&m).contains(&format!("  Public. {MEANS}")),
         "{}",
         text(&m)
+    );
+}
+
+// FAULT: `s` sends a proposal that lacks approvals (a transaction the person pays for and the chain
+// refuses), or one that is not selected; or what is said after `a` says "sent" when it was not, "not
+// sent" for a proposal that simply needs others still, or loses the approval that did count.
+#[test]
+fn s_sends_only_what_is_ready_and_what_became_of_an_approval_with_its_send_is_said_as_it_is() {
+    let mut m = model(three());
+    assert_eq!(
+        to_send(&m).unwrap_err(),
+        "Proposal 9 does not have the approvals it needs yet: 1 of 2."
+    );
+    m.selected = 1;
+    assert_eq!(to_send(&m), Ok(8));
+    m.selected = 2;
+    assert_eq!(
+        to_send(&m).unwrap_err(),
+        "Proposal 7 does not have the approvals it needs yet: 1 of 2."
+    );
+    m.selected = 3;
+    assert_eq!(to_send(&m).unwrap_err(), "There is no proposal to send.");
+
+    let became = |sent: bool, complete: bool, not_sent: &str| Approved {
+        sent,
+        complete,
+        not_sent: not_sent.to_string(),
+    };
+    assert_eq!(
+        approved_words(9, &became(true, true, "")),
+        "You approved proposal 9, and it was sent."
+    );
+    assert_eq!(
+        approved_words(9, &became(false, true, "the matter is closed")),
+        "You approved proposal 9. Not sent: the matter is closed. Select it and press s to send it."
+    );
+    // (What the screen showed was behind: it needs others still. Nothing failed.)
+    assert_eq!(
+        approved_words(9, &became(false, false, "")),
+        "You approved proposal 9. It still needs others."
     );
 }

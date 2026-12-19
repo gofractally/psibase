@@ -5,16 +5,17 @@
 //! on the page: waiting for you, ready to send, waiting for others. Every
 //! line is of the chain as of the last read (`r` reads again).
 //!
-//! ONE THING IS SENT FROM HERE: an approval (`a`, on the selected proposal),
-//! which is the person's own signed transaction, asked for by them. An
-//! approved proposal's send is the account's own transaction with no
-//! signature; a terminal has no way to push that yet, and the screen says
-//! where it is done.
+//! WHAT IS SENT FROM HERE, each the person's own signed transaction, asked
+//! for by a key they pressed on the selected proposal: an approval (`a`);
+//! where that approval is the last the proposal needs, the approval AND the
+//! send in one transaction (the screen says so under the proposal, before
+//! the key is pressed); and the send of a proposal that has its approvals
+//! (`s`). Whoever sends pays for it: the screen says that too.
 //!
 //! WORDS: shared account, people, proposal, approve. The plumbing's own are
 //! behind `d`, Details, as on the page.
 
-use auth_multi_client_api::{self as api, Proposal, Record, Shared};
+use auth_multi_client_api::{self as api, Approved, Proposal, Record, Shared};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Remote, Result};
 use ratatui::style::{Color, Modifier, Style};
@@ -52,7 +53,14 @@ pub struct Model {
     pub details: bool,
 }
 
-pub const HINT: &str = "Up/Down: select   a: approve   r: read again   d: details   Esc: leave";
+pub const HINT: &str =
+    "Up/Down: select   a: approve   s: send   r: read again   d: details   Esc: leave";
+
+/// What the screen says under a proposal the person's approval would complete.
+pub const LAST_APPROVAL: &str =
+    "          Your approval is the last it needs: a approves it and sends it. Sending uses your fuel.";
+/// What it says under the proposals that are ready.
+pub const SEND_HINT: &str = "          s sends the one selected. Sending uses your fuel.";
 
 fn count(n: u64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
@@ -64,6 +72,12 @@ pub enum Group {
     ForYou,
     Ready,
     ForOthers,
+}
+
+/// Whether one more approval is all the proposal needs, as the screen
+/// shows it (`n of m approvals`).
+pub fn last_approval(p: &Proposal) -> bool {
+    p.approvals + 1 >= p.approvals_needed
 }
 
 pub fn group(p: &Proposal, user: &str) -> Group {
@@ -203,13 +217,14 @@ pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
         out.push(title.to_string());
         for p in of {
             out.extend(proposal_lines(p, &m.user, *at == m.selected, m.details));
+            // (Said before the key is pressed: what `a` does here is more than an approval.)
+            if which == Group::ForYou && last_approval(p) {
+                out.push(LAST_APPROVAL.to_string());
+            }
             *at += 1;
         }
         if which == Group::Ready {
-            out.push(
-                "          It is sent from the Shared accounts page in the browser: a terminal cannot send for an account yet."
-                    .to_string(),
-            );
+            out.push(SEND_HINT.to_string());
         }
     }
     if m.details {
@@ -265,22 +280,53 @@ pub fn lines(m: &Model) -> Vec<String> {
     out
 }
 
-/// The proposal `a` would approve, or why there is nothing to approve.
-pub fn to_approve(m: &Model) -> std::result::Result<u64, String> {
+/// The proposal `a` would approve and whether it sends it too (the
+/// approval is the last it needs), or why there is nothing to approve.
+pub fn to_approve(m: &Model) -> std::result::Result<(u64, bool), String> {
     let all = shown(m);
     let Some(p) = all.get(m.selected) else {
         return Err("There is no proposal to approve.".to_string());
     };
     match group(p, &m.user) {
-        Group::ForYou => Ok(p.id),
+        Group::ForYou => Ok((p.id, last_approval(p))),
         Group::Ready => Err(format!(
-            "Proposal {} has the approvals it needs; it waits to be sent.",
+            "Proposal {} has the approvals it needs: s sends it.",
             p.id
         )),
         Group::ForOthers if p.approved.iter().any(|a| a.member == m.user) => {
             Err(format!("You have approved proposal {} already.", p.id))
         }
         Group::ForOthers => Err(format!("Proposal {} is not yours to approve.", p.id)),
+    }
+}
+
+/// The proposal `s` would send, or why there is nothing to send.
+pub fn to_send(m: &Model) -> std::result::Result<u64, String> {
+    let all = shown(m);
+    let Some(p) = all.get(m.selected) else {
+        return Err("There is no proposal to send.".to_string());
+    };
+    match group(p, &m.user) {
+        Group::Ready => Ok(p.id),
+        _ => Err(format!(
+            "Proposal {} does not have the approvals it needs yet: {} of {}.",
+            p.id, p.approvals, p.approvals_needed
+        )),
+    }
+}
+
+/// What is said after `a` on a proposal the approval was to complete.
+pub fn approved_words(id: u64, became: &Approved) -> String {
+    if became.sent {
+        format!("You approved proposal {id}, and it was sent.")
+    } else if became.complete {
+        // (The approval counted; the send did not go, and says why. It waits under "Ready to send".)
+        format!(
+            "You approved proposal {id}. Not sent: {}. Select it and press s to send it.",
+            became.not_sent.trim_end_matches('.')
+        )
+    } else {
+        format!("You approved proposal {id}. It still needs others.")
     }
 }
 
@@ -369,18 +415,42 @@ async fn load() {
 }
 
 async fn approve() {
-    let id = match with(|s| to_approve(&s.model)) {
-        Ok(id) => id,
+    let (id, and_send) = match with(|s| to_approve(&s.model)) {
+        Ok(what) => what,
         Err(why) => return with(|s| s.model.said = Some(why)),
     };
     with(|s| s.model.said = Some(format!("Approving proposal {id}…")));
     redraw();
-    let said = match plugin().approve(id).await {
-        Ok(true) => format!(
-            "You approved proposal {id}. It has the approvals it needs and is ready to send."
-        ),
-        Ok(false) => format!("You approved proposal {id}. It still needs others."),
-        Err(error) => format!("Proposal {id} was not approved: {}", error.text()),
+    let not_approved =
+        |error: pcp::Error| format!("Proposal {id} was not approved: {}", error.text());
+    let said = if and_send {
+        match plugin().approve_and_send(id).await {
+            Ok(became) => approved_words(id, &became),
+            Err(error) => not_approved(error),
+        }
+    } else {
+        match plugin().approve(id).await {
+            Ok(true) => format!(
+                "You approved proposal {id}. It has the approvals it needs: select it and press s to send it."
+            ),
+            Ok(false) => format!("You approved proposal {id}. It still needs others."),
+            Err(error) => not_approved(error),
+        }
+    };
+    load().await;
+    with(|s| s.model.said = Some(said));
+}
+
+async fn send() {
+    let id = match with(|s| to_send(&s.model)) {
+        Ok(id) => id,
+        Err(why) => return with(|s| s.model.said = Some(why)),
+    };
+    with(|s| s.model.said = Some(format!("Sending proposal {id}…")));
+    redraw();
+    let said = match plugin().send(id).await {
+        Ok(()) => format!("Proposal {id} was sent."),
+        Err(error) => format!("Proposal {id} was not sent: {}", error.text()),
     };
     load().await;
     with(|s| s.model.said = Some(said));
@@ -428,6 +498,7 @@ impl ViewHandler for View {
                 s.model.selected = (s.model.selected + 1).min(last);
             }),
             "a" => approve().await,
+            "s" => send().await,
             _ => {}
         }
         redraw();
