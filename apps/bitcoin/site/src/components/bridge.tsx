@@ -71,6 +71,10 @@ export const BridgeSection = () => {
                             bridge&apos;s three signers hold on Bitcoin; two of them must sign to pay it out.
                         </p>
                         <p>It moves with your account here, not with your Bitcoin keys.</p>
+                        <p>
+                            The bridge holds it for you. To pay or bid with it on this network, accept the token {BRIDGE_UNIT} in
+                            the network&apos;s Wallet app and take it into your balance there.
+                        </p>
                     </InfoNote>
                 }
             />

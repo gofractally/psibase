@@ -402,6 +402,13 @@ held for the owner, and the service fee to what is held for the treasury.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.
+- **Taking what is held into the account's own balance is done in the
+  wallet's app, and this page only says so** (the Bridge's "i" and the
+  write-up). A new account has not accepted the token: the wallet's
+  `withdraw` is refused ("the account has not accepted this token") until
+  its `accept_token`. Seen on a dev chain. The page has no link to the
+  wallet's page for the holding (`/withdraw?custodian=btc&kind=16&token=`)
+  and does not say whether the token is accepted.
 - **The page fetches Bitcoin's servers itself**; the per-app list of
   outside hosts a person sets (gofractally/psibase#2456) is not used.
 - **The REST query answers everybody** the addresses, requests and batches
