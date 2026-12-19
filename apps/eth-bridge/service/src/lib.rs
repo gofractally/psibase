@@ -22,12 +22,13 @@ use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
 /// (`ethbridge.<account>.16`): the first a trustee may give a meaning.
-pub const HELD: u8 = tokens::KIND_FIRST_FREE;
+pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
 /// withdrawal's allowance out of it, and any part may leave. Its trustee
 /// and its beneficiary deposit into it; nobody else does.
-pub const HELD_SETTINGS: u8 = tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS;
+pub const HELD_SETTINGS: tokens::Terms =
+    tokens::Terms::TRUSTEE_WITHDRAWS.with(tokens::Terms::BENEFICIARY_WITHDRAWS);
 
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
@@ -248,8 +249,8 @@ fn credit(c: &Config, owner: AccountNumber, n: u64, memo: &str) {
             n.into(),
             memo.into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
     }
 }
@@ -384,7 +385,7 @@ pub mod service {
         // The bridge is the token's issuer, for good: it created it.
         // Unrecallable; nobody but the bridge puts the token into the
         // bridge's own balance; and the escrow it holds for each account.
-        t.setTokenConf(token, 0, true);
+        t.setTokenConf(token, tokens::TokenSettings::UNRECALLABLE);
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_SETTINGS));
         let c = Config {
@@ -460,8 +461,8 @@ pub mod service {
             locked.into(),
             "ETH withdrawal authorization".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
         c.escrow = plus(c.escrow, locked);
         let id = c.next_request;

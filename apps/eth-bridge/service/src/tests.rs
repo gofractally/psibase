@@ -59,9 +59,7 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
 }
 fn at(chain: &Chain, slot: u64) {
     chain.start_block_at(
-        TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
+        psibase::block_time_from_seconds((1_700_000_000 + slot * 12) as i64).unwrap(),
     );
 }
 fn boot(chain: &Chain, f: &Value) -> Result<(), Error> {
@@ -574,8 +572,8 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
             1000u64.into(),
             "mine to take".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .get()?;
     assert!(Tokens::push_from(&chain, owner)
@@ -586,8 +584,8 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
             1000u64.into(),
             "stray".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .trace
         .error
@@ -601,8 +599,8 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
             1000u64.into(),
             "Authorize withdrawal".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .get()?;
     // More than was put up: refused, and nothing is locked.
