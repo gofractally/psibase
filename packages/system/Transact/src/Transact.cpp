@@ -1223,7 +1223,9 @@ namespace SystemService
    // depend on a trace being kept (gofractally/psibase#2311).
    using ActionResults = std::vector<std::vector<char>>;
 
-   // The accounts the transaction being processed is applied as, and its id
+   // The senders of the top-level actions of the transaction being
+   // processed, one entry per action in action order (an account as often
+   // as it sent), and the transaction's id
    static std::vector<AccountNumber> appliedSenders;
    static Checksum256                appliedId;
 
@@ -1232,12 +1234,48 @@ namespace SystemService
    // has been processed, by whoever called processTransactionImpl and not
    // inside it: a service has 8 KB of stack, and packing the event on top
    // of that function's frame does not fit.
+   //
+   // EVERY DISTINCT SENDER IS TOLD, ONCE (gofractally/psibase#2720). An
+   // event names at most maxUiEventAudience accounts, so the distinct
+   // senders, in action order by first occurrence, are told 64 to an event:
+   // as many events as that takes, each with the transaction's id, and
+   // every sender in exactly one of them. (Cut at the first 64, whoever
+   // holds a key of an account and of 64 others could have a transaction
+   // applied as that account without it being told.) The Rust service
+   // does the same, line for line (service-rs: announce_applied); the
+   // number of events is counted against the block's limit, so it is a
+   // rule of consensus.
+   //
+   // The senders are told apart by sorting, not by looking each one up in
+   // the list of those seen: a transaction may have as many senders as its
+   // size allows, and this stays n log n.
    [[gnu::noinline]] static void announceApplied()
    {
       if (appliedSenders.empty())
          return;
-      Transact{}.emit().history().applied(Audience{std::move(appliedSenders)}, appliedId);
+      // (sender, place of the action): sorted, the first action of each
+      // sender is the first of its entries
+      std::vector<std::pair<std::uint64_t, std::uint32_t>> order;
+      order.reserve(appliedSenders.size());
+      for (std::uint32_t i = 0; i < appliedSenders.size(); ++i)
+         order.push_back({appliedSenders[i].value, i});
       appliedSenders.clear();
+      std::sort(order.begin(), order.end());
+      order.erase(std::unique(order.begin(), order.end(),
+                              [](const auto& a, const auto& b) { return a.first == b.first; }),
+                  order.end());
+      // Back in action order
+      std::sort(order.begin(), order.end(),
+                [](const auto& a, const auto& b) { return a.second < b.second; });
+      for (std::size_t start = 0; start < order.size(); start += maxUiEventAudience)
+      {
+         auto     end = std::min(order.size(), start + maxUiEventAudience);
+         Audience who;
+         who.readers.reserve(end - start);
+         for (std::size_t i = start; i < end; ++i)
+            who.readers.push_back(AccountNumber{order[i].first});
+         Transact{}.emit().history().applied(who, appliedId);
+      }
    }
 
    // Asks the event indexer for the merkle root of the events and writes it
@@ -1397,8 +1435,7 @@ namespace SystemService
       for (auto act : trx.actions())
       {
          AccountNumber sender = act.sender();
-         if (sender != AccountNumber{} && appliedSenders.size() < maxUiEventAudience &&
-             std::ranges::find(appliedSenders, sender) == appliedSenders.end())
+         if (sender != AccountNumber{})
             appliedSenders.push_back(sender);
       }
 
