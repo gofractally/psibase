@@ -48,21 +48,25 @@ describe("an account whose name is too long to be spelled in its number", () => 
             const store = make();
             // (No page said whose it is: the plugin's push. The row is the sender's, read from the bytes.)
             const first = rowOf("aa01", noteOf(signed(LONG, 1), 1000), signed(LONG, 1));
-            expect(first.account).toBe(accountName(accountNumber(LONG)));
+            const text = accountName(accountNumber(LONG));
+            expect(first.account).toBe(text);
+            expect(first.actions.map((action) => action.sender)).toEqual([text]);
             await store.put(CHAIN, first);
-            expect(await store.list(CHAIN, LONG)).toEqual([{ ...first, account: LONG }]);
-            expect(await store.get(CHAIN, LONG, 1000, "aa01")).toEqual({ ...first, account: LONG });
-            // Read by the text of the number, it is the same account's; another long name's log is empty.
-            expect((await store.list(CHAIN, first.account)).map((row) => row.name)).toEqual(["aa01"]);
+            // (The sender in the bytes is this account's number: who asks by the name is handed the name there too.)
+            const byName = { ...first, account: LONG, actions: first.actions.map((action) => ({ ...action, sender: LONG })) };
+            expect(await store.list(CHAIN, LONG)).toEqual([byName]);
+            expect(await store.get(CHAIN, LONG, 1000, "aa01")).toEqual(byName);
+            // Read by the text of the number, it is the same account's, as it was filed; another long name's log is empty.
+            expect(await store.list(CHAIN, text)).toEqual([first]);
             expect(await store.list(CHAIN, OTHER)).toEqual([]);
             expect(await store.get(CHAIN, OTHER, 1000, "aa01")).toBeUndefined();
             // A row a page filed BY NAME (the sign-in pages say whose it is) is the same account's: one log, newest first.
             const second = rowOf("aa02", noteOf(signed(LONG, 2), 2000, LONG), signed(LONG, 2));
             expect(second.account).toBe(LONG);
             await store.put(CHAIN, second);
-            expect((await store.list(CHAIN, LONG)).map((row) => [row.name, row.account])).toEqual([
-                ["aa02", LONG],
-                ["aa01", LONG],
+            expect((await store.list(CHAIN, LONG)).map((row) => [row.name, row.account, row.actions[0]?.sender])).toEqual([
+                ["aa02", LONG, LONG],
+                ["aa01", LONG, LONG],
             ]);
             // The node's answer, folded later onto the first row, lands on that row and makes no second one.
             await store.put(CHAIN, { ...first, answer: { at: 1500, status: 200, level: "block", outcome: "ok" } });
@@ -74,6 +78,21 @@ describe("an account whose name is too long to be spelled in its number", () => 
             expect(await store.trim(CHAIN, LONG, 1)).toBe(1);
             expect((await store.list(CHAIN, LONG)).map((row) => row.name)).toEqual(["aa02"]);
         });
+    it("only the account asked by is spelled: another long-named sender in the same transaction stays the text of its number", async () => {
+        const tx = packTransaction(
+            [
+                { sender: LONG, service: "tokens", method: "transfer", data: Uint8Array.of(1) },
+                { sender: OTHER, service: "tokens", method: "transfer", data: Uint8Array.of(2) },
+                { sender: "alice", service: "tokens", method: "transfer", data: Uint8Array.of(3) },
+            ],
+            { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 },
+            [],
+        );
+        const sent = packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
+        const store = memorySigned();
+        await store.put(CHAIN, rowOf("cc01", noteOf(sent, 1000), sent));
+        expect((await store.list(CHAIN, LONG))[0]?.actions.map((action) => action.sender)).toEqual([LONG, accountName(accountNumber(OTHER)), "alice"]);
+    });
     for (const [where, make] of stores)
         it(`${where}: a short name's rows are where they were, and under no other key`, async () => {
             const store = make();

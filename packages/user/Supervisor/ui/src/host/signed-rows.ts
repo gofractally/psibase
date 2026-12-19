@@ -146,8 +146,17 @@ export const filedAs = (account: string): string => {
     return (number !== 0n && accountName(number)) || account;
 };
 
-/** A row as it is handed to whoever read it for `account`: under the name they asked by (it may have been filed under the text of the number). */
-const asked = (row: SignedRow, account: string): SignedRow => (row.account === account ? row : { ...row, account });
+/**
+ * A row as it is handed to whoever read it for `account`: under the name they asked by (it may have been filed under
+ * the text of the number), and with that name where an action's sender is the same number: the bytes hold the number,
+ * and who asked by a name that makes that number is who it is. (Nobody else's name is spelled: Accounts is not asked.)
+ */
+const asked = (row: SignedRow, account: string): SignedRow => {
+    const key = filedAs(account);
+    const spell = key !== account && row.actions.some((action) => action.sender === key);
+    if (row.account === account && !spell) return row;
+    return { ...row, account, ...(spell ? { actions: row.actions.map((action) => (action.sender === key ? { ...action, sender: account } : action)) } : {}) };
+};
 
 /** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
 export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
