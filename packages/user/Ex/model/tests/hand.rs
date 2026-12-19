@@ -5,10 +5,10 @@
 
 mod common;
 use common::{num, refused, result, row, run, state, t, transfers};
-use ex_model::check::{check_invariants, check_state};
+use ex_model::check::{check_invariants, check_state, check_step};
 use ex_model::fault::{Fault, Faults};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::{Address, Event, Pair, Ratio};
+use ex_model::{Address, Event, Model, Outcome, Pair, Ratio};
 use serde_json::Value;
 
 fn pool(v: &Value) -> [u128; 5] {
@@ -830,4 +830,393 @@ fn which_side_rule_4_finds_in_excess() {
             assert!(closed.is_empty(), "({base}, {quote}): {closed:?}");
         }
     }
+}
+
+/// `[shares, paidIn.base, paidIn.quote]` of an entry, after holding that it
+/// made no leg and returned nothing: `sold`, `bought`, `fee`, `levels` and
+/// `returned` are all 0.
+fn entered(v: &Value, step: usize) -> [u128; 3] {
+    let r = result(v, step);
+    assert_eq!(
+        [
+            num(&r["sold"]["base"]),
+            num(&r["sold"]["quote"]),
+            num(&r["bought"]["base"]),
+            num(&r["bought"]["quote"]),
+            num(&r["fee"]),
+            num(&r["levels"]),
+            num(&r["returned"]["base"]),
+            num(&r["returned"]["quote"])
+        ],
+        [0; 8],
+        "step {step}: {r}"
+    );
+    [
+        num(&r["shares"]),
+        num(&r["paidIn"]["base"]),
+        num(&r["paidIn"]["quote"]),
+    ]
+}
+
+fn said(v: &Value, step: usize) -> Vec<&str> {
+    v["steps"][step]["expect"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect()
+}
+
+/// Rule 4c on `proportion-enter-both-tokens`. After the buy and the sale
+/// the pool is 1,000,625,586 / 99,937,480,512 with pots of 1,250 and
+/// 62,481: its rows hold 1,000,626,836 and 99,937,542,993, on 1,000,000,000
+/// shares.
+/// 1,000,000 base asks for 1,000,000 * 99,937,542,993 / 1,000,626,836 =
+/// 99,874,937.79: 99,874,938 quote. 999,372 shares cost 999,998 + 2 base
+/// and 99,874,720 + 63 quote (each of the four parts rounded up); one share
+/// more costs 1,000,001 base. So 1,000,000 base and 99,874,783 quote are
+/// paid in: 155 quote atoms of the figure never leave carol's row.
+/// Then 250,000,000 quote, on rows of 1,001,626,836 and 100,037,417,776:
+/// 2,503,130.47, so 2,503,131 base; 2,501,562 shares cost 2,503,127 + 4
+/// base and 249,999,804 + 157 quote: 39 quote atoms of the GIVEN amount
+/// stay in dave's row.
+/// Market 2 (base token 2, quote token 1; 5,000,000,000 / 70,000,000, no
+/// pot): 1,000,000 of its quote asks for 71,428,571.43, so 71,428,572 of
+/// its base; a share costs one base atom and 0.014 quote, so 71,428,571
+/// shares: one atom of the figure stays. Then 1,000,000 of its base, on
+/// 5,071,428,571 / 71,000,000: 14,000.000001, so 14,001 of its quote.
+#[test]
+fn the_entry_in_proportion_from_either_token() {
+    let v = run("proportion-enter-both-tokens");
+    let m = state("proportion-enter-both-tokens", 3);
+    assert_eq!(
+        [
+            m.ledger.balance(&Address::pool(1), 1),
+            m.ledger.balance(&Address::pool(1), 2)
+        ],
+        [1_000_626_836, 99_937_542_993]
+    );
+    assert_eq!(entered(&v, 3), [999_372, 1_000_000, 99_874_783]);
+    // The two payments into the pool and the shares; the pool's figures said, and no trade.
+    assert_eq!(
+        transfers(&v, 3),
+        vec![
+            t("ex.carol.16.0", "ex.ex.18.1", 1, "1000000"),
+            t("ex.carol.16.0", "ex.ex.18.1", 2, "99874783"),
+            t("ex.ex.0.0", "ex.carol.16.0", 3, "999372")
+        ]
+    );
+    assert_eq!(said(&v, 3), ["poolChanged"]);
+    assert!(v["steps"][3]["expect"]["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["data"].get("t").is_none()));
+    // What carol held above the two amounts is where it was: of
+    // 10,000,000,000,000 of each, 1,000,000 and 99,874,783 are gone, though
+    // the bound was 200,000,000.
+    let m = state("proportion-enter-both-tokens", 4);
+    assert_eq!(
+        [
+            m.ledger.balance(&Address::spot("carol"), 1),
+            m.ledger.balance(&Address::spot("carol"), 2),
+            m.ledger.balance(&Address::spot("carol"), 3)
+        ],
+        [9_999_999_000_000, 9_999_900_125_217, 999_372]
+    );
+    assert_eq!(
+        [
+            m.ledger.balance(&Address::pool(1), 1),
+            m.ledger.balance(&Address::pool(1), 2)
+        ],
+        [1_001_626_836, 100_037_417_776]
+    );
+    assert_eq!(entered(&v, 4), [2_501_562, 2_503_131, 249_999_961]);
+    assert_eq!(
+        transfers(&v, 4),
+        vec![
+            t("ex.dave.16.0", "ex.ex.18.1", 1, "2503131"),
+            t("ex.dave.16.0", "ex.ex.18.1", 2, "249999961"),
+            t("ex.ex.0.0", "ex.dave.16.0", 3, "2501562")
+        ]
+    );
+    // The second market, from its own pool: its quote given, then its base.
+    assert_eq!(entered(&v, 6), [71_428_571, 71_428_571, 1_000_000]);
+    assert_eq!(entered(&v, 7), [1_000_000, 1_000_000, 14_001]);
+    assert_eq!(
+        transfers(&v, 7),
+        vec![
+            t("ex.carol.16.0", "ex.ex.18.2", 2, "1000000"),
+            t("ex.carol.16.0", "ex.ex.18.2", 1, "14001"),
+            t("ex.ex.0.0", "ex.carol.16.0", 4, "1000000")
+        ]
+    );
+}
+
+/// Rule 4c's bound and its refusals, typed (`proportion-enter-at-most`,
+/// `proportion-enter-refusals`). The usual market as created is 100 quote a
+/// base exactly: 1,000,000 base asks for 100,000,000 quote, and 1,000,000
+/// shares cost exactly the two. With the pots of the test above the figure
+/// is 99,874,938 for 1,000,000 base and then 2,503,131 for 250,000,000
+/// quote. 184,467,440,737,095,516 base is the most whose figure fits a u64
+/// (18,446,744,073,709,551,600).
+#[test]
+fn the_bound_and_the_refusals_of_the_entry_in_proportion() {
+    let v = run("proportion-enter-at-most");
+    assert_eq!(refused(&v, 1), "too much");
+    assert_eq!(entered(&v, 2), [1_000_000, 1_000_000, 100_000_000]);
+    assert_eq!(result(&v, 5), "99874938");
+    assert_eq!(refused(&v, 6), "too much");
+    assert_eq!(entered(&v, 7), [999_372, 1_000_000, 99_874_783]);
+    assert_eq!(result(&v, 8), "2503131");
+    assert_eq!(refused(&v, 9), "too much");
+    assert_eq!(entered(&v, 10), [2_501_562, 2_503_131, 249_999_961]);
+    assert_eq!(refused(&v, 11), "too much");
+
+    let v = run("proportion-enter-refusals");
+    let texts: Vec<&str> = (1..=15).map(|step| refused(&v, step)).collect();
+    assert_eq!(
+        texts,
+        [
+            // Whatever the rest; the token before the amount; the amount
+            // before the bound.
+            "no market",
+            "no market",
+            "not this market's token",
+            "not this market's token",
+            "not this market's token",
+            "zero amount",
+            "zero amount",
+            // Before the bound, which is nothing in the first.
+            "overflow",
+            "overflow",
+            // By erin, who holds nothing: the bound before the funds.
+            "too much",
+            "insufficient funds",
+            "too much",
+            "insufficient funds",
+            // frank holds 5,000,000 base and 99,999,999 quote.
+            "insufficient funds",
+            "insufficient funds",
+        ]
+    );
+    assert_eq!(entered(&v, 16), [999_999, 999_999, 99_999_900]);
+    assert_eq!(row(&v, "ex.frank.16.0", 1), "4000001");
+    assert_eq!(row(&v, "ex.frank.16.0", 2), "99");
+    assert_eq!(refused(&v, 17), "too few shares");
+}
+
+/// Rule 4c beside a level at the pool's own price (`proportion-enter-at-a-level`)
+/// and between atoms far apart (`proportion-enter-far-apart`): the figures
+/// are those of rule 4b's hand tests above (100,125,151 and 998,751 beside
+/// the ask; 99,875,026 and 1,001,252 beside the bid that cannot buy; one
+/// quote atom 43,339 base atoms, 7 of them 303,368).
+/// Far apart, on rows of 3,950,150,000 and 91,147 with pots of 150,000 and
+/// 7 on 4,000,000,000 shares: 263,331 shares cost 260,040 + 10 base and
+/// 6 + 1 quote; one more costs 8 quote. So 43,318 base atoms of the figure
+/// stay. Then 123,456,789,012 base on rows of 3,950,410,050 and 91,154:
+/// 2,848,711.9, so 2,848,712 quote; 125,014,746,539 shares cost
+/// 123,452,062,228 + 4,688,057 base and 2,848,461 + 251 quote, and one more
+/// costs 2,848,713 quote: 38,727 base atoms of the GIVEN amount stay.
+/// 200,000,000 quote on rows of 127,407,160,335 and 2,939,866 asks for
+/// 8,667,548,815,830.4, so 8,667,548,815,831 base.
+#[test]
+fn the_entry_in_proportion_at_a_level_and_far_apart() {
+    let v = run("proportion-enter-at-a-level");
+    assert_eq!(entered(&v, 3), [1_000_624, 1_000_000, 100_125_071]);
+    assert_eq!(entered(&v, 4), [999_374, 998_750, 99_999_993]);
+    assert_eq!(said(&v, 3), ["poolChanged"]);
+    assert_eq!(said(&v, 4), ["poolChanged"]);
+    assert_eq!(entered(&v, 11), [999_372, 1_000_000, 99_874_871]);
+    assert_eq!(said(&v, 11), ["poolChanged"]);
+    // From the quote side base is over by under an atom: rule 4 closes the
+    // bid that cannot buy (51 quote at 99.875) and makes no leg.
+    assert_eq!(entered(&v, 12), [1_000_624, 1_001_252, 99_999_993]);
+    assert_eq!(said(&v, 12), ["poolChanged", "levelChanged"]);
+    assert_eq!(
+        v["steps"][12]["expect"]["events"][1]["fields"],
+        serde_json::json!([1, 0, 799, -3, 1, "51", "1299", "177509084619991836", false])
+    );
+    // The four entries are those `proportion-at-a-level` makes by
+    // `enterPool` with the read's answers: the two pools end the same.
+    assert_eq!(
+        pool(&v),
+        [
+            1_004_628_084,
+            100_337_229_836,
+            1_258,
+            150_754,
+            1_003_999_994
+        ]
+    );
+    assert_eq!(pool(&v), pool(&run("proportion-at-a-level")));
+
+    let v = run("proportion-enter-far-apart");
+    assert_eq!(refused(&v, 3), "too much");
+    assert_eq!(refused(&v, 4), "too few shares");
+    assert_eq!(entered(&v, 5), [263_331, 260_050, 7]);
+    // 303,368 was the bound and the figure: 260,050 left bob's row.
+    let (before, after) = (
+        state("proportion-enter-far-apart", 5),
+        state("proportion-enter-far-apart", 6),
+    );
+    let bob = Address::spot("bob");
+    assert_eq!(
+        [
+            before.ledger.balance(&bob, 1) - after.ledger.balance(&bob, 1),
+            before.ledger.balance(&bob, 2) - after.ledger.balance(&bob, 2)
+        ],
+        [260_050, 7]
+    );
+    assert_eq!(
+        [
+            after.ledger.balance(&Address::pool(1), 1),
+            after.ledger.balance(&Address::pool(1), 2)
+        ],
+        [3_950_410_050, 91_154]
+    );
+    assert_eq!(
+        entered(&v, 6),
+        [125_014_746_539, 123_456_750_285, 2_848_712]
+    );
+    assert_eq!(
+        entered(&v, 7),
+        [8_776_931_314_126, 8_667_548_809_360, 200_000_000]
+    );
+    assert_eq!(refused(&v, 8), "insufficient funds");
+    assert_eq!(refused(&v, 9), "overflow");
+}
+
+/// THE STEP CHECK of rule 4c, line by line: an accepted entry
+/// (`proportion-enter-at-most`: 1,000,000 base, the figure 99,874,938 as the
+/// bound) passes; the same outcome under another question, a bent outcome
+/// and a bent state are each reported in the check's words.
+#[test]
+fn the_step_check_holds_an_entry_in_proportion_to_rule_4() {
+    let m = state("proportion-enter-at-most", 5);
+    let ask = |market: u32, token: u32, amount: u64, at_most: u64| Action::EnterInProportion {
+        market,
+        token,
+        amount,
+        at_most,
+    };
+    let good = ask(1, 1, 1_000_000, 99_874_938);
+    let (next, out) = m.step(2000, "carol", &good).unwrap();
+    check_invariants(&m, "carol", &good, &next, &out).unwrap();
+    let reported = |action: &Action, after: &Model, out: &Outcome, text: &str| {
+        let trouble = check_step(&m, "carol", action, after, out)
+            .expect_err(&format!("nothing reported; expected `{text}`"));
+        assert!(trouble.starts_with(text), "{trouble}; expected `{text}`");
+    };
+    // The same outcome, another question.
+    for (action, text) in [
+        (ask(9, 1, 1_000_000, 99_874_938), "4c: accepted for market 9"),
+        (ask(1, 3, 1_000_000, 99_874_938), "4c: accepted for token 3"),
+        (ask(1, 1, 0, 99_874_938), "4c: accepted for 0 of token 1"),
+        (
+            ask(1, 1, u64::MAX, u64::MAX),
+            "4c: accepted where the other token's amount does not fit",
+        ),
+        (
+            ask(1, 1, 1_000_000, 99_874_937),
+            "4c: accepted with 99874938 of the other token, over atMost 99874937",
+        ),
+        // More than carol holds.
+        (
+            ask(1, 1, 20_000_000_000_000, u64::MAX),
+            "4c: accepted where enterPool(20000000000000, 1997498752570148) is refused `insufficient funds`",
+        ),
+        // Twice the amount: another entry.
+        (
+            ask(1, 1, 2_000_000, u64::MAX),
+            "4c: the state is not the one enterPool(2000000, 199749876) leaves",
+        ),
+    ] {
+        reported(&action, &next, &out, text);
+    }
+    // A bent outcome.
+    let bent = |f: &dyn Fn(&mut Outcome)| {
+        let mut o = out.clone();
+        f(&mut o);
+        o
+    };
+    let result = |f: &dyn Fn(&mut ex_model::model::EnterResult)| {
+        bent(&|o| {
+            let Answer::Enter(r) = &mut o.result else {
+                panic!("no result")
+            };
+            f(r)
+        })
+    };
+    let traded = Event::Traded {
+        market: 1,
+        side: 0,
+        base: 1,
+        quote: 1,
+        fee: 0,
+        pool_base: 1,
+        levels: 0,
+        px: ex_model::math::Px::of_pool(1, 1),
+        time: 2000,
+        seq: 0,
+    };
+    for (o, text) in [
+        (bent(&|o| o.result = Answer::None), "4c: answered None"),
+        (result(&|r| r.sold.base = 1), "4c: a trade"),
+        (result(&|r| r.bought.quote = 1), "4c: a trade"),
+        (result(&|r| r.fee = 1), "4c: a trade"),
+        (result(&|r| r.levels = 1), "4c: a trade"),
+        (bent(&|o| o.events.push(traded.clone())), "4c: a trade"),
+        (bent(&|o| o.transfers[2].data.t = Some(7)), "4c: a trade"),
+        (
+            bent(&|o| o.events.clear()),
+            "4c: an entry that did not say the pool's figures",
+        ),
+        (
+            bent(&|o| o.transfers[0].memo = "Order filled".into()),
+            "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
+        ),
+        (
+            bent(&|o| o.events.push(Event::ConfigChanged { max_levels: 32 })),
+            "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
+        ),
+        (
+            result(&|r| r.shares += 1),
+            "4c: answered 999373 shares",
+        ),
+        (
+            result(&|r| r.paid_in.quote += 1),
+            "4c: answered 999372 shares, paid in Pair { base: 1000000, quote: 99874784 }",
+        ),
+        (
+            result(&|r| r.returned.quote = 155),
+            "4c: answered 999372 shares, paid in Pair { base: 1000000, quote: 99874783 }, returned Pair { base: 0, quote: 155 }",
+        ),
+    ] {
+        reported(&good, &next, &o, text);
+    }
+    // A bent state.
+    let state_of = |f: &dyn Fn(&mut Model)| {
+        let mut after = next.clone();
+        f(&mut after);
+        after
+    };
+    reported(
+        &good,
+        &state_of(&|a| a.trades_in_block += 1),
+        &out,
+        "4c: a trade",
+    );
+    reported(
+        &good,
+        &state_of(&|a| a.markets.get_mut(&1).unwrap().last = None),
+        &out,
+        "4c: a trade",
+    );
+    reported(
+        &good,
+        &state_of(&|a| a.next_order += 1),
+        &out,
+        "4c: the state is not the one enterPool(1000000, 99874938) leaves",
+    );
 }

@@ -138,6 +138,14 @@ pub fn proportion(market: u32, token: u32, amount: u64) -> Step {
         json!({ "market": market, "token": token, "amount": n(amount) }),
     )
 }
+/// Rule 4c: enters with `amount` of `token` and what goes with it of the
+/// market's other token, if that is at most `at_most`.
+pub fn enter_in(market: u32, token: u32, amount: u64, at_most: u64) -> Step {
+    (
+        "enterInProportion",
+        json!({ "market": market, "token": token, "amount": n(amount), "atMost": n(at_most) }),
+    )
+}
 pub fn exit(market: u32, shares: u64, least: (u64, u64)) -> Step {
     (
         "exitPool",
@@ -203,6 +211,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(takes());
     out.extend(pools());
     out.extend(proportions());
+    out.extend(entries_in_proportion());
     out.extend(edges());
     out.extend(adversarial());
     // Stage 2 (vectors-2.md): the families of the sub-stages built.
@@ -768,6 +777,94 @@ fn proportions() -> Vec<(String, Value)> {
             .step("bob", enter(1, 123_456_789_012, 2_848_712, 0))
             .step("erin", proportion(1, 2, 400_000_000_000_000))
             .step("erin", proportion(1, 2, 430_000_000_000_000))
+            .done(),
+    ]
+}
+
+/// Rule 4c. Each state is one of the `proportion-` vectors' (rule 4b), so
+/// the amount of the other token that an entry here takes is the answer
+/// the read gives there; `tests/hand.rs` holds the figures.
+fn entries_in_proportion() -> Vec<(String, Value)> {
+    const ANY: u64 = u64::MAX;
+    vec![
+        vec("proportion-enter-both-tokens", &["4c", "4b", "4", "TS A1"], "Rule 4c, `enterInProportion(market, token, amount, atMost)`: rule 4's entry of `amount` of one token and of rule 4b's figure for it of the other, `ceil(amount * other row / token row)` on the pool's rows (reserve plus fee pot), where that is at most `atMost`. After a buy and a sell both pots hold something. The BASE is the given token (carol: 1,000,000 base with at most 200,000,000 quote; the figure is 99,874,938), then the QUOTE (dave: 250,000,000 quote with at most 3,000,000 base; the figure is 2,503,131). Neither sells anything although `atMost` is well over the figure: `sold`, `bought`, `fee` and `levels` are 0, `returned` is nothing, no `traded` is sent, and the three transfers (the two payments into the pool, the shares) name no trade. `paidIn` is what left the sender's row: what the whole shares cost, at most the two amounts; all the sender held besides is where it was (`final.rows`). A second market on the same two tokens the other way round (base 2, quote 1) is entered from its own pool, by either token, with no bound at all (`atMost` 2^64 - 1 is no amount anybody holds: it is a bound, not a payment).")
+            .usual()
+            .step("bob", take(1, BUY, 1_000_000, p(801), 0))
+            .step("bob", take(1, SELL, 3_000_000, p(799), 0))
+            .step("carol", enter_in(1, 1, 1_000_000, 200_000_000))
+            .step("dave", enter_in(1, 2, 250_000_000, 3_000_000))
+            .step("alice", create(2, 1, 5_000_000_000, 70_000_000, 3000))
+            .step("dave", enter_in(2, 1, 1_000_000, ANY))
+            .step("carol", enter_in(2, 2, 1_000_000, ANY))
+            .done(),
+        vec("proportion-enter-at-most", &["4c", "4b"], "Rule 4c's bound: `atMost` equal to rule 4b's figure is accepted, one atom under it is `too much`. FIRST where the proportion is exact (the usual market as created, 100 quote a base): 1,000,000 base asks for 100,000,000 quote exactly; 99,999,999 is `too much`, 100,000,000 enters, and both amounts are paid in whole. THEN, with something in both pots, where it is not: the read answers 99,874,938 (rounded up) for 1,000,000 base; 99,874,937 is `too much`, 99,874,938 enters. From the quote side the same: the read answers 2,503,131 base for 250,000,000 quote; 2,503,130 is `too much`, 2,503,131 enters. A bound of nothing is `too much` whatever the amount. A refused entry changes nothing.")
+            .usual()
+            .step("carol", enter_in(1, 1, 1_000_000, 99_999_999))
+            .step("carol", enter_in(1, 1, 1_000_000, 100_000_000))
+            .step("bob", take(1, BUY, 1_000_000, p(801), 0))
+            .step("bob", take(1, SELL, 3_000_000, p(799), 0))
+            .step("erin", proportion(1, 1, 1_000_000))
+            .step("carol", enter_in(1, 1, 1_000_000, 99_874_937))
+            .step("carol", enter_in(1, 1, 1_000_000, 99_874_938))
+            .step("erin", proportion(1, 2, 250_000_000))
+            .step("dave", enter_in(1, 2, 250_000_000, 2_503_130))
+            .step("dave", enter_in(1, 2, 250_000_000, 2_503_131))
+            .step("dave", enter_in(1, 2, 1, 0))
+            .done(),
+        vec("proportion-enter-refusals", &["4c", "4b", "4", "E2"], "Rule 4c's refusals, in their order. Rule 4b's first, as the read gives them: `no market` (whatever the rest); `not this market's token` (a token that does not exist; the market's own share token) before the amount is looked at; `zero amount` before `atMost` is; `overflow` when the other token's amount does not fit a u64, before `atMost` is looked at. Then `too much`, by an account that holds nothing (erin): the bound is tested before the funds. Then rule 4's own, with the two amounts: `insufficient funds` where the sender lacks either (erin, nothing; frank, who holds 5,000,000 base and 99,999,999 quote: 1,000,000 base asks for 100,000,000 quote, one atom more than he holds, and 5,000,001 base is more than he holds). What the sender must hold is the two amounts, never `atMost`: with a bound of 2^64 - 1 frank enters 999,999 base and 99,999,900 quote. `too few shares`: one quote atom asks for one base atom, and one share costs 100 quote atoms.")
+            .usual()
+            .fund("frank", 1, 5_000_000)
+            .fund("frank", 2, 99_999_999)
+            .step("erin", enter_in(9, 9, 0, 0))
+            .step("erin", enter_in(9, 1, 5, ANY))
+            .step("erin", enter_in(1, 9, 0, 0))
+            .step("erin", enter_in(1, 3, 0, 0))
+            .step("erin", enter_in(1, 3, 1000, ANY))
+            .step("erin", enter_in(1, 1, 0, 0))
+            .step("erin", enter_in(1, 2, 0, ANY))
+            .step("erin", enter_in(1, 1, u64::MAX, 0))
+            .step("erin", enter_in(1, 1, 184_467_440_737_095_517, ANY))
+            .step("erin", enter_in(1, 1, 184_467_440_737_095_516, 18_446_744_073_709_551_599))
+            .step("erin", enter_in(1, 1, 184_467_440_737_095_516, 18_446_744_073_709_551_600))
+            .step("erin", enter_in(1, 1, 1_000_000, 99_999_999))
+            .step("erin", enter_in(1, 1, 1_000_000, 100_000_000))
+            .step("frank", enter_in(1, 1, 1_000_000, ANY))
+            .step("frank", enter_in(1, 1, 5_000_001, ANY))
+            .step("frank", enter_in(1, 1, 999_999, ANY))
+            .step("bob", enter_in(1, 2, 1, ANY))
+            .done(),
+        vec("proportion-enter-at-a-level", &["4c", "4", "TS G1"], "Rule 4c where a level rests at the pool's own price, on either side (the states of `proportion-at-a-level`). FIRST an ask of 2,000,000 at 100.125 that a buy has walked the pool up to and partly filled: an entry from the base side (1,000,000 base; the figure is 100,125,151 quote) and one from the quote side (100,000,000 quote; 998,751 base) make no leg and do not touch the ask. THEN the pool is sold down to 99.875, where a bid is left that cannot buy one atom (TS G1: 51 quote) above a bid of 1,000 at 99.75. From the base side (the figure is 99,875,026 quote) nothing of the book is touched. From the quote side the figure, 1,001,252 base, is over by under an atom of BASE, so rule 4 looks at the bids: it closes the bid that cannot buy and passes it over (one `levelChanged`, closed), as `enterPool` with the same two amounts does, and still makes no leg: `sold`, `bought`, `fee` and `levels` are 0 and nothing is on the tape.")
+            .usual()
+            .step("bob", post(1, SELL, 2_000_000, p(801)))
+            .step("carol", take(1, BUY, 1_500_000, p(801), 0))
+            .step("dave", enter_in(1, 1, 1_000_000, ANY))
+            .step("dave", enter_in(1, 2, 100_000_000, 1_000_000))
+            .step("carol", take(1, SELL, 5_000_000, p(799), 0))
+            .step("bob", post(1, BUY, 13, p(799)))
+            .step("dave", post(1, BUY, 13, p(799)))
+            .step("bob", post(1, BUY, 1000, p(798)))
+            .step("carol", take(1, SELL, 25, p(799), 25))
+            .step("dave", cancel(3))
+            .step("dave", enter_in(1, 1, 1_000_000, 100_000_000))
+            .step("dave", enter_in(1, 2, 100_000_000, 1_001_252))
+            .done(),
+        vec("proportion-enter-far-apart", &["4c", "4", "N6"], "Rule 4c between tokens of very different atoms (the market of `proportion-far-apart`): base of precision 8, quote of precision 0, fee 3,000 ppm; after a buy and a sell the pots hold 150,000 base atoms and 7 quote atoms, and one quote atom is worth some 43,339 base atoms. One quote atom with at most 43,338 base atoms is `too much`; with 43,339 the two are in proportion and still buy no whole share while a pot holds something: rule 4's own `too few shares`. 7 quote atoms with at most exactly the figure, 303,368 base atoms: 263,331 shares for 260,050 base atoms and the 7; the 43,318 base atoms the shares do not cost never leave the sender's row. From the other side 123,456,789,012 base atoms with at most 3,000,000 quote atoms (the figure is 2,848,712). An entry several thousand times the pool, 200,000,000 quote atoms with no bound. Near the top: 400,000,000,000,000 quote atoms ask for more base than the sender holds (`insufficient funds`), 430,000,000,000,000 for more than a u64 (`overflow`).")
+            .token(1, 8)
+            .token(2, 0)
+            .fund("alice", 1, RICH)
+            .fund("alice", 2, RICH)
+            .fund("bob", 1, RICH)
+            .fund("bob", 2, RICH)
+            .step("alice", create(1, 2, 4_000_000_000, 90_000, 3000))
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .step("bob", take(1, SELL, 50_000_000, ANY_SELL, 0))
+            .step("bob", enter_in(1, 2, 1, 43_338))
+            .step("bob", enter_in(1, 2, 1, 43_339))
+            .step("bob", enter_in(1, 2, 7, 303_368))
+            .step("bob", enter_in(1, 1, 123_456_789_012, 3_000_000))
+            .step("bob", enter_in(1, 2, 200_000_000, ANY))
+            .step("bob", enter_in(1, 2, 400_000_000_000_000, ANY))
+            .step("bob", enter_in(1, 2, 430_000_000_000_000, ANY))
             .done(),
     ]
 }

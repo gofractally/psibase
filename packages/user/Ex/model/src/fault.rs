@@ -99,6 +99,15 @@ faults! {
     ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
     ClockTwice = "proportion", "an action's clock step is made again in the instant of an earlier one, as if an hour had passed: an entry that follows a poke in the same block charges the interest a second time, and the answer of the read between them is no longer exact";
     ProportionHeld = "hold", "K1a: the read inProportion is stopped while a weakest position is not inside";
+    // Rule 4c, `enterInProportion`.
+    EnterProportionTakesAtMost = "proportion-enter", "enterInProportion enters with atMost of the other token instead of the proportion (the leg rule 4 then makes is refused)";
+    EnterProportionSells = "proportion-enter", "enterInProportion enters with atMost and sells the excess as enterPool would";
+    EnterProportionRoundsDown = "proportion-enter", "enterInProportion's other amount rounded down";
+    EnterProportionSidesSwapped = "proportion-enter", "enterInProportion's other amount taken from the pool's two rows swapped";
+    EnterProportionOrderSwapped = "proportion-enter", "enterInProportion enters each of its two amounts on the other token's side";
+    EnterProportionAtMostIgnored = "proportion-enter", "atMost of enterInProportion not tested";
+    EnterProportionReturnedKept = "proportion-enter", "enterInProportion answers rule 4's `returned` instead of nothing";
+    EnterProportionLegNotRefused = "", "enterInProportion does not refuse a leg (with EnterProportionTakesAtMost: a silent sale)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";

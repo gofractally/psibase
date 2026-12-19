@@ -139,6 +139,14 @@ pub enum Action {
         token: u32,
         amount: u64,
     },
+    /// Rule 4c: rule 4's entry of `amount` of `token` and of rule 4b's
+    /// figure for it of the market's other token, if that is at most `at_most`.
+    EnterInProportion {
+        market: u32,
+        token: u32,
+        amount: u64,
+        at_most: u64,
+    },
     ExitPool {
         market: u32,
         shares: u64,
@@ -606,7 +614,13 @@ impl Model {
     /// no conversion leg: they are in proportion, or the answer is over by
     /// less than one atom, which pays for no leg.
     pub fn in_proportion(&self, market: u32, token: u32, amount: u64) -> Result<u64, String> {
-        let f = self.faults;
+        self.proportion(self.faults, market, token, amount)
+    }
+
+    /// Rule 4b's checks and its figure, for the read and for rule 4c's
+    /// entry: ONE function. `f`: the planted faults it is asked with (rule
+    /// 4c plants its own two of the figure in its own call only).
+    fn proportion(&self, f: Faults, market: u32, token: u32, amount: u64) -> Result<u64, String> {
         let Some(asked) = self.markets.get(&market) else {
             return no("no market");
         };
@@ -823,6 +837,14 @@ impl Run {
                 }
                 Ok(Answer::Amount(said))
             }
+            Action::EnterInProportion {
+                market,
+                token,
+                amount,
+                at_most,
+            } => self
+                .enter_in_proportion(*market, *token, *amount, *at_most)
+                .map(Answer::Enter),
             Action::ExitPool {
                 market,
                 shares,
@@ -2304,6 +2326,66 @@ impl Run {
         }
         self.m.ledger.mint(m.share_token, sh);
         self.send(m.share_token, Address::issuer(), me, sh, data)?;
+        Ok(out)
+    }
+
+    // Rule 4c (this tree's number, as 4b is): rule 4's entry of `amount` of
+    // one token and of rule 4b's figure for it of the other. It takes the
+    // proportion itself, sells nothing and makes no leg.
+    fn enter_in_proportion(
+        &mut self,
+        mk: u32,
+        token: u32,
+        amount: u64,
+        at_most: u64,
+    ) -> R<EnterResult> {
+        let f = self.f();
+        // 1, 2. Rule 4b's checks in their order and its figure, by its own
+        // function, on the rows as they stand.
+        // PLANTED: the figure's two faults, in this action's call only.
+        let mut read = f;
+        if f.has(Fault::EnterProportionRoundsDown) {
+            read = read.with(Fault::ProportionRoundsDown);
+        }
+        if f.has(Fault::EnterProportionSidesSwapped) {
+            read = read.with(Fault::ProportionSidesSwapped);
+        }
+        let other = self.m.proportion(read, mk, token, amount)?;
+        // 3. Not more of the other token than the sender allows.
+        if other > at_most && !f.has(Fault::EnterProportionAtMostIgnored) {
+            return no("too much");
+        }
+        // PLANTED: the bound itself is entered with.
+        let sells = f.has(Fault::EnterProportionSells);
+        let other = if sells || f.has(Fault::EnterProportionTakesAtMost) {
+            at_most
+        } else {
+            other
+        };
+        // 4. Rule 4's entry of exactly the two, each on its own side.
+        let from_base =
+            (token == self.m.markets[&mk].base) != f.has(Fault::EnterProportionOrderSwapped);
+        let (base, quote) = if from_base {
+            (amount, other)
+        } else {
+            (other, amount)
+        };
+        let mut out = self.enter(mk, base, quote, 0)?;
+        // THE RULE'S OWN PROMISE: no leg. Rule 4b's figure leaves rule 4 no
+        // leg that fits; if rule 4 made one all the same, the action fails.
+        // It never sells silently.
+        let leg = out.sold != Pair::default()
+            || out.bought != Pair::default()
+            || out.fee != 0
+            || out.levels != 0
+            || self.traded.is_some();
+        if leg && !sells && !f.has(Fault::EnterProportionLegNotRefused) {
+            return no("fault: leg");
+        }
+        // Nothing was taken beyond `paid_in`, so nothing is returned.
+        if !f.has(Fault::EnterProportionReturnedKept) {
+            out.returned = Pair::default();
+        }
         Ok(out)
     }
 

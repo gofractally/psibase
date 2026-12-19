@@ -899,7 +899,9 @@ impl Run {
                 }
                 self.clock_step(o.market).err().map(Err)
             }
-            Action::EnterPool { market, .. } => {
+            // Rule 4c's entry (the merge of claude/exchange at ccd3b134ea): as
+            // `enterPool`, the clock step first.
+            Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. } => {
                 if !known(self, market) {
                     return None;
                 }
@@ -958,7 +960,10 @@ impl Run {
                 self.x2.params.push(*id);
                 self.x2.clock.push(*id);
             }
-            (Action::EnterPool { market, .. }, Answer::Enter(r)) => {
+            (
+                Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. },
+                Answer::Enter(r),
+            ) => {
                 // 4n: new money nets first.
                 let n = self.slice(*market, Some(r.shares))?;
                 if n > 0 && self.f().has(Fault::EntrantMintedTwice) {

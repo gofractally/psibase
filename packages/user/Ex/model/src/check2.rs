@@ -1477,7 +1477,9 @@ pub fn check_step(
             after.s2.markets.get(&id),
         ) {
             let minted = match (&out.result, action) {
-                (Answer::Enter(r), Action::EnterPool { .. }) => r.shares,
+                (Answer::Enter(r), Action::EnterPool { .. } | Action::EnterInProportion { .. }) => {
+                    r.shares
+                }
                 _ => 0,
             };
             let left = b.t as u128 + minted as u128 - a.t as u128;

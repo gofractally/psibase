@@ -25,6 +25,10 @@ pub const CROSS: &str = "would cross";
 pub const NOTHING: &str = "nothing done";
 pub const NO_MARKET: &str = "no market";
 pub const NOT_ITS_TOKEN: &str = "not this market's token";
+/// Rule 4c: the other token's amount is over the sender's bound.
+pub const TOO_MUCH: &str = "too much";
+/// Rule 4c's own promise: its entry would have traded.
+pub const LEG: &str = "fault: leg";
 pub const MARGIN: &str = "margin not open";
 
 /// The kinds of `ex`'s rows in the token service, and their terms.
@@ -1811,6 +1815,25 @@ impl<'a, W: World> Act<'a, W> {
         Ok(out)
     }
 
+    /// Rule 4c, its last two steps: rule 4's entry of EXACTLY these two
+    /// amounts, which must make NO LEG. Where rule 4's conversion made one
+    /// all the same (anything sold or bought, a fee, a level traded with, a
+    /// trade for the tape) the action fails `fault: leg`: it never sells
+    /// silently. `returned` is nothing: no more was taken than was paid in.
+    pub fn enter_with_no_leg(&mut self, base: u64, quote: u64) -> R<EnterOut> {
+        let mut out = self.enter(base, quote, 0)?;
+        if out.sold != (0, 0)
+            || out.bought != (0, 0)
+            || out.fee != 0
+            || out.levels != 0
+            || self.tape.is_some()
+        {
+            return Err(LEG);
+        }
+        out.returned = (0, 0);
+        Ok(out)
+    }
+
     /// Rule 5, after `insufficient shares`.
     pub fn exit(&mut self, shares: u64, at_least: (u64, u64)) -> R<(u64, u64)> {
         let (x, y, fx, fy, t) = (self.p.x, self.p.y, self.p.fx, self.p.fy, self.p.t);
@@ -1913,6 +1936,37 @@ pub fn in_proportion<W: World>(w: &mut W, market: u32, token: u32, amount: u64) 
     let m = w.market(market).ok_or(NO_MARKET)?;
     let p = w.pool(market).ok_or(NO_MARKET)?;
     proportion(&m, &p, token, amount)
+}
+
+/// Rule 4c: rule 4's entry of `amount` of `token` and of rule 4b's figure
+/// for it of the market's other token, where that figure is at most
+/// `at_most`. It takes the proportion itself, on the rows in hand: the
+/// figure is [`proportion`]'s (rule 4b's own function), the entry
+/// [`Act::enter`]'s (rule 4's). The refusals in their order: `no market`,
+/// `not this market's token`, `zero amount`, `overflow`, `too much`; then
+/// rule 4's with the two amounts. Nothing is sold: [`Act::enter_with_no_leg`].
+pub fn enter_in_proportion<W: World>(
+    w: &mut W,
+    market: u32,
+    token: u32,
+    amount: u64,
+    at_most: u64,
+) -> R<EnterOut> {
+    let mut act = Act::new(w, market)?;
+    // (Stage 2, not built: what the action does first of its own, its clock
+    // step and its covers, comes HERE, so that the figure is taken after it.)
+    let other = proportion(&act.m, &act.p, token, amount)?;
+    if other > at_most {
+        return Err(TOO_MUCH);
+    }
+    let (base, quote) = if token == act.m.base {
+        (amount, other)
+    } else {
+        (other, amount)
+    };
+    let out = act.enter_with_no_leg(base, quote)?;
+    act.done()?;
+    Ok(out)
 }
 
 /// Rule 5.

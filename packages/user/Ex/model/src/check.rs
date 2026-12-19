@@ -3,9 +3,10 @@
 //! no spot row debited outside its owner's action. A driver calls
 //! `check_invariants` after every step.
 
+use crate::fault::Faults;
 use crate::ledger::{kind, Address, EX};
 use crate::math::*;
-use crate::model::{Action, Model, Outcome};
+use crate::model::{Action, Answer, Event, Model, Outcome};
 use crate::wide::w;
 use std::collections::BTreeSet;
 
@@ -183,6 +184,22 @@ pub fn check_step(
     {
         return fail("4b: a read changed something, sent a transfer or an event".into());
     }
+    // Rule 4c is rule 4's entry of the two amounts, and no trade.
+    if let Action::EnterInProportion {
+        market,
+        token,
+        amount,
+        at_most,
+    } = action
+    {
+        entered_in_proportion(
+            before,
+            sender,
+            (*market, *token, *amount, *at_most),
+            after,
+            out,
+        )?;
+    }
     // I6: no row of another market changes.
     let mut touched = BTreeSet::new();
     for (id, mk) in &after.markets {
@@ -210,6 +227,7 @@ pub fn check_step(
     }
     let named = match action {
         Action::EnterPool { market, .. }
+        | Action::EnterInProportion { market, .. }
         | Action::ExitPool { market, .. }
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
@@ -251,6 +269,124 @@ pub fn check_step(
         }
     }
     crate::check2::check_step(before, sender, action, after, out, named)
+}
+
+/// Rule 4c, of one ACCEPTED `enterInProportion(market, token, amount,
+/// at_most)`. The other token's amount is worked out here, from the token
+/// service's rows of the pool and by this function's own arithmetic (a u64
+/// times a u64 is exact in a u128): `ceil(amount * O / G)`. Then:
+/// it is not over `at_most`; nothing of the action is a trade; and the
+/// state, the transfers and the events are those of rule 4's `enterPool`
+/// with the two amounts, each on its own side, as the rules with NO fault
+/// planted make it.
+fn entered_in_proportion(
+    before: &Model,
+    sender: &str,
+    (market, token, amount, at_most): (u32, u32, u64, u64),
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
+    let Some(mk) = before.markets.get(&market) else {
+        return fail(format!("4c: accepted for market {market}, which is none"));
+    };
+    let other_token = if token == mk.base {
+        mk.quote
+    } else if token == mk.quote {
+        mk.base
+    } else {
+        return fail(format!(
+            "4c: accepted for token {token}, which is not market {market}'s"
+        ));
+    };
+    let pool = Address::pool(market);
+    let (g, o) = (
+        before.ledger.balance(&pool, token) as u128,
+        before.ledger.balance(&pool, other_token) as u128,
+    );
+    if amount == 0 || g == 0 {
+        return fail(format!(
+            "4c: accepted for {amount} of token {token}, of which the pool holds {g}"
+        ));
+    }
+    let Ok(other) = u64::try_from((amount as u128 * o).div_ceil(g)) else {
+        return fail("4c: accepted where the other token's amount does not fit a u64".into());
+    };
+    if other > at_most {
+        return fail(format!(
+            "4c: accepted with {other} of the other token, over atMost {at_most}"
+        ));
+    }
+    let Answer::Enter(r) = &out.result else {
+        return fail(format!("4c: answered {:?}", out.result));
+    };
+    // No trade: no leg in the result, nothing on the tape, no transfer that
+    // names one, the block's count of trades and the last price as they were.
+    if r.sold != Pair::default()
+        || r.bought != Pair::default()
+        || r.fee != 0
+        || r.levels != 0
+        || out.events.iter().any(|e| matches!(e, Event::Traded { .. }))
+        || out.transfers.iter().any(|t| t.data.t.is_some())
+        || after.trades_in_block != before.trades_in_block
+        || after.markets.get(&market).map(|m| m.last) != Some(mk.last)
+    {
+        return fail(format!(
+            "4c: a trade: sold {:?}, bought {:?}, fee {}, levels {}",
+            r.sold, r.bought, r.fee, r.levels
+        ));
+    }
+    // Rule 4's entry of exactly the two. (The time is only in the events:
+    // the entry's own `poolChanged` has it.)
+    let Some(time) = out.events.iter().find_map(|e| match e {
+        Event::PoolChanged { time, .. } => Some(*time),
+        _ => None,
+    }) else {
+        return fail("4c: an entry that did not say the pool's figures".into());
+    };
+    let (base, quote) = if token == mk.base {
+        (amount, other)
+    } else {
+        (other, amount)
+    };
+    let mut plain = before.clone();
+    plain.faults = Faults::NONE;
+    let entry = Action::EnterPool {
+        market,
+        base,
+        quote,
+        at_least: 0,
+    };
+    let (mut want, by_rule_4) = match plain.step(time, sender, &entry) {
+        Ok(done) => done,
+        Err(text) => {
+            return fail(format!(
+                "4c: accepted where enterPool({base}, {quote}) is refused `{text}`"
+            ))
+        }
+    };
+    want.faults = after.faults;
+    if want != *after {
+        return fail(format!(
+            "4c: the state is not the one enterPool({base}, {quote}) leaves"
+        ));
+    }
+    if by_rule_4.transfers != out.transfers || by_rule_4.events != out.events {
+        return fail(format!(
+            "4c: the transfers or the events are not those of enterPool({base}, {quote})"
+        ));
+    }
+    let Answer::Enter(e) = &by_rule_4.result else {
+        return fail("4c: enterPool has no result".into());
+    };
+    // The answer: rule 4's shares and what it took; nothing was taken beyond
+    // that, so nothing is returned.
+    if (r.shares, r.paid_in) != (e.shares, e.paid_in) || r.returned != Pair::default() {
+        return fail(format!(
+            "4c: answered {} shares, paid in {:?}, returned {:?}; enterPool({base}, {quote}) mints {} for {:?}",
+            r.shares, r.paid_in, r.returned, e.shares, e.paid_in
+        ));
+    }
+    Ok(())
 }
 
 /// Everything, after one accepted step.
