@@ -331,13 +331,20 @@ pub fn packed_member(member: &Member) -> Result<PackedMember> {
 
 /// THE RULE OF A NEW SHARED ACCOUNT'S NAME, as the services enforce it on
 /// `auth-multi::newAccount` -> `accounts::newAccount` (the sender there is
-/// a service, and the name is not preapproved): what auth-delg's plugin
-/// says of `auth-delg::newAccount`, for the same reasons
-/// (packages/system/AuthDelegate/client-plugin, `name_rule`).
+/// a service, and the name is not preapproved): a name of 8 characters at
+/// least and 24 at most, of these characters, not `x-...`
+/// (packages/system/Accounts/service-rs, `create_account`).
+///
+/// ONE THING OF THAT RULE IS NO FACT OF THIS LIST: `newAccount` takes the
+/// account's NUMBER, and `accounts` makes the account by the text of that
+/// number, so a name its number does not give back (a hashed name: `#...`,
+/// "invalid account name" there) cannot be made this way, whatever its
+/// length. `new_account_args` refuses it before anything is sent
+/// ([`name_is_given_back`]). Most names of 11 characters or more are such.
 pub fn name_rule() -> NameRule {
     NameRule {
         min: 8,
-        max: 10,
+        max: 24,
         allowed: "abcdefghijklmnopqrstuvwxyz0123456789-".to_string(),
         firstLetter: false,
         lastHyphen: false,
@@ -358,6 +365,14 @@ pub fn name_fits(rule: &NameRule, name: &str) -> bool {
         && (rule.lastHyphen || !name.ends_with('-'))
         && (rule.doubleHyphen || !name.contains("--"))
         && (!rule.digit || name.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether the number of the account `name` gives the name back: what
+/// `accounts::newAccount(number)` can make. (A hashed name is kept whole
+/// only by `accounts::newNamed`, which `auth-multi::newAccount` does not
+/// call.)
+pub fn name_is_given_back(name: &str) -> bool {
+    account(name).is_ok_and(|number| number.to_string() == name)
 }
 
 /// One person a new account invites, as `newAccount` takes it.
@@ -381,6 +396,11 @@ pub fn new_account_args(
     if !name_fits(&name_rule(), name) {
         return Err(Error::new(format!(
             "{name:?} cannot be a new account's name"
+        )));
+    }
+    if !name_is_given_back(name) {
+        return Err(Error::new(format!(
+            "A shared account cannot be named {name} yet. Try a shorter or simpler name."
         )));
     }
     let mut packed: Vec<PackedInvited> = Vec::new();

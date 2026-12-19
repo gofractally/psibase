@@ -622,3 +622,48 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
         "Send approved proposal 7"
     );
 }
+
+/// THE NAME OF A NEW SHARED ACCOUNT, as the services enforce it
+/// (gofractally/psibase#2718 item 8). `auth-multi::newAccount(name, ..)`
+/// takes the account's NUMBER and makes it by `accounts::newAccount(name,
+/// auth-multi, RequireNew)` (packages/system/MultiAuth/service/src/lib.rs),
+/// where the name is the text of that number
+/// (packages/system/Accounts/service-rs/src/lib.rs, `newAccount` and
+/// `create_account`): a name of up to 24 characters whose number gives it
+/// back, of 8 characters or more, not `x-...`. A name whose number does NOT
+/// give it back (a hashed one) is "invalid account name" there, whatever
+/// its length: it is refused here before anything is sent.
+#[test]
+fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
+    let made = |name: &str| new_account_args("alice", name, 1, 1, &[]);
+    type NewAccount = (AccountNumber, u8, u8, Vec<PackedInvited>);
+    // The length is the one of a name: 24, not 10.
+    assert_eq!(name_rule().max, 24);
+    // A name of more than 10 characters that its number gives back is made, by that number.
+    for good in [
+        "ourteam12",
+        "teamaccount",
+        "shared-team",
+        "ourteam2026",
+        "1ourteam",
+    ] {
+        let (number, ..) = psio::from_pssz::<NewAccount>(&made(good).unwrap()).unwrap();
+        assert_eq!(number, name(good), "{good}");
+    }
+    // A name its number does not give back is not sent: of 9 characters, of 24, and one a person would choose.
+    for hashed in ["tkbznonku", "our-team-of-2026-treasur", "acme-treasury"] {
+        assert_eq!(
+            made(hashed).unwrap_err().text(),
+            format!(
+                "A shared account cannot be named {hashed} yet. Try a shorter or simpler name."
+            ),
+        );
+    }
+    // What the services refuse of any name is refused as before: under 8 characters, x-, 25 characters.
+    for bad in ["ourteam", "x-ourteam1", "a234567890123456789012345"] {
+        assert_eq!(
+            made(bad).unwrap_err().text(),
+            format!("{bad:?} cannot be a new account's name"),
+        );
+    }
+}
