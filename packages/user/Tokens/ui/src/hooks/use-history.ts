@@ -47,6 +47,17 @@ export const activityPageOf = (said: unknown) => {
     });
 };
 
+/**
+ * What the plugin answers of EVERY transfer of a token, for its issuer:
+ * a page of them, or `kept` false where the token keeps no record of its
+ * transfers (which is a state of the token, not a failure: the page is
+ * then empty and nothing was asked of the node).
+ */
+export const tokenHistoryOf = (said: unknown) => {
+    const answer = z.object({ kept: z.boolean(), rows: z.unknown() }).parse(said);
+    return { kept: answer.kept, ...activityPageOf(answer.rows) };
+};
+
 const fetchPage = async (user: string, tokenId: number, after: string) => {
     const page = activityPageOf(
         await callWalletAs(user, "history", {

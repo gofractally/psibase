@@ -51,6 +51,19 @@ mod service {
     fn number<T: std::str::FromStr>(q: &HashMap<String, String>, name: &str) -> Option<T> {
         q.get(name).and_then(|s| s.parse().ok())
     }
+    /// A transfer as this test service writes it.
+    fn transfer_json(t: &r_tokens::TransferRecord) -> serde_json::Value {
+        let address = |a: &psibase::services::tokens::Address| {
+            serde_json::json!({
+                "trustee": a.trustee.to_string(), "beneficiary": a.beneficiary.to_string(),
+                "kind": a.kind.0, "tag": a.tag.0.to_string(),
+            })
+        };
+        serde_json::json!({
+            "seq": t.seq.0.to_string(), "token": t.token_id, "from": address(&t.from), "to": address(&t.to),
+            "amount": t.amount, "flags": t.flags.0, "by": t.by.to_string(), "memo": t.memo, "data": t.data,
+        })
+    }
 
     #[action]
     #[allow(unused_variables)]
@@ -87,14 +100,37 @@ mod service {
                     .collect();
                 serde_json::json!({ "rows": rows, "more": page.more }).to_string()
             }
-            "/events" => r_tokens::Wrapper::call().eventsOf(
-                trustee,
-                number(&q, "token"),
-                number(&q, "kind").map(tokens::Kind),
-                number(&q, "tag").map(tokens::Tag),
-                number(&q, "after").unwrap_or(0),
-                limit,
-            ),
+            // The trustee's own transfers before a number, newest first
+            // (`transfersIn`).
+            "/transfers" => {
+                let page = r_tokens::Wrapper::call().transfersIn(
+                    trustee,
+                    number(&q, "token"),
+                    q.get("counterparty").map(|_| account(&q, "counterparty")),
+                    tokens::Seq(number(&q, "before").unwrap_or(0)),
+                    limit,
+                );
+                let rows: Vec<serde_json::Value> =
+                    page.transfers.iter().map(transfer_json).collect();
+                serde_json::json!({ "transfers": rows, "last": page.last.0.to_string(), "more": page.more })
+                    .to_string()
+            }
+            // The trustee's transfers by their numbers (`transfersOf`):
+            // `seqs` is the numbers, separated by commas.
+            "/transfer" => {
+                let seqs: Vec<tokens::Seq> = q
+                    .get("seqs")
+                    .map_or("", |s| s.as_str())
+                    .split(',')
+                    .filter_map(|n| n.parse().ok().map(tokens::Seq))
+                    .collect();
+                let found = r_tokens::Wrapper::call().transfersOf(trustee, seqs);
+                let rows: Vec<serde_json::Value> = found
+                    .iter()
+                    .map(|t| t.as_ref().map_or(serde_json::Value::Null, transfer_json))
+                    .collect();
+                serde_json::Value::Array(rows).to_string()
+            }
             "/escrow" => {
                 let address = tokens::Address {
                     trustee,

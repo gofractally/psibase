@@ -49,6 +49,12 @@ export const zTokenInfo = z.object({
     openToAll: z.boolean(),
     /** The issuer may read every balance and transfer of the token. */
     issuerSeesAll: z.boolean(),
+    /**
+     * The token keeps a record of every transfer of it for its issuer
+     * (only a token whose issuer sees all can): the issuer turns it on
+     * and off, and it lists the transfers made while it is on.
+     */
+    keepsHistory: z.boolean(),
     /** The issuer gave up cancelling the issuance. */
     uncancellable: z.boolean().default(false),
     /**

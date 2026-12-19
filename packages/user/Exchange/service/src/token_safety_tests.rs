@@ -634,6 +634,7 @@ fn pay_back(chain: &Chain, token: u32, market: u64, n: u64) -> Result<(), Error>
             Terms::NONE,
         )
         .get()
+        .map(|_| ())
 }
 /// Every commitment to a market is refused, and nothing changes.
 fn commitments_are_refused(chain: &Chain, f: &Fixture) {
