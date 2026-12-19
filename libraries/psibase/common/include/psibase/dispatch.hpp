@@ -16,26 +16,16 @@
 namespace psibase
 {
 
-   /// Maps a method's name to its [MethodNumber]
-   ///
-   /// The hash `psio::reflect<Service>::index_of_method_hash` looks an
-   /// action up by.
-   struct MethodNumberOf
-   {
-      constexpr std::uint64_t operator()(std::string_view name) const
-      {
-         return MethodNumber{name}.value;
-      }
-   };
-
    /// The index of the method of `Service` that `method` names, if any
    ///
    /// The lookup table is built at compile time. Two reflected methods of
    /// one service whose names have the same [MethodNumber] are a compile
-   /// error.
+   /// error, and so is one whose name has no number
+   /// ([requireDistinctMethodNumbers]).
    template <typename Service>
    constexpr std::optional<std::size_t> findAction(MethodNumber method)
    {
+      requireDistinctMethodNumbers<Service>();
       return psio::reflect<Service>::template index_of_method_hash<MethodNumberOf>(method.value);
    }
 

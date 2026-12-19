@@ -328,21 +328,28 @@ impl Event {
     }
 }
 
+/// Resolve these IDs at compile time with the same PSIO model as the service.
+const fn event_id(name: &'static str) -> (&'static str, u64) {
+    let id = psio::compress_name::method_to_number(name);
+    assert!(id != 0);
+    (name, id)
+}
+
 /// The events' names as the chain numbers them (`MethodNumber`): what a
 /// subscriber finds at the head of an event's data. Held equal to the
 /// service's declarations by a test of the service
 /// (`custody::tests::the_shared_crate_knows_the_events_numbers`).
 pub const NUMBERS: [(&str, u64); 10] = [
-    ("marketChanged", 13840187117122490027),
-    ("marketCreated", 6962006286334824107),
-    ("levelsChanged", 13891459443190101868),
-    ("traded", 3226319937),
-    ("liquidated", 189460015303790),
-    ("stoptraded", 140749645292129),
-    ("stopBatch", 193727569863521),
-    ("positionChanged", 11535864955786057376),
-    ("fundsMoved", 229634399402967),
-    ("activity", 756957638426),
+    event_id("marketChanged"),
+    event_id("marketCreated"),
+    event_id("levelsChanged"),
+    event_id("traded"),
+    event_id("liquidated"),
+    event_id("stoptraded"),
+    event_id("stopBatch"),
+    event_id("positionChanged"),
+    event_id("fundsMoved"),
+    event_id("activity"),
 ];
 
 impl Event {

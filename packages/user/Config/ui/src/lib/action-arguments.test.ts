@@ -56,7 +56,7 @@ describe("the chain's leaf types among an action's arguments", () => {
     const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
     const named: PublishedSchema = { state: "published", text: `{"types":${NAMED},"actions":{"show":{"params":{"value":{"Type":{"type":"Named"}}}}}}` };
     it("a token's name is its text, and a content id is its text", () => {
-        expect(readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`)).toEqual({
+        expect(readArguments(named, "show", `34000000004ca1ba48ab0ac83d2e133000${HANDLE}`)).toEqual({
             shown: true,
             arguments: [
                 { name: "issuer", value: "mybank" },
@@ -75,7 +75,7 @@ describe("the chain's leaf types among an action's arguments", () => {
     });
     it("bytes that are no content id are shown in hex", () => {
         const other = `02${HANDLE.slice(2)}`;
-        const read = readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${other}`);
+        const read = readArguments(named, "show", `34000000004ca1ba48ab0ac83d2e133000${other}`);
         expect(read.shown && read.arguments[2]).toEqual({ name: "icon", value: other });
     });
 });

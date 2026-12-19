@@ -42,7 +42,10 @@ class MethodNumber:
     @psio.from_text
     @classmethod
     def parse(cls, text):
-        return cls(psio.method_to_number(text))
+        value = psio.method_to_number(text)
+        if text and not value:
+            raise ValueError(f"Invalid method name {text!r}")
+        return cls(value)
 
 def _account(value):
     return value if isinstance(value, AccountNumber) else AccountNumber.parse(value)
@@ -122,7 +125,7 @@ def _wire_text(to_number, to_name):
 # custom type is read as its wire type.
 schema_handlers = {
     'AccountNumber': _wire_text(name.account_to_number, name.number_to_account),
-    'MethodNumber': _wire_text(psio.method_to_number, psio.number_to_method),
+    'MethodNumber': _wire_text(lambda text: MethodNumber.parse(text).value, psio.number_to_method),
 }
 
 @dataclass
@@ -145,5 +148,8 @@ class ServiceSchema:
         self.actions = {}
         for (method, function) in document['actions'].items():
             result = function['result']
-            self.actions[psio.method_to_number(method)] = FunctionType(
+            number = MethodNumber.parse(method).value
+            if not number or number in self.actions:
+                raise ValueError(f"Invalid or duplicate action ID for {method!r}")
+            self.actions[number] = FunctionType(
                 codec(function['params']), codec(result) if result is not None else None)

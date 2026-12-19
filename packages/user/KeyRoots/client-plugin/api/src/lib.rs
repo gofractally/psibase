@@ -114,13 +114,7 @@ pub struct AppKeys {
 /// the vault's `accountNumber`); `None` for what is not a name of an
 /// account or an app: only `a-z`, `0-9` and `-`, and no sub-account.
 pub fn number_of(name: &str) -> Option<u64> {
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
+    psibase_names::is_account_name(name).then(|| psibase_names::account_number_from_str(name))
 }
 
 impl Entry {

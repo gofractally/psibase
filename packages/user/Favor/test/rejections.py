@@ -13,9 +13,9 @@ def assert_rejected(trace, expected, service, method):
         if not isinstance(value, dict):
             return False
         action = value.get('action', {})
-        # MethodNumber's canonical display drops underscores and lowercases.
-        actual_method = action.get('method', '').replace('_', '').lower()
-        if (action.get('service') == service and actual_method == method.replace('_', '').lower()
+        # MethodNumber folds case and preserves underscores.
+        actual_method = action.get('method', '').lower()
+        if (action.get('service') == service and actual_method == method.lower()
                 and expected in (value.get('error') or '')):
             return True
         return any(failed_action(item) for item in value.values())

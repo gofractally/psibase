@@ -8,23 +8,27 @@
 // (psio/js is TypeScript sources with `.js` import names: the hook below reads them where they are; nothing is built
 // or copied. `stage-b.mjs` runs this file as a child process, because the flag is the process's.)
 import { registerHooks } from "node:module";
+import { realpathSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const TREE = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
-const PSIO = path.join(TREE, "external/psio/js/src/");
+const PSIO = realpathSync(path.join(TREE, "external/psio/js/src/"));
+const psioRoot = pathToFileURL(PSIO + path.sep).href;
 registerHooks({
     resolve(spec, context, next) {
-        if (context.parentURL?.includes("/external/psio/js/src/") && spec.startsWith("./") && spec.endsWith(".js")) spec = `${spec.slice(0, -3)}.ts`;
+        if (context.parentURL?.startsWith(psioRoot) && spec.startsWith("./") && spec.endsWith(".js")) spec = `${spec.slice(0, -3)}.ts`;
         return next(spec, context);
     },
 });
 const psio = await import(path.join(PSIO, "index.ts"));
 const { accountName, accountNumber } = await import(path.join(TREE, "packages/user/CommonApi/common/packages/common-lib/src/account-number.ts"));
+const { methodName, methodNumber } = await import(path.join(TREE, "packages/user/Supervisor/ui/src/method-number.ts"));
 
 const numberOf = (value) => (typeof value === "bigint" ? value : BigInt(value.value));
 const handlers = {
     AccountNumber: { toText: (value) => accountName(numberOf(value)), fromText: (text) => ({ value: accountNumber(text) }) },
-    MethodNumber: { toText: (value) => psio.numberToMethod(numberOf(value)), fromText: (text) => ({ value: psio.methodToNumber(text) }) },
+    MethodNumber: { toText: (value) => methodName(numberOf(value)), fromText: (text) => ({ value: methodNumber(text) }) },
 };
 
 const [origin, query, token] = process.argv.slice(2);

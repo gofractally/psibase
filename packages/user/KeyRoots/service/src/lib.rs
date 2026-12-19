@@ -544,7 +544,11 @@ pub mod service {
         if !a_key(kind, &key) {
             abort_message(NOT_A_KEY);
         }
-        if app.value == 0 {
+        // A hashed app needs a registered spelling. Without one the
+        // account panel cannot identify the app or let its owner remove it.
+        if app.value == 0
+            || (app.is_hashed() && !psibase::services::accounts::Wrapper::call().exists(app))
+        {
             abort_message(NOT_AN_APP);
         }
         let account = get_sender();

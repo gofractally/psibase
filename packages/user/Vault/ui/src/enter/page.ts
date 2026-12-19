@@ -45,6 +45,7 @@
 // supplied. And a grant is bound to its app twice: the name is inside it,
 // and the seal is over it; the frame that opens it refuses one that is not
 // for the page it is under.
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord } from "../cli-login/chain-record";
@@ -66,7 +67,7 @@ import { decodeRequest } from "./transport";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 const account = query.get("account") ?? "";
 const app = query.get("app") ?? "";
 const root = rootHost();
@@ -306,7 +307,7 @@ const start = async () => {
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
     await store.markOwnPage();
-    if (!back || !NAME.test(account) || !NAME.test(app) || app === "vault" || app === "supervisor")
+    if (!back || !NAME.test(account) || !appNamePattern.test(app) || app === "vault" || app === "supervisor")
         // (Never words alone: back where the address says the visitor came from, if this page accepts that, and
         // otherwise on to the network's own address. passkey/way-on.ts.)
         return stop("Nothing to do here", "This page is reached on the way into an app, from signing in.", back ? undefined : wayOn(undefined, null, root, location.protocol));

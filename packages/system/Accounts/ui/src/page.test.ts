@@ -1275,7 +1275,7 @@ describe("the words", () => {
     });
 
     it("a name is put right as it is typed", () => {
-        expect([cleanName("Alice1"), cleanName(" @Bob_Smith42 "), cleanName("d.a.v.e!22"), cleanName("42-Acme 7"), cleanName("a".repeat(30))]).toEqual(["alice1", "bob-smith42", "dave22", "acme7", "a".repeat(18)]);
+        expect([cleanName("Alice1"), cleanName(" @Bob_Smith42 "), cleanName("d.a.v.e!22"), cleanName("42-Acme 7"), cleanName("a".repeat(30))]).toEqual(["alice1", "bob-smith42", "dave22", "acme7", "a".repeat(24)]);
     });
 
     it("the sample names are names a person can have for nothing: four letters or more, with a digit", () => {

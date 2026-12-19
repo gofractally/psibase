@@ -9,6 +9,7 @@
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
@@ -42,13 +43,38 @@ namespace SystemService
          return std::nullopt;
       }
 
+      // A debug spelling must never become an origin, a login name or a
+      // redirect. Direct spellings need no extra database access.
+      std::string registeredName(AccountNumber id)
+      {
+         if (!id.isHashed())
+            return id.str();
+         auto row = to<Accounts>().getAccount(id);
+         check(row.has_value(), "unknown account");
+         return row->displayName();
+      }
+
+      bool matchesHost(AccountNumber id, std::string_view label)
+      {
+         if (!isAccountName(label))
+            return false;
+         if (!id.isHashed())
+            return true;
+         auto row = to<Accounts>().getAccount(id);
+         return row && row->fullName == packAccountName(label);
+      }
+
       std::optional<AccountNumber> getTargetService(const HttpRequest& req,
                                                     std::string_view   rootHost)
       {
          if (!isSubdomain(req, rootHost))
             return std::nullopt;
 
-         return AccountNumber(req.host.substr(0, req.host.size() - rootHost.size() - 1));
+         auto label = std::string_view(req.host).substr(0, req.host.size() - rootHost.size() - 1);
+         AccountNumber id{label};
+         if (!matchesHost(id, label))
+            return std::nullopt;
+         return id;
       }
    }  // namespace
 
@@ -687,7 +713,7 @@ namespace SystemService
             std::string query = "{getConfig(account:\"" + account.str() + "\"){proxy}}";
             HttpRequest configQuery;
             // `sites` answers its query on its own host.
-            auto own                = account.str() + ".";
+            auto own                = registeredName(account) + ".";
             configQuery.host        = SystemService::Sites::service.str() + "." +
                                       (req.host.starts_with(own) ? req.host.substr(own.size()) : req.host);
             configQuery.method      = "POST";
@@ -973,7 +999,7 @@ namespace SystemService
       // by the cookie, which is this browser's and no script's.
       if (session.user && !session.bearer && req.method == "POST" && req.path() == enteringPath)
          req.headers.push_back(
-             {std::string{http_detail::hostSessionHeader}, session.user->str()});
+             {std::string{http_detail::hostSessionHeader}, registeredName(*session.user)});
 
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
@@ -1280,7 +1306,7 @@ namespace SystemService
                loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
                loc.pop_back();  // getSiblingUrl ends with '/'
                loc += signInPath;
-               loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+               loc += "?app=" + registeredName(*service_opt) + "&path=" + percentEncode(req.target);
             }
             auto hdrs = allowCors();
             hdrs.push_back({"Location", loc});
@@ -1313,7 +1339,7 @@ namespace SystemService
       // never kept by a cache. It says nothing of a guest or a visitor.
       if (req.method == "GET" && req.path() == "/common/whoami")
       {
-         std::string body = user ? "{\"account\":\"" + user->str() + "\"}" : "{\"account\":null}";
+         std::string body = user ? "{\"account\":\"" + registeredName(*user) + "\"}" : "{\"account\":null}";
          auto        hdrs = allowCors();
          hdrs.push_back({"Cache-Control", "no-store"});
          sendReplyImpl(HttpServer::service, sock,
@@ -1363,7 +1389,7 @@ namespace SystemService
          // Not the node's own services (they are not routed here), and not
          // the paths every host answers for the platform itself: those
          // set and end sessions and are a host's own.
-         if (name.empty() || other == AccountNumber{} || other.str() != name ||
+         if (!matchesHost(other, name) ||
              name.starts_with("x-") || path.starts_with(HttpServer::commonApiPrefix) ||
              path.starts_with(proxyPrefix))
          {
@@ -1375,9 +1401,9 @@ namespace SystemService
          if (auto dest = getRedirect(other))
             other = *dest;
          req.headers.push_back(
-             {std::string{http_detail::viaHeader}, service_opt->str()});
+             {std::string{http_detail::viaHeader}, registeredName(*service_opt)});
          req.target = std::move(path);
-         req.host   = other.str() + "." + root;
+         req.host   = registeredName(other) + "." + root;
          service    = other;
          proxied    = true;
          picture    = http_detail::isProxiedPictureRequest(req);
@@ -1599,7 +1625,7 @@ namespace SystemService
       check(iequal(req.host, rootHost) || isSubdomain(req, rootHost),
             "request host invalid: \"" + req.host + "\"");
 
-      std::string siblingUrlHost = destination.str();
+      std::string siblingUrlHost = registeredName(destination);
       siblingUrlHost.push_back('.');
       siblingUrlHost.append(rootHost);
 

@@ -98,7 +98,11 @@ class Cluster(object):
         Creates a new Node in this cluster.
 
         If a name is not provided, the node will be a non-producing node.
+
+        producer: the account the node produces as, where that is not its
+        name (the node's name stays the name of its directory and host).
         '''
+        producer = kw.pop('producer', name)
         if name is None:
             self.next_id = self.next_id + 1
             hostname = str(self.next_id)
@@ -107,7 +111,7 @@ class Cluster(object):
         for (k,v) in self.node_kw.items():
             kw.setdefault(k, v)
         kw.setdefault('started_producers', self.started_producers)
-        result = Node(dir=os.path.join(self.dir, hostname), hostname=hostname, producer=name, **kw)
+        result = Node(dir=os.path.join(self.dir, hostname), hostname=hostname, producer=producer, **kw)
         # (a node asks the others of its cluster to prove their keys:
         # API.prove_candidate_key)
         result.cluster = self

@@ -9,7 +9,7 @@ pub fn process_gql_union_member(
     dispatch: &mut proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
 
     *enumerators = quote! {
         #enumerators

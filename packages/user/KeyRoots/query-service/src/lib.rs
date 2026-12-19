@@ -21,7 +21,8 @@
 //!   publish (the app's own matter).
 //! - `no-account`: the network has no account of that name.
 //!
-//! Every query is one key lookup an account asked about, at most 64.
+//! A batch asks about at most 64 accounts. Hashed numbers require one
+//! extra read from Accounts to compare the registered spelling.
 //!
 //! AN APP'S KEY AND FIRST CONTACT (`../APP-KEYS-DESIGN.md`): `account` and
 //! `keysOf`, read by the same accounts and no others. What `keysOf` says
@@ -37,7 +38,7 @@
 //! - `no-account`: the network has no account of that name.
 //!
 //! `first_contact` is there whenever the account has one, whatever the
-//! state. `keysOf` is at most two key lookups an account, at most 64.
+//! state. `keysOf` reads two key rows per account, at most 64 accounts.
 //!
 //! WHAT A READER LEARNS, plainly: any signed-in account can ask, of any
 //! account and any app it names, whether that account has a key there.
@@ -69,7 +70,7 @@ mod service {
     /// account has now.
     #[derive(psio::GraphqlObject)]
     pub struct Roots {
-        pub account: AccountNumber,
+        pub account: String,
         pub version: u32,
         pub suite: u32,
         pub enc_root: String,
@@ -83,7 +84,7 @@ mod service {
     /// only.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
-        pub account: AccountNumber,
+        pub account: String,
         pub state: String,
         pub roots: Option<Roots>,
     }
@@ -93,7 +94,7 @@ mod service {
     /// `no-keys` or `no-account` (then 0, 0 and no text).
     #[derive(psio::GraphqlObject)]
     pub struct AccountKeys {
-        pub account: AccountNumber,
+        pub account: String,
         pub state: String,
         pub version: u32,
         pub suite: u32,
@@ -110,7 +111,7 @@ mod service {
     /// `first_contact` (hex, 65 bytes): the account's, where it has one.
     #[derive(psio::GraphqlObject)]
     pub struct KeyEntry {
-        pub account: AccountNumber,
+        pub account: String,
         pub state: String,
         pub kind: u32,
         pub key: String,
@@ -120,7 +121,7 @@ mod service {
     /// One of the asking account's own published keys.
     #[derive(psio::GraphqlObject)]
     pub struct OwnKey {
-        pub app: AccountNumber,
+        pub app: String,
         pub kind: u32,
         pub key: String,
     }
@@ -151,6 +152,24 @@ mod service {
         user: Option<AccountNumber>,
     }
 
+    // The client checks that each returned name matches its request exactly.
+    // Protect that check by comparing hashes to their registered spelling.
+    // Missing accounts still echo the requested name with `no-account`.
+    fn checked_name(name: &str) -> Answer<AccountNumber> {
+        let id = AccountNumber::from_exact(name).map_err(|_| "invalid account name")?;
+        if id.is_hashed() {
+            if name.starts_with('#') {
+                return Err("expected a full account name".into());
+            }
+            if let Some(row) = accounts::Wrapper::call().getAccount(id) {
+                if row.display_name() != name {
+                    return Err("account name does not match the registry".into());
+                }
+            }
+        }
+        Ok(id)
+    }
+
     /// `no-keys` or `no-account`: what is said of a name with no row.
     fn without(account: AccountNumber) -> &'static str {
         if account.value != 0 && accounts::Wrapper::call().exists(account) {
@@ -165,9 +184,9 @@ mod service {
             self.user.map(|_| ()).ok_or_else(|| SIGN_IN.to_string())
         }
 
-        fn entry(&self, table: &RootsTable, account: AccountNumber) -> Entry {
+        fn entry(&self, table: &RootsTable, name: String, account: AccountNumber) -> Entry {
             let roots = table.get_index_pk().get(&account).map(|row| Roots {
-                account: row.account,
+                account: name.clone(),
                 version: row.version,
                 suite: row.suite as u32,
                 enc_root: psio::hex::to_hex_lower(&row.enc_root),
@@ -184,7 +203,7 @@ mod service {
                 STATE_NO_ACCOUNT
             };
             Entry {
-                account,
+                account: name,
                 state: state.to_string(),
                 roots,
             }
@@ -194,30 +213,35 @@ mod service {
     #[psio::graphql_object]
     impl Query {
         /// What the directory says of one account.
-        fn roots(&self, account: AccountNumber) -> Answer<Entry> {
+        fn roots(&self, account: String) -> Answer<Entry> {
             self.signed_in()?;
-            Ok(self.entry(&RootsTable::with_service(KEY_ROOTS), account))
+            let id = checked_name(&account)?;
+            Ok(self.entry(&RootsTable::with_service(KEY_ROOTS), account, id))
         }
 
         /// The same of up to 64 accounts, in the order asked.
-        fn rootsOf(&self, accounts: Vec<AccountNumber>) -> Answer<Vec<Entry>> {
+        fn rootsOf(&self, accounts: Vec<String>) -> Answer<Vec<Entry>> {
             self.signed_in()?;
             if accounts.len() > MAX_ACCOUNTS {
                 return Err("at most 64 accounts".to_string());
             }
             let table = RootsTable::with_service(KEY_ROOTS);
-            Ok(accounts
-                .iter()
-                .map(|account| self.entry(&table, *account))
-                .collect())
+            accounts
+                .into_iter()
+                .map(|name| {
+                    let id = checked_name(&name)?;
+                    Ok(self.entry(&table, name, id))
+                })
+                .collect()
         }
 
         /// An account's first-contact key.
-        fn account(&self, account: AccountNumber) -> Answer<AccountKeys> {
+        fn account(&self, account: String) -> Answer<AccountKeys> {
             self.signed_in()?;
+            let id = checked_name(&account)?;
             let row = AccountTable::with_service(KEY_ROOTS)
                 .get_index_pk()
-                .get(&account);
+                .get(&id);
             Ok(match row {
                 Some(row) => AccountKeys {
                     account,
@@ -232,7 +256,7 @@ mod service {
                 },
                 None => AccountKeys {
                     account,
-                    state: without(account).to_string(),
+                    state: without(id).to_string(),
                     version: 0,
                     suite: 0,
                     first_contact: String::new(),
@@ -243,38 +267,36 @@ mod service {
 
         /// What to seal to, in `app`, for each of up to 64 accounts, in
         /// the order asked.
-        fn keysOf(
-            &self,
-            accounts: Vec<AccountNumber>,
-            app: AccountNumber,
-        ) -> Answer<Vec<KeyEntry>> {
+        fn keysOf(&self, accounts: Vec<String>, app: String) -> Answer<Vec<KeyEntry>> {
             self.signed_in()?;
             if accounts.len() > MAX_ACCOUNTS {
                 return Err("at most 64 accounts".to_string());
             }
+            let app = checked_name(&app)?;
             let firsts = AccountTable::with_service(KEY_ROOTS);
             let keys = AppKeyTable::with_service(KEY_ROOTS);
-            Ok(accounts
-                .iter()
+            accounts
+                .into_iter()
                 .map(|account| {
-                    let first = firsts.get_index_pk().get(account);
-                    let key = keys.get_index_pk().get(&(*account, app));
+                    let id = checked_name(&account)?;
+                    let first = firsts.get_index_pk().get(&id);
+                    let key = keys.get_index_pk().get(&(id, app));
                     let state = match (&key, &first) {
                         (Some(_), _) => STATE_KEY,
                         (None, Some(_)) => STATE_FIRST_CONTACT,
-                        (None, None) => without(*account),
+                        (None, None) => without(id),
                     };
-                    KeyEntry {
-                        account: *account,
+                    Ok(KeyEntry {
+                        account,
                         state: state.to_string(),
                         kind: key.as_ref().map_or(0, |row| row.kind as u32),
                         key: key.map_or(String::new(), |row| psio::hex::to_hex_lower(&row.key)),
                         first_contact: first.map_or(String::new(), |row| {
                             psio::hex::to_hex_lower(&row.first_contact)
                         }),
-                    }
+                    })
                 })
-                .collect())
+                .collect()
         }
 
         /// THE ASKING ACCOUNT'S OWN published keys, an app each, in the
@@ -291,7 +313,14 @@ mod service {
                 .range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX)))
                 .take(MAX_OWN_KEYS)
                 .map(|row| OwnKey {
-                    app: row.app,
+                    app: if row.app.is_hashed() {
+                        accounts::Wrapper::call()
+                            .getAccount(row.app)
+                            .map(|row| row.display_name())
+                            .unwrap_or_default()
+                    } else {
+                        row.app.to_string()
+                    },
                     kind: row.kind as u32,
                     key: psio::hex::to_hex_lower(&row.key),
                 })
@@ -350,10 +379,11 @@ mod service {
 
         /// The pair an account had at `version`: the one it has now, or
         /// one that was replaced. None: it never had that version.
-        fn rootAt(&self, account: AccountNumber, version: u32) -> Answer<Option<Roots>> {
+        fn rootAt(&self, account: String, version: u32) -> Answer<Option<Roots>> {
             self.signed_in()?;
+            let id = checked_name(&account)?;
             if let Some(now) = self
-                .entry(&RootsTable::with_service(KEY_ROOTS), account)
+                .entry(&RootsTable::with_service(KEY_ROOTS), account.clone(), id)
                 .roots
             {
                 if now.version == version {
@@ -362,9 +392,9 @@ mod service {
             }
             Ok(HistoryTable::with_service(KEY_ROOTS)
                 .get_index_pk()
-                .get(&(account, version))
+                .get(&(id, version))
                 .map(|row| Roots {
-                    account: row.account,
+                    account,
                     version: row.version,
                     suite: row.suite as u32,
                     enc_root: psio::hex::to_hex_lower(&row.enc_root),
