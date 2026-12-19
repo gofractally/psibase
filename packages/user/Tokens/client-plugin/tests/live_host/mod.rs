@@ -58,6 +58,9 @@ thread_local! {
     /// The plugin's own read of the tokens the user issues is a test's to
     /// answer too ([`host_leaves_issued`]).
     static ISSUED_LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The reads for a block that were handed out as queries
+    /// ([`queries`]): each request's number and the block it names.
+    static NAMED: RefCell<BTreeMap<u64, u32>> = RefCell::default();
 }
 
 /// From now on the plugin's own read of the tokens the user issues is a
@@ -170,10 +173,14 @@ pub fn one_block_behind(
     assert_eq!(reads(), vec![], "a read that was taken is not made again");
 }
 
-/// From now on this host has the reads that say the block of their answer
-/// (`read`, `read_at`), as a client of today does: they are a test's to
-/// answer ([`reads`], with [`stamped`]). (Without it the host refuses them
-/// as one that has no such method, and the plugin asks a plain query.)
+/// From now on the reads that say the block of their answer (`read`,
+/// `read_at`) are a test's to answer, each with the stamp the test gives
+/// it ([`reads`], with [`stamped`]). Without it this host answers a read
+/// for a block AS OF THE BLOCK IT NAMES: such a read is among
+/// [`queries`], and what a test replies to it ([`reply`], with
+/// [`token_answer`]) is given the plugin stamped with that block. (And it
+/// has no `read`, which names no block: the plugin's calls that ask one
+/// then ask a plain query.)
 pub fn host_stamps() {
     STAMPS.with(|s| s.set(true));
 }
@@ -254,14 +261,14 @@ pub fn settle() {
 
 fn file(sent: Vec<Envelope>) {
     for e in sent {
-        // (This host has no read for a block: the plugin then asks with a
+        // (This host has no `read`: a call that asks one then asks a
         // plain query, which a test answers.)
-        if (e.method == "read_at" || e.method == "read") && !STAMPS.with(std::cell::Cell::get) {
+        if e.method == "read" && !STAMPS.with(std::cell::Cell::get) {
             broker::reply(
                 plugin,
                 e.request,
                 ERROR,
-                psio::to_pssz(&"no such method: read_at".to_string()),
+                psio::to_pssz(&"no such method: read".to_string()),
             );
             continue;
         }
@@ -413,19 +420,41 @@ pub fn block(subscription: u64, block: u32, events: Vec<Event>) {
     settle();
 }
 
-/// The host answers what the plugin asked as `request`.
+/// The host answers what the plugin asked as `request`. (The answer to
+/// a read for a block that was handed out as a query is given with the
+/// block it named: see [`host_stamps`].)
 pub fn reply(request: u64, method: &str, body: Vec<u8>) {
+    let body = match NAMED.with(|n| n.borrow_mut().remove(&request)) {
+        Some(block) if method == OK => psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+            body: psio::from_pssz::<Vec<u8>>(&body).expect("an answer's bytes"),
+            block: Some(psibase_client_plugin::stamp::Stamp {
+                number: block,
+                id: String::new(),
+            }),
+        }),
+        _ => body,
+    };
     broker::reply(plugin, request, method, body);
     settle();
 }
 
 /// The queries the plugin asked of the node and nobody answered yet:
-/// each request's number and its text.
+/// each request's number and its text. On a host whose stamps are not a
+/// test's to give ([`host_stamps`]) the reads for a block are among them.
 pub fn queries() -> Vec<(u64, String)> {
-    take("query")
+    let mut asked: Vec<(u64, String)> = take("query")
         .into_iter()
         .map(|e| (e.request, query_text(&e)))
-        .collect()
+        .collect();
+    if !STAMPS.with(std::cell::Cell::get) {
+        for e in take("read_at") {
+            let read = psio::from_pssz::<args::read_at>(&e.body).unwrap();
+            NAMED.with(|n| n.borrow_mut().insert(e.request, read.at_least));
+            asked.push((e.request, String::from_utf8(read.request.body).unwrap()));
+        }
+        asked.sort();
+    }
+    asked
 }
 
 /// The node's answer to a query: `{"data":{<members>}}`.
@@ -449,6 +478,11 @@ pub fn next_seq() -> u64 {
 /// number and its memo; bob paid alice 2.5 psi each time), newest first,
 /// and whether older ones follow.
 pub fn history_answer(entries: &[(u64, &str)], more: bool) -> Vec<u8> {
+    token_answer(&history_members(entries, more))
+}
+
+/// The same page, as the members of the answer's data.
+pub fn history_members(entries: &[(u64, &str)], more: bool) -> String {
     let edges: Vec<String> = entries
         .iter()
         .map(|(seq, memo)| {
@@ -458,10 +492,10 @@ pub fn history_answer(entries: &[(u64, &str)], more: bool) -> Vec<u8> {
         })
         .collect();
     let end = entries.last().map_or(0, |(seq, _)| *seq);
-    token_answer(&format!(
+    format!(
         r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":{more},"endCursor":"{end}"}}}},"headBlock":40"#,
         edges.join(",")
-    ))
+    )
 }
 
 /// The wallet's own view calls a method, as request `request`.

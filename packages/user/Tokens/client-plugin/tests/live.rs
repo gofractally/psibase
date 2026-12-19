@@ -390,6 +390,153 @@ fn a_token_found_by_name_from_before_the_events_block_is_not_taken_and_is_read_a
     );
 }
 
+/// A HOST THAT HAS NO READ FOR A BLOCK (`read_at`: it refuses the call as
+/// a method it does not have). Every host a plugin runs under has it, so
+/// this is a fault of the host, and it is said: the field fails with the
+/// host's words.
+///
+/// The fault this catches: the read asked a second time as a plain query,
+/// whose answer says no block and would be taken whatever block it is of
+/// (the rule of the event's block silently not kept).
+#[test]
+fn a_host_without_the_read_for_a_block_is_the_fields_failure_and_nothing_is_asked_plainly() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let stats = Prepared::new("{ tokenStats(id: 1) { transfers } }");
+    let page = open(7, stats.request("{}"));
+    let asked = reads();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(
+        asked[0].0,
+        ERROR,
+        psio::to_pssz(&psibase_client_plugin::Error::unknown_method("read_at").to_string()),
+    );
+    assert!(queries().is_empty(), "nothing is asked plainly instead");
+    let said = stats.read(&item(page).answer);
+    assert_eq!(said["data"]["tokenStats"], serde_json::Value::Null);
+    assert!(
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no such method: read_at"),
+        "{said}"
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of the details of a token the wallet's tables do not hold.
+#[test]
+fn a_tokens_details_answered_from_before_the_events_block_are_not_taken_and_are_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let token = Prepared::new("{ token(id: 9) { label } }");
+    let page = open(7, token.request("{}"));
+    let named = |name: &str| format!(r#""token":{}"#, token_json(9, "carol", name, 2));
+    one_block_behind(
+        subscription,
+        page,
+        |answer| token.read(answer)["data"]["token"]["label"].clone(),
+        &[("token(tokenId: 9)", &named("gold"))],
+        "carol.gold".into(),
+        paid(25000),
+        &[("token(tokenId: 9)", &named("lead"), 41)],
+        &[("token(tokenId: 9)", &named("silver"))],
+        "carol.silver".into(),
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of the newest page of the user's history (a page of before the event
+/// shown beside a balance that has moved).
+#[test]
+fn a_page_of_history_answered_from_before_the_events_block_is_not_taken_and_is_read_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let history = Prepared::new("{ history(token: 0, first: 2) { edges { node { memo } } } }");
+    let page = open(7, history.request("{}"));
+    let (first, second) = (next_seq(), next_seq());
+    one_block_behind(
+        subscription,
+        page,
+        |answer| history.read(answer)["data"]["history"]["edges"][0]["node"]["memo"].clone(),
+        &[("history(", &history_members(&[(first, "first")], false))],
+        "first".into(),
+        paid(25000),
+        &[("history(", &history_members(&[(first, "older")], false), 41)],
+        &[(
+            "history(",
+            &history_members(&[(second, "second"), (first, "first")], false),
+        )],
+        "second".into(),
+    );
+}
+
+/// THE LIST OF THE TOKENS THE USER ISSUES IS OPENED WHILE ITS FIRST READ
+/// IS BEHIND: the node answered that read from before the block the
+/// tables are at, and a view opens the list before the next update.
+///
+/// The faults this catches: the watcher told a list as final from the
+/// read that was behind (an empty list, where the user issues a token);
+/// the list not told once the node answers as of the block.
+#[test]
+fn the_issued_tokens_opened_while_their_first_read_is_behind_are_told_once_the_node_answers_as_of_the_block(
+) {
+    host_stamps();
+    host_leaves_issued();
+    let subscription = start();
+    answer(subscription, 40);
+    let list = |tokens: &[String]| {
+        format!(
+            r#""issuedTokens":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}}"#,
+            tokens
+                .iter()
+                .map(|token| format!(r#"{{"node":{token}}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let gold = token_json(8, "alice", "gold", 2);
+    // The plugin's own read of the list, answered from block 39: not taken.
+    answered_as_of(&[("issuedTokens(", &list(&[]), 39)], 40);
+    // A view opens the list now: its read is for block 40 too, and is
+    // answered from block 39 as well.
+    let issued = Prepared::new("{ issuedTokens(first: 100) { edges { node { id } } } }");
+    let page = open(7, issued.request("{}"));
+    answered_as_of(&[("issuedTokens(", &list(&[]), 39)], 40);
+    // What the view is told meanwhile is that there is no list yet (null):
+    // not an empty list.
+    for told in items(page) {
+        assert_eq!(
+            issued.read(&told.answer)["data"]["issuedTokens"],
+            serde_json::Value::Null,
+            "no list is told from a read of before the block"
+        );
+    }
+    assert_eq!(reads(), vec![], "no read before the next update");
+    // The next block: the list is read again, for block 40, and answered
+    // as of it. (Once: the view's read and the plugin's own are one.)
+    block(subscription, 41, vec![]);
+    let mut asked = reads();
+    assert!(!asked.is_empty(), "the list is read again");
+    for (request, text, floor) in asked.drain(..) {
+        assert!(text.contains("issuedTokens("), "{text}");
+        assert_eq!(floor, Some(40));
+        reply(request, OK, stamped(&list(&[gold.clone()]), 40));
+    }
+    let said = issued.read(&last(page).answer);
+    assert_eq!(
+        said["data"]["issuedTokens"]["edges"],
+        serde_json::json!([{ "node": { "id": 8 } }])
+    );
+    block(subscription, 42, vec![]);
+    assert_eq!(reads(), vec![], "a read that was taken is not made again");
+}
+
 /// THE TOKENS THE USER ISSUES are the plugin's own list: read of the node
 /// once the wallet's subscription is answered, and added to when the
 /// service says the user created a token, whose details are then read of
@@ -645,6 +792,10 @@ fn a_read_that_fails_is_that_fields_failure_in_words_and_is_tried_again() {
     assert_eq!(said["data"]["user"], "alice");
     assert_eq!(said["data"]["tokenStats"], serde_json::Value::Null);
     assert_eq!(said["errors"][0]["message"], "the node did not answer");
+    assert!(
+        queries().is_empty(),
+        "a read that failed is not asked a second time in another form"
+    );
     assert_eq!(ended(page), None, "the query stays open");
 
     // The next time anything is announced, the read is made again.

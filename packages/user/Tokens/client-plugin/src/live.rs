@@ -43,8 +43,9 @@
 //!
 //! EVERY SUCH READ IS MADE WITH ONE FUNCTION, `plugin::read_as_of`, which
 //! is where the block is named and the stamp is looked at. The fields
-//! made so: `heldBy`, `userBalances` (a token the wallet's tables do not
-//! hold), `tokenStats`, `addressAt`, `custody`, `acceptance`, `findToken`
+//! made so: `heldBy`, `userBalances` and `token`/`tokens` (a token the
+//! wallet's tables do not hold), `tokenStats`, `addressAt`, `custody`,
+//! `acceptance`, `findToken`, `history` and `addressHistory`,
 //! and `issuedTokens` (the plugin's own list: its first read, and the
 //! details of a token an event says the user created:
 //! `state::refresh_issued`, `state::issued_set`). `acceptances` asks the
@@ -418,7 +419,7 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
         }
         Need::Figures(first) => kept(connection(wallet.figures(None, Page::first(*first)).await?)),
         Need::Groups { token, rows } => kept(wallet.groups(*token, None, *rows).await?),
-        Need::Token(id) => kept(wallet.token(*id).await?),
+        Need::Token(id) => asked(plugin::token_as_of(*id, floor).await?),
         // (What these ask of the node is asked for the block of the
         // change: see the module.)
         Need::FindToken(name) => asked(plugin::find_token_as_of(name, floor).await?),
@@ -448,9 +449,10 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             token,
             first,
             after,
-        } => kept(numbered(
-            wallet.history(*token, page(*first, *after)).await?,
-        )?),
+        } => match plugin::history_as_of(*token, page(*first, *after), None, floor).await? {
+            AsOf::Taken(rows) => kept(numbered(rows)?),
+            AsOf::Behind => Ok(Outcome::Behind),
+        },
         Need::OwnBalance(token) => kept(plugin::own_balance(*token).await?),
         Need::HeldBy(token) => asked(plugin::held_by(*token, floor).await?),
         Need::UserBalance(token) => asked(plugin::balance_of_user_as_of(*token, floor).await?),
@@ -464,11 +466,12 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             token,
             address: a,
             first,
-        } => kept(numbered(
-            wallet
-                .address_history(*token, address(a), Page::first(*first))
-                .await?,
-        )?),
+        } => match plugin::history_as_of(*token, Page::first(*first), Some(&address(a)), floor)
+            .await?
+        {
+            AsOf::Taken(rows) => kept(numbered(rows)?),
+            AsOf::Behind => Ok(Outcome::Behind),
+        },
     }
 }
 

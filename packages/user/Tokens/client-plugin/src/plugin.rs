@@ -240,25 +240,38 @@ impl<T> AsOf<T> {
     }
 }
 
-/// THE ONE READ OF THE NODE MADE FOR A BLOCK: every read here that is
-/// made because of something of a block (an event; the user's own applied
-/// command) is made with this, and with nothing else.
+/// THE READ OF THE NODE MADE FOR A BLOCK: a read that is made because of
+/// something of a block (an event; the user's own applied command; the
+/// block the tables are at) is made with this.
 ///
 /// `at_least`: the block the answer must be of, or later
 /// (`state::read_floor` when the read was first made after the change).
 /// The node is asked for that block (`host::read_at`), and the answer
 /// says the block it was read at: its text, and that block's number
-/// (`None`: the node said none). An answer stamped BELOW `at_least` is
-/// [`AsOf::Behind`].
+/// (`None`: the node said none, and there is nothing to hold the answer
+/// to). An answer stamped BELOW `at_least` is [`AsOf::Behind`].
 ///
-/// 0 NAMES NO BLOCK (a call, which is made because of nothing; a query
-/// opened before the tables are at any block): there is no block to ask
-/// the node for and none to hold its answer to, so it is the plain query
-/// a call always was, and whatever the node answers is taken.
+/// 0 MEANS "NO FLOOR", and is not a second way of asking for a block: a
+/// call is made because of nothing (and a query can be opened before the
+/// tables are at any block), so there is no block to ask the node for and
+/// none to hold its answer to; it is the plain query, and whatever the
+/// node answers is taken.
 ///
-/// A host without `read_at` (it refuses the call) is asked the plain
-/// query too, whose answer says no block and is taken: there is nothing
-/// to hold it to.
+/// EVERY HOST HAS `read_at` (the Supervisor's, the terminal client's, the
+/// chain tests'). One that refuses it is at fault, and the read fails
+/// with the host's words: nothing is asked in another form instead.
+///
+/// WHAT IS NOT READ SO, and why:
+/// - `state::supply_missing` (the details of tokens the view has come to
+///   mention): asked again with every update while any is missing, so a
+///   node that does not know a token yet is asked again by itself; the
+///   subscription waits on it;
+/// - `state::sent_memos` (what the senders of the waiting transfers said,
+///   read once when the wallet's query is answered): a memo beside a row,
+///   left out where the history cannot say it, with nothing that would
+///   make the read again;
+/// - `state::issued_page` and every other page read by a cursor in a
+///   CALL: a call names no block (above).
 pub(crate) async fn read_as_of(
     query: String,
     at_least: u32,
@@ -266,24 +279,18 @@ pub(crate) async fn read_as_of(
     if at_least == 0 {
         return Ok(AsOf::Taken((host::query(query).await?, None)));
     }
-    match host::read_at(query.clone(), at_least).await {
-        Ok(read) => {
-            if read
-                .block
-                .as_ref()
-                .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
-            {
-                return Ok(AsOf::Behind);
-            }
-            Ok(AsOf::Taken((
-                String::from_utf8(read.body)
-                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
-                read.block.map(|stamp| stamp.number),
-            )))
-        }
-        // (A client without that service: the plain read, which says no block.)
-        Err(_) => Ok(AsOf::Taken((host::query(query).await?, None))),
+    let read = host::read_at(query, at_least).await?;
+    if read
+        .block
+        .as_ref()
+        .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
+    {
+        return Ok(AsOf::Behind);
     }
+    Ok(AsOf::Taken((
+        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?,
+        read.block.map(|stamp| stamp.number),
+    )))
 }
 
 /// A token's details: from the tables if the wallet mentions it, otherwise
@@ -294,7 +301,7 @@ async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
 
 /// The same, where the node is asked, for the block `floor`
 /// ([`read_as_of`]). (What the tables hold is of the block they are at.)
-async fn token_as_of(id: u32, floor: u32) -> Result<AsOf<Option<api::TokenInfo>>> {
+pub(crate) async fn token_as_of(id: u32, floor: u32) -> Result<AsOf<Option<api::TokenInfo>>> {
     if let Some(row) = Table::<Token>::new().get(&id).await? {
         return Ok(AsOf::Taken(Some(row.info)));
     }
@@ -1670,19 +1677,50 @@ async fn history_page(
     of: Option<&api::Address>,
 ) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)> {
     // (Only a token's whole history can be "not kept".)
-    history_page_of(token, page, of, false)
+    history_page_of(token, page, of, false, None)
         .await?
+        .whole()?
         .ok_or_else(|| Error::new("the history could not be read"))
+}
+
+/// A page of the user's history for an open query: read for the block
+/// `floor` ([`read_as_of`]). `of`: one address's movements (the rule of
+/// `address_history`: the wallet's own view, and of one token).
+pub(crate) async fn history_as_of(
+    token: u32,
+    page: Page,
+    of: Option<&api::Address>,
+    floor: u32,
+) -> Result<AsOf<Connection<api::Activity>>> {
+    if of.is_some() {
+        own_view_only()?;
+        if token == 0 {
+            return Err(Error::new("an address's history is of one token"));
+        }
+    }
+    let AsOf::Taken(read) = history_page_of(token, page, of, false, Some(floor)).await? else {
+        return Ok(AsOf::Behind);
+    };
+    Ok(AsOf::Taken(
+        read.ok_or_else(|| Error::new("the history could not be read"))?
+            .0,
+    ))
 }
 
 /// `whole_token`: the token's WHOLE history, for its issuer where the
 /// token lets its issuer see all (the service refuses anybody else).
+///
+/// `floor`: the block the page is read for ([`read_as_of`]); `None`, a
+/// call: the block the tables are at when it is made. [`AsOf::Behind`]:
+/// the node answered from before that block.
+#[allow(clippy::type_complexity)]
 async fn history_page_of(
     token: u32,
     page: Page,
     of: Option<&api::Address>,
     whole_token: bool,
-) -> Result<Option<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)>> {
+    floor: Option<u32>,
+) -> Result<AsOf<Option<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)>>> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -1692,7 +1730,7 @@ async fn history_page_of(
         }
         let user = host::user();
         if user.is_empty() {
-            return Ok(Some(Default::default()));
+            return Ok(AsOf::Taken(Some(Default::default())));
         }
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
@@ -1722,26 +1760,19 @@ async fn history_page_of(
         // one the event socket has already brought the tables to. A page
         // older than the tables would show a wallet whose balance has moved
         // beside a history that has not. So it is read FOR the block the
-        // tables are at (`host::read_at`: the client asks again while the
-        // node answers below it; no timer here), and the block the page is
-        // of is the reply's own stamp, not a field the service writes into
-        // its answer by hand.
-        let wanted = state::block();
-        let (answer, stamp) = match host::read_at(query.clone(), wanted).await {
-            Ok(read) => (
-                String::from_utf8(read.body)
-                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
-                read.block,
-            ),
-            // (A client without that service: the plain read.)
-            Err(_) => (host::query(query).await?, None),
+        // tables are at ([`read_as_of`]: an answer of before it is not the
+        // page), and the block the page is of is the reply's own stamp,
+        // not a field the service writes into its answer by hand.
+        let wanted = floor.unwrap_or_else(state::block);
+        let AsOf::Taken((answer, stamp)) = read_as_of(query, wanted).await? else {
+            return Ok(AsOf::Behind);
         };
         // (A token's whole history, where the service says the token
         // keeps none: `None`, a state of the token. Nothing else is.)
         let raw = match whole_token {
             true => match logic::token_history_from_json(&answer)? {
                 logic::TokenHistory::Kept(raw) => raw,
-                logic::TokenHistory::NotKept => return Ok(None),
+                logic::TokenHistory::NotKept => return Ok(AsOf::Taken(None)),
             },
             false => logic::history_from_json(&answer)?,
         };
@@ -1758,7 +1789,7 @@ async fn history_page_of(
         // said comes with the entry that ended it: `waited`.)
         let mut data = raw.page(&user, &precisions)?;
         if let Some(stamp) = stamp {
-            data.block = stamp.number;
+            data.block = stamp;
         }
         let edges: Vec<psibase_client_plugin::Edge<api::Activity>> = data
             .items
@@ -1803,7 +1834,7 @@ async fn history_page_of(
             edges,
             block: data.block,
         };
-        Ok(Some((rows, tokens)))
+        Ok(AsOf::Taken(Some((rows, tokens))))
     }
 }
 
@@ -2560,11 +2591,16 @@ impl ApiHandler for Tokens {
         if !known_token(token).await?.keeps_history {
             return Ok(api::TokenHistory::default());
         }
-        Ok(match history_page_of(token, page, None, true).await? {
-            Some((rows, _)) => api::TokenHistory { kept: true, rows },
-            // (The setting was turned off since the plugin read it.)
-            None => api::TokenHistory::default(),
-        })
+        Ok(
+            match history_page_of(token, page, None, true, None)
+                .await?
+                .whole()?
+            {
+                Some((rows, _)) => api::TokenHistory { kept: true, rows },
+                // (The setting was turned off since the plugin read it.)
+                None => api::TokenHistory::default(),
+            },
+        )
     }
 
     async fn address_history(
