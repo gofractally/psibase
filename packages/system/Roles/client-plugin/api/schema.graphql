@@ -1,0 +1,61 @@
+type Query {
+  """
+  The accounts the signed-in person may act as, as the roles
+  registry says them: their own roles, and under each the roles
+  that role has in turn (`via` names the account they are reached
+  through). The accounts owned outright come after the others. A
+  service's own sub-accounts (a name with a `+`) are left out. Only
+  the Roles app's own view may open a query of it. It fails with
+  `not-signed-in` if nobody is signed in, and with the reason, in
+  words, if the registry could not be read.
+  """
+  rolesOf: [Role!]
+}
+
+"""
+An account the signed-in person may act as, as the roles registry says
+it: a row of its `rolesOf`.
+"""
+type Role {
+  "The account's name."
+  account: String!
+  """
+  The auth service that says the person may act as it: the
+  account's own.
+  """
+  authService: String!
+  """
+  What the person may do as the account: `view`, `propose` or
+  `approve`. For an account reached through another, the lowest
+  along the way.
+  """
+  level: String!
+  "Anyone may view the account."
+  public: Boolean!
+  "The account is owned outright: full control."
+  owned: Boolean!
+  """
+  The account this one is reached through; null: it is the person's
+  own role.
+  """
+  via: String
+  "The account has roles of its own."
+  deeper: Boolean!
+  """
+  How many proposals of the account wait for the one it is reached
+  by (the person, or `via`) to approve. As of the registry's last
+  answer: it is not kept current between answers.
+  """
+  waiting: Int!
+  """
+  How many proposals of the account have the approvals they need and
+  only wait to be sent. As of the registry's last answer: it is not
+  kept current between answers.
+  """
+  ready: Int!
+  """
+  On the last row only: true if the registry left rows out of its
+  answer; null otherwise.
+  """
+  more: Boolean
+}

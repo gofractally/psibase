@@ -5,7 +5,8 @@
 #                /client/client-plugin.wasm    packages/system/MultiAuth/client-plugin (wasm32-wasip1: it packs
 #                                              the service's actions, so it has the `psibase` crate in it)
 #                /cli/cli.wasm                 packages/system/MultiAuth/cli-view
-#   roles        /client/client-plugin.wasm    packages/system/Roles/client-plugin (no chain crate in it)
+#   roles        /client/client-plugin.wasm    packages/system/Roles/client-plugin (wasm32-wasip1: it decodes the
+#                                              registry's UI events by roles-core, so it has the `psibase` crate in it)
 #   auth-sig     /client/client-plugin.wasm    packages/system/AuthSig/client-plugin (no chain crate in it)
 #                /cli/cli.wasm                 packages/system/AuthSig/cli-view
 #
@@ -34,11 +35,12 @@ ExternalProject_Add(RolesUiClientPlugins
     BUILD_COMMAND       ${ROLES_UI_CARGO} --target wasm32-wasip1 -p auth-multi-client-plugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${ROLES_UI_SYSTEM}/MultiAuth/client-plugin/dist/client
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/auth_multi_client_plugin.wasm ${ROLES_UI_AUTH_MULTI_CLIENT}
-    COMMAND             ${ROLES_UI_CARGO} --target wasm32-unknown-unknown -p roles-client-plugin -p auth-sig-client-plugin -p auth-sig-cli-view -p auth-multi-cli-view
+    COMMAND             ${ROLES_UI_CARGO} --target wasm32-wasip1 -p roles-client-plugin
+    COMMAND             ${ROLES_UI_CARGO} --target wasm32-unknown-unknown -p auth-sig-client-plugin -p auth-sig-cli-view -p auth-multi-cli-view
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${ROLES_UI_SYSTEM}/MultiAuth/client-plugin/dist/cli
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_multi_cli_view.wasm ${ROLES_UI_AUTH_MULTI_CLI}
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${ROLES_UI_SYSTEM}/Roles/client-plugin/dist/client
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/roles_client_plugin.wasm ${ROLES_UI_ROLES_CLIENT}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/roles_client_plugin.wasm ${ROLES_UI_ROLES_CLIENT}
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${ROLES_UI_SYSTEM}/AuthSig/client-plugin/dist/client ${ROLES_UI_SYSTEM}/AuthSig/client-plugin/dist/cli
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_sig_client_plugin.wasm ${ROLES_UI_AUTH_SIG_CLIENT}
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_sig_cli_view.wasm ${ROLES_UI_AUTH_SIG_CLI}
