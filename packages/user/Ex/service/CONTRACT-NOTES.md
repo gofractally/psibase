@@ -498,6 +498,11 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
 - Not checked: that a refused step changed nothing (a refused action cannot keep a change, so no
   fault in the service could make that check fail); S2 on the transfers (no action of this build takes
   from another account's margin row at all: S2's function has a unit test instead).
+- THE PLANTED FAULTS of stage 2 are `service/tests/faults/` (`faults.py`, its list `fault_list.py`): one
+  fault a build, each with the test that must go red from it and no change of the interface.
+  `faults.py --check` names the faults whose text a change of the code removed. A table moved to an
+  index no table has cannot be planted: the table macro refuses a gap, so the upgrade's fault of that
+  kind is two tables changing places, which the chain's check refuses.
 
 ## Stage 2, sub-stage 2f: the exit queue (rules 18, 18s, 18b, 18c, 4n; events 12, 14)
 
