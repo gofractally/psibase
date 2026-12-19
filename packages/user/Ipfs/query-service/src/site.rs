@@ -238,6 +238,10 @@ fn listed_immutable(site: &Folder, path: &str) -> bool {
 /// good (over its caps, a line that is no prefix), or that is not one plain
 /// chunk of at most `MAX_BYTES` bytes (such a one is not read at all), lists
 /// nothing: the site is then answered exactly as one without the file.
+/// (That, "never a closed site", is of the file's CONTENT. A fault of the
+/// store itself, the folder's row naming a chunk whose bytes are not
+/// there, fails the request here as it does for every file this module
+/// reads: `read::fault`.)
 ///
 /// Asked only where the answer would otherwise be the site's "Not found":
 /// in single-page mode, for a path that named no file and whose last name

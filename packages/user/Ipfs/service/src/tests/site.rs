@@ -1963,6 +1963,45 @@ fn a_single_page_site_lists_the_paths_that_are_routes_whatever_their_ending_and_
     // (With `/` listed every other missing path is a route, by the site's own word; a file is still the file.)
     assert_eq!(answer("alice", "/assets/x.js"), the_page);
     assert_eq!(body(&get(&chain, "alice", "/assets/app.js")), "run()");
+    // A RESERVED PATH IS NOT A ROUTE THE SITE LISTS, though `/` begins it: what every host keeps for the shared
+    // library (`/common/…`) is not this site's to answer. Over HTTP the site is not even asked (the http service
+    // asks the library's account, which has no site on this chain): not her page, and not her site's not-found.
+    for target in ["/common/nothing.js", "/common/app/new.html"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!(reply.status, 404, "{target}, with `/` listed");
+        assert!(!body(&reply).contains("the one page"), "{target}");
+        assert_eq!(header(&reply, VERSION), "", "{target}");
+    }
+    // And THE STORE ITSELF, asked for her site at such a path (`serveSite`, what an app's own server asks through
+    // the SDK's `serve_site`), has no answer: reserved before her folder is read. (The same question for a path
+    // that is hers is her page.)
+    let asked = |target: &str| {
+        psibase::services::r_ipfs::Wrapper::push(&chain)
+            .serveSite(
+                alice,
+                "site".to_string(),
+                HttpRequest {
+                    host: format!("alice.{HOST}"),
+                    method: "GET".into(),
+                    target: target.into(),
+                    contentType: "".into(),
+                    body: Vec::new().into(),
+                    headers: Vec::new(),
+                },
+            )
+            .get()
+            .unwrap()
+            .map(|reply| (reply.status, body(&reply)))
+    };
+    assert_eq!(asked("/assets/x.js"), Some(the_page.clone()));
+    for target in [
+        "/common/nothing.js",
+        "/common/app/new.html",
+        "/common/route",
+    ] {
+        assert_eq!(asked(target), None, "{target}, with `/` listed");
+    }
+    chain.finish_block();
 
     // ALL OR NOTHING: a `_routes` that is not good as a whole gives the site NO routes, and the site answers
     // exactly as without the file (it is not closed). Both sides of each cap, and one bad line among good ones.
