@@ -16,11 +16,20 @@ use std::cell::RefCell;
 
 thread_local! {
     static PLAYED: RefCell<Played> = RefCell::new(Played::new());
+    /// How many times the plugin called the host's `account_names`.
+    static NAMES_ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A node with no account, and a host that has read nothing.
 pub fn reset() {
     PLAYED.with(|p| *p.borrow_mut() = Played::new());
+    NAMES_ASKED.with(|n| n.set(0));
+}
+
+/// How many times the plugin called the host's `account_names` (each call
+/// names at most 64 accounts), whatever the host then had to ask the node.
+pub fn names_asked() -> u32 {
+    NAMES_ASKED.with(std::cell::Cell::get)
 }
 
 /// The account `spelling` is registered: the node has its row.
@@ -53,6 +62,9 @@ fn serve(plugin: Dispatcher, every: bool) -> Vec<Envelope> {
             if !asked {
                 rest.push(e);
                 continue;
+            }
+            if e.method == "account_names" {
+                NAMES_ASKED.with(|n| n.set(n.get() + 1));
             }
             if every && e.method == "account_of" {
                 let spelling = psio::from_pssz::<args::account_of>(&e.body)
