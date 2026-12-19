@@ -882,8 +882,8 @@ describe("the wallet a plugin answers with", () => {
         for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
             expect(notIssuersToken(other)).toBeNull();
         }
-        // THE LONGEST LABEL is 33 characters: each part from its own rule.
-        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
+        // THE LONGEST LABEL is 47 characters (24, "+255", the dot, 18): each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
         expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
