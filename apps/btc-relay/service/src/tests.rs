@@ -67,11 +67,7 @@ fn state(chain: &Chain) -> Relay {
 /// (blocks 0 to 11 are given as its context), needing `required`
 /// confirmations. Answers the twelve headers.
 fn relay(chain: &Chain, required: u32) -> Result<Vec<Header>, psibase::Error> {
-    chain.start_block_at(
-        TimePointSec::from_ticks(NOW)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     let context = chain_of(BlockHash::all_zeros(), FIRST, 12, 0);
     Wrapper::push_from(chain, APP)
         .init(
@@ -93,11 +89,7 @@ fn after(headers: &[Header]) -> (BlockHash, u32) {
 fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
     chain: Chain,
 ) -> Result<(), Error> {
-    chain.start_block_at(
-        TimePointSec::from_ticks(NOW)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     chain.new_account(account!("alice"))?;
     let context: Vec<String> = chain_of(BlockHash::all_zeros(), FIRST, 12, 0)
         .iter()

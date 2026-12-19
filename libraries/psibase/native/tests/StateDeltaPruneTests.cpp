@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "TempDirectory.hpp"
+
 using namespace psibase;
 using namespace psibase::state_delta;
 using namespace psibase::state_delta::prune;
@@ -75,13 +77,14 @@ namespace
    // they name, the deltas of blocks 5 to 20, and what a merge left.
    struct Files
    {
+      // (a folder of the test's own, made new and removed with the object;
+      // the deltas' directory is a name in it, for what a failure prints)
+      TempDirectory         dir;
       std::filesystem::path deltas;
 
       explicit Files(const std::string& name)
       {
-         deltas = std::filesystem::temp_directory_path() /
-                  ("psibase-prune-" + name + "-" + std::to_string(::getpid()));
-         std::filesystem::remove_all(deltas);
+         deltas            = dir.path / ("psibase-prune-" + name);
          const auto merged = mergedDirectory(deltas);
          const auto sets   = setsDirectory(deltas);
          std::filesystem::create_directories(merged);
@@ -111,11 +114,6 @@ namespace
          }
          for (std::uint32_t number = 5; number <= 20; ++number)
             write(deltas / block(number, 0), std::string(100, '\0'));
-      }
-      ~Files()
-      {
-         std::error_code ec;
-         std::filesystem::remove_all(deltas, ec);
       }
       Files(const Files&)            = delete;
       Files& operator=(const Files&) = delete;
@@ -573,23 +571,7 @@ TEST_CASE("delta prune: a name that is not exactly the digits names nothing",
 // (state_delta_set_status in rust/node/psinode/src/http.rs).
 TEST_CASE("the set a node shows", "[state-delta][schedule][shows]")
 {
-   // (as the other cases of this file name their directories)
-   struct Dir
-   {
-      Dir()
-          : path(std::filesystem::temp_directory_path() /
-                 ("psibase-prune-shows-" + std::to_string(::getpid())))
-      {
-         std::filesystem::remove_all(path);
-         std::filesystem::create_directories(path);
-      }
-      ~Dir()
-      {
-         std::error_code ec;
-         std::filesystem::remove_all(path, ec);
-      }
-      std::filesystem::path path;
-   } dir;
+   TempDirectory     dir;
    const std::string none  = "{\"checkpoint\":null}";
    const auto        write = [&](std::string_view text)
    {

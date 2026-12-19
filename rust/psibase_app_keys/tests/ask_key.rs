@@ -15,7 +15,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 #[test]
 fn the_ask_key_of_the_vector_account() {
     // alice's first-contact key on the chain 08..08 (vectors/app-keys.json).
-    let first = unhex("03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139");
+    let first = unhex("026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba0881");
     let mut node = Xpub::decode(&first).unwrap();
     for index in ASK_PATH {
         node = ckd_pub(&node, index).unwrap();
@@ -26,7 +26,7 @@ fn the_ask_key_of_the_vector_account() {
         .collect();
     assert_eq!(
         hex,
-        "020688bbfa11c2aab3a7e19af1af013e6509c9eb187d4749b4f15b3d618e9f6726"
+        "022904448b3d6fab738f08b3afd0b8cce72487133b380dea715bc4b8eaa7ce054d"
     );
 }
 
@@ -93,7 +93,7 @@ fn an_ask_and_its_answer() {
     let e = one_time(&nonce);
     assert_eq!(
         hex(&e),
-        "eeabd3949504669a1ecd9e67f5b24a636b3f1d9feda1198d3b9cbc84c05c79fb"
+        "c326a692df94d0607a0b32907621e211f1e04d500a1cfb266745a627ddce5fbe"
     );
     assert_ne!(e, one_time(&[0x5b; 16]));
 
@@ -108,7 +108,7 @@ fn an_ask_and_its_answer() {
     assert_eq!(public_key(&private.key).unwrap(), ask_key);
     assert_eq!(
         hex(&ask_key),
-        "03e2dd8eeb65d7f1d7db13019b28ec9f73e1a9ad813286b0d4ef0373bf3e17b8ee"
+        "038558d60b07baa5179eb8f03bb41743747be4193cf08c4cbeaddf4dcfb9fecd50"
     );
 
     // The ask: (nonce, eph). What both sides bind: the ask's own nonce, the app asked about.
@@ -128,7 +128,7 @@ fn an_ask_and_its_answer() {
     let (eph, s) = encapsulate(&ask_key, &scope, &context(chat, &nonce), &e).unwrap();
     assert_eq!(
         hex(&eph),
-        "032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6"
+        "030db28dc537f100a8f0649f6d4062759d899d32221baedc92edfce1c40f058d1d"
     );
 
     // The answer, by bob's vault: its own key in chat (plain, kind 1), sealed under the secret.
@@ -138,7 +138,7 @@ fn an_ask_and_its_answer() {
     let mut said = vec![1u8];
     said.extend_from_slice(&key);
     let answer = box_seal(&theirs, &context(chat, &nonce), &said).unwrap();
-    assert_eq!(hex(&answer), "70e08b9040bd8423eff454f6d5ace6b6bc118aeaa6d4562fc8ada4ef0baa49a70b0c972b38f6f7d5df9fa90a22c6bd943f40");
+    assert_eq!(hex(&answer), "75b1887ce9747185c02fa21e58c89901bdef5e97facfbdf10cc049beb77cb7b1097657817566ac68c45bdb7604619088f3fa");
     assert_eq!(box_open(&s, &context(chat, &nonce), &answer).unwrap(), said);
 
     // AN OLD ANSWER IS NOT AN ANSWER TO A NEW ASK, nor to an ask about another app; and nobody without the
@@ -193,21 +193,21 @@ fn the_three_operations_are_the_vector() {
     let bobs = bob.first_contact().unwrap().public().unwrap();
     assert_eq!(
         hex(&ask_key(&bobs).unwrap()),
-        "03e2dd8eeb65d7f1d7db13019b28ec9f73e1a9ad813286b0d4ef0373bf3e17b8ee"
+        "038558d60b07baa5179eb8f03bb41743747be4193cf08c4cbeaddf4dcfb9fecd50"
     );
     let nonce = [0x5a; 16];
     let asked = ask(&asker, bob.account, &bobs, chat, &nonce).unwrap();
     assert_eq!(
         hex(&asked),
         format!(
-            "{}032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6",
+            "{}030db28dc537f100a8f0649f6d4062759d899d32221baedc92edfce1c40f058d1d",
             "5a".repeat(16)
         )
     );
     let answered = answer(&bob, chat, KIND_PLAIN_KEY, &asked).unwrap();
     assert_eq!(
         hex(&answered),
-        format!("{}70e08b9040bd8423eff454f6d5ace6b6bc118aeaa6d4562fc8ada4ef0baa49a70b0c972b38f6f7d5df9fa90a22c6bd943f40", "5a".repeat(16))
+        format!("{}75b1887ce9747185c02fa21e58c89901bdef5e97facfbdf10cc049beb77cb7b1097657817566ac68c45bdb7604619088f3fa", "5a".repeat(16))
     );
     let key = public_key(&bob.extension(chat).unwrap().plain("enc").unwrap()).unwrap();
     assert_eq!(
@@ -217,7 +217,7 @@ fn the_three_operations_are_the_vector() {
     // The extended kind: 98 bytes, and it opens to bob's extended key in chat.
     let extended = answer(&bob, chat, KIND_EXTENDED_KEY, &asked).unwrap();
     assert_eq!(extended.len(), 98);
-    assert_eq!(hex(&extended), "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5af774a88aa9774ae35cc4fe29f9455a619409dba1c5332bfe23fc53ddd30e7c1b12a133e88cdbf50a73c67db8000dba19f85da4ab3c0ab156bbacfbbf18586a55fe1858350f67f8ced4445e79fb14700249c0");
+    assert_eq!(hex(&extended), "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a575622e16fe39accbce89eb1b8d62db5f5d75387c50b0541e5599697ef3393911f95dff5d4e4b187508bbbd22208a86115f72fb227d98220385b03eab293585cee6bc10b6a99989465b11638f91bbce1c95d");
     assert_eq!(
         open_answer(&asker, bob.account, &bobs, chat, &extended).unwrap(),
         (

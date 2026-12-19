@@ -1,6 +1,6 @@
 [package]
 name = "btcbridge-query"
-description = "bitcoin+1: the bridge's state, deposits, withdrawals and batches, and the explorer's lookups"
+description = "btc+1: the bridge's state, deposits, withdrawals and batches, and the explorer's lookups"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

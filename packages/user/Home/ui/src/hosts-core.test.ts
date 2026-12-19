@@ -98,7 +98,7 @@ describe("a host, for an app in the dock", () => {
         // NOBODY REGISTERED IT: no question is drawn (main.ts `askHost` refuses with "not-registered").
         expect(claimantsOf([])).toEqual([]);
         // Not a list of account names (an error, markup, a number): nobody, never a name put on the bar.
-        for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(19)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toEqual([]);
+        for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(25)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toEqual([]);
     });
 
     it("keeps of stored approvals only apps that are apps and domains that are domains", () => {

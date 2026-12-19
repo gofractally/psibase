@@ -10,21 +10,20 @@ use futures::{
     StreamExt,
 };
 use indicatif::{ProgressBar, ProgressStyle};
-use psibase::services::{
-    accounts, auth_delegate, packages, sites, staged_tx, transact, x_packages,
-};
+use psibase::services::{accounts, packages, sites, staged_tx, transact, x_packages};
 use psibase::{
-    account, apply_proxy, as_json, compress_content, fetch_packages, get_installed_manifest,
-    get_local_manifest, get_manifest, get_package_sources, get_schemas, login_action,
-    new_account_action, new_account_key_action, new_account_owned_action, preapprove_action,
-    push_at_head, push_transaction_optimistic, reg_server, set_auth_service_action,
-    set_code_action, set_key_action, set_owner_action, sign_transaction, AccountNumber, Action,
-    ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl, DirectoryRegistry, EssentialServices,
-    FileSetRegistry, FilteredRegistry, HTTPRegistry, HttpSchemaFetcher, JointRegistry,
-    LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile, PackageList, PackageOp,
-    PackageOpFull, PackageOrigin, PackagePreference, PackageRef, PackageRegistry, PackagedService,
-    PrettyAction, ReplayMode, SchemaFetcher, SchemaMap, ServiceInfo, ServiceWrapper, StagedUpload,
-    Tapos, TimePointSec, TraceFormat, Transaction, TransactionBuilder, TransactionTrace, Version,
+    account, apply_proxy, as_json, compress_content, create_boot_transactions, fetch_packages,
+    get_installed_manifest, get_local_manifest, get_manifest, get_package_sources, get_schemas,
+    login_action, new_account_action, new_account_key_action, new_account_owned_action,
+    preapprove_action, push_at_head, push_transaction_optimistic, reg_server,
+    set_auth_service_action, set_code_action, set_key_action, set_owner_action, sign_transaction,
+    AccountName, AccountNumber, Action, ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl,
+    DirectoryRegistry, EssentialServices, FileSetRegistry, FilteredRegistry, HTTPRegistry,
+    HttpSchemaFetcher, JointRegistry, LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile,
+    PackageList, PackageOp, PackageOpFull, PackageOrigin, PackagePreference, PackageRef,
+    PackageRegistry, PackagedService, PrettyAction, ReplayMode, SchemaFetcher, SchemaMap,
+    ServiceInfo, ServiceWrapper, StagedUpload, Tapos, TimePointSec, TraceFormat, Transaction,
+    TransactionBuilder, TransactionTrace, Version,
 };
 use regex::Regex;
 use reqwest::Url;
@@ -47,7 +46,9 @@ use psibase::cli::key::{handle_cli_key_cmd, KeyCommand};
 
 /// Basic commands
 #[derive(Parser, Debug)]
-#[clap(author, version, about, long_about = None)]
+// The top level has its own --help and help to support external commands.
+// Disable clap's duplicates before command.build() validates the parser.
+#[clap(author, version, about, long_about = None, disable_help_flag = true, disable_help_subcommand = true)]
 struct BasicArgs {
     /// Print help
     #[clap(short = 'h', long, num_args=0.., value_name="COMMAND")]
@@ -201,8 +202,7 @@ struct BootArgs {
 
     /// Sets the name of the block producer
     #[clap(short = 'p', long, value_name = "PRODUCER")]
-    #[arg(value_parser = AccountNumber::from_exact)]
-    producer: AccountNumber,
+    producer: AccountName,
 
     /// A URL or path to a package repository (repeatable)
     #[clap(long, value_name = "URL")]
@@ -246,8 +246,7 @@ struct CreateArgs {
     account_args: AccountArgs,
 
     /// Account to create
-    #[arg(value_parser = AccountNumber::from_exact)]
-    account: AccountNumber,
+    account: AccountName,
 
     /// Sender to use when creating the account.
     #[clap(short = 'S', long, value_name = "SENDER", default_value = "root")]
@@ -270,8 +269,7 @@ struct ModifyArgs {
     account_args: AccountArgs,
 
     /// Account to modify
-    #[arg(value_parser = AccountNumber::from_exact)]
-    account: AccountNumber,
+    account: AccountName,
 
     /// Create the account if it doesn't already exist
     #[clap(short = 'c', long)]
@@ -304,8 +302,7 @@ struct DeployArgs {
     account_args: AccountArgs,
 
     /// Account to deploy service on
-    #[arg(value_parser = AccountNumber::from_exact)]
-    account: AccountNumber,
+    account: AccountName,
 
     /// Filename containing the service
     filename: String,
@@ -401,8 +398,7 @@ struct FilesArgs {
     /// The account whose files these are: the app's account. It sends and
     /// pays for every transaction
     #[clap(short = 'S', long, value_name = "ACCOUNT", required = true)]
-    #[arg(value_parser = AccountNumber::from_exact)]
-    sender: AccountNumber,
+    sender: AccountName,
 
     /// (upload) Store this file where a transaction can read it (the
     /// objective tier), by its path in the directory (repeatable). The
@@ -1011,8 +1007,8 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
 }
 
 impl AccountArgs {
-    fn create(&self, sender: AccountNumber, account: AccountNumber, actions: &mut Vec<Action>) {
-        if let Some(preapprove) = preapprove_action(sender, account) {
+    fn create(&self, sender: AccountNumber, account: AccountName, actions: &mut Vec<Action>) {
+        if let Some(preapprove) = preapprove_action(sender, account.number()) {
             actions.push(preapprove)
         }
 
@@ -1035,7 +1031,7 @@ async fn create(args: &CreateArgs) -> Result<(), anyhow::Error> {
     let mut actions: Vec<Action> = Vec::new();
 
     args.account_args
-        .create(args.sender.into(), args.account.into(), &mut actions);
+        .create(args.sender, args.account, &mut actions);
 
     let progress = make_spinner();
     progress.set_message("Preparing transaction");
@@ -1073,13 +1069,12 @@ async fn modify(args: &ModifyArgs) -> Result<(), anyhow::Error> {
         if let Some(preapprove) = preapprove_action(args.sender.into(), args.account.into()) {
             actions.push(preapprove)
         }
-        actions.push(
-            auth_delegate::Wrapper::pack_from(args.sender.into()).newAccount(
-                args.account.into(),
-                args.sender.into(),
-                accounts::NewAccountMode::KeepExisting,
-            ),
-        )
+        actions.push(psibase::new_account_owned_action_with_mode(
+            args.sender,
+            args.account,
+            args.sender,
+            accounts::NewAccountMode::KeepExisting,
+        ))
     }
 
     if args.account_args.insecure {
@@ -1144,7 +1139,7 @@ async fn deploy(args: &DeployArgs) -> Result<(), anyhow::Error> {
     // if the user doesn't have it.
     if args.create {
         args.account_args
-            .create(args.sender.into(), args.account.into(), &mut actions)
+            .create(args.sender, args.account, &mut actions)
     }
 
     actions.push(set_code_action(args.account.into(), wasm));
@@ -1473,7 +1468,7 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
     let (boot_transactions, groups) = psibase::create_boot_transactions_as(
         &args.block_key,
         producer_account,
-        args.producer.into(),
+        args.producer,
         true,
         expiration,
         &mut packages,
@@ -1794,7 +1789,7 @@ fn local_folder(args: &FilesArgs) -> Result<LocalFolder, anyhow::Error> {
         .map(|name| format!("/{}", name.trim_start_matches('/')))
         .collect();
     let psibase::app_deploy::LocalApp { manifest, plan } =
-        psibase::app_deploy::read_folder(args.sender, files.clone(), &objective)
+        psibase::app_deploy::read_folder(args.sender.number(), files.clone(), &objective)
             .with_context(|| format!("{} cannot be stored as it is", dir.display()))?;
     Ok(LocalFolder {
         path,
@@ -1905,11 +1900,11 @@ async fn send_actions(
         &afmt,
     )
     .await
-    .map_err(|error| plain_failure(args.sender, error))
+    .map_err(|error| plain_failure(args.sender.number(), error))
 }
 
 /// The address of an account's app on the node addressed.
-fn app_address(args_api: &Url, account: AccountNumber) -> String {
+fn app_address(args_api: &Url, account: AccountName) -> String {
     account
         .url(args_api)
         .map(|url| url.to_string())
@@ -1926,7 +1921,8 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let plan = &folder.plan;
-    let account = args.sender;
+    let app_name = args.sender;
+    let account = app_name.number();
     let tiers = psibase::files_tiers(api, &mut client, &plan.handles())
         .await
         .with_context(|| "Cannot ask Files (ipfs) what it has stored")?;
@@ -1947,7 +1943,7 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
             .into_iter()
             .map(|(_, name)| name)
             .collect();
-        println!("psibase.json: an app folder of {account}; code files, stored where a transaction can read them: {}", if code.is_empty() { "none".to_string() } else { code.join(", ") });
+        println!("psibase.json: an app folder of {app_name}; code files, stored where a transaction can read them: {}", if code.is_empty() { "none".to_string() } else { code.join(", ") });
     }
     println!("to upload (nothing is sent yet): {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
 
@@ -1972,10 +1968,10 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
         // What was printed above was the plan. Say what became of it, last.
         eprintln!();
         if chunks_done == 0 && structure_done == 0 {
-            eprintln!("UPLOAD FAILED. Nothing was uploaded, and there is no folder {} in the files of {account}.", folder.path);
+            eprintln!("UPLOAD FAILED. Nothing was uploaded, and there is no folder {} in the files of {app_name}.", folder.path);
         } else {
             eprintln!(
-                "UPLOAD FAILED. Stored before it failed: at least {chunks_done} of {chunks_to_send} transactions of chunks, and {structure_done} of {structure_to_send} file trees and folders. The folder was NOT put at {}: the files of {account} are as they were. Run the same command again: only what is missing is sent.",
+                "UPLOAD FAILED. Stored before it failed: at least {chunks_done} of {chunks_to_send} transactions of chunks, and {structure_done} of {structure_to_send} file trees and folders. The folder was NOT put at {}: the files of {app_name} are as they were. Run the same command again: only what is missing is sent.",
                 folder.path
             );
         }
@@ -2126,7 +2122,8 @@ async fn stored_app_folder(
 ) -> Result<AppFolder, anyhow::Error> {
     use psibase::app_folder::{AppManifest, APP_MANIFEST};
     let api = &args.node_args.api;
-    let account = args.sender;
+    let app_name = args.sender;
+    let account = app_name.number();
     let path = format!("/{}", path.trim_matches('/'));
     if path == "/" {
         return Err(anyhow!(
@@ -2134,12 +2131,12 @@ async fn stored_app_folder(
         ));
     }
     let Some(id) = folder_at(api, client, account, &path).await? else {
-        return Err(anyhow!("there is no folder {path} in the files of {account} (psibase files ls -S {account} lists them)"));
+        return Err(anyhow!("there is no folder {path} in the files of {app_name} (psibase files ls -S {app_name} lists them)"));
     };
     let Some((kind, handle)) = stored_entry(api, client, account, &path, APP_MANIFEST).await?
     else {
         return Err(anyhow!(
-            "the folder {path} of {account}'s files has no {APP_MANIFEST}: it is not an app folder"
+            "the folder {path} of {app_name}'s files has no {APP_MANIFEST}: it is not an app folder"
         ));
     };
     if kind != "file" {
@@ -2225,7 +2222,8 @@ async fn local_app_folder(
 ) -> Result<AppFolder, anyhow::Error> {
     use psibase::app_folder::APP_MANIFEST;
     let api = &args.node_args.api;
-    let account = args.sender;
+    let app_name = args.sender;
+    let account = app_name.number();
     let folder = local_folder(args)?;
     let shown = args
         .dir
@@ -2242,14 +2240,14 @@ async fn local_app_folder(
         Some(stored) if stored == id => {}
         Some(stored) => {
             return Err(anyhow!(
-                "NOT DEPLOYED. {account}{} is folder {stored}, and {shown} is folder {id}: they are not the same files. Upload this directory first (psibase files upload), or deploy what is stored (psibase files deploy --stored {})",
+                "NOT DEPLOYED. {app_name}{} is folder {stored}, and {shown} is folder {id}: they are not the same files. Upload this directory first (psibase files upload), or deploy what is stored (psibase files deploy --stored {})",
                 folder.path,
                 folder.path
             ));
         }
         None => {
             return Err(anyhow!(
-                "NOT DEPLOYED. There is no folder {} in the files of {account}: an upload puts it there as its last step, so it was not run or did not finish. Run psibase files upload, and deploy when it says \"Uploaded\"",
+                "NOT DEPLOYED. There is no folder {} in the files of {app_name}: an upload puts it there as its last step, so it was not run or did not finish. Run psibase files upload, and deploy when it says \"Uploaded\"",
                 folder.path
             ));
         }
@@ -2261,7 +2259,8 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     use psibase::app_folder::{code_account, CodeState, APP_MANIFEST};
     let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
-    let account = args.sender;
+    let app_name = args.sender;
+    let account = app_name.number();
     let folder = match &args.stored {
         Some(path) => stored_app_folder(args, &mut client, path).await?,
         None => local_app_folder(args, &mut client).await?,
@@ -2293,13 +2292,13 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let actions = deploy.actions.clone();
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
-            "NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were."
+            "NOT DEPLOYED. Nothing changed: the code and the site of {app_name} are as they were."
         );
         return Err(error);
     }
 
     println!(
-        "{account} deployed from {account}{} (folder {id}), in one transaction",
+        "{app_name} deployed from {app_name}{} (folder {id}), in one transaction",
         folder.path
     );
     for file in &code {
@@ -2317,7 +2316,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     if !deploy.site_changes {
         println!("  site   unchanged, skipped (this folder is the account's site already)");
     } else {
-        println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
+        println!("  site   {app_name}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
     {
         use psibase::app_deploy::StoreOutcome;
@@ -2368,7 +2367,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     if folder.node_local {
         println!("  note   {} is in the folder and was not installed: it runs on a node, and a node's operator installs it", psibase::app_folder::NODE_LOCAL_FILE);
     }
-    println!("  at     {}", app_address(api, account));
+    println!("  at     {}", app_address(api, app_name));
     println!("         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)");
     if !manifest.dependencies.is_empty() {
         println!(
@@ -2385,7 +2384,8 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
-    let account = args.sender;
+    let app_name = args.sender;
+    let account = app_name.number();
     let dir = args
         .dir
         .as_deref()
@@ -2412,12 +2412,12 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let listed = if folder.manifest.is_some() {
         match folder_at(api, &mut client, account, "/site").await? {
             Some(site) if site == id => "/site".to_string(),
-            _ => return Err(anyhow!("{} is not what {account} has deployed (folder {id}): deploy it first (psibase files deploy)", dir)),
+            _ => return Err(anyhow!("{} is not what {app_name} has deployed (folder {id}): deploy it first (psibase files deploy)", dir)),
         }
     } else {
         match folder_at(api, &mut client, account, &folder.path).await? {
             Some(stored) if stored == id => folder.path.clone(),
-            _ => return Err(anyhow!("{account}{} is not this directory (folder {id}): upload it first (psibase files upload)", folder.path)),
+            _ => return Err(anyhow!("{app_name}{} is not this directory (folder {id}): upload it first (psibase files upload)", folder.path)),
         }
     };
     let action = appstore::Wrapper::pack_from(account).list(
@@ -2428,7 +2428,7 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     );
     send_actions(args, &client, vec![action]).await?;
     println!(
-        "{}: {account} is listed in the app store from {account}{listed} ({})",
+        "{}: {app_name} is listed in the app store from {app_name}{listed} ({})",
         profile.name, profile.category
     );
     Ok(())
@@ -3838,9 +3838,7 @@ fn list_external() -> Result<Vec<String>, anyhow::Error> {
 }
 
 fn unrecognized_subcommand(command: &mut clap::Command, name: &OsString) -> ! {
-    let mut command = std::mem::take(command)
-        .disable_help_subcommand(false)
-        .disable_help_flag(false);
+    let mut command = std::mem::take(command);
     let mut err = clap::Error::new(clap::error::ErrorKind::InvalidSubcommand).with_cmd(&command);
     err.insert(
         clap::error::ContextKind::InvalidSubcommand,
@@ -3920,10 +3918,13 @@ fn print_help(subcommand: &[OsString]) -> Result<(), anyhow::Error> {
 fn parse_args() -> Result<BasicArgs, anyhow::Error> {
     let command = clap::Command::new("psibase");
     let mut command = BasicArgs::augment_args(command);
+    // Only the root handles external commands. Restore clap's help on
+    // built-in commands after the root settings have propagated.
+    for sub in command.get_subcommands_mut() {
+        *sub = std::mem::take(sub)
+            .defer(|cmd| cmd.disable_help_flag(false).disable_help_subcommand(false));
+    }
     command.build();
-    command = command
-        .disable_help_subcommand(true)
-        .disable_help_flag(true);
     Ok(BasicArgs::from_arg_matches(&command.get_matches())?)
 }
 

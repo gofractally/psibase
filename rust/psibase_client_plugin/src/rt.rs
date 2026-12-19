@@ -136,6 +136,17 @@ pub fn user() -> String {
     RT.with(|rt| rt.borrow().user.clone())
 }
 
+/// The signed-in account's NUMBER: what a plugin compares an account with
+/// to know whether it is the user's ([`crate::names`]). Computed here from
+/// the name the host signed the module in with, by the names coder: no
+/// host is asked. For nobody it is the null account, 0
+/// (`AccountNumber::default()`), as [`user`] is empty: no account has that
+/// number, so nothing compares equal to it.
+#[inline]
+pub fn user_number() -> crate::names::AccountNumber {
+    crate::names::AccountNumber::from_text(&user()).unwrap_or_default()
+}
+
 /// The service this wasm was fetched from: the module's own name.
 pub fn service() -> String {
     RT.with(|rt| rt.borrow().service.clone())

@@ -9,15 +9,27 @@
 //! the issuer, is unique for the issuer, and is never changed.
 //!
 //! THE CODE OF A NAME IS NOT AN ACCOUNT'S NUMBER: an account's name has
-//! at most 10 characters and another coder (`psibase::AccountNumber`), so
+//! at most 24 characters and another coder (`psibase::AccountNumber`), so
 //! the same text is two different numbers. Where a token's name is
-//! compared with an account's, the TEXTS are compared.
+//! compared with an account's, the TEXTS are compared: the name's text
+//! and the account's SPELLING.
 //!
 //! HOW A TOKEN IS CALLED ([`label`]): a token whose name is its issuer's
 //! account name is called by that name alone (`psi.psi` is `psi`), so a
 //! short name is held by owning the account of that name; any other
 //! named token is `issuer.name`; and a token its issuer has not named is
 //! `issuer.#number`.
+//!
+//! THE ISSUER IN A LABEL IS THE ACCOUNT'S SPELLING, which is not always
+//! the text of its number: an account whose name does not fit its number
+//! is HASHED, the text of its number is `#` and 13 characters, and its
+//! spelling is kept in its Accounts row. Whoever SHOWS a label gives
+//! [`label`] the spelling (asked where the rows are); whoever has only the
+//! number gives its text, and the label then names the issuer as `#...`,
+//! which [`typed`] reads back as that number's text. An account is never
+//! COMPARED by either text: [`is_issuers`] takes numbers. Nothing here
+//! asks for a spelling or turns one into a number: this crate has no
+//! chain dependency.
 //!
 //! THE CHAIN KEEPS THE NUMBER AS IT IS GIVEN and checks only that it is
 //! not 0: the coder's tables (3 KB) are not in the action service, whose
@@ -39,16 +51,17 @@
 pub const MAX_NAME: usize = 18;
 
 /// The longest text of an issuer's account, in characters: an account's
-/// name has at most 10 (`psibase::MAX_ACCOUNT_NAME_LENGTH`), and a
+/// spelling has at most 24 (`psibase::MAX_ACCOUNT_NAME_LENGTH`), and a
 /// sub-account's is that with `+` and its number, at most `+255`: 4 more.
-/// (This crate has no chain dependency: the plugin's tests hold the
-/// number to `psibase`'s.)
-pub const MAX_ISSUER: usize = 10 + 4;
+/// (The text of a hashed account's NUMBER is shorter: `#`, 13 characters
+/// and the same suffix. This crate has no chain dependency: the plugin's
+/// tests hold the number to `psibase`'s.)
+pub const MAX_ISSUER: usize = 24 + 4;
 
 /// THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can
 /// name a token ([`typed`]), in characters: the longest issuer, the dot
-/// and the longest name: 14 + 1 + 18 = 33. (`issuer.#number` is shorter:
-/// 14 + 2 + a number's 10 digits = 26.) THE ONE BOUND of a typed token's
+/// and the longest name: 28 + 1 + 18 = 47. (`issuer.#number` is shorter:
+/// 28 + 2 + a number's 10 digits = 40.) THE ONE BOUND of a typed token's
 /// length: whoever bounds what a person or a link gives for a token
 /// bounds it by this, and refuses longer text instead of cutting it.
 pub const MAX_LABEL: usize = MAX_ISSUER + 1 + MAX_NAME;
@@ -91,7 +104,9 @@ impl TokenName {
 /// alone where the token's name is its issuer's account name
 /// (`psi.psi` is `psi`); `issuer.name` for any other name; and
 /// `issuer.#number` for a token its issuer has not named (or named with
-/// a number that is no name's code).
+/// a number that is no name's code). `issuer`: the account's SPELLING
+/// where the label is shown to a person; the text of its number names a
+/// hashed issuer as `#...` (the module's words).
 pub fn label(issuer: &str, name: Option<&TokenName>, id: u32) -> String {
     match name.and_then(TokenName::text) {
         Some(name) if name == issuer => name,
@@ -108,6 +123,11 @@ pub enum Typed {
     /// token of that number only where that account is its issuer:
     /// whoever looks the token up checks it ([`is_issuers`]) and refuses
     /// the text otherwise ([`not_issuers`]).
+    ///
+    /// `issuer` is THE TEXT AS WRITTEN, here and in [`Typed::Named`]: a
+    /// spelling, or the `#` text of an account's number. Which account
+    /// it is, is its reader's to find (a spelling's account is the one
+    /// stored under it).
     Number { id: u32, issuer: Option<String> },
     /// By its issuer's name of it: "alice.gold" is (`alice`, gold); one
     /// word, "psi", is the token of that name issued by the account of
@@ -115,12 +135,15 @@ pub enum Typed {
     Named { issuer: String, name: TokenName },
 }
 
-/// Whether the token found for a typed NUMBER is the one the text names:
-/// `written` is the issuer the number was written with ([`Typed::Number`];
-/// `None` for the number alone, which names the token whoever issued it),
-/// `issuer` the token's own.
-pub fn is_issuers(written: Option<&str>, issuer: &str) -> bool {
-    written.is_none_or(|written| written == issuer)
+/// Whether the token found for a typed NUMBER is the one the text names,
+/// BY THE ACCOUNTS' NUMBERS: `written` is the account the number was
+/// written with ([`Typed::Number`]; `None` for the number alone, which
+/// names the token whoever issued it), `issuer` the token's own. (Never by
+/// their texts: a hashed account is written by its spelling and recorded
+/// as the `#` text of its number.)
+pub fn is_issuers(written: Option<u64>, issuer: u64) -> bool {
+    // (0 is no account: what was written is then no account's text.)
+    written.is_none_or(|written| written != 0 && written == issuer)
 }
 
 /// What is said of `written.#id` where token `id` is another account's:
@@ -150,7 +173,9 @@ pub fn typed(text: &str) -> Option<Typed> {
             _ => None,
         }
     };
-    if let Some(digits) = text.strip_prefix('#') {
+    // ("#7": a token's number. With a dot it is a label whose issuer is
+    // written as the text of its number, "#lahl5g6q6hxia.gold": below.)
+    if let Some(digits) = text.strip_prefix('#').filter(|_| !text.contains('.')) {
         return number(digits, None);
     }
     if text.bytes().all(|b| b.is_ascii_digit()) {
@@ -179,14 +204,16 @@ mod tests {
 
     #[test]
     fn a_number_written_with_an_issuer_is_that_issuers_token_only() {
+        // (Accounts are numbers here: 5 issues the token.)
         // The number alone: the token, whoever issued it.
-        assert!(is_issuers(None, "alice"));
+        assert!(is_issuers(None, 5));
         // Written with its issuer: that token.
-        assert!(is_issuers(Some("alice"), "alice"));
-        // Written with another account: not a token.
-        assert!(!is_issuers(Some("bob"), "alice"));
-        assert!(!is_issuers(Some("alic"), "alice"));
-        assert!(!is_issuers(Some(""), "alice"));
+        assert!(is_issuers(Some(5), 5));
+        // Written with another account, or with what is no account's
+        // text (0): not a token.
+        assert!(!is_issuers(Some(6), 5));
+        assert!(!is_issuers(Some(0), 5));
+        assert!(!is_issuers(Some(0), 0));
         assert_eq!(
             not_issuers("bob", 7, "alice.gold"),
             "bob.#7 is not a token: token 7 is alice.gold."
@@ -305,6 +332,19 @@ mod tests {
             assert_eq!(typed(&text), named(issuer, name), "{text}");
         }
         assert_eq!(typed(&label("alice", None, 9)), number(9, Some("alice")));
+        // An issuer written as the text of its number (a hashed account
+        // whose spelling its writer did not have) reads back as that text:
+        // "#" opens a token's number only where no dot follows.
+        let hashed = "#lahl5g6q6hxia";
+        assert_eq!(
+            typed(&label(hashed, Some(&TokenName::parse("ta").unwrap()), 3)),
+            named(hashed, "ta")
+        );
+        assert_eq!(typed(&label(hashed, None, 9)), number(9, Some(hashed)));
+        assert_eq!(
+            typed("#lahl5g6q6hxia+3.ta"),
+            named("#lahl5g6q6hxia+3", "ta")
+        );
         for bad in [
             "",
             "0",

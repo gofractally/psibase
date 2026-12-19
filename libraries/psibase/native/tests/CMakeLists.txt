@@ -73,6 +73,14 @@ target_link_directories(SecretsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(SecretsTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME SecrestsTests COMMAND SecretsTests)
 
+# The vault of a C++ test node (psibase/TestVault.hpp) against the vectors
+# and the sentences of the Rust node's vault (rust/node/psinode-vault).
+add_executable(TestVaultTests TestVaultTests.cpp)
+target_link_directories(TestVaultTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(TestVaultTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME TestVaultTests COMMAND TestVaultTests)
+set_tests_properties(TestVaultTests PROPERTIES TIMEOUT 60)
+
 add_executable(UsageMeterTests UsageMeterTests.cpp)
 target_link_directories(UsageMeterTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UsageMeterTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
@@ -125,7 +133,7 @@ add_test(NAME ServeRefusalTests COMMAND ServeRefusalTests)
 set_tests_properties(ServeRefusalTests PROPERTIES TIMEOUT 120)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
-target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
+target_compile_definitions(PsitriDatabaseTests PRIVATE
     PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
     # `events-root`: the rows of an events database and its root
     PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
@@ -135,18 +143,11 @@ target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 # the one psibase links.
 target_link_libraries(PsitriDatabaseTests PRIVATE psibase psibase::storage_engine Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsitriDatabaseTests COMMAND PsitriDatabaseTests)
-# The databases these cases make are removed whatever happens to the test
-# binary: by the binary itself when its run ends (a listener in the source),
-# and here by ctest before and after, so that a run that crashed or was
-# killed leaves nothing either. They are some hundred megabytes each and
-# once filled build directories with hundreds of gigabytes.
-add_test(NAME PsitriDatabaseTests-clean-before
-         COMMAND ${CMAKE_COMMAND} -E rm -rf "${ROOT_BINARY_DIR}/storage-contract-databases")
-add_test(NAME PsitriDatabaseTests-clean-after
-         COMMAND ${CMAKE_COMMAND} -E rm -rf "${ROOT_BINARY_DIR}/storage-contract-databases")
-set_tests_properties(PsitriDatabaseTests-clean-before PROPERTIES FIXTURES_SETUP psitri_test_databases)
-set_tests_properties(PsitriDatabaseTests-clean-after PROPERTIES FIXTURES_CLEANUP psitri_test_databases)
-set_tests_properties(PsitriDatabaseTests PROPERTIES FIXTURES_REQUIRED psitri_test_databases)
+# The databases these cases make are in one folder in the temporary folder
+# ($TMPDIR), which the binary makes when its run starts and removes when it
+# ends (a listener in the source). They are some hundred megabytes each. A
+# run that is killed leaves that folder: tests/run-suite.sh, which gives the
+# whole run its temporary folder, removes it.
 
 # Keep the VM's trap handlers in charge; this bounded standalone consumer does
 # not install Catch2 fatal-signal handlers over the native runtime.

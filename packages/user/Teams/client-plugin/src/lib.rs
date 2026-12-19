@@ -221,7 +221,7 @@ fn is_id(text: &str) -> bool {
 fn is_account(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
-        && bytes.len() <= 18
+        && bytes.len() <= 24
         && bytes[0].is_ascii_lowercase()
         && bytes
             .iter()

@@ -151,7 +151,7 @@ export type RoleOfPage = { role: "none" | "unknown" } | { role: "role"; as: stri
 /** THE DECISION PART, read strictly from the dock's answer. */
 export const roleOfAnswer = (m: { role?: unknown; as?: unknown } | null | undefined): RoleOfPage => {
     const word = roleWord(m?.role);
-    return word === "role" ? { role: "role", as: typeof m?.as === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.as) ? m.as : undefined } : { role: word };
+    return word === "role" ? { role: "role", as: typeof m?.as === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(m.as) ? m.as : undefined } : { role: word };
 };
 export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<RoleOfPage> =>
     new Promise((resolve) => {

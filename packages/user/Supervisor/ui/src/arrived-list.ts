@@ -29,12 +29,13 @@
 // then never the arrival. Without that, a person whose first page of the
 // network was an invite's link had their new account forgotten by the first
 // sign-in page they came to, the one that was to give the app its keys.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
 const NAME = secure ? "__Host-ARRIVED" : "ARRIVED";
 const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 const MOST = 3;
 const DEVICE_KEY = "psibase.accounts.v1";
 const SESSION_KEY = "psibase.guest-session.v1";

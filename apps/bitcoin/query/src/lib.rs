@@ -1,6 +1,6 @@
 mod explorer;
 mod graphql;
-#[psibase::service(name = "bitcoin+1")]
+#[psibase::service(name = "btc+1")]
 #[allow(non_snake_case)]
 pub mod service {
     use btcbridge::{

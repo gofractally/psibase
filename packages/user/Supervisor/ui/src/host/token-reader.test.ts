@@ -3,12 +3,13 @@
 import { describe, expect, it } from "vitest";
 
 import { SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
+import vectors from "../../../../../../doc/consensus/vectors/account-names.json";
 import fixture from "./token-reader.fixture.json";
-import { readIdentity } from "./token-reader";
+import { readIdentity, tokenOf } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
-const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, aud: "psibase.localhost" })).toString("base64url")}.c2ln`;
+const jwt = (sub: unknown) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, aud: "psibase.localhost" })).toString("base64url")}.c2ln`;
 /** A store as the legacy path leaves it for alice at tokens, with what a test changes. */
 const made = async (change: { user?: Uint8Array; token?: Uint8Array; tokenFor?: string; app?: string } = {}) => {
     const w = await writer(KEY);
@@ -41,6 +42,40 @@ describe("the direct reader answers what the legacy path wrote", () => {
         const { local } = await made();
         const read = await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env);
         expect(read).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+    });
+});
+
+describe("the token's subject is the account's number as text (what the node writes), not the name the person is entered as", () => {
+    // Rows of the file every coder reads (doc/consensus/vectors/account-names.json, written by rust/psibase_names):
+    // a name whose number holds no spelling, and the text the node writes for that number.
+    const textOf = (name: string) => vectors.names.find((row) => row.name === name && row.hashed)?.text ?? "";
+    const LONG = "abcdefghijklmnopqrstuvwx";
+    const OTHER = "zzzzzzzzzzzzzzzzzzzzzzzz";
+    const entered = (user: string, sub: unknown) => made({ user: text.encode(user), tokenFor: user, token: text.encode(jwt(sub)) });
+    const read = async (user: string, sub: unknown) => readIdentity("tokens", user, CHAIN, stores({ local: (await entered(user, sub)).local, clientKey: KEY }).env);
+
+    it("an account whose number holds no spelling is answered with its token", async () => {
+        expect(textOf(LONG)).toMatch(/^#[a-z2-7]{13}$/);
+        expect(await read(LONG, textOf(LONG))).toEqual({ ok: true, identity: { user: LONG, token: jwt(textOf(LONG)) } });
+    });
+    it("another such account's token is not, nor is the text of a number that is no account's", async () => {
+        expect(textOf(OTHER)).toMatch(/^#[a-z2-7]{13}$/);
+        expect(textOf(OTHER)).not.toBe(textOf(LONG));
+        expect(await why(read(LONG, textOf(OTHER)))).toMatch(/another account's/);
+        expect(await why(read(LONG, "#" + "a".repeat(13)))).toMatch(/another account's/);
+    });
+    it("a subaccount of the account is another account", async () => {
+        expect(await why(read("alice", "alice+1"))).toMatch(/another account's/);
+        expect(await why(read(LONG, textOf(LONG) + "+1"))).toMatch(/another account's/);
+    });
+    it("two texts that are no account's are not the same account", () => {
+        // (Neither has a number. The reader is given only account names; this is the rule itself.)
+        const utf8 = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+        expect(tokenOf(text.encode(jwt("Bob Jones")), "Alice Smith", utf8)).toEqual({ why: "the token is another account's" });
+        expect(tokenOf(text.encode(jwt("alice")), "alice", utf8)).toEqual({ token: jwt("alice") });
+    });
+    it("a subject that is not text is refused as another account's, not as a fault of the reader", async () => {
+        for (const sub of [5, null, ["alice"], { name: "alice" }, undefined]) expect(await why(read("alice", sub)), JSON.stringify(sub)).toMatch(/another account's/);
     });
 });
 
@@ -188,7 +223,7 @@ describe("the direct reader fails closed", () => {
         await fails({ local: (await made({ user: new Uint8Array([0xff, 0xfe]) })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: text.encode("Alice Smith") })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: new Uint8Array(0) })).local, clientKey: KEY }, /not an account's name/);
-        await fails({ local: (await made({ user: text.encode("elevenchars") })).local, clientKey: KEY }, /not an account's name/);
+        await fails({ local: (await made({ user: text.encode("a".repeat(25)) })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: text.encode("a--b") })).local, clientKey: KEY }, /not an account's name/);
     });
     it("a token record of another layout (a length before the text, bytes that are not text, nothing)", async () => {

@@ -156,7 +156,7 @@ TEST_CASE("test merkle events")
       hex += "0123456789abcdef"[b >> 4];
       hex += "0123456789abcdef"[b & 15];
    }
-   CHECK(hex == "85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd");
+   CHECK(hex == "dd3f9641a068e8cfbc78f253e6b8a8df4be33881701adc63a964885720144eb4");
 
    // (The `merkle` service is not in the default test packages.)
    auto packages = DefaultTestChain::defaultPackages();

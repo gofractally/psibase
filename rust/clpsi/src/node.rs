@@ -431,6 +431,25 @@ impl Node {
         self.send_query(service, content_type, body).await
     }
 
+    /// GraphQL text posted to `service`'s `/graphql` AS IT IS, as the
+    /// signed-in user, with the block it was read at. Never compiled, and
+    /// nothing is asked or kept of how the service takes a query
+    /// ([`Node::door`], which every app of a session shares): the request
+    /// is the same whoever it is made for and whatever was read before.
+    /// For the host's own read of what accounts are called.
+    pub async fn read_text_as_is(
+        &self,
+        service: &str,
+        text: &str,
+    ) -> Result<psibase_client_plugin::stamp::Stamped> {
+        self.send_query(
+            service,
+            psibase_client_plugin::host::GRAPHQL,
+            text.as_bytes().to_vec(),
+        )
+        .await
+    }
+
     /// How `service` takes a query, asked of it once: its `/pql-schema` is
     /// a schema, or it has none (not found, or a file that is no schema)
     /// and takes text. Whether it was asked just now. A request that did
