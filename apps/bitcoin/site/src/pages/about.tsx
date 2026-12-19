@@ -109,9 +109,9 @@ export const AboutPage = () => {
                 <p>
                     <Term>Moving out.</Term> You name a Bitcoin address and an amount. The amount, the bridge&apos;s fee and
                     the most you will pay in Bitcoin fees are set aside. The bridge pays in batches, and two signers sign
-                    each one. Once yours is signed, this page sends it to Bitcoin itself and, when Bitcoin has confirmed
-                    it, brings the proof that settles it here. Until it is in a batch you can cancel it; after that
-                    nobody can.
+                    each one. This page has your batch made as soon as the bridge allows it. Once it is signed, the page
+                    sends it to Bitcoin itself and, when Bitcoin has confirmed it, brings the proof that settles it here.
+                    Until it is in a batch you can cancel it; after that nobody can.
                 </p>
                 <p>
                     <Term>It can stop.</Term> If the relay stops, or somebody proves the bridge&apos;s wallet was spent
@@ -141,9 +141,9 @@ export const AboutPage = () => {
                     <Term>Nobody&apos;s word is needed, and nobody&apos;s help.</Term> Anyone may bring a header or a proof,
                     and each is checked the same whoever brings it. This page brings your own proofs itself, with any
                     headers the relay lacks, read from your wallet&apos;s Bitcoin servers: a deposit&apos;s, and a
-                    payment out&apos;s once two signers have signed it, which it also sends to Bitcoin. The Relay screen
-                    can turn that off. Making a batch and gathering the signers&apos; signatures is not this page&apos;s
-                    yet.
+                    payment out&apos;s once two signers have signed it, which it also sends to Bitcoin. It also has the
+                    batch of your payment out made when the bridge allows it. The Relay screen can turn all of that off.
+                    The one part that is somebody else&apos;s is the signing: two of the three signers must sign.
                 </p>
             </Part>
 

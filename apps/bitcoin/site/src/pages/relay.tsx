@@ -73,8 +73,9 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                 <InfoNote label="About your part" more="/about#relay" testId="your-part-info">
                     <p>
                         When a deposit of yours is deep enough on Bitcoin, this page proves it here itself, with any headers
-                        the relay lacks, in one transaction signed as you. A payment out that two signers have signed it
-                        sends to Bitcoin and proves the same way. Neither waits for anybody&apos;s relayer.
+                        the relay lacks, in one transaction signed as you. A payment out it starts as soon as the bridge
+                        allows (its batch is made), and once two signers have signed it sends it to Bitcoin and proves it
+                        the same way. None of it waits for anybody&apos;s relayer.
                     </p>
                     <p>Headers and proofs are read from your wallet&apos;s Bitcoin servers, and every one is checked on the chain.</p>
                 </InfoNote>
