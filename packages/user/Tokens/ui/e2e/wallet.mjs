@@ -1928,9 +1928,12 @@ const acceptance = async (id, label, p, fn) => {
         await openToken(page, token);
         await balanceIs(page, (before - 3).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }));
         await nav(page, "Activity");
-        const text = (await main(page).innerText()).replace(/\s+/g, " ");
-        if (text.includes(numberText(keeper))) throw new Error(`A's Activity names the account by its number, ${numberText(keeper)}`);
-        if (!text.includes(keeper)) throw new Error(`A's Activity does not name ${keeper}`);
+        // (The entry of this payment, found by its memo once the list is there.)
+        const entry = card(page, "History").locator("li").filter({ hasText: "to a hashed name" }).first();
+        await entry.waitFor({ timeout: T });
+        const text = (await entry.innerText()).replace(/\s+/g, " ");
+        if (text.includes(numberText(keeper))) throw new Error(`A's Activity names the account by its number: "${text}"`);
+        if (!text.includes(keeper)) throw new Error(`A's Activity does not name ${keeper}: "${text}"`);
         await nav(page, "Wallet");
     });
     if (paid) {
