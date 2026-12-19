@@ -27,8 +27,9 @@
 #   acme                      under auth-multi: 2 of alice, bob, carol approve;
 #                             dave views
 #   proposal "expired"        by alice, 60 seconds to live, never approved by a second
-#   proposal "executed"       by alice, approved by bob, SENT by an unsigned
-#                             transaction whose one action is acme -> sendPreApproved
+#   proposal "executed"       by alice, approved by bob, SENT by bob in a
+#                             transaction of his own (bob -> sendPreApproved),
+#                             which he pays for
 #   proposal "open"           by alice: waits for bob (or carol)
 #   proposal "control"        by carol: makes dave a proposer; changes who
 #                             controls the account; waits for alice or bob
@@ -105,7 +106,9 @@ for a in alice bob carol dave acme; do
 done
 
 # Billing is on from the boot: each account pays for its own
-# transactions, acme for its sends. Fuel for each, from the treasury.
+# transactions (acme for the one that puts it under auth-multi; what its
+# members approve is sent, and paid for, by a member). Fuel for each,
+# from the treasury.
 TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | push get_token || true)
 if [ -n "$TOKEN" ] && [ "$TOKEN" != None ]; then
     step "fuel (token $TOKEN)"
@@ -138,10 +141,10 @@ step "a proposal that will run out in 60 seconds"
 EXPIRED=$(propose alice "Mint a badge for the spring fair" mint 60)
 START=$(date +%s)
 
-step "a proposal approved by two, then sent by an unsigned transaction of acme"
+step "a proposal approved by two, then sent by bob"
 EXECUTED=$(propose alice "Mint the membership badge" mint null)
 approve bob "$EXECUTED"
-printf '[{"sender":"acme","service":"auth-multi","method":"sendPreApproved","data":{"id":%s}}]' "$EXECUTED" | push
+printf '[{"sender":"bob","service":"auth-multi","method":"sendPreApproved","data":{"id":%s}}]' "$EXECUTED" | push
 
 step "an open proposal that waits for bob"
 OPEN=$(propose alice "Mint a badge for the new office" mint null)
@@ -157,7 +160,7 @@ cat <<TXT
 
 acme (auth-multi): alice, bob, carol approve (2 needed); dave views
   proposal $EXPIRED   expired   (history)
-  proposal $EXECUTED   executed  (history; sent unsigned as acme)
+  proposal $EXECUTED   executed  (history; sent by bob)
   proposal $OPEN   open      waits for bob or carol
   proposal $CONTROL   open      changes control; waits for alice or bob
 queries: https://auth-multi.$HOST/graphql (as text) or /pql ; the registry: https://roles.$HOST/graphql
