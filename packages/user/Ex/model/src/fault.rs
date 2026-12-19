@@ -87,6 +87,17 @@ faults! {
     LastFromAmounts = "events", "px and the last price taken from the trade's quote / base instead of the price reached (the rule before list 13)";
     SweptClosedSilent = "events", "no event when the last order leaves a closed generation (the rule before list 13)";
     GenerationPerLevel = "place", "generation numbers counted per level, from 0 (the rule before list 13)";
+    // Rule 4b, the read `inProportion`.
+    ProportionRoundsDown = "proportion", "inProportion's answer rounded down";
+    ProportionWithoutPot = "proportion", "inProportion measured on the reserves, the fee pot left out";
+    ProportionSidesSwapped = "proportion", "inProportion's two totals swapped";
+    ProportionOfFirstMarket = "proportion", "inProportion reads the pool of market 1 whatever the market";
+    ProportionAnyToken = "proportion", "inProportion does not test that the token is the market's";
+    ProportionZeroAnswered = "proportion", "inProportion answers a zero amount";
+    ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
+    ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
+    ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
+    ProportionHeld = "hold", "K1a: the read inProportion is stopped while a weakest position is not inside";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";

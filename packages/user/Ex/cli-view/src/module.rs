@@ -32,14 +32,28 @@ fn plugin() -> api::api::Proxy<Remote> {
 /// The key a line of the screen stands for, where pointing at it presses one.
 fn key_of(line: &str) -> Option<&'static str> {
     let line = line.trim_start();
-    [("b   ", "b"), ("s   ", "s"), ("p   ", "p"), ("c   ", "c"), ("l   ", "l"), ("d   ", "d"), ("w   ", "w"), ("e   ", "e"), ("x   ", "x"), ("t   ", "t"), ("k   ", "k"), ("Enter   ", "Enter")]
-        .into_iter()
-        .find(|(start, _)| line.starts_with(start))
-        .map(|(_, key)| key)
+    [
+        ("b   ", "b"),
+        ("s   ", "s"),
+        ("p   ", "p"),
+        ("c   ", "c"),
+        ("l   ", "l"),
+        ("d   ", "d"),
+        ("w   ", "w"),
+        ("e   ", "e"),
+        ("x   ", "x"),
+        ("t   ", "t"),
+        ("k   ", "k"),
+        ("Enter   ", "Enter"),
+    ]
+    .into_iter()
+    .find(|(start, _)| line.starts_with(start))
+    .map(|(_, key)| key)
 }
 
 fn redraw() {
-    let (lines, hint, failed, said) = with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty()));
+    let (lines, hint, failed, said) =
+        with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty()));
     SCREEN.with(|screen| {
         let mut screen = screen.borrow_mut();
         let Some(screen) = screen.as_mut() else {
@@ -58,8 +72,17 @@ fn redraw() {
                     }
                     match (at, said && at == last) {
                         (0, _) => Line::styled(line.clone(), head),
-                        (_, true) => Line::styled(line.clone(), Style::new().fg(if failed { Color::LightRed } else { Color::Green })),
-                        _ if line.starts_with(model::NOT_LIVE) => Line::styled(line.clone(), Style::new().fg(Color::Yellow)),
+                        (_, true) => Line::styled(
+                            line.clone(),
+                            Style::new().fg(if failed {
+                                Color::LightRed
+                            } else {
+                                Color::Green
+                            }),
+                        ),
+                        _ if line.starts_with(model::NOT_LIVE) => {
+                            Line::styled(line.clone(), Style::new().fg(Color::Yellow))
+                        }
                         _ => Line::from(line.clone()),
                     }
                 })
@@ -104,13 +127,30 @@ async fn run(asks: Vec<Ask>) {
         let p = plugin();
         let receipt = match ask {
             Ask::PlaceLimit(order) => p.place_limit(order).await,
-            Ask::Take { market, side, amount, worst_price, at_least } => p.take(market, side, amount, worst_price, at_least).await,
+            Ask::Take {
+                market,
+                side,
+                amount,
+                worst_price,
+                at_least,
+            } => p.take(market, side, amount, worst_price, at_least).await,
             Ask::Cancel(order) => p.cancel(order).await,
-            Ask::SetExpiry { order, expires, auto } => p.set_expiry(order, expires, auto).await,
+            Ask::SetExpiry {
+                order,
+                expires,
+                auto,
+            } => p.set_expiry(order, expires, auto).await,
             Ask::Claim(order) => p.claim(order).await,
-            Ask::Deposit { token, amount } => p.deposit(token, amount, "SPOT".into(), None, false).await,
+            Ask::Deposit { token, amount } => {
+                p.deposit(token, amount, "SPOT".into(), None, false).await
+            }
             Ask::Withdraw { token, amount } => p.withdraw(token, amount).await,
-            Ask::EnterPool { market, base, quote, at_least } => p.enter_pool(market, base, quote, at_least).await,
+            Ask::EnterPool {
+                market,
+                base,
+                quote,
+                at_least,
+            } => p.enter_pool(market, base, quote, at_least).await,
             Ask::ExitPool { market, shares } => p.exit_pool(market, shares, 0, 0).await,
             Ask::Refresh => {
                 let _ = p.refresh().await;

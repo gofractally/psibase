@@ -308,6 +308,63 @@ market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10
 does not raise it: a swept closed generation now sends the one event an open one already sent.
 Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.
 
+## Rule 4b: the read `inProportion` (2026-12-19; numbered and worded in this tree)
+
+`actions.md` has no such rule. Another service enters a pool with both tokens "at the market's
+own ratio" in one transaction and must know the second amount before it pays in; rule 4 takes
+any proportion and SELLS an excess. The number 4b is this tree's (14 to 23 are stage 2's; 7b is
+the precedent), and so is the one new text, `not this market's token`, which is the text stage
+2's margin actions already refuse a token with.
+
+**`inProportion(market, token, amount) -> u64`**, by anybody, holding nothing:
+
+1. `no market`.
+2. `token` is neither the market's base nor its quote: `not this market's token`.
+3. `amount = 0`: `zero amount`.
+4. `G` and `O`: what the pool's ROWS hold of `token` and of the other token, reserve plus fee
+   pot (`Market::totals`, the one measure rule 4's conversion uses). The answer is
+   `ceil(amount * O / G)`, in 512 bits; `overflow` when it does not fit a u64.
+
+Nothing is written, sent or said (`check_step`: the state after it is the state before it).
+
+**What the answer is.** The least `other` with `amount * O <= other * G`: rule 4's first test
+read from the other side, "the GIVEN token is not in excess". The two are in proportion
+exactly, or the other token is over by less than one of its atoms.
+
+**No leg, whatever the book holds.** Rule 4 converts whole atoms of the token in excess and
+never past the proportion (`more` in `Run::enter`). With `E = other * G - amount * O < G`, a
+leg that gives up `s >= 1` atoms of the other token needs `E >= s * G` and more: none fits. So
+`enterPool(amount, answer)` (in the market's order) has `sold`, `bought`, `fee` and `levels`
+0, sends no `traded`, and its three transfers name no trade.
+
+**"The least amount that makes no leg" is NOT the rule, and would be no rule.** With one atom
+less the given token is in excess by at most what one atom of the other is worth; a leg must
+take in at least one whole atom of the other (a leg that is paid nothing is not made: the
+pool's `dy > 0`, a level's H2), which needs more than that excess. So one atom less makes no leg either, and
+"no leg" holds over a range of amounts whose lower end follows no formula. "Not in excess" is
+the statement rule 4 itself tests, and it has one answer.
+
+**What rule 4 does with the answer besides.** When `token` is the QUOTE and the answer is not
+exact, BASE is over by under an atom: rule 4 then looks at the bids, and a best bid that cannot
+buy an atom is closed and passed over (TS G1; one `levelChanged` each, `open = false`; they
+count toward `max_levels` and not in `levels`). From the base side the asks are looked at and
+nothing is touched. `proportion-at-a-level` holds both; `which_side_rule_4_finds_in_excess`
+(`tests/hand.rs`) uses such a bid to SEE on the real entry which side rule 4 found in excess,
+with the answer and with one atom less.
+
+**What comes back** (`returned`), with `T` shares before the entry and unless the shares reach
+the u64's end: of the given token less than `G / T + max(2, 2 * G / O)`, of the other less than
+`O / T + max(2, 1 + 2 * O / G)`. Under one share's price in that token, plus two atoms or what
+two atoms of the other token are worth in it. Each of the pool's four figures grows to exactly
+`ceil(old * (T + shares) / T)`: the price moves by that rounding and no more. An amount that
+does not pay for one share is rule 4's `too few shares` (`proportion-far-apart`: one atom of
+each while a pot holds something).
+
+**Held by:** `tests/proportion.rs` (the property against the model's own `enterPool` over
+states written down, with levels better than the pool on either side, and states reached by
+actions; the eight planted faults of family `proportion`, each found), `tests/hand.rs` (typed
+figures), the four `proportion-` vectors.
+
 ## Stage 2, run 1 (package A2, 2026-12-18): 2a, 2b, 2f and rules 20, 21
 
 The contract is `mocks/trade/build2/` (`actions-2.md`, `vectors-2.md`, `live-2.md`), written and
@@ -2978,3 +3035,77 @@ the test at the pool as it stands.
   and 2g not looked for).
 - `ex-vec faults`: 193 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
+
+### The merge of claude/exchange at c8cd292167: rule 4b's read `inProportion` under stage 2 (2026-12-19)
+
+**What was taken from which side.** Everything outside `model/` is claude/exchange's, whole (no
+file there was changed on this branch but `vectors/README.md`, which merged by itself). In
+`model/` eight files conflicted (`CONTRACT-NOTES.md`, `src/bin/ex_vec.rs`, `src/check.rs`,
+`src/ledger.rs`, `src/model.rs`, `src/scenarios.rs`, `src/vector.rs`, `tests/common/mod.rs`): in
+every hunk this branch's side is kept (it is in the tree's format and has stage 2), and rule 4b's
+additions are carried in: the action `InProportion` and its arm, `Answer::Amount`, the action's
+name in the reader and writer of vectors, the helper `proportion`, the text `not this market's
+token`, the rule `4b`, and the 4b section of these notes (placed before the stage 2 sections). The
+rest of 4b merged by itself (`Market::totals`, `Model::in_proportion`, the eight faults of family
+`proportion`, the checker's "a read changed something", `tests/hand.rs`, `tests/proportion.rs`,
+the four `proportion-` vectors).
+
+**Two things stage 2 asked of what came in.**
+- `tests/proportion.rs` plants states by hand; a state whose markets have no stage 2 figures is no
+  state here (`check_state`). Its planted markets now get what rule 3 gives a new market: the
+  defaults, the clock at the pool's own price at the test's time, nothing owed, no queue.
+- The scratch manifest under `target/standalone/crate` (not in git) lists the test binaries by
+  name: `proportion` was added to it.
+
+**The figure.** `inProportion` and rule 4's conversion (`enter`) measure the pool by one function,
+`Market::totals`: reserve plus fee pot of each token as counted. Stage 2 changes neither of the
+two users and has nothing else that belongs in the measure (what is lent is still in the reserve
+figure; `OWED` is the lenders'; the queue's dues are the leavers'). What a service must not do
+under stage 2 is answer from the POOL row's token balance: that is `X + FX` less what is lent,
+plus `OWED`, plus the queue's dues (I1').
+
+**What stage 2 does to the read's promise** (dated line at rule 4 of `actions-2.md`, with shapes;
+nothing of `inProportion` was changed). The read does no clock step and no cover and is never
+stopped. `enterPool` does both before its legs, and both move the pool's rows. Vector
+`hold-read-answers` (family `hold`), one block, three longs outside after a day:
+
+| step | what | answer or result |
+|---|---|---|
+| 22 | alice's `toSpot` | `covers come first` |
+| 23 | `inProportion(1, base, 1,000,000)`, the clock a day behind | 99,131,596 |
+| 24 | alice's take: clock step, two covers, one still outside | legs end (`stopped` 2) |
+| 25 | the read again | 98,908,961 |
+| 26 | alice enters with (1,000,000, 98,908,961); her own K1 covers the third first | sells 56,610 quote for 573 base, fee 57 |
+| 27 | the read again | 98,795,625 |
+| 28 | alice enters with (1,000,000, 98,795,625), nobody outside | sold 0, bought 0, fee 0 |
+
+So the answer is exact for an entry in the same block after a clock step of the market and with
+nobody outside. Shapes at the rule: (a) as built, the caller pokes first and bounds the rest by
+`atLeast`; (b) the read answers on the rows as the entry's own clock step would leave them (more
+rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount "in proportion".
+
+**Fault to red.**
+
+| fault | red in |
+|---|---|
+| `ProportionHeld` (new, family `hold`: the read stopped while somebody is outside) | `hold-read-answers`, steps 23 and 25 |
+| `ProportionStepsClock` (new, family `proportion`: the read steps the clock) | the checker's "4b: a read changed something" in `hold-read-answers` and the four `proportion-` vectors |
+| the eight `Proportion...` faults that came with 4b | their vectors as before, and `each_planted_fault_of_the_read_is_found` under the stage 2 engine |
+
+**Checks on the merge.**
+- `tools/check-rustfmt.sh`: names 7 files, all under `packages/user/Tokens` (older, not this
+  branch's); none under `packages/user/Ex`.
+- `ex-vec check`: 196 vectors, 0 failed (191, the four `proportion-`, `hold-read-answers`); the
+  scripts regenerate every other file byte-equal.
+- `ex-vec coverage`: 196 vectors, 34 rules and 26 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults`: 203 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+- Suite through the logger, every binary, note "run 5: merge of claude/exchange c8cd292167":
+  `ex model stage2 on jubilee: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
+  `seed_155_books_nothing` in `tests/fuzz2.rs`, red on purpose (a finding that waits), untouched.
+  Every other binary green: adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 6 of 7, hand 18,
+  hand2 40, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+
+`hold-read-answers` step 22 is the refusal `covers come first` of a `toSpot`; the coordinator's
+22:30 decision E (accepted with nothing moved) will re-pin that step when it is built.

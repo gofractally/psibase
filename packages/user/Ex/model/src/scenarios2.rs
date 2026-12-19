@@ -2194,6 +2194,69 @@ fn covers() -> Vec<(String, Value)> {
         .step("alice", take(1, BUY, 1_000, ANY_BUY, 0))
         .done(),
     );
+    // Run 5 (the merge of claude/exchange): rule 4b's read under stage 2.
+    out.push(
+        margins(
+            long(
+                long(
+                    long(
+                        s2("hold-read-answers", &["4b", "4", "K1", "9"], "Rule 4b's read `inProportion` under stage 2 (run 5, the merge of stage 1's rule 4b): it is NEVER STOPPED and does no clock step and no cover. Bob, carol and dave are long at their line; alice sells the pool down and a day passes: all three are outside. (1) Alice's `toSpot` does not move (K1a). (2) In the same block erin reads `inProportion(1, base, 1,000,000)`: answered on the pool's rows as they stand, the clock not stepped (a day's interest is due and not yet in the fee pot). (3) Alice's take: the clock step puts the pool's part of the interest in the pot, K1 covers two of the three, the third is still outside and her legs end. (4) Erin reads again, same block, one position still outside: answered, and the answer has MOVED, because the rows moved under the take's clock step and covers. (5) Alice enters with 1,000,000 base and the answer of (4): her own K1 covers the third first, which moves the rows again, so her entry is no longer in proportion and converts the difference. (6) Erin reads a third time and alice enters with that answer in the same block, nobody outside and the clock at the block's time: nothing is converted. So under stage 2 the answer is exact for an entry only where the entry's own clock step and covers have nothing to do. (Planted: the read stopped while somebody is outside refuses in (2) and (4); the read made to step the clock changes the state in (2).)", DEBT)
+                            .usual()
+                            .step("alice", post(1, SELL, 100_000_000, p(801))),
+                        "bob",
+                        10_000_000,
+                        5_000_000,
+                    ),
+                    "carol",
+                    10_000_000,
+                    5_000_000,
+                ),
+                "dave",
+                10_000_000,
+                5_000_000,
+            ),
+            "alice",
+        )
+        .step("alice", to_margin(1, 2, 1_000))
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("carol", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("carol", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("dave", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("dave", to_spot(1, 1, n))]
+        })
+        .same()
+        .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("alice", to_spot(1, 2, 1))
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .step("alice", take(1, BUY, 1_000, ANY_BUY, 0))
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .then(|v| {
+            let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+            vec![("alice", enter(1, 1_000_000, n, 0))]
+        })
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .then(|v| {
+            let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+            vec![("alice", enter(1, 1_000_000, n, 0))]
+        })
+        .same()
+        .done(),
+    );
     out.push(
         margins(
             long(

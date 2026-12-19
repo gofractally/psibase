@@ -157,6 +157,22 @@ and what `ex` does with it:
 - A deposit and a withdrawal are the wallet's transfers, signed by the person: no action of
   `ex` but `open` is in them, and a withdrawal has none.
 
+### LINKS, owed when Tokens step 3 is merged (H3, 2026-12-18; told by Tokens' owner through the coordinator)
+
+- Today the token service refuses the read of one pair's transfers where the trustee has not turned on
+  its counterparty index (`Tokens/query-service/src/lib.rs:1484`), and the history says so ("Not
+  available", never "none": ui `components/account.tsx`, cli-view `model.rs`).
+- With Tokens step 3 that refusal goes: a pair that is not linked answers an EMPTY page. The pair read is
+  switched on by a terms bit `LINKS` (8), which the trustee (`ex`) puts in the terms it already sets when a
+  row opens (`setOffer` terms, the opening transfer's `terms`, `setOrder` terms). That bit is NOT in this
+  tree: it is not set here, and not guessed.
+- SO, WHEN STEP 3 IS MERGED, `ex` must set LINKS on every row it is trustee of FROM ITS FIRST INSTALLED
+  VERSION. A row opened without it would have a history that answers empty, and the views would then say
+  a false "none": an empty answer is, and stays, "none" (the views tell the two apart by whether the read
+  failed, never by its words).
+- Its cost, as Tokens' owner told it (billed bytes per transfer leg; `ex` pays): 316 unlinked, 339 with one
+  link on an existing pair, 443 with two, +51 for a new pair.
+
 ## The vector driver (`tests/src/driver.rs`)
 
 - Tokens' own refusals have the model's names in the vectors (`NoDeposits`, `MayNotWithdraw`,
@@ -419,6 +435,37 @@ in 8kb circular buffer in a single row in the DB".
   transaction) writes to the service's chain rows, which no query reads; a request to the index
   thread by another service is refused ("not ex"). The second is not tested: it needs another
   service that emits.
+
+## Rule 4b: the read `inProportion` (2026-12-19)
+
+The rule, why its number and its one new text (`not this market's token`) are this tree's, and
+why "the least amount that makes no leg" is not the rule: `model/CONTRACT-NOTES.md`, "Rule 4b".
+What the service adds to that:
+
+- `rules::in_proportion` asks its world for the market's row and for its pool's row, each by
+  its primary key, in that order, and for nothing else: not the sender, not the time, not the
+  token service, not the book. `rules::proportion` is the arithmetic on the two rows:
+  `math::mul_div_ceil` (the product in 256 bits, the quotient rounded up, none when it passes a
+  u128) and `math::narrow`. The refusals in their order: `no market`, `not this market's
+  token`, `zero amount`, `overflow`.
+- ONE MEASURE: `rules::pool_totals` (reserve plus fee pot of each token) is what rule 4's
+  conversion tests the entrant's proportion against and what the read divides by. A read that
+  measured anything else would answer an amount that rule 4 converts.
+- The answer is from `ex`'s OWN figures, which I1 holds equal to the token service's pool row.
+  The chain tests take "least" from the token service's rows by their own arithmetic.
+- No dry run of it in the query service, and neither the client plugin, the page nor the
+  terminal view names it: they name what a person does, and a person types both amounts.
+- Tests (`tests/src/proportion.rs`): a world that writes down what it is asked (the two reads,
+  no write, no transfer, no event, for every answer and refusal); the service against the model
+  over 1,500 pools of any size; the real `enterPool` on a chain over three markets of very
+  different atoms; and an account WITH A SERVICE'S CODE that opens, pays in, asks and enters in
+  one transaction. The four `proportion-` vectors are played by the driver, which also holds
+  that the chain's picture after an accepted read is the one before it.
+- WHAT THAT LAST TEST IS NOT: the account is the sender of a pushed transaction, not code that
+  calls `ex` from an action of its own. A pushed transaction's arguments are fixed before it
+  runs, so the second amount is the answer of a read made just before, and the read inside the
+  transaction is held to answer the same. Code calling from inside its own action needs a test
+  service: a crate, a lock file entry and a build step outside what this package has.
 
 ## Building and testing
 

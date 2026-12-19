@@ -33,6 +33,18 @@ pub struct Market {
     pub next_g: u32,
 }
 
+impl Market {
+    /// THE POOL'S PROPORTION is that of its ROWS: reserve plus fee pot of
+    /// each token, `(RX, RY)` (rule 4, TS A1). The one measure of rule 4's
+    /// conversion and of rule 4b.
+    pub fn totals(&self) -> (u128, u128) {
+        (
+            self.x as u128 + self.fx as u128,
+            self.y as u128 + self.fy as u128,
+        )
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Gen {
     /// What the level's row holds for this generation.
@@ -120,6 +132,12 @@ pub enum Action {
         base: u64,
         quote: u64,
         at_least: u64,
+    },
+    /// Rule 4b, a read: what of the market's other token goes with `amount` of `token`.
+    InProportion {
+        market: u32,
+        token: u32,
+        amount: u64,
     },
     ExitPool {
         market: u32,
@@ -212,6 +230,8 @@ pub struct TakeResult {
 pub enum Answer {
     None,
     Number(u32),
+    /// An amount of a token (rule 4b).
+    Amount(u64),
     Enter(EnterResult),
     Place(PlaceResult),
     Take(TakeResult),
@@ -579,6 +599,56 @@ impl Model {
         }
     }
 
+    /// Rule 4b, a read: the LEAST amount of the market's other token with
+    /// which `amount` of `token` is not in excess by rule 4's own first
+    /// test, `amount * R_other <= answer * R_token` on the pool's rows:
+    /// `ceil(amount * R_other / R_token)`. Entered together, the two make
+    /// no conversion leg: they are in proportion, or the answer is over by
+    /// less than one atom, which pays for no leg.
+    pub fn in_proportion(&self, market: u32, token: u32, amount: u64) -> Result<u64, String> {
+        let f = self.faults;
+        let Some(asked) = self.markets.get(&market) else {
+            return no("no market");
+        };
+        // PLANTED (ProportionOfFirstMarket): market 1's pool, whatever the market.
+        let pool = if f.has(Fault::ProportionOfFirstMarket) {
+            self.markets.get(&1).unwrap_or(asked)
+        } else {
+            asked
+        };
+        let (rx, ry) = if f.has(Fault::ProportionWithoutPot) {
+            (pool.x as u128, pool.y as u128)
+        } else {
+            pool.totals()
+        };
+        let (of_token, of_other) = if token == asked.base {
+            (rx, ry)
+        } else if token == asked.quote || f.has(Fault::ProportionAnyToken) {
+            (ry, rx)
+        } else {
+            return no("not this market's token");
+        };
+        let (of_token, of_other) = if f.has(Fault::ProportionSidesSwapped) {
+            (of_other, of_token)
+        } else {
+            (of_token, of_other)
+        };
+        if amount == 0 && !f.has(Fault::ProportionZeroAnswered) {
+            return no("zero amount");
+        }
+        let product = w(amount).mul(w(of_other));
+        let answer = if f.has(Fault::ProportionRoundsDown) {
+            product.div_floor(w(of_token))
+        } else {
+            product.div_ceil(w(of_token))
+        };
+        if f.has(Fault::ProportionNarrowed) {
+            // PLANTED: what does not fit a u64 is cut to it.
+            return Ok(answer.0[0]);
+        }
+        answer.to_u64().ok_or_else(|| "overflow".to_string())
+    }
+
     pub fn listable(&self, token: u32) -> bool {
         let t = &self.ledger.tokens[&token];
         t.flags & flags::LISTABLE == flags::LISTABLE
@@ -720,6 +790,39 @@ impl Run {
             } => self
                 .enter(*market, *base, *quote, *at_least)
                 .map(Answer::Enter),
+            Action::InProportion {
+                market,
+                token,
+                amount,
+            } => {
+                // Stage 2 (K1a's list): a read does no clock step and no cover, and is
+                // never stopped. PLANTED (ProportionStepsClock): C1 first, as a taking
+                // action. PLANTED (ProportionHeld): stopped while somebody is outside.
+                if self.m.markets.contains_key(market) {
+                    if self.f().has(Fault::ProportionStepsClock) {
+                        self.clock_step(*market)?;
+                    }
+                    if self.f().has(Fault::ProportionHeld) && self.somebody_outside(*market) {
+                        return no("covers come first");
+                    }
+                }
+                // A READ: `Model::in_proportion` cannot write (`&self`).
+                let said = self.m.in_proportion(*market, *token, *amount)?;
+                if self.f().has(Fault::ProportionSaysPool) {
+                    // PLANTED: the read says something.
+                    let m = &self.m.markets[market];
+                    self.extra.push(Event::PoolChanged {
+                        market: *market,
+                        x: m.x,
+                        y: m.y,
+                        t: m.t,
+                        fx: m.fx,
+                        fy: m.fy,
+                        time: self.time,
+                    });
+                }
+                Ok(Answer::Amount(said))
+            }
             Action::ExitPool {
                 market,
                 shares,
@@ -1852,7 +1955,7 @@ impl Run {
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
         let mut pool_base = 0u64;
-        let rows = |m: &Market| (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
+        let rows = |m: &Market| m.totals();
         let (rx0, ry0) = rows(&before);
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;

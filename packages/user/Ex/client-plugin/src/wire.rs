@@ -3,7 +3,9 @@
 //! picture's parts, and the UI events' records (`actions.md` section 5).
 //! Nothing else in the plugin knows the service's shapes.
 
-use crate::picture::{Base, Candle, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade};
+use crate::picture::{
+    Base, Candle, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade,
+};
 use ex_model::Price;
 use psibase::AccountNumber;
 use psio::{PsszPack, PsszUnpack};
@@ -128,25 +130,77 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
     Some(match number {
         index::MARKET_CREATED => {
             let e = psio::from_pssz::<MarketCreated>(data).ok()?;
-            Ev::MarketCreated { market: e.market, base: e.base, quote: e.quote, fee_ppm: e.fee_ppm, share_token: e.share_token, base_precision: e.base_precision, side_pool_of: e.side_pool_of }
+            Ev::MarketCreated {
+                market: e.market,
+                base: e.base,
+                quote: e.quote,
+                fee_ppm: e.fee_ppm,
+                share_token: e.share_token,
+                base_precision: e.base_precision,
+                side_pool_of: e.side_pool_of,
+            }
         }
         index::POOL_CHANGED => {
             let e = psio::from_pssz::<PoolChanged>(data).ok()?;
-            Ev::PoolChanged { market: e.market, x: e.base, y: e.quote, t: e.shares, fx: e.fee_base, fy: e.fee_quote, time: e.time }
+            Ev::PoolChanged {
+                market: e.market,
+                x: e.base,
+                y: e.quote,
+                t: e.shares,
+                fx: e.fee_base,
+                fy: e.fee_quote,
+                time: e.time,
+            }
         }
         index::LEVEL_CHANGED => {
             let e = psio::from_pssz::<LevelChanged>(data).ok()?;
-            Ev::LevelChanged { market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, r: e.remaining, s: e.shares, acc: e.acc, open: e.open }
+            Ev::LevelChanged {
+                market: e.market,
+                side: e.side,
+                m: e.m,
+                x: e.x,
+                generation: e.generation,
+                r: e.remaining,
+                s: e.shares,
+                acc: e.acc,
+                open: e.open,
+            }
         }
         index::TRADED => {
             let e = psio::from_pssz::<Traded>(data).ok()?;
-            Ev::Traded { market: e.market, side: e.side, base: e.base, quote: e.quote, fee: e.fee, pool_base: e.pool_base, levels: e.levels, px: (e.px.m, e.px.x), time: e.time, seq: e.seq }
+            Ev::Traded {
+                market: e.market,
+                side: e.side,
+                base: e.base,
+                quote: e.quote,
+                fee: e.fee,
+                pool_base: e.pool_base,
+                levels: e.levels,
+                px: (e.px.m, e.px.x),
+                time: e.time,
+                seq: e.seq,
+            }
         }
         index::ORDER_CHANGED => {
             let e = psio::from_pssz::<OrderChanged>(data).ok()?;
-            Ev::OrderChanged { account: e.account.to_string(), order: e.order, market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, s: e.s, acc0: e.acc0, taken: e.taken, kind: e.kind, open: e.open }
+            Ev::OrderChanged {
+                account: e.account.to_string(),
+                order: e.order,
+                market: e.market,
+                side: e.side,
+                m: e.m,
+                x: e.x,
+                generation: e.generation,
+                s: e.s,
+                acc0: e.acc0,
+                taken: e.taken,
+                kind: e.kind,
+                open: e.open,
+            }
         }
-        index::CONFIG_CHANGED => Ev::ConfigChanged { max_levels: psio::from_pssz::<ConfigChanged>(data).ok()?.max_levels },
+        index::CONFIG_CHANGED => Ev::ConfigChanged {
+            max_levels: psio::from_pssz::<ConfigChanged>(data).ok()?.max_levels,
+        },
         _ => return None,
     })
 }
@@ -159,9 +213,11 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 // Int"). A connection's cursor is a string (`after: "7"`).
 
 const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
-const LEVEL: &str = "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
+const LEVEL: &str =
+    "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote fee px { m x } time";
-const ORDER: &str = "id market side kind price { m x } generation shares acc0 taken remaining claimable open";
+const ORDER: &str =
+    "id market side kind price { m x } generation shares acc0 taken remaining claimable open";
 
 /// The list's subscription: the configuration and the first page of markets.
 pub fn base_query() -> String {
@@ -173,7 +229,17 @@ pub fn base_query() -> String {
 /// ([`base_query`], [`open_query`], [`mine_query`]) under that name, so the
 /// service answers each part as it answers that query alone.
 pub fn union_query(parts: &[(String, String)]) -> String {
-    let named: Vec<String> = parts.iter().map(|(name, text)| format!("{name}: {}", text.strip_prefix("query { ").and_then(|t| t.strip_suffix(" }")).expect("a part's own query"))).collect();
+    let named: Vec<String> = parts
+        .iter()
+        .map(|(name, text)| {
+            format!(
+                "{name}: {}",
+                text.strip_prefix("query { ")
+                    .and_then(|t| t.strip_suffix(" }"))
+                    .expect("a part's own query")
+            )
+        })
+        .collect();
     format!("query {{ {} }}", named.join(" "))
 }
 
@@ -182,10 +248,17 @@ pub struct Parts(serde_json::Map<String, serde_json::Value>);
 
 /// Reads the one subscription's answer. A refusal of the query is every part's.
 pub fn parts(answer: &[u8]) -> Result<Parts, String> {
-    let mut said: serde_json::Value = serde_json::from_slice(answer).map_err(|e| format!("the exchange's answer: {e}"))?;
-    match (said.get_mut("data").map(serde_json::Value::take), said.get("errors")) {
+    let mut said: serde_json::Value =
+        serde_json::from_slice(answer).map_err(|e| format!("the exchange's answer: {e}"))?;
+    match (
+        said.get_mut("data").map(serde_json::Value::take),
+        said.get("errors"),
+    ) {
         (Some(serde_json::Value::Object(data)), None) => Ok(Parts(data)),
-        (_, errors) => Err(format!("the exchange refused the query: {}", errors.cloned().unwrap_or_default())),
+        (_, errors) => Err(format!(
+            "the exchange refused the query: {}",
+            errors.cloned().unwrap_or_default()
+        )),
     }
 }
 
@@ -193,13 +266,17 @@ impl Parts {
     /// One part's answer, as the body its own query is answered with (`root`: `public` or `me`).
     pub fn body(&mut self, name: &str, root: &str) -> Result<Vec<u8>, String> {
         let part = self.0.remove(name).ok_or_else(|| missing(name))?;
-        Ok(serde_json::json!({ "data": { root: part } }).to_string().into_bytes())
+        Ok(serde_json::json!({ "data": { root: part } })
+            .to_string()
+            .into_bytes())
     }
 }
 
 /// A further page of the list (a navigation), and the list's handover read.
 pub fn markets_query(after: Option<u32>) -> String {
-    let after = after.map(|id| format!(", after: \"{id}\"")).unwrap_or_default();
+    let after = after
+        .map(|id| format!(", after: \"{id}\""))
+        .unwrap_or_default();
     format!("query {{ public {{ indexBlock markets(first: 100{after}) {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
 }
 
@@ -264,7 +341,9 @@ pub fn orders_query(user: &str, after: &str) -> String {
 
 /// One page of the person's transfers with `ex`, newest first.
 pub fn transfers_query(user: &str, before: Option<u64>) -> String {
-    let before = before.map(|seq| format!("before: {seq}, ")).unwrap_or_default();
+    let before = before
+        .map(|seq| format!("before: {seq}, "))
+        .unwrap_or_default();
     format!("query {{ me(user: \"{user}\") {{ transfers({before}limit: 100) {{ rows {{ seq time tokenId from {{ trustee beneficiary kind tag }} to {{ trustee beneficiary kind tag }} amount memo data }} upTo more }} }} }}")
 }
 
@@ -310,7 +389,9 @@ fn kind<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
         "STANDARD" => Ok(0),
         "POST_ONLY" => Ok(1),
         "LEND" => Ok(2),
-        other => Err(serde::de::Error::custom(format!("{other} is no kind of order"))),
+        other => Err(serde::de::Error::custom(format!(
+            "{other} is no kind of order"
+        ))),
     }
 }
 
@@ -321,7 +402,10 @@ struct JPrice {
 }
 impl JPrice {
     fn price(self) -> Price {
-        Price { m: self.m, x: self.x }
+        Price {
+            m: self.m,
+            x: self.x,
+        }
     }
 }
 
@@ -366,7 +450,15 @@ struct JCandle {
 }
 impl JCandle {
     fn candle(&self) -> Candle {
-        Candle { start: self.start, open: self.open.pair(), high: self.high.pair(), low: self.low.pair(), close: self.close.pair(), base: self.base, quote: self.quote }
+        Candle {
+            start: self.start,
+            open: self.open.pair(),
+            high: self.high.pair(),
+            low: self.low.pair(),
+            close: self.close.pair(),
+            base: self.base,
+            quote: self.quote,
+        }
     }
 }
 
@@ -459,7 +551,15 @@ struct JTrade {
 }
 impl JTrade {
     fn trade(&self) -> Trade {
-        Trade { seq: self.seq, side: self.side, base: self.base, quote: self.quote, fee: self.fee, px: self.px.pair(), time: self.time }
+        Trade {
+            seq: self.seq,
+            side: self.side,
+            base: self.base,
+            quote: self.quote,
+            fee: self.fee,
+            px: self.px.pair(),
+            time: self.time,
+        }
     }
 }
 
@@ -604,19 +704,27 @@ struct Answer {
 }
 
 fn data(body: &[u8]) -> Result<Data, String> {
-    let answer: Answer = serde_json::from_slice(body).map_err(|e| format!("the exchange's answer: {e}"))?;
+    let answer: Answer =
+        serde_json::from_slice(body).map_err(|e| format!("the exchange's answer: {e}"))?;
     match (answer.data, answer.errors) {
         (Some(data), None) => Ok(data),
-        (_, errors) => Err(format!("the exchange refused the query: {}", errors.unwrap_or_default())),
+        (_, errors) => Err(format!(
+            "the exchange refused the query: {}",
+            errors.unwrap_or_default()
+        )),
     }
 }
 
 fn public(body: &[u8]) -> Result<JPublic, String> {
-    data(body)?.public.ok_or_else(|| "the exchange's answer has no public part".to_string())
+    data(body)?
+        .public
+        .ok_or_else(|| "the exchange's answer has no public part".to_string())
 }
 
 fn me(body: &[u8]) -> Result<JMe, String> {
-    data(body)?.me.ok_or_else(|| "the exchange's answer has no personal part".to_string())
+    data(body)?
+        .me
+        .ok_or_else(|| "the exchange's answer has no personal part".to_string())
 }
 
 fn missing(what: &str) -> String {
@@ -631,7 +739,12 @@ pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
     Ok(Base {
         block,
         loaded: block,
-        chain_time: markets.edges.iter().filter_map(|e| e.node.day.as_ref().map(|d| d.start)).max().unwrap_or(0),
+        chain_time: markets
+            .edges
+            .iter()
+            .filter_map(|e| e.node.day.as_ref().map(|d| d.start))
+            .max()
+            .unwrap_or(0),
         followed: true,
         max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
         index_block,
@@ -639,7 +752,11 @@ pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
         handover_asked: false,
         waiting: Vec::new(),
         more: markets.page_info.has_next_page,
-        markets: markets.edges.iter().map(|e| (e.node.id, e.node.market())).collect(),
+        markets: markets
+            .edges
+            .iter()
+            .map(|e| (e.node.id, e.node.market()))
+            .collect(),
     })
 }
 
@@ -647,23 +764,50 @@ pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
 pub fn markets(body: &[u8]) -> Result<(Vec<MarketP>, bool, u32), String> {
     let p = public(body)?;
     let markets = p.markets.ok_or_else(|| missing("markets"))?;
-    Ok((markets.edges.iter().map(|e| e.node.market()).collect(), markets.page_info.has_next_page, p.index_block.ok_or_else(|| missing("indexBlock"))?))
+    Ok((
+        markets.edges.iter().map(|e| e.node.market()).collect(),
+        markets.page_info.has_next_page,
+        p.index_block.ok_or_else(|| missing("indexBlock"))?,
+    ))
 }
 
 fn levels(page: &Connection<JLevel>) -> Vec<(Rank, Gen)> {
-    page.edges.iter().map(|e| (e.node.price.price().rank(), Gen { generation: e.node.generation, r: e.node.remaining, s: e.node.shares, acc: e.node.acc })).collect()
+    page.edges
+        .iter()
+        .map(|e| {
+            (
+                e.node.price.price().rank(),
+                Gen {
+                    generation: e.node.generation,
+                    r: e.node.remaining,
+                    s: e.node.shares,
+                    acc: e.node.acc,
+                },
+            )
+        })
+        .collect()
 }
 
 /// The answer of [`open_query`], read at `block`; none: no such market.
 pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
     let p = public(body)?;
-    let Some(market) = p.market else { return Ok(None) };
+    let Some(market) = p.market else {
+        return Ok(None);
+    };
     let index_block = p.index_block.ok_or_else(|| missing("indexBlock"))?;
     let side = |page: Option<Connection<JLevel>>| -> Result<Side, String> {
         let page = page.ok_or_else(|| missing("book"))?;
-        Ok(Side { levels: levels(&page).into_iter().collect(), more: page.page_info.has_next_page })
+        Ok(Side {
+            levels: levels(&page).into_iter().collect(),
+            more: page.page_info.has_next_page,
+        })
     };
-    let tape: BTreeMap<u64, Trade> = p.trades.ok_or_else(|| missing("trades"))?.iter().map(|t| (t.seq, t.trade())).collect();
+    let tape: BTreeMap<u64, Trade> = p
+        .trades
+        .ok_or_else(|| missing("trades"))?
+        .iter()
+        .map(|t| (t.seq, t.trade()))
+        .collect();
     Ok(Some(Open {
         block,
         loaded: block,
@@ -673,7 +817,12 @@ pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
         market: market.market(),
         max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
         sides: [side(p.bids)?, side(p.asks)?],
-        folded: tape.keys().next_back().copied().unwrap_or(0).max(((index_block as u64) << 32) | 0xffff_ffff),
+        folded: tape
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .max(((index_block as u64) << 32) | 0xffff_ffff),
         tape,
         index_block,
         caught_up: index_block >= block,
@@ -688,22 +837,52 @@ pub fn book_page(body: &[u8]) -> Result<(Vec<(Rank, Gen)>, bool), String> {
 }
 
 pub fn trades_after(body: &[u8]) -> Result<Vec<Trade>, String> {
-    Ok(public(body)?.trades_after.ok_or_else(|| missing("tradesAfter"))?.rows.iter().map(JTrade::trade).collect())
+    Ok(public(body)?
+        .trades_after
+        .ok_or_else(|| missing("tradesAfter"))?
+        .rows
+        .iter()
+        .map(JTrade::trade)
+        .collect())
 }
 
 pub fn trades(body: &[u8]) -> Result<Vec<Trade>, String> {
-    Ok(public(body)?.trades.ok_or_else(|| missing("trades"))?.iter().map(JTrade::trade).collect())
+    Ok(public(body)?
+        .trades
+        .ok_or_else(|| missing("trades"))?
+        .iter()
+        .map(JTrade::trade)
+        .collect())
 }
 
 pub fn candles(body: &[u8]) -> Result<(u32, Vec<Candle>), String> {
     let p = public(body)?;
-    Ok((p.index_block.ok_or_else(|| missing("indexBlock"))?, p.candles.ok_or_else(|| missing("candles"))?.iter().map(JCandle::candle).collect()))
+    Ok((
+        p.index_block.ok_or_else(|| missing("indexBlock"))?,
+        p.candles
+            .ok_or_else(|| missing("candles"))?
+            .iter()
+            .map(JCandle::candle)
+            .collect(),
+    ))
 }
 
 pub fn points(body: &[u8]) -> Result<(u32, Vec<Point>), String> {
     let p = public(body)?;
     let rows = p.pool_points.ok_or_else(|| missing("poolPoints"))?;
-    Ok((p.index_block.ok_or_else(|| missing("indexBlock"))?, rows.iter().map(|r| Point { start: r.start, base: r.base, quote: r.quote, shares: r.shares, fee_base: r.fee_base, fee_quote: r.fee_quote }).collect()))
+    Ok((
+        p.index_block.ok_or_else(|| missing("indexBlock"))?,
+        rows.iter()
+            .map(|r| Point {
+                start: r.start,
+                base: r.base,
+                quote: r.quote,
+                shares: r.shares,
+                fee_base: r.fee_base,
+                fee_quote: r.fee_quote,
+            })
+            .collect(),
+    ))
 }
 
 /// The answer of [`mine_query`], read at `block`: the part, and the cursor
@@ -711,14 +890,32 @@ pub fn points(body: &[u8]) -> Result<(u32, Vec<Point>), String> {
 pub fn mine(body: &[u8], block: u32, user: &str) -> Result<(Mine, Option<String>), String> {
     let me = me(body)?;
     let orders = me.orders.ok_or_else(|| missing("orders"))?;
-    let next = orders.page_info.has_next_page.then(|| orders.page_info.end_cursor.clone()).flatten();
-    let mine = Mine { block, followed: true, user: user.to_string(), orders: orders.edges.iter().map(|e| (e.node.id, e.node.order())).collect(), ..Mine::default() };
+    let next = orders
+        .page_info
+        .has_next_page
+        .then(|| orders.page_info.end_cursor.clone())
+        .flatten();
+    let mine = Mine {
+        block,
+        followed: true,
+        user: user.to_string(),
+        orders: orders
+            .edges
+            .iter()
+            .map(|e| (e.node.id, e.node.order()))
+            .collect(),
+        ..Mine::default()
+    };
     Ok((mine, next))
 }
 
 pub fn orders_page(body: &[u8]) -> Result<(Vec<MyOrder>, Option<String>), String> {
     let orders = me(body)?.orders.ok_or_else(|| missing("orders"))?;
-    let next = orders.page_info.has_next_page.then(|| orders.page_info.end_cursor.clone()).flatten();
+    let next = orders
+        .page_info
+        .has_next_page
+        .then(|| orders.page_info.end_cursor.clone())
+        .flatten();
     Ok((orders.edges.iter().map(|e| e.node.order()).collect(), next))
 }
 

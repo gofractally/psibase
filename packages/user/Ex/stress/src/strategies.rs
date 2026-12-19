@@ -7,9 +7,12 @@
 //! correct model; what they then showed is in FINDINGS.md.
 
 use crate::*;
-use ex_model::math::BID;
 use ex_model::fault::{Fault, Faults};
-use ex_model::math::{back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, Px, ASK, M_MAX, X_MAX};
+use ex_model::math::BID;
+use ex_model::math::{
+    back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, Px, ASK, M_MAX,
+    X_MAX,
+};
 use ex_model::model::{Action, Answer, Event, Model};
 use ex_model::Address;
 use std::collections::BTreeMap;
@@ -77,7 +80,13 @@ impl Run {
         }
         self.breaks += 1;
         if self.finding.is_none() {
-            self.finding = Some(Finding { strategy: self.name, seed: self.seed, text, predicate, world: w.clone() });
+            self.finding = Some(Finding {
+                strategy: self.name,
+                seed: self.seed,
+                text,
+                predicate,
+                world: w.clone(),
+            });
         }
     }
     /// The episode is over: counts it; an invariant or alarm is a finding.
@@ -93,7 +102,11 @@ impl Run {
         s.max_growth = s.max_growth.max(w.stats.max_growth);
         if let Some((i, text)) = w.violation.clone() {
             let prefix = text.split(':').next().unwrap_or("").to_string();
-            self.fail(&w, format!("step {i}: {text}"), Predicate::Violation(prefix));
+            self.fail(
+                &w,
+                format!("step {i}: {text}"),
+                Predicate::Violation(prefix),
+            );
         }
         if let Some(kept) = &mut self.keep {
             kept.push(w);
@@ -102,21 +115,69 @@ impl Run {
 }
 
 pub fn run(s: &Strategy, seed: u64, budget: u64, faults: Faults, check: bool) -> Run {
-    let mut r = Run { name: s.name, seed, rng: Rng::new(seed), budget, faults, check, steps: 0, episodes: 0, measures: BTreeMap::new(), finding: None, stats: Stats::default(), keep: None, go_on: false, breaks: 0, want: None };
+    let mut r = Run {
+        name: s.name,
+        seed,
+        rng: Rng::new(seed),
+        budget,
+        faults,
+        check,
+        steps: 0,
+        episodes: 0,
+        measures: BTreeMap::new(),
+        finding: None,
+        stats: Stats::default(),
+        keep: None,
+        go_on: false,
+        breaks: 0,
+        want: None,
+    };
     (s.run)(&mut r);
     r
 }
 
 /// As `run` on the correct model, playing the whole budget whatever is found.
 pub fn run_on(s: &Strategy, seed: u64, budget: u64) -> Run {
-    let mut r = Run { name: s.name, seed, rng: Rng::new(seed), budget, faults: Faults::NONE, check: true, steps: 0, episodes: 0, measures: BTreeMap::new(), finding: None, stats: Stats::default(), keep: None, go_on: true, breaks: 0, want: None };
+    let mut r = Run {
+        name: s.name,
+        seed,
+        rng: Rng::new(seed),
+        budget,
+        faults: Faults::NONE,
+        check: true,
+        steps: 0,
+        episodes: 0,
+        measures: BTreeMap::new(),
+        finding: None,
+        stats: Stats::default(),
+        keep: None,
+        go_on: true,
+        breaks: 0,
+        want: None,
+    };
     (s.run)(&mut r);
     r
 }
 
 /// The worlds of one run, as played: each is a trace any engine can replay.
 pub fn traces(s: &Strategy, seed: u64, budget: u64) -> Vec<World> {
-    let mut r = Run { name: s.name, seed, rng: Rng::new(seed), budget, faults: Faults::NONE, check: true, steps: 0, episodes: 0, measures: BTreeMap::new(), finding: None, stats: Stats::default(), keep: Some(vec![]), go_on: true, breaks: 0, want: None };
+    let mut r = Run {
+        name: s.name,
+        seed,
+        rng: Rng::new(seed),
+        budget,
+        faults: Faults::NONE,
+        check: true,
+        steps: 0,
+        episodes: 0,
+        measures: BTreeMap::new(),
+        finding: None,
+        stats: Stats::default(),
+        keep: Some(vec![]),
+        go_on: true,
+        breaks: 0,
+        want: None,
+    };
     (s.run)(&mut r);
     r.keep.unwrap()
 }
@@ -131,7 +192,11 @@ pub struct Planted {
 }
 
 const fn planted(fault: Fault, strategy: &'static str) -> Planted {
-    Planted { fault, strategy, want: None }
+    Planted {
+        fault,
+        strategy,
+        want: None,
+    }
 }
 
 pub const PLANTED: &[Planted] = &[
@@ -153,15 +218,39 @@ pub const PLANTED: &[Planted] = &[
     planted(Fault::CancelKeepsR, "cancel-all"),
     planted(Fault::MintBeforeFee, "fee-evasion"),
     planted(Fault::PotLeftOut, "first-entrant"),
-    Planted { fault: Fault::TakeFeeNotTaken, strategy: "tape", want: Some("walking the pool to print") },
-    Planted { fault: Fault::TradedQuoteWithFee, strategy: "tape", want: Some("the tape says") },
+    Planted {
+        fault: Fault::TakeFeeNotTaken,
+        strategy: "tape",
+        want: Some("walking the pool to print"),
+    },
+    Planted {
+        fault: Fault::TradedQuoteWithFee,
+        strategy: "tape",
+        want: Some("the tape says"),
+    },
     planted(Fault::LevelLimitOffByOne, "exhaustion"),
-    Planted { fault: Fault::DustKept, strategy: "dust", want: Some("LEVEL rows") },
-    Planted { fault: Fault::OpenDustKept, strategy: "dust", want: Some("PAID rows") },
-    Planted { fault: Fault::LastFromAmounts, strategy: "tape", want: Some("set the last price") },
+    Planted {
+        fault: Fault::DustKept,
+        strategy: "dust",
+        want: Some("LEVEL rows"),
+    },
+    Planted {
+        fault: Fault::OpenDustKept,
+        strategy: "dust",
+        want: Some("PAID rows"),
+    },
+    Planted {
+        fault: Fault::LastFromAmounts,
+        strategy: "tape",
+        want: Some("set the last price"),
+    },
     planted(Fault::SweepToFirstMarket, "two-markets"),
     planted(Fault::Product128, "precision"),
-    Planted { fault: Fault::MinPoolIgnored, strategy: "precision", want: Some("answers `overflow`") },
+    Planted {
+        fault: Fault::MinPoolIgnored,
+        strategy: "precision",
+        want: Some("answers `overflow`"),
+    },
     planted(Fault::ShareTokenSpecial, "stacked"),
     planted(Fault::UnclaimedNotLoweredAtE5, "omniscient"),
     planted(Fault::DueNotGrown, "omniscient"),
@@ -187,11 +276,32 @@ pub fn hunt(p: &Planted, budget: u64) -> Option<Hunt> {
         let mut steps = 0;
         let mut seed = 1;
         while steps < budget {
-            let mut r = Run { name: s.name, seed, rng: Rng::new(seed), budget: (budget - steps).min(5_000), faults: Faults::one(p.fault), check: !by_bound, steps: 0, episodes: 0, measures: BTreeMap::new(), finding: None, stats: Stats::default(), keep: None, go_on: false, breaks: 0, want: p.want };
+            let mut r = Run {
+                name: s.name,
+                seed,
+                rng: Rng::new(seed),
+                budget: (budget - steps).min(5_000),
+                faults: Faults::one(p.fault),
+                check: !by_bound,
+                steps: 0,
+                episodes: 0,
+                measures: BTreeMap::new(),
+                finding: None,
+                stats: Stats::default(),
+                keep: None,
+                go_on: false,
+                breaks: 0,
+                want: p.want,
+            };
             (s.run)(&mut r);
             steps += r.steps.max(1);
             if let Some(finding) = r.finding {
-                return Some(Hunt { steps, seed, by_bound, finding });
+                return Some(Hunt {
+                    steps,
+                    seed,
+                    by_bound,
+                    finding,
+                });
             }
             seed += 1;
         }
@@ -235,17 +345,29 @@ fn usual(run: &mut Run, fees: &[u32], max_levels: u32) -> (World, u32) {
     }
     let mut w = run.world(&[(1, bp), (2, qp)], &funds, max_levels);
     let x = (min_x(bp) as u64).max(1_000_000) * run.rng.range(1, 1000);
-    let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
+    let (num, den) = run
+        .rng
+        .pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
     let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
     let fee = run.rng.pick(fees);
-    w.act("alice", create(1, 2, x, y, fee)).expect("the usual market");
+    w.act("alice", create(1, 2, x, y, fee))
+        .expect("the usual market");
     (w, fee)
 }
 
 /// The index of the grid price at or under the pool's price.
 fn touch(w: &World, market: u32) -> u32 {
     let m = &w.m.markets[&market];
-    back(BUY, Ratio { quote: m.y, base: m.x }, Faults::NONE).expect("a price on the grid").index()
+    back(
+        BUY,
+        Ratio {
+            quote: m.y,
+            base: m.x,
+        },
+        Faults::NONE,
+    )
+    .expect("a price on the grid")
+    .index()
 }
 
 /// The least order that may rest at `p`.
@@ -278,9 +400,11 @@ fn first_entrant(run: &mut Run) {
         // The market under attack: `mk`, of tokens (base, 2).
         let (mk, base) = if on_shares {
             let x = min_x(bp) as u64 * 1000;
-            w.act("alice", create(1, 2, x, x.max(4096), 1000)).expect("market 1");
+            w.act("alice", create(1, 2, x, x.max(4096), 1000))
+                .expect("market 1");
             for who in ["mallory", "victor"] {
-                w.act(who, enter(1, x * 10, x.max(4096) * 10, 0)).expect("shares of market 1");
+                w.act(who, enter(1, x * 10, x.max(4096) * 10, 0))
+                    .expect("shares of market 1");
             }
             (2, 3)
         } else {
@@ -290,12 +414,22 @@ fn first_entrant(run: &mut Run) {
         let x = min_x(bp) as u64 * k;
         let y = run.rng.range(2048, 1_000_000);
         let fee = run.rng.pick(&[0u32, 1000, 100_000]);
-        w.act("mallory", create(base, 2, x, y, fee)).expect("the attacker's market");
+        w.act("mallory", create(base, 2, x, y, fee))
+            .expect("the attacker's market");
         // A gift to the pool's row, to swell a share: Tokens refuses it.
         for token in [1, 2] {
-            let gift = Action::TokensTransfer { token, from: Address::wallet("mallory"), to: Address::pool(mk), amount: 1_000_000 };
+            let gift = Action::TokensTransfer {
+                token,
+                from: Address::wallet("mallory"),
+                to: Address::pool(mk),
+                amount: 1_000_000,
+            };
             if w.act("mallory", gift).is_ok() {
-                run.fail(&w, format!("a gift of token {token} to the pool's row was accepted"), Predicate::Whole);
+                run.fail(
+                    &w,
+                    format!("a gift of token {token} to the pool's row was accepted"),
+                    Predicate::Whole,
+                );
             }
         }
         // Trades with herself, to fill the pot and move the price.
@@ -321,7 +455,9 @@ fn first_entrant(run: &mut Run) {
         };
         let before = [w.spot("victor", base), w.spot("victor", 2)];
         if let Ok(out) = w.act("victor", enter(mk, a, b, 0)) {
-            let Answer::Enter(r) = out.result else { unreachable!() };
+            let Answer::Enter(r) = out.result else {
+                unreachable!()
+            };
             let paid = [r.paid_in.base, r.paid_in.quote];
             let mid = [w.spot("victor", base), w.spot("victor", 2)];
             let left = w.act("victor", exit(mk, r.shares)).is_ok();
@@ -330,21 +466,36 @@ fn first_entrant(run: &mut Run) {
                 for i in 0..2 {
                     let out = after[i] - mid[i];
                     if out > paid[i] {
-                        run.fail(&w, format!("the second entrant paid in {} and took out {out} of token {}", paid[i], [base, 2][i]), Predicate::Whole);
+                        run.fail(
+                            &w,
+                            format!(
+                                "the second entrant paid in {} and took out {out} of token {}",
+                                paid[i],
+                                [base, 2][i]
+                            ),
+                            Predicate::Whole,
+                        );
                     }
                     if out + 4 < paid[i] {
                         run.fail(&w, format!("the second entrant paid in {} and got back {out} of token {}: {} atoms lost", paid[i], [base, 2][i], paid[i] - out), Predicate::Whole);
                     }
-                    run.note("max atoms of a token the second entrant lost on what was paid in", (paid[i] - out.min(paid[i])) as f64);
+                    run.note(
+                        "max atoms of a token the second entrant lost on what was paid in",
+                        (paid[i] - out.min(paid[i])) as f64,
+                    );
                 }
                 // All he is out of pocket is the conversion he asked for.
                 let p = w.price(mk);
-                let lost = (before[0] as f64 - after[0] as f64) * p + (before[1] as f64 - after[1] as f64);
+                let lost =
+                    (before[0] as f64 - after[0] as f64) * p + (before[1] as f64 - after[1] as f64);
                 let fee = r.fee as f64 * if r.sold.base > 0 { p } else { 1.0 };
                 run.note("max second entrant's whole loss with the price impact of his own conversion, as multiples of its fee (pool price after)", if fee > 0.0 { lost / fee } else { 0.0 });
                 run.note("sum entries followed", 1.0);
             } else {
-                run.note("sum exits refused (the pool would fall under its minimum)", 1.0);
+                run.note(
+                    "sum exits refused (the pool would fall under its minimum)",
+                    1.0,
+                );
             }
         } else {
             run.note("sum entries refused", 1.0);
@@ -361,8 +512,14 @@ fn rounding(run: &mut Run) {
         let at = touch(&w, 1);
         for k in 0..3 {
             let (pa, pb) = (Price::at(at + 1 + k), Price::at(at - 1 - k));
-            let _ = w.act("bob", post(1, SELL, least(pa, bp) * run.rng.range(1, 50), ratio_of(pa)));
-            let _ = w.act("carol", post(1, BUY, least(pb, bp) * run.rng.range(1, 50), ratio_of(pb)));
+            let _ = w.act(
+                "bob",
+                post(1, SELL, least(pa, bp) * run.rng.range(1, 50), ratio_of(pa)),
+            );
+            let _ = w.act(
+                "carol",
+                post(1, BUY, least(pb, bp) * run.rng.range(1, 50), ratio_of(pb)),
+            );
         }
         let start = [w.spot("mallory", 1), w.spot("mallory", 2)];
         let n = run.rng.range(20, 400);
@@ -384,14 +541,27 @@ fn rounding(run: &mut Run) {
                             let p = Price::from_rank(key.2);
                             let r = w.m.levels[&key].gens[&g].r;
                             let holds = if sell { max_base(r, p) } else { r };
-                            let whole = w.peek("mallory", &take(1, side, u64::MAX / 4, ratio_of(p), 0)).ok().and_then(|(_, o)| answer_take(&o).map(|t| t.base)).unwrap_or(0);
-                            let a = take(1, side, whole.saturating_sub(holds) + run.rng.range(1, 5), ratio_of(p), 0);
+                            let whole = w
+                                .peek("mallory", &take(1, side, u64::MAX / 4, ratio_of(p), 0))
+                                .ok()
+                                .and_then(|(_, o)| answer_take(&o).map(|t| t.base))
+                                .unwrap_or(0);
+                            let a = take(
+                                1,
+                                side,
+                                whole.saturating_sub(holds) + run.rng.range(1, 5),
+                                ratio_of(p),
+                                0,
+                            );
                             if whole == holds && whole > 0 {
                                 // The pool is at the level's price: the level alone answers,
                                 // and rounds against the taker.
                                 if let Ok((_, o)) = w.peek("mallory", &a) {
                                     let t = answer_take(&o).unwrap();
-                                    let (floor, ceil) = (quote_floor(t.base, p).unwrap_or(0), quote_ceil(t.base, p).unwrap_or(u64::MAX));
+                                    let (floor, ceil) = (
+                                        quote_floor(t.base, p).unwrap_or(0),
+                                        quote_ceil(t.base, p).unwrap_or(u64::MAX),
+                                    );
                                     if (sell && t.quote > floor) || (!sell && t.quote < ceil) {
                                         let mut shown = w.clone();
                                         let _ = shown.act("mallory", a.clone());
@@ -407,11 +577,23 @@ fn rounding(run: &mut Run) {
                 }
                 4 => {
                     let p = Price::at(at + 1 + run.rng.below(4) as u32);
-                    place(1, SELL, least(p, bp) + run.rng.below(3), ratio_of(p), run.rng.below(2) as u8)
+                    place(
+                        1,
+                        SELL,
+                        least(p, bp) + run.rng.below(3),
+                        ratio_of(p),
+                        run.rng.below(2) as u8,
+                    )
                 }
                 5 => {
                     let p = Price::at(at - 1 - run.rng.below(4) as u32);
-                    place(1, BUY, least(p, bp) + run.rng.below(3), ratio_of(p), run.rng.below(2) as u8)
+                    place(
+                        1,
+                        BUY,
+                        least(p, bp) + run.rng.below(3),
+                        ratio_of(p),
+                        run.rng.below(2) as u8,
+                    )
                 }
                 6 | 7 => match w.orders_of("mallory").first() {
                     Some(id) if run.rng.chance(2) => Action::Cancel { order: *id },
@@ -420,7 +602,12 @@ fn rounding(run: &mut Run) {
                 },
                 8 => enter(1, run.rng.below(50), 0, 0),
                 9 => enter(1, 0, run.rng.below(50 + (m.y / m.x.max(1)) * 50), 0),
-                10 => enter(1, run.rng.range(1, 50), run.rng.range(1, 50) * (m.y / m.x.max(1)).max(1), 0),
+                10 => enter(
+                    1,
+                    run.rng.range(1, 50),
+                    run.rng.range(1, 50) * (m.y / m.x.max(1)).max(1),
+                    0,
+                ),
                 _ => exit(1, run.rng.range(1, w.spot("mallory", 3).max(1))),
             };
             actions += w.act("mallory", a).is_ok() as u64;
@@ -430,23 +617,46 @@ fn rounding(run: &mut Run) {
         for _ in 0..4 {
             let base = w.spot("mallory", 1);
             if base > start[0] {
-                flat &= w.act("mallory", take(1, SELL, base - start[0], ANY_SELL, 0)).is_ok();
+                flat &= w
+                    .act("mallory", take(1, SELL, base - start[0], ANY_SELL, 0))
+                    .is_ok();
             } else if base < start[0] {
-                flat &= w.act("mallory", take(1, BUY, start[0] - base, ANY_BUY, start[0] - base)).is_ok();
+                flat &= w
+                    .act(
+                        "mallory",
+                        take(1, BUY, start[0] - base, ANY_BUY, start[0] - base),
+                    )
+                    .is_ok();
             }
         }
         let end = [w.spot("mallory", 1), w.spot("mallory", 2)];
-        if flat && end[0] == start[0] && w.orders_of("mallory").is_empty() && w.spot("mallory", 3) == 0 {
+        if flat
+            && end[0] == start[0]
+            && w.orders_of("mallory").is_empty()
+            && w.spot("mallory", 3) == 0
+        {
             if end[1] > start[1] {
                 run.fail(&w, format!("the attacker ends with her base and {} more quote atoms after {actions} accepted actions", end[1] - start[1]), Predicate::Dominates("mallory".into()));
             }
             let cost = start[1] as f64 - end[1] as f64;
-            run.note("sum accepted attacker actions (episodes that ended flat)", actions as f64);
-            run.note("sum quote atoms the attacker lost (episodes that ended flat)", cost);
-            run.note("min quote atoms lost per 100,000 actions, the cheapest episode", cost * 100_000.0 / actions.max(1) as f64);
+            run.note(
+                "sum accepted attacker actions (episodes that ended flat)",
+                actions as f64,
+            );
+            run.note(
+                "sum quote atoms the attacker lost (episodes that ended flat)",
+                cost,
+            );
+            run.note(
+                "min quote atoms lost per 100,000 actions, the cheapest episode",
+                cost * 100_000.0 / actions.max(1) as f64,
+            );
             run.note("max quote atoms GAINED in an episode", -cost);
         } else {
-            run.note("sum episodes that could not be brought back to the starting base", 1.0);
+            run.note(
+                "sum episodes that could not be brought back to the starting base",
+                1.0,
+            );
         }
         run.end(w);
     }
@@ -479,19 +689,49 @@ fn sandwich(run: &mut Run) {
         let (victim, floor_got, worst) = match &clean.result {
             Answer::Enter(r) => {
                 let at_least = less(r.shares);
-                (enter(1, if sells_base { size } else { 0 }, if sells_base { 0 } else { size_q }, at_least), at_least, None)
+                (
+                    enter(
+                        1,
+                        if sells_base { size } else { 0 },
+                        if sells_base { 0 } else { size_q },
+                        at_least,
+                    ),
+                    at_least,
+                    None,
+                )
             }
             Answer::Take(r) => {
                 // A limit: his clean average price, worsened by the tolerance; all or nothing.
-                let worst = if sells_base { Ratio { quote: less(r.quote).max(1), base: r.base } } else { Ratio { quote: r.quote + (r.quote as u128 * tolerance_ppm as u128 / 1_000_000) as u64, base: r.base } };
-                (take(1, if sells_base { SELL } else { BUY }, size, worst, 0), 0, Some(worst))
+                let worst = if sells_base {
+                    Ratio {
+                        quote: less(r.quote).max(1),
+                        base: r.base,
+                    }
+                } else {
+                    Ratio {
+                        quote: r.quote
+                            + (r.quote as u128 * tolerance_ppm as u128 / 1_000_000) as u64,
+                        base: r.base,
+                    }
+                };
+                (
+                    take(1, if sells_base { SELL } else { BUY }, size, worst, 0),
+                    0,
+                    Some(worst),
+                )
             }
             _ => unreachable!(),
         };
         // The attacker moves the price the way the victim will, as far as
         // the victim's action still goes through with something: found by
         // trying on copies of the state.
-        let front = |f: u64| if sells_base { take(1, SELL, f, ANY_SELL, 0) } else { take(1, BUY, f, ANY_BUY, 0) };
+        let front = |f: u64| {
+            if sells_base {
+                take(1, SELL, f, ANY_SELL, 0)
+            } else {
+                take(1, BUY, f, ANY_BUY, 0)
+            }
+        };
         let goes = |w: &World, f: u64| -> Option<u64> {
             let mut c = w.clone();
             if f > 0 {
@@ -518,7 +758,11 @@ fn sandwich(run: &mut Run) {
                 hi = mid - 1;
             }
         }
-        let f = if run.rng.chance(4) { run.rng.range(0, lo) } else { lo };
+        let f = if run.rng.chance(4) {
+            run.rng.range(0, lo)
+        } else {
+            lo
+        };
         let before = worth(&w.m, "mallory");
         let base_start = w.spot("mallory", 1);
         if f > 0 {
@@ -533,7 +777,10 @@ fn sandwich(run: &mut Run) {
             if base > base_start {
                 let _ = w.act("mallory", take(1, SELL, base - base_start, ANY_SELL, 0));
             } else if base < base_start {
-                let _ = w.act("mallory", take(1, BUY, base_start - base, ANY_BUY, base_start - base));
+                let _ = w.act(
+                    "mallory",
+                    take(1, BUY, base_start - base, ANY_BUY, base_start - base),
+                );
             }
         }
         let after = worth(&w.m, "mallory");
@@ -544,14 +791,23 @@ fn sandwich(run: &mut Run) {
                 let (received, slack) = match (&out.result, &clean.result) {
                     (Answer::Enter(r), Answer::Enter(c)) => {
                         if r.shares < floor_got {
-                            run.fail(&w, format!("the victim asked for at least {floor_got} shares and got {}", r.shares), Predicate::Whole);
+                            run.fail(
+                                &w,
+                                format!(
+                                    "the victim asked for at least {floor_got} shares and got {}",
+                                    r.shares
+                                ),
+                                Predicate::Whole,
+                            );
                         }
                         let cm = &clean_m.markets[&1];
-                        let share = ((cm.x + cm.fx) as f64 * p0 + (cm.y + cm.fy) as f64) / cm.t as f64;
+                        let share =
+                            ((cm.x + cm.fx) as f64 * p0 + (cm.y + cm.fy) as f64) / cm.t as f64;
                         run.note("min shares over `atLeast`, in ppm of the clean figure (how tight the attacker got)", (r.shares - floor_got.min(r.shares)) as f64 * 1e6 / c.shares as f64);
                         // What the victim has now against what he would have alone,
                         // by the same meter: the attacker gets none of it from others.
-                        let lost = change(&worth(&clean_m, "victor"), &worth(&w.m, "victor"), &px(p0));
+                        let lost =
+                            change(&worth(&clean_m, "victor"), &worth(&w.m, "victor"), &px(p0));
                         let estimate = (c.shares - floor_got) as f64 * share;
                         if tolerance_ppm == 0 {
                             run.note("max attacker gain around an entry whose `atLeast` is the clean figure, in shares' worth (a share is the unit of `atLeast`)", gain / share);
@@ -567,7 +823,11 @@ fn sandwich(run: &mut Run) {
                         let (alone, now) = (worth(&clean_m, "alice"), worth(&w.m, "alice"));
                         if gain > 1000.0 * (1.0 + p0) {
                             let pc = cm.y as f64 / cm.x as f64;
-                            for (label, p) in [("the price before", p0), ("the pool's price after it alone", pc), ("the pool's price at the end", w.price(1))] {
+                            for (label, p) in [
+                                ("the price before", p0),
+                                ("the pool's price after it alone", pc),
+                                ("the pool's price at the end", w.price(1)),
+                            ] {
                                 run.note(&format!("min other pool holder's change against the entry alone, as a share of the attacker's gain (where that is over 1,000 atoms of each token), at {label}"), (change(&now, &alone, &px(p))) / gain);
                             }
                             run.note("sum entries where the other pool holder ends with less of BOTH tokens than with the entry alone", if dominates(&alone, &now) { 1.0 } else { 0.0 });
@@ -588,8 +848,15 @@ fn sandwich(run: &mut Run) {
                         let worst = worst.unwrap();
                         // Paid or received per base, against the limit, with an atom of rounding a leg.
                         let legs = (r.levels + 2) as u128;
-                        let (lhs, rhs) = (r.quote as u128 * worst.base as u128, r.base as u128 * worst.quote as u128);
-                        let past = if sells_base { lhs + legs * (worst.base as u128) < rhs } else { lhs > rhs + legs * worst.base as u128 };
+                        let (lhs, rhs) = (
+                            r.quote as u128 * worst.base as u128,
+                            r.base as u128 * worst.quote as u128,
+                        );
+                        let past = if sells_base {
+                            lhs + legs * (worst.base as u128) < rhs
+                        } else {
+                            lhs > rhs + legs * worst.base as u128
+                        };
                         if past {
                             run.fail(&w, format!("the victim's take traded {} base for {} quote, past its worst price {}/{}", r.base, r.quote, worst.quote, worst.base), Predicate::Whole);
                         }
@@ -597,7 +864,19 @@ fn sandwich(run: &mut Run) {
                         // price, against what that same base costs (or pays) with
                         // nobody in the way.
                         let _ = c;
-                        let alone = clean_world.peek("victor", &take(1, if sells_base { SELL } else { BUY }, r.base, if sells_base { ANY_SELL } else { ANY_BUY }, 0)).ok().and_then(|(_, o)| answer_take(&o).cloned());
+                        let alone = clean_world
+                            .peek(
+                                "victor",
+                                &take(
+                                    1,
+                                    if sells_base { SELL } else { BUY },
+                                    r.base,
+                                    if sells_base { ANY_SELL } else { ANY_BUY },
+                                    0,
+                                ),
+                            )
+                            .ok()
+                            .and_then(|(_, o)| answer_take(&o).cloned());
                         let at_worst = r.base as f64 * worst.quote as f64 / worst.base as f64;
                         let slack = match alone {
                             Some(a) if sells_base => a.quote as f64 - at_worst,
@@ -619,18 +898,27 @@ fn sandwich(run: &mut Run) {
                 if tolerance_ppm == 0 {
                     run.note(if entry { "max attacker gain around an entry whose `atLeast` is the clean figure (quote atoms)" } else { "max attacker gain around a take whose worst price is its clean average, as a share of what the take traded" }, if entry { gain } else { gain / (received as f64 * p0).max(1.0) });
                 }
-                let victim_delta = (v_after[0] as f64 - v_before[0] as f64) * p0 + (v_after[1] as f64 - v_before[1] as f64);
+                let victim_delta = (v_after[0] as f64 - v_before[0] as f64) * p0
+                    + (v_after[1] as f64 - v_before[1] as f64);
                 run.note("sum sandwiches that went through", 1.0);
                 run.note("min victim's spot change in a sandwiched take (quote atoms at the price before)", if entry { 0.0 } else { victim_delta });
             }
             Err(_) => {
                 // The front-run was more than the search said the victim would bear: nothing of his moved.
                 if v_after != v_before {
-                    run.fail(&w, "a refused action of the victim moved his funds".into(), Predicate::Whole);
+                    run.fail(
+                        &w,
+                        "a refused action of the victim moved his funds".into(),
+                        Predicate::Whole,
+                    );
                 }
                 run.note("sum sandwiches the victim's bound refused", 1.0);
                 if gain > 0.5 {
-                    run.fail(&w, format!("the victim was refused and the attacker still gained {gain:.0}"), Predicate::Dominates("mallory".into()));
+                    run.fail(
+                        &w,
+                        format!("the victim was refused and the attacker still gained {gain:.0}"),
+                        Predicate::Dominates("mallory".into()),
+                    );
                 }
             }
         }
@@ -642,21 +930,37 @@ fn capping(run: &mut Run) {
     while !run.done() {
         let levels = run.rng.pick(&[1u32, 2, 4, 8, 32]);
         let (mut w, _fee) = usual(run, &[0, 1000, 3000], 32);
-        w.act("ex", Action::SetMaxLevels { n: levels }).expect("the owner sets it");
+        w.act("ex", Action::SetMaxLevels { n: levels })
+            .expect("the owner sets it");
         let m = w.m.markets[&1].clone();
         let buy = run.rng.chance(2);
         let at = touch(&w, 1);
         let size = run.rng.range(m.x / 100 + 1, m.x / 5 + 2);
-        let clean_action = |amount: u64| if buy { take(1, BUY, amount, ANY_BUY, 0) } else { take(1, SELL, amount, ANY_SELL, 0) };
+        let clean_action = |amount: u64| {
+            if buy {
+                take(1, BUY, amount, ANY_BUY, 0)
+            } else {
+                take(1, SELL, amount, ANY_SELL, 0)
+            }
+        };
         let clean_world = w.clone();
         // Minimum orders on the next grid positions, more than the limit.
         let placed = levels + run.rng.below(4) as u32;
         let attacker_before = worth(&w.m, "mallory");
         let mut locked = 0.0;
         for k in 0..placed {
-            let p = if buy { Price::at(at + 1 + k) } else { Price::at(at - 1 - k) };
+            let p = if buy {
+                Price::at(at + 1 + k)
+            } else {
+                Price::at(at - 1 - k)
+            };
             let least = least(p, m.bp);
-            if w.act("mallory", post(1, if buy { SELL } else { BUY }, least, ratio_of(p))).is_ok() {
+            if w.act(
+                "mallory",
+                post(1, if buy { SELL } else { BUY }, least, ratio_of(p)),
+            )
+            .is_ok()
+            {
                 locked += least as f64 * w.price(1);
             }
         }
@@ -738,12 +1042,17 @@ fn queue_jump(run: &mut Run) {
             run.end(w);
             continue;
         };
-        let Answer::Place(placed) = out.result else { unreachable!() };
+        let Answer::Place(placed) = out.result else {
+            unreachable!()
+        };
         let bob = placed.order;
         // Sometimes a part of bob's order is filled first.
         if run.rng.chance(2) {
             let _ = w.act("carol", take(1, BUY, m.x, ratio_of(p), 0));
-            let _ = w.act("carol", take(1, BUY, run.rng.range(1, honest), ratio_of(p), 0));
+            let _ = w.act(
+                "carol",
+                take(1, BUY, run.rng.range(1, honest), ratio_of(p), 0),
+            );
         }
         let ahead = run.rng.chance(2);
         let mine = unit * run.rng.range(1, 2000) + run.rng.below(unit);
@@ -753,7 +1062,9 @@ fn queue_jump(run: &mut Run) {
             run.end(w);
             continue;
         };
-        let Answer::Place(placed) = out.result else { unreachable!() };
+        let Answer::Place(placed) = out.result else {
+            unreachable!()
+        };
         let me = placed.order;
         // Joining never lowers what the earlier order can take back or claim.
         let bob_after = w.m.order_figures(bob);
@@ -763,19 +1074,39 @@ fn queue_jump(run: &mut Run) {
             }
             if let Some((mine_left, _)) = w.m.order_figures(me) {
                 if mine_left > mine {
-                    run.fail(&w, format!("an order of {mine} can take back {mine_left}"), Predicate::Whole);
+                    run.fail(
+                        &w,
+                        format!("an order of {mine} can take back {mine_left}"),
+                        Predicate::Whole,
+                    );
                 }
             }
         }
         // The pool is walked up to just under the lower of the two prices,
         // then a taker buys a part of what rests there.
-        let _ = w.act("carol", take(1, BUY, m.x, ratio_of(Price::at(jump.index() - 1)), 0));
-        let (bob_left, my_left) = (w.m.order_figures(bob).map_or(0, |f| f.0), w.m.order_figures(me).map_or(0, |f| f.0));
+        let _ = w.act(
+            "carol",
+            take(1, BUY, m.x, ratio_of(Price::at(jump.index() - 1)), 0),
+        );
+        let (bob_left, my_left) = (
+            w.m.order_figures(bob).map_or(0, |f| f.0),
+            w.m.order_figures(me).map_or(0, |f| f.0),
+        );
         let want = run.rng.range(1, (bob_left + my_left).max(1));
         let quote_before = w.spot("mallory", 2);
-        let filled = w.act("carol", take(1, BUY, want, ratio_of(p), 0)).ok().and_then(|o| answer_take(&o).map(|t| t.base)).unwrap_or(0);
-        let (bob_now, my_now) = (w.m.order_figures(bob).map_or(0, |f| f.0), w.m.order_figures(me).map_or(0, |f| f.0));
-        let (bob_sold, my_sold) = (bob_left - bob_now.min(bob_left), my_left - my_now.min(my_left));
+        let filled = w
+            .act("carol", take(1, BUY, want, ratio_of(p), 0))
+            .ok()
+            .and_then(|o| answer_take(&o).map(|t| t.base))
+            .unwrap_or(0);
+        let (bob_now, my_now) = (
+            w.m.order_figures(bob).map_or(0, |f| f.0),
+            w.m.order_figures(me).map_or(0, |f| f.0),
+        );
+        let (bob_sold, my_sold) = (
+            bob_left - bob_now.min(bob_left),
+            my_left - my_now.min(my_left),
+        );
         if ahead {
             // He is filled first, and is paid his own, lower, price.
             if bob_sold > 0 && my_now > least(jump, m.bp) {
@@ -788,9 +1119,18 @@ fn queue_jump(run: &mut Run) {
                 run.fail(&w, format!("ahead by one step the attacker sold {my_sold} at {jump:?} and was paid {paid}, more than {most}"), Predicate::Whole);
             }
             // What the step costs, against the fee.
-            let step_ppm = (p.m as f64 * 2f64.powi(p.x as i32) / (jump.m as f64 * 2f64.powi(jump.x as i32)) - 1.0) * 1e6;
-            run.note("min price given up to go one step ahead, as multiples of the fee", step_ppm / fee as f64);
-            run.note("max price given up to go one step ahead, as multiples of the fee", step_ppm / fee as f64);
+            let step_ppm = (p.m as f64 * 2f64.powi(p.x as i32)
+                / (jump.m as f64 * 2f64.powi(jump.x as i32))
+                - 1.0)
+                * 1e6;
+            run.note(
+                "min price given up to go one step ahead, as multiples of the fee",
+                step_ppm / fee as f64,
+            );
+            run.note(
+                "max price given up to go one step ahead, as multiples of the fee",
+                step_ppm / fee as f64,
+            );
             run.note("sum jumps ahead", 1.0);
         } else if bob_sold + my_sold > 0 {
             // Pro rata by what each could take back, within an atom each.
@@ -800,7 +1140,10 @@ fn queue_jump(run: &mut Run) {
             if my_sold as f64 > fair + 2.0 {
                 run.fail(&w, format!("at the same price the later order sold {my_sold} of the {level} the level sold; its pro rata part is {fair:.1}"), Predicate::Whole);
             }
-            run.note("max atoms a later order at the same price sold over its pro rata part", my_sold as f64 - fair);
+            run.note(
+                "max atoms a later order at the same price sold over its pro rata part",
+                my_sold as f64 - fair,
+            );
             run.note("sum joins at the same price (filled pro rata: there is no time priority in a level)", 1.0);
         }
         run.end(w);
@@ -815,7 +1158,10 @@ fn claim_race(run: &mut Run) {
         let unit = least(p, m.bp);
         let _ = w.act("carol", take(1, BUY, m.x, ratio_of(p), 0));
         let (mut posted, mut returned) = (0u64, 0u64);
-        let _ = w.act("bob", post(1, SELL, unit * run.rng.range(1, 300), ratio_of(p)));
+        let _ = w.act(
+            "bob",
+            post(1, SELL, unit * run.rng.range(1, 300), ratio_of(p)),
+        );
         let quote_start = w.spot("mallory", 2);
         let (mut paid_in, mut paid_out, mut swept, mut takes) = (0u128, 0u128, 0u128, 0u64);
         let rounds = run.rng.range(5, 60);
@@ -823,12 +1169,46 @@ fn claim_race(run: &mut Run) {
             let last = round == rounds;
             let mine = w.orders_of("mallory");
             let a: (&str, Action) = match run.rng.below(if last { 1 } else { 10 }) {
-                0 | 1 | 2 => ("carol", take(1, BUY, if last { u64::MAX / 4 } else { unit * run.rng.range(1, 200) + run.rng.below(unit) }, ratio_of(p), 0)),
-                3 | 4 => ("mallory", post(1, SELL, unit * run.rng.range(1, 300) + run.rng.below(unit), ratio_of(p))),
-                5 | 6 if !mine.is_empty() => ("mallory", Action::Claim { order: mine[run.rng.below(mine.len() as u64) as usize] }),
-                7 if !mine.is_empty() => ("mallory", Action::Cancel { order: mine[run.rng.below(mine.len() as u64) as usize] }),
+                0 | 1 | 2 => (
+                    "carol",
+                    take(
+                        1,
+                        BUY,
+                        if last {
+                            u64::MAX / 4
+                        } else {
+                            unit * run.rng.range(1, 200) + run.rng.below(unit)
+                        },
+                        ratio_of(p),
+                        0,
+                    ),
+                ),
+                3 | 4 => (
+                    "mallory",
+                    post(
+                        1,
+                        SELL,
+                        unit * run.rng.range(1, 300) + run.rng.below(unit),
+                        ratio_of(p),
+                    ),
+                ),
+                5 | 6 if !mine.is_empty() => (
+                    "mallory",
+                    Action::Claim {
+                        order: mine[run.rng.below(mine.len() as u64) as usize],
+                    },
+                ),
+                7 if !mine.is_empty() => (
+                    "mallory",
+                    Action::Cancel {
+                        order: mine[run.rng.below(mine.len() as u64) as usize],
+                    },
+                ),
                 8 => ("bob", Action::Claim { order: 1 }),
-                _ => ("carol", take(1, BUY, run.rng.range(1, unit), ratio_of(p), 0)),
+                _ => (
+                    "carol",
+                    take(1, BUY, run.rng.range(1, unit), ratio_of(p), 0),
+                ),
             };
             let base_before = w.spot("mallory", 1);
             let r = w.act(a.0, a.1.clone());
@@ -848,14 +1228,20 @@ fn claim_race(run: &mut Run) {
                 }
                 match &a.1 {
                     Action::PlaceLimit(o) if a.0 == "mallory" => posted += o.amount,
-                    Action::Cancel { .. } | Action::Claim { .. } if a.0 == "mallory" => returned += w.spot("mallory", 1) - base_before,
+                    Action::Cancel { .. } | Action::Claim { .. } if a.0 == "mallory" => {
+                        returned += w.spot("mallory", 1) - base_before
+                    }
                     _ => {}
                 }
                 // The same claim again, at once: nothing more.
                 if let Action::Claim { order } = &a.1 {
                     if let Ok(again) = w.act(a.0, Action::Claim { order: *order }) {
                         if !again.transfers.is_empty() {
-                            run.fail(&w, format!("a claim of order {order} repeated at once paid again"), Predicate::Whole);
+                            run.fail(
+                                &w,
+                                format!("a claim of order {order} repeated at once paid again"),
+                                Predicate::Whole,
+                            );
                         }
                     }
                 }
@@ -876,8 +1262,14 @@ fn claim_race(run: &mut Run) {
                         }
                     }
                 }
-                if w.act(who, Action::Claim { order: id }).is_ok() || w.act(who, Action::Cancel { order: id }).is_ok() {
-                    run.fail(&w, format!("order {id} was claimed or cancelled after it was gone"), Predicate::Whole);
+                if w.act(who, Action::Claim { order: id }).is_ok()
+                    || w.act(who, Action::Cancel { order: id }).is_ok()
+                {
+                    run.fail(
+                        &w,
+                        format!("order {id} was claimed or cancelled after it was gone"),
+                        Predicate::Whole,
+                    );
                 }
             }
             if who == "mallory" {
@@ -891,7 +1283,9 @@ fn claim_race(run: &mut Run) {
         // The attacker's proceeds against her base sold at the level's price.
         let sold = posted - returned.min(posted);
         let got = w.spot("mallory", 2) - quote_start.min(w.spot("mallory", 2));
-        let most = ex_model::math::quote_ceil(sold, p).unwrap_or(u64::MAX).saturating_add(takes);
+        let most = ex_model::math::quote_ceil(sold, p)
+            .unwrap_or(u64::MAX)
+            .saturating_add(takes);
         if got > most {
             run.fail(&w, format!("the attacker sold {sold} at {p:?} and was paid {got}; at most {most} ({takes} takes)"), Predicate::Dominates("mallory".into()));
         }
@@ -910,12 +1304,23 @@ fn cancel_all(run: &mut Run) {
         let before = worth(&w.m, "mallory");
         let n = run.rng.range(1, 80);
         for _ in 0..n {
-            let (side, p) = if run.rng.chance(2) { (SELL, Price::at(at + 1 + run.rng.below(40) as u32)) } else { (BUY, Price::at(at - 1 - run.rng.below(40) as u32)) };
-            let _ = w.act("mallory", post(1, side, least(p, m.bp) * run.rng.range(1, 30), ratio_of(p)));
+            let (side, p) = if run.rng.chance(2) {
+                (SELL, Price::at(at + 1 + run.rng.below(40) as u32))
+            } else {
+                (BUY, Price::at(at - 1 - run.rng.below(40) as u32))
+            };
+            let _ = w.act(
+                "mallory",
+                post(1, side, least(p, m.bp) * run.rng.range(1, 30), ratio_of(p)),
+            );
         }
         if fills {
             for _ in 0..run.rng.below(6) {
-                let a = if run.rng.chance(2) { take(1, BUY, run.rng.range(1, m.x / 50 + 1), ANY_BUY, 0) } else { take(1, SELL, run.rng.range(1, m.x / 50 + 1), ANY_SELL, 0) };
+                let a = if run.rng.chance(2) {
+                    take(1, BUY, run.rng.range(1, m.x / 50 + 1), ANY_BUY, 0)
+                } else {
+                    take(1, SELL, run.rng.range(1, m.x / 50 + 1), ANY_SELL, 0)
+                };
                 let _ = w.act("carol", a);
             }
         }
@@ -923,20 +1328,34 @@ fn cancel_all(run: &mut Run) {
             let open = w.orders_of("mallory").len();
             match w.act("mallory", Action::CancelAll { market: 1 }) {
                 Ok(out) => {
-                    let Answer::Number(removed) = out.result else { unreachable!() };
+                    let Answer::Number(removed) = out.result else {
+                        unreachable!()
+                    };
                     let gone = open - w.orders_of("mallory").len();
                     if removed as usize != open.min(32) || gone != removed as usize {
                         run.fail(&w, format!("cancelAll with {open} open orders answered {removed} and removed {gone}"), Predicate::Whole);
                     }
                     if out.transfers.len() > 96 || out.events.len() > 67 {
-                        run.fail(&w, format!("cancelAll made {} transfers and {} events", out.transfers.len(), out.events.len()), Predicate::Whole);
+                        run.fail(
+                            &w,
+                            format!(
+                                "cancelAll made {} transfers and {} events",
+                                out.transfers.len(),
+                                out.events.len()
+                            ),
+                            Predicate::Whole,
+                        );
                     }
                     run.note("max transfers of one cancelAll", out.transfers.len() as f64);
                     run.note("max events of one cancelAll", out.events.len() as f64);
                 }
                 Err(text) => {
                     if open > 0 || text != "nothing done" {
-                        run.fail(&w, format!("cancelAll with {open} open orders was refused `{text}`"), Predicate::Whole);
+                        run.fail(
+                            &w,
+                            format!("cancelAll with {open} open orders was refused `{text}`"),
+                            Predicate::Whole,
+                        );
                     }
                     break;
                 }
@@ -966,10 +1385,15 @@ fn fee_evasion(run: &mut Run) {
                 run.end(w);
                 continue;
             };
-            let Answer::Enter(r) = out.result else { unreachable!() };
+            let Answer::Enter(r) = out.result else {
+                unreachable!()
+            };
             let alone = w.clone();
             let _ = w.act("mallory", exit(1, r.shares));
-            let (gave, got) = (start[0] - w.spot("mallory", 1), w.spot("mallory", 2) - start[1]);
+            let (gave, got) = (
+                start[0] - w.spot("mallory", 1),
+                w.spot("mallory", 2) - start[1],
+            );
             let sold = r.sold.base;
             // The same base sold by a take, from the state before the entry.
             let mut twin = World::from_setup(alone.setup.clone(), run.faults, false);
@@ -981,19 +1405,30 @@ fn fee_evasion(run: &mut Run) {
                 if gave + 4 < sold + t.fee || got > t.quote + 4 {
                     run.fail(&w, format!("entering and leaving gave up {gave} base for {got} quote; a take of the {sold} it sold gives up {} for {}", sold + t.fee, t.quote), Predicate::Whole);
                 }
-                run.note("min base atoms the round trip gave up over the take's", gave as f64 - (sold + t.fee) as f64);
-                run.note("max quote atoms the round trip got over the take's", got as f64 - t.quote as f64);
+                run.note(
+                    "min base atoms the round trip gave up over the take's",
+                    gave as f64 - (sold + t.fee) as f64,
+                );
+                run.note(
+                    "max quote atoms the round trip got over the take's",
+                    got as f64 - t.quote as f64,
+                );
             }
         } else {
             // Around his own take: in with k times the pool, take, out.
             let (kn, kd) = run.rng.pick(&[(1u64, 10u64), (1, 1), (5, 1), (50, 1)]);
             let before = worth(&w.m, "mallory");
-            let (a, b) = ((m.x as u128 * kn as u128 / kd as u128) as u64, (m.y as u128 * kn as u128 / kd as u128) as u64);
+            let (a, b) = (
+                (m.x as u128 * kn as u128 / kd as u128) as u64,
+                (m.y as u128 * kn as u128 / kd as u128) as u64,
+            );
             let Ok(out) = w.act("mallory", enter(1, a, b, 0)) else {
                 run.end(w);
                 continue;
             };
-            let Answer::Enter(r) = out.result else { unreachable!() };
+            let Answer::Enter(r) = out.result else {
+                unreachable!()
+            };
             let f = r.shares as f64 / w.m.markets[&1].t as f64;
             let taken = w.act("mallory", take(1, SELL, sell, ANY_SELL, 0));
             let _ = w.act("mallory", exit(1, r.shares));
@@ -1008,7 +1443,14 @@ fn fee_evasion(run: &mut Run) {
                 }
                 run.note("min share of his own take's fee the trader still paid, holding f of the pool: (loss / fee) / (1 - f)", if fee_value > 16.0 * (1.0 + p0) { lost / fee_value / (1.0 - f) } else { f64::MAX });
                 run.note("max share of the pool held during his own take", f);
-                run.note("min loss as a share of the fee, at the largest pool share", if kn == 50 && fee_value > 1000.0 { lost / fee_value } else { f64::MAX });
+                run.note(
+                    "min loss as a share of the fee, at the largest pool share",
+                    if kn == 50 && fee_value > 1000.0 {
+                        lost / fee_value
+                    } else {
+                        f64::MAX
+                    },
+                );
                 let _ = fee;
             }
         }
@@ -1041,7 +1483,13 @@ fn print_cost(w: &World, first: &[(&str, Action)], the_take: Action) -> Option<(
         c.act(who, a.clone()).ok()?;
     }
     let out = c.act("mallory", the_take).ok()?;
-    let said = out.events.iter().find_map(|e| if let Event::Traded { px, .. } = e { Some(*px) } else { None })?;
+    let said = out.events.iter().find_map(|e| {
+        if let Event::Traded { px, .. } = e {
+            Some(*px)
+        } else {
+            None
+        }
+    })?;
     if c.m.markets[&1].last != Some(said) {
         return None;
     }
@@ -1079,10 +1527,13 @@ fn tape(run: &mut Run) {
             let mut w = run.world(&[(1, bp), (2, qp)], &funds, 32);
             let floor = min_x(bp) as u64;
             let x = floor + run.rng.pick(&[0, 0, 1, floor / 100, floor / 2]);
-            let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
+            let (num, den) =
+                run.rng
+                    .pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
             let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
             let fee = run.rng.pick(&[300u32, 1000, 3000]);
-            w.act("alice", create(1, 2, x, y, fee)).expect("a market at its floor");
+            w.act("alice", create(1, 2, x, y, fee))
+                .expect("a market at its floor");
             (w, fee)
         } else {
             usual(run, &[300, 1000, 3000], 32)
@@ -1099,13 +1550,16 @@ fn tape(run: &mut Run) {
         let (mut lo, mut hi) = (1u64, (m.x / 2).min(room).max(1));
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0)).is_some_and(|(last, _, _)| shown(last) >= wanted) {
+            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0))
+                .is_some_and(|(last, _, _)| shown(last) >= wanted)
+            {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
-        let walk = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0)).filter(|(last, _, _)| shown(*last) >= wanted);
+        let walk = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0))
+            .filter(|(last, _, _)| shown(*last) >= wanted);
         if let Some((_, _, walk_cost)) = walk {
             // Walking costs at least the fee on the volume walked.
             let floor = lo as f64 * p * fee as f64 / 1e6;
@@ -1118,14 +1572,35 @@ fn tape(run: &mut Run) {
         // price. None may print the target for less than the walk, and none
         // may print a price far from where it left the pool.
         let unit = min_base(Price::at(touch(&w, 1)), m.bp) as u64;
-        for d in [1u64, 2, 3, 5, 8, 16, 32, 64, unit / 2, unit, unit + 1, 2 * unit, 4 * unit] {
+        for d in [
+            1u64,
+            2,
+            3,
+            5,
+            8,
+            16,
+            32,
+            64,
+            unit / 2,
+            unit,
+            unit + 1,
+            2 * unit,
+            4 * unit,
+        ] {
             if d == 0 {
                 continue;
             }
-            let Some((last, after, cost)) = print_cost(&w, &[], take(1, BUY, d, ANY_BUY, 0)) else { continue };
+            let Some((last, after, cost)) = print_cost(&w, &[], take(1, BUY, d, ANY_BUY, 0)) else {
+                continue;
+            };
             let last = shown(last);
-            run.note("max price printed by a small take, over the pool's price after it", last / after);
-            let cheaper = walk.is_some_and(|(_, _, walk_cost)| last >= wanted && d < lo && cost < walk_cost - 8.0 * (1.0 + p));
+            run.note(
+                "max price printed by a small take, over the pool's price after it",
+                last / after,
+            );
+            let cheaper = walk.is_some_and(|(_, _, walk_cost)| {
+                last >= wanted && d < lo && cost < walk_cost - 8.0 * (1.0 + p)
+            });
             if (last / after - 1.0).abs() > FAR || cheaper {
                 let mut trace = w.clone();
                 let _ = trace.act("mallory", take(1, BUY, d, ANY_BUY, 0));
@@ -1144,33 +1619,75 @@ fn tape(run: &mut Run) {
         let (mut lo, mut hi) = (1u64, room.max(1));
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0)).is_some_and(|(_, after, _)| after >= level * (1.0 - FAR)) {
+            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0))
+                .is_some_and(|(_, after, _)| after >= level * (1.0 - FAR))
+            {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
-        let moved = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0)).filter(|(_, after, _)| *after >= level * (1.0 - FAR)).map(|(_, _, cost)| cost);
+        let moved = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0))
+            .filter(|(_, after, _)| *after >= level * (1.0 - FAR))
+            .map(|(_, _, cost)| cost);
         let posted = [("mallet", post(1, SELL, size, ratio_of(at)))];
         for amount in [size, size + room.min(lo), size + room] {
             let the_take = take(1, BUY, amount, ratio_of(at), 0);
-            let Some((last, after, cost)) = print_cost(&w, &posted, the_take.clone()) else { continue };
+            let Some((last, after, cost)) = print_cost(&w, &posted, the_take.clone()) else {
+                continue;
+            };
             if last != Px::of_grid(at) {
                 continue;
             }
             run.note("sum prints at one's own level", 1.0);
-            run.note("max a print at one's own level stood over the pool's price after it", level / after);
+            run.note(
+                "max a print at one's own level stood over the pool's price after it",
+                level / after,
+            );
             if let Some(moved) = moved {
-                run.note("min cost of a print at one's own level, as a share of moving the pool there", if moved > 64.0 * (1.0 + p) { cost / moved } else { f64::MAX });
+                run.note(
+                    "min cost of a print at one's own level, as a share of moving the pool there",
+                    if moved > 64.0 * (1.0 + p) {
+                        cost / moved
+                    } else {
+                        f64::MAX
+                    },
+                );
             }
-            let cheap = moved.is_some_and(|moved| cost < moved - 8.0 * (1.0 + p) - 2.0 * size as f64 * level * fee as f64 / 1e6);
+            let cheap = moved.is_some_and(|moved| {
+                cost < moved - 8.0 * (1.0 + p) - 2.0 * size as f64 * level * fee as f64 / 1e6
+            });
             if level / after - 1.0 > FAR || cheap {
                 let floor = min_x(m.bp) as u64;
-                let class = if room == 0 { "at its base floor" } else if room <= floor / 50 { "within 2% of its base floor" } else if m.x <= 4 * floor { "at most 4 times its base floor" } else { "over 4 times its base floor" };
-                run.note(&format!("sum far or cheap prints at one's own level, the pool {class}"), 1.0);
-                run.note(&format!("max a far print stood over the pool's price after it, the pool {class}"), level / after);
-                run.note(&format!("min cost of a far print in quote atoms, the pool {class}"), cost);
-                run.note(&format!("min cost of a far print as a share of the pool's worth, the pool {class}"), cost / (2.0 * m.y as f64));
+                let class = if room == 0 {
+                    "at its base floor"
+                } else if room <= floor / 50 {
+                    "within 2% of its base floor"
+                } else if m.x <= 4 * floor {
+                    "at most 4 times its base floor"
+                } else {
+                    "over 4 times its base floor"
+                };
+                run.note(
+                    &format!("sum far or cheap prints at one's own level, the pool {class}"),
+                    1.0,
+                );
+                run.note(
+                    &format!(
+                        "max a far print stood over the pool's price after it, the pool {class}"
+                    ),
+                    level / after,
+                );
+                run.note(
+                    &format!("min cost of a far print in quote atoms, the pool {class}"),
+                    cost,
+                );
+                run.note(
+                    &format!(
+                        "min cost of a far print as a share of the pool's worth, the pool {class}"
+                    ),
+                    cost / (2.0 * m.y as f64),
+                );
                 let mut trace = w.clone();
                 let _ = trace.act("mallet", posted[0].1.clone());
                 let _ = trace.act("mallory", the_take);
@@ -1186,20 +1703,52 @@ fn tape(run: &mut Run) {
         // The tape says what was traded, and a take filled by the pool
         // alone prints the pool's price after it.
         for _ in 0..12 {
-            let size = if run.rng.chance(3) { run.rng.range(1, 64) } else { run.rng.range(1, m.x / 20 + 2) };
+            let size = if run.rng.chance(3) {
+                run.rng.range(1, 64)
+            } else {
+                run.rng.range(1, m.x / 20 + 2)
+            };
             let buy = run.rng.chance(2);
             let quote_before = w.spot("mallory", 2);
-            if let Ok(out) = w.act("mallory", if buy { take(1, BUY, size, ANY_BUY, 0) } else { take(1, SELL, size, ANY_SELL, 0) }) {
+            if let Ok(out) = w.act(
+                "mallory",
+                if buy {
+                    take(1, BUY, size, ANY_BUY, 0)
+                } else {
+                    take(1, SELL, size, ANY_SELL, 0)
+                },
+            ) {
                 let r = answer_take(&out).unwrap().clone();
-                let said = out.events.iter().find_map(|e| if let Event::Traded { base, quote, fee, .. } = e { Some((*base, *quote, *fee)) } else { None });
-                let moved = if buy { quote_before - w.spot("mallory", 2) } else { w.spot("mallory", 2) - quote_before };
+                let said = out.events.iter().find_map(|e| {
+                    if let Event::Traded {
+                        base, quote, fee, ..
+                    } = e
+                    {
+                        Some((*base, *quote, *fee))
+                    } else {
+                        None
+                    }
+                });
+                let moved = if buy {
+                    quote_before - w.spot("mallory", 2)
+                } else {
+                    w.spot("mallory", 2) - quote_before
+                };
                 let truth = if buy { moved - r.fee } else { moved };
                 if said != Some((r.base, truth, r.fee)) {
                     run.fail(&w, format!("the tape says {said:?}; {} base was traded for {truth} quote with a fee of {}", r.base, r.fee), Predicate::Whole);
                 }
-                let printed = out.events.iter().find_map(|e| if let Event::Traded { px, .. } = e { Some(*px) } else { None });
+                let printed = out.events.iter().find_map(|e| {
+                    if let Event::Traded { px, .. } = e {
+                        Some(*px)
+                    } else {
+                        None
+                    }
+                });
                 let pool = &w.m.markets[&1];
-                if printed.is_some() && (printed != Some(Px::of_pool(pool.x, pool.y)) || pool.last != printed) {
+                if printed.is_some()
+                    && (printed != Some(Px::of_pool(pool.x, pool.y)) || pool.last != printed)
+                {
                     run.fail(&w, format!("a take of {size} from the pool alone printed {printed:?}, the market's last price is {:?}, and the pool stands at {:?}", pool.last, Px::of_pool(pool.x, pool.y)), Predicate::Whole);
                 }
             }
@@ -1212,12 +1761,15 @@ fn exhaustion(run: &mut Run) {
     while !run.done() {
         let levels = run.rng.pick(&[2u32, 8, 32]);
         let (mut w, _fee) = usual(run, &[0, 1000], 32);
-        w.act("ex", Action::SetMaxLevels { n: levels }).expect("the owner sets it");
+        w.act("ex", Action::SetMaxLevels { n: levels })
+            .expect("the owner sets it");
         let m = w.m.markets[&1].clone();
         let n = run.rng.range(50, 300);
         for _ in 0..n {
             let at = touch(&w, 1);
-            let who = run.rng.pick(&["mallory", "mallory", "mallory", "victor", "carol"]);
+            let who = run
+                .rng
+                .pick(&["mallory", "mallory", "mallory", "victor", "carol"]);
             let attacker = who == "mallory";
             let a = match run.rng.below(if attacker { 6 } else { 12 }) {
                 // The attacker: as many small rows as funds allow, on every side.
@@ -1233,10 +1785,18 @@ fn exhaustion(run: &mut Run) {
                 6 | 7 => take(1, BUY, run.rng.range(1, m.x / 10), ANY_BUY, 0),
                 8 | 9 => take(1, SELL, run.rng.range(1, m.x / 10), ANY_SELL, 0),
                 10 => enter(1, run.rng.range(0, m.x / 10), run.rng.range(0, m.y / 10), 0),
-                _ => place(1, run.rng.below(2) as u8, run.rng.range(1, m.x / 10), if run.rng.chance(2) { ANY_BUY } else { ANY_SELL }, 0),
+                _ => place(
+                    1,
+                    run.rng.below(2) as u8,
+                    run.rng.range(1, m.x / 10),
+                    if run.rng.chance(2) { ANY_BUY } else { ANY_SELL },
+                    0,
+                ),
             };
             let before = w.m.clone();
-            let Ok(out) = w.act(who, a.clone()) else { continue };
+            let Ok(out) = w.act(who, a.clone()) else {
+                continue;
+            };
             let (t, e) = (out.transfers.len(), out.events.len());
             let l = levels as usize;
             let (most_t, most_e, kind) = match &a {
@@ -1251,21 +1811,48 @@ fn exhaustion(run: &mut Run) {
             }
             let grew = rows(&w.m) as i64 - rows(&before) as i64;
             if grew > 6 {
-                run.fail(&w, format!("{kind} stored {grew} new rows"), Predicate::Whole);
+                run.fail(
+                    &w,
+                    format!("{kind} stored {grew} new rows"),
+                    Predicate::Whole,
+                );
             }
-            run.note(&format!("max transfers of one {kind}, over max_levels"), t as f64 - l as f64);
-            run.note(&format!("max events of one {kind}, over max_levels"), e as f64 - l as f64);
-            run.note(&format!("max rows written by one {kind}, over max_levels"), rows_written(&before, &w.m) as f64 - l as f64);
+            run.note(
+                &format!("max transfers of one {kind}, over max_levels"),
+                t as f64 - l as f64,
+            );
+            run.note(
+                &format!("max events of one {kind}, over max_levels"),
+                e as f64 - l as f64,
+            );
+            run.note(
+                &format!("max rows written by one {kind}, over max_levels"),
+                rows_written(&before, &w.m) as f64 - l as f64,
+            );
             if attacker {
                 run.note("max stored rows one attacker action added", grew as f64);
             } else if kind != "cancelAll" {
                 // What a victim's action wrote that is the attacker's.
                 let mine = w.m.orders.values().filter(|o| o.owner == "mallory").count();
                 let _ = mine;
-                let foreign = w.m.levels.iter().map(|(k, lv)| lv.gens.iter().filter(|(g, gen)| before.levels.get(k).and_then(|x| x.gens.get(g)) != Some(gen)).count()).sum::<usize>();
+                let foreign =
+                    w.m.levels
+                        .iter()
+                        .map(|(k, lv)| {
+                            lv.gens
+                                .iter()
+                                .filter(|(g, gen)| {
+                                    before.levels.get(k).and_then(|x| x.gens.get(g)) != Some(gen)
+                                })
+                                .count()
+                        })
+                        .sum::<usize>();
                 run.note("max generations a victim's action wrote, over max_levels (the sender is billed for them)", foreign as f64 - l as f64);
             }
-            run.note("max open orders of one account (no rule bounds them)", w.orders_of("mallory").len() as f64);
+            run.note(
+                "max open orders of one account (no rule bounds them)",
+                w.orders_of("mallory").len() as f64,
+            );
         }
         run.end(w);
     }
@@ -1273,7 +1860,9 @@ fn exhaustion(run: &mut Run) {
 
 /// A random action of anybody, of every kind, around the market's price.
 fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
-    let Some(m) = w.m.markets.get(&market).cloned() else { return Action::Open { token: 1 } };
+    let Some(m) = w.m.markets.get(&market).cloned() else {
+        return Action::Open { token: 1 };
+    };
     let at = touch(w, market);
     let amount = |run: &mut Run| match run.rng.below(8) {
         0 => run.rng.range(0, 3),
@@ -1286,22 +1875,68 @@ fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
     };
     let mine = w.orders_of(who);
     match run.rng.below(16) {
-        0 | 1 => take(market, BUY, amount(run), if run.rng.chance(2) { ANY_BUY } else { ratio_of(near(run, true)) }, 0),
-        2 | 3 => take(market, SELL, amount(run), if run.rng.chance(2) { ANY_SELL } else { ratio_of(near(run, false)) }, 0),
+        0 | 1 => take(
+            market,
+            BUY,
+            amount(run),
+            if run.rng.chance(2) {
+                ANY_BUY
+            } else {
+                ratio_of(near(run, true))
+            },
+            0,
+        ),
+        2 | 3 => take(
+            market,
+            SELL,
+            amount(run),
+            if run.rng.chance(2) {
+                ANY_SELL
+            } else {
+                ratio_of(near(run, false))
+            },
+            0,
+        ),
         4 | 5 => {
             let p = near(run, true);
-            place(market, SELL, least(p, m.bp) * run.rng.range(1, 40) + run.rng.below(3), ratio_of(p), run.rng.below(2) as u8)
+            place(
+                market,
+                SELL,
+                least(p, m.bp) * run.rng.range(1, 40) + run.rng.below(3),
+                ratio_of(p),
+                run.rng.below(2) as u8,
+            )
         }
         6 | 7 => {
             let p = near(run, false);
-            place(market, BUY, least(p, m.bp) * run.rng.range(1, 40) + run.rng.below(3), ratio_of(p), run.rng.below(2) as u8)
+            place(
+                market,
+                BUY,
+                least(p, m.bp) * run.rng.range(1, 40) + run.rng.below(3),
+                ratio_of(p),
+                run.rng.below(2) as u8,
+            )
         }
-        8 | 9 if !mine.is_empty() => Action::Claim { order: mine[run.rng.below(mine.len() as u64) as usize] },
-        10 if !mine.is_empty() => Action::Cancel { order: mine[run.rng.below(mine.len() as u64) as usize] },
+        8 | 9 if !mine.is_empty() => Action::Claim {
+            order: mine[run.rng.below(mine.len() as u64) as usize],
+        },
+        10 if !mine.is_empty() => Action::Cancel {
+            order: mine[run.rng.below(mine.len() as u64) as usize],
+        },
         11 => Action::CancelAll { market },
         12 => enter(market, amount(run), 0, 0),
-        13 => enter(market, 0, (amount(run) as u128 * m.y as u128 / m.x as u128) as u64, 0),
-        14 => enter(market, amount(run), (amount(run) as u128 * m.y as u128 / m.x as u128) as u64, 0),
+        13 => enter(
+            market,
+            0,
+            (amount(run) as u128 * m.y as u128 / m.x as u128) as u64,
+            0,
+        ),
+        14 => enter(
+            market,
+            amount(run),
+            (amount(run) as u128 * m.y as u128 / m.x as u128) as u64,
+            0,
+        ),
         _ => exit(market, run.rng.range(1, w.spot(who, m.share_token).max(1))),
     }
 }
@@ -1314,23 +1949,51 @@ fn dust(run: &mut Run) {
             let m = w.m.markets[&1].clone();
             let sell = run.rng.chance(2);
             let at = touch(&w, 1);
-            let p = if sell { Price::at(at + 1 + run.rng.below(3) as u32) } else { Price::at(at - 1 - run.rng.below(3) as u32) };
+            let p = if sell {
+                Price::at(at + 1 + run.rng.below(3) as u32)
+            } else {
+                Price::at(at - 1 - run.rng.below(3) as u32)
+            };
             let mut size = 0;
-            for who in ["mallory", "mallet", "bob"].iter().take(run.rng.range(1, 3) as usize) {
+            for who in ["mallory", "mallet", "bob"]
+                .iter()
+                .take(run.rng.range(1, 3) as usize)
+            {
                 let one = least(p, m.bp) * run.rng.range(1, 50) + run.rng.below(7);
-                if w.act(who, post(1, if sell { SELL } else { BUY }, one, ratio_of(p))).is_ok() {
+                if w.act(
+                    who,
+                    post(1, if sell { SELL } else { BUY }, one, ratio_of(p)),
+                )
+                .is_ok()
+                {
                     size += one;
                 }
             }
-            let _ = w.act("carol", if sell { take(1, BUY, m.x, ratio_of(Price::at(p.index() - 1)), 0) } else { take(1, SELL, m.x, ratio_of(Price::at(p.index() + 1)), 0) });
+            let _ = w.act(
+                "carol",
+                if sell {
+                    take(1, BUY, m.x, ratio_of(Price::at(p.index() - 1)), 0)
+                } else {
+                    take(1, SELL, m.x, ratio_of(Price::at(p.index() + 1)), 0)
+                },
+            );
             for _ in 0..run.rng.range(1, 4) {
                 let part = run.rng.range(1, (size / 3).max(1));
-                let _ = w.act("carol", if sell { take(1, BUY, part, ratio_of(p), 0) } else { take(1, SELL, part, ratio_of(p), 0) });
+                let _ = w.act(
+                    "carol",
+                    if sell {
+                        take(1, BUY, part, ratio_of(p), 0)
+                    } else {
+                        take(1, SELL, part, ratio_of(p), 0)
+                    },
+                );
             }
         } else {
             let n = run.rng.range(20, 400);
             for _ in 0..n {
-                let who = run.rng.pick(&["mallory", "mallet", "bob", "carol", "victor"]);
+                let who = run
+                    .rng
+                    .pick(&["mallory", "mallet", "bob", "carol", "victor"]);
                 let a = anything(run, &w, who, 1);
                 let _ = w.act(who, a);
             }
@@ -1342,7 +2005,11 @@ fn dust(run: &mut Run) {
             }
         }
         if !w.m.orders.is_empty() {
-            run.fail(&w, format!("{} orders could not be cancelled", w.m.orders.len()), Predicate::Whole);
+            run.fail(
+                &w,
+                format!("{} orders could not be cancelled", w.m.orders.len()),
+                Predicate::Whole,
+            );
         }
         let (mut in_levels, mut in_paid) = (0u128, 0u128);
         for ((a, _), row) in &w.m.ledger.rows {
@@ -1353,11 +2020,24 @@ fn dust(run: &mut Run) {
             }
         }
         let generations: usize = w.m.levels.values().map(|l| l.gens.len()).sum();
-        run.note("max atoms left in LEVEL rows with no order left", in_levels as f64);
-        run.note("max atoms left in PAID rows with no order left", in_paid as f64);
-        run.note("max generations still stored with no order left", generations as f64);
+        run.note(
+            "max atoms left in LEVEL rows with no order left",
+            in_levels as f64,
+        );
+        run.note(
+            "max atoms left in PAID rows with no order left",
+            in_paid as f64,
+        );
+        run.note(
+            "max generations still stored with no order left",
+            generations as f64,
+        );
         if in_levels > 0 {
-            run.fail(&w, format!("{in_levels} atoms are left in LEVEL rows after every order was cancelled"), Predicate::Whole);
+            run.fail(
+                &w,
+                format!("{in_levels} atoms are left in LEVEL rows after every order was cancelled"),
+                Predicate::Whole,
+            );
         } else if in_paid == 0 && generations > 0 {
             run.fail(&w, format!("{generations} generations are still stored after every order was cancelled and claimed"), Predicate::Whole);
         } else if in_paid > 0 {
@@ -1384,7 +2064,12 @@ fn precision(run: &mut Run) {
         let x = (min_x(bp) as u64) * run.rng.range(1, 1000);
         let bits = run.rng.range(12, 50);
         let y = run.rng.range(2048, 1 << bits);
-        if w.act("alice", create(1, 2, x, y, run.rng.pick(&[0u32, 1000, 100_000]))).is_err() {
+        if w.act(
+            "alice",
+            create(1, 2, x, y, run.rng.pick(&[0u32, 1000, 100_000])),
+        )
+        .is_err()
+        {
             run.end(w);
             continue;
         }
@@ -1394,9 +2079,16 @@ fn precision(run: &mut Run) {
             let m = w.m.markets[&1].clone();
             // The attacker also reaches for the largest amounts there are.
             let a = if who == "mallory" && run.rng.chance(3) {
-                let huge = w.spot("mallory", if near_max == 2 { 2 } else { 1 }) / run.rng.range(1, 4);
-                let (book, fills) = if near_max == 2 { (BID, SELL) } else { (ASK, BUY) };
-                let best = w.m.best(1, book).map(|(key, g)| (Price::from_rank(key.2), w.m.levels[&key].gens[&g].r));
+                let huge =
+                    w.spot("mallory", if near_max == 2 { 2 } else { 1 }) / run.rng.range(1, 4);
+                let (book, fills) = if near_max == 2 {
+                    (BID, SELL)
+                } else {
+                    (ASK, BUY)
+                };
+                let best =
+                    w.m.best(1, book)
+                        .map(|(key, g)| (Price::from_rank(key.2), w.m.levels[&key].gens[&g].r));
                 if let Some((key, g)) = w.m.best(1, book) {
                     let gen = &w.m.levels[&key].gens[&g];
                     run.note("max bits of the product a join of the attacker's largest order needs (128 do not hold it past 128)", (huge.min(u64::MAX / 2) as f64).log2() + (gen.s as f64).log2());
@@ -1406,25 +2098,60 @@ fn precision(run: &mut Run) {
                     // Somebody takes most of the largest level, so that the next
                     // order joins a generation with few funds and many shares.
                     let holds = if book == BID { max_base(r, p) } else { r };
-                    let _ = w.act("bob", take(1, fills, holds - (holds >> run.rng.range(1, 15)), ratio_of(p), 0));
+                    let _ = w.act(
+                        "bob",
+                        take(
+                            1,
+                            fills,
+                            holds - (holds >> run.rng.range(1, 15)),
+                            ratio_of(p),
+                            0,
+                        ),
+                    );
                 }
                 match run.rng.below(9) {
                     2 | 3 | 6 | 7 | 8 if best.is_some() => {
                         let p = best.unwrap().0;
-                        post(1, if book == BID { BUY } else { SELL }, huge.min(u64::MAX / 2), ratio_of(p))
+                        post(
+                            1,
+                            if book == BID { BUY } else { SELL },
+                            huge.min(u64::MAX / 2),
+                            ratio_of(p),
+                        )
                     }
-                    0 => enter(1, if near_max == 1 { huge } else { 0 }, if near_max == 2 { huge } else { 0 }, 0),
-                    1 => take(1, if near_max == 2 { BUY } else { SELL }, huge, if near_max == 2 { ANY_BUY } else { ANY_SELL }, 0),
+                    0 => enter(
+                        1,
+                        if near_max == 1 { huge } else { 0 },
+                        if near_max == 2 { huge } else { 0 },
+                        0,
+                    ),
+                    1 => take(
+                        1,
+                        if near_max == 2 { BUY } else { SELL },
+                        huge,
+                        if near_max == 2 { ANY_BUY } else { ANY_SELL },
+                        0,
+                    ),
                     2 => {
-                        let p = Price::at(touch(&w, 1) + 1 + run.rng.pick(&[0u32, 0, 1, 2, 700, 1999]));
+                        let p =
+                            Price::at(touch(&w, 1) + 1 + run.rng.pick(&[0u32, 0, 1, 2, 700, 1999]));
                         post(1, SELL, huge, ratio_of(p))
                     }
                     3 => {
-                        let p = Price::at(touch(&w, 1).saturating_sub(1 + run.rng.pick(&[0u32, 0, 1, 2, 700, 1999])));
+                        let p = Price::at(
+                            touch(&w, 1)
+                                .saturating_sub(1 + run.rng.pick(&[0u32, 0, 1, 2, 700, 1999])),
+                        );
                         post(1, BUY, huge.min(u64::MAX / 2), ratio_of(p))
                     }
                     4 => exit(1, w.spot("mallory", m.share_token)),
-                    5 => take(1, run.rng.below(2) as u8, u64::MAX, if run.rng.chance(2) { ANY_BUY } else { ANY_SELL }, 0),
+                    5 => take(
+                        1,
+                        run.rng.below(2) as u8,
+                        u64::MAX,
+                        if run.rng.chance(2) { ANY_BUY } else { ANY_SELL },
+                        0,
+                    ),
                     _ => {
                         let p = Price::at(touch(&w, 1) + 1);
                         post(1, SELL, huge, ratio_of(p))
@@ -1434,7 +2161,11 @@ fn precision(run: &mut Run) {
                 anything(run, &w, who, 1)
             };
             // What every resting order could take back, before and after.
-            let before: Vec<(u64, u64)> = w.m.orders.keys().filter_map(|id| w.m.order_figures(*id).map(|f| (*id, f.0))).collect();
+            let before: Vec<(u64, u64)> =
+                w.m.orders
+                    .keys()
+                    .filter_map(|id| w.m.order_figures(*id).map(|f| (*id, f.0)))
+                    .collect();
             let buys = match &a {
                 Action::PlaceLimit(o) => Some(o.side == BUY),
                 _ => None,
@@ -1443,7 +2174,11 @@ fn precision(run: &mut Run) {
                 if let (Answer::Place(r), Some(buys)) = (&out.result, buys) {
                     if r.rested > 0 && r.base == 0 {
                         // A bid holds the quote of what rested, at its price.
-                        let holds = if buys { quote_ceil(r.rested, r.rests_at.unwrap()).unwrap_or(u64::MAX) } else { r.rested };
+                        let holds = if buys {
+                            quote_ceil(r.rested, r.rests_at.unwrap()).unwrap_or(u64::MAX)
+                        } else {
+                            r.rested
+                        };
                         let mine = w.m.order_figures(r.order).map_or(0, |f| f.0);
                         if mine > holds || mine + 2 < holds {
                             run.fail(&w, format!("an order that rested {} ({holds} atoms in its level) can take back {mine}", r.rested), Predicate::Whole);
@@ -1485,20 +2220,50 @@ fn stacked(run: &mut Run) {
         let x = min_x(bp) as u64 * 1_000_000;
         a.act("alice", create(1, 2, x, x, 1000)).expect("market 1");
         for who in ["bob", "mallory"] {
-            a.act(who, enter(1, x / 2, x / 2, 0)).expect("shares of market 1");
+            a.act(who, enter(1, x / 2, x / 2, 0))
+                .expect("shares of market 1");
         }
         let mut twin_funds = funds.clone();
         for who in people {
             twin_funds.push((who, 3, a.spot(who, 3)));
         }
-        let mut b = World::new(&[(1, bp), (2, 4), (3, bp)], &twin_funds, 32, Faults::NONE, run.check);
+        let mut b = World::new(
+            &[(1, bp), (2, 4), (3, bp)],
+            &twin_funds,
+            32,
+            Faults::NONE,
+            run.check,
+        );
         let unit = min_x(bp) as u64;
         let fee = run.rng.pick(&[0u32, 1000, 3000]);
-        let first = (create(3, 2, unit * run.rng.range(1, 2000), run.rng.range(4096, 1 << 30), fee), "alice");
-        let both = |a: &mut World, b: &mut World, who: &str, on_a: Action, on_b: Action, run: &mut Run| {
+        let first = (
+            create(
+                3,
+                2,
+                unit * run.rng.range(1, 2000),
+                run.rng.range(4096, 1 << 30),
+                fee,
+            ),
+            "alice",
+        );
+        let both = |a: &mut World,
+                    b: &mut World,
+                    who: &str,
+                    on_a: Action,
+                    on_b: Action,
+                    run: &mut Run| {
             let (ra, rb) = (a.act(who, on_a.clone()), b.act(who, on_b));
             let same = match (&ra, &rb) {
-                (Ok(x), Ok(y)) => (x.result == y.result || (matches!(on_a, Action::CreateMarket { .. }) && matches!((&x.result, &y.result), (Answer::Number(i), Answer::Number(j)) if *i == *j + 1))) && x.transfers.len() == y.transfers.len() && x.transfers.iter().zip(&y.transfers).all(|(s, t)| s.amount == t.amount && s.token == t.token),
+                (Ok(x), Ok(y)) => {
+                    (x.result == y.result
+                        || (matches!(on_a, Action::CreateMarket { .. })
+                            && matches!((&x.result, &y.result), (Answer::Number(i), Answer::Number(j)) if *i == *j + 1)))
+                        && x.transfers.len() == y.transfers.len()
+                        && x.transfers
+                            .iter()
+                            .zip(&y.transfers)
+                            .all(|(s, t)| s.amount == t.amount && s.token == t.token)
+                }
                 (Err(x), Err(y)) => x == y,
                 _ => false,
             };
@@ -1507,7 +2272,15 @@ fn stacked(run: &mut Run) {
                     Ok(o) => format!("{:?}", o.result),
                     Err(t) => format!("`{t}`"),
                 };
-                run.fail(a, format!("{who} {on_a:?}: on share tokens {}, on the twin of plain tokens {}", show(&ra), show(&rb)), Predicate::Whole);
+                run.fail(
+                    a,
+                    format!(
+                        "{who} {on_a:?}: on share tokens {}, on the twin of plain tokens {}",
+                        show(&ra),
+                        show(&rb)
+                    ),
+                    Predicate::Whole,
+                );
             }
             ra.is_ok()
         };
@@ -1515,13 +2288,23 @@ fn stacked(run: &mut Run) {
         let twin = |act: &Action| -> Action {
             let mut t = act.clone();
             match &mut t {
-                Action::EnterPool { market, .. } | Action::ExitPool { market, .. } | Action::CancelAll { market } | Action::Take { market, .. } => *market -= 1,
+                Action::EnterPool { market, .. }
+                | Action::ExitPool { market, .. }
+                | Action::CancelAll { market }
+                | Action::Take { market, .. } => *market -= 1,
                 Action::PlaceLimit(o) => o.market -= 1,
                 _ => {}
             }
             t
         };
-        if !both(&mut a, &mut b, first.1, first.0.clone(), first.0.clone(), run) {
+        if !both(
+            &mut a,
+            &mut b,
+            first.1,
+            first.0.clone(),
+            first.0.clone(),
+            run,
+        ) {
             run.end(a);
             continue;
         }
@@ -1530,7 +2313,13 @@ fn stacked(run: &mut Run) {
             let act = enter(2, m.x / 2, m.y / 2, 0);
             both(&mut a, &mut b, who, act.clone(), twin(&act), run);
         }
-        let second = create(4, 3, unit * run.rng.range(1, 50), unit * run.rng.range(1, 50), fee);
+        let second = create(
+            4,
+            3,
+            unit * run.rng.range(1, 50),
+            unit * run.rng.range(1, 50),
+            fee,
+        );
         let deep = both(&mut a, &mut b, "bob", second.clone(), second, run);
         let n = run.rng.range(20, 200);
         for _ in 0..n {
@@ -1544,7 +2333,11 @@ fn stacked(run: &mut Run) {
             // Orders and their ids are the same in both: claims and cancels too.
             if run.rng.chance(6) {
                 if let Some(id) = a.orders_of(who).first() {
-                    let act = if run.rng.chance(2) { Action::Claim { order: *id } } else { Action::Cancel { order: *id } };
+                    let act = if run.rng.chance(2) {
+                        Action::Claim { order: *id }
+                    } else {
+                        Action::Cancel { order: *id }
+                    };
                     both(&mut a, &mut b, who, act.clone(), act, run);
                 }
             }
@@ -1560,7 +2353,11 @@ fn stacked(run: &mut Run) {
         // Nobody can leave market 1 with shares that a market or a level holds.
         let held = a.spot("mallory", 3);
         if a.peek("mallory", &exit(1, held + 1)).is_ok() {
-            run.fail(&a, "an account left market 1 with more shares than its spot row holds".into(), Predicate::Whole);
+            run.fail(
+                &a,
+                "an account left market 1 with more shares than its spot row holds".into(),
+                Predicate::Whole,
+            );
         }
         run.steps += b.steps.len() as u64;
         run.end(a);
@@ -1572,7 +2369,11 @@ fn stacked(run: &mut Run) {
 fn market_state(m: &Model, market: u32) -> String {
     let mk = &m.markets[&market];
     let levels: Vec<_> = m.levels.iter().filter(|(k, _)| k.0 == market).collect();
-    let orders: Vec<_> = m.orders.iter().filter(|(_, o)| o.market == market).collect();
+    let orders: Vec<_> = m
+        .orders
+        .iter()
+        .filter(|(_, o)| o.market == market)
+        .collect();
     let mut rows = vec![];
     let mut own = vec![Address::pool(market), Address::paid(market)];
     own.extend(levels.iter().map(|(k, _)| Address::level(k.0, k.1, k.2)));
@@ -1588,22 +2389,39 @@ fn two_markets(run: &mut Run) {
     while !run.done() {
         // Tokens 1, 2, 3; the shared one is the quote of both markets, the
         // base of both, or the quote of one and the base of the other.
-        let (first, second) = run.rng.pick(&[((1u32, 2u32), (3u32, 2u32)), ((2, 1), (2, 3)), ((1, 2), (2, 3))]);
-        let precision = [run.rng.pick(&[0u8, 4, 8]), run.rng.pick(&[0u8, 4, 8]), run.rng.pick(&[0u8, 4, 8])];
+        let (first, second) = run.rng.pick(&[
+            ((1u32, 2u32), (3u32, 2u32)),
+            ((2, 1), (2, 3)),
+            ((1, 2), (2, 3)),
+        ]);
+        let precision = [
+            run.rng.pick(&[0u8, 4, 8]),
+            run.rng.pick(&[0u8, 4, 8]),
+            run.rng.pick(&[0u8, 4, 8]),
+        ];
         let mut funds = vec![];
         for who in PEOPLE {
             for token in [1, 2, 3] {
                 funds.push((who, token, RICH));
             }
         }
-        let mut w = run.world(&[(1, precision[0]), (2, precision[1]), (3, precision[2])], &funds, run.rng.clone().pick(&[2u32, 32]));
+        let mut w = run.world(
+            &[(1, precision[0]), (2, precision[1]), (3, precision[2])],
+            &funds,
+            run.rng.clone().pick(&[2u32, 32]),
+        );
         let mut made = true;
         for (base, quote) in [first, second] {
             let bp = precision[base as usize - 1];
             let x = (min_x(bp) as u64).max(1_000_000) * run.rng.range(1, 100);
             let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1)]);
             let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
-            made &= w.act("alice", create(base, quote, x, y, run.rng.pick(&[0u32, 1000, 3000]))).is_ok();
+            made &= w
+                .act(
+                    "alice",
+                    create(base, quote, x, y, run.rng.pick(&[0u32, 1000, 3000])),
+                )
+                .is_ok();
         }
         if !made {
             run.end(w);
@@ -1615,8 +2433,24 @@ fn two_markets(run: &mut Run) {
             let at = touch(&w, market);
             for k in 0..3 {
                 let (pa, pb) = (Price::at(at + 1 + k), Price::at(at - 1 - k));
-                let _ = w.act("bob", post(market, SELL, least(pa, bp) * run.rng.range(1, 50), ratio_of(pa)));
-                let _ = w.act("carol", post(market, BUY, least(pb, bp) * run.rng.range(1, 50), ratio_of(pb)));
+                let _ = w.act(
+                    "bob",
+                    post(
+                        market,
+                        SELL,
+                        least(pa, bp) * run.rng.range(1, 50),
+                        ratio_of(pa),
+                    ),
+                );
+                let _ = w.act(
+                    "carol",
+                    post(
+                        market,
+                        BUY,
+                        least(pb, bp) * run.rng.range(1, 50),
+                        ratio_of(pb),
+                    ),
+                );
             }
         }
         let start = worth(&w.m, "mallory");
@@ -1638,7 +2472,11 @@ fn two_markets(run: &mut Run) {
             let before = market_state(&w.m, other);
             let _ = w.act(who, a.clone());
             if market_state(&w.m, other) != before {
-                run.fail(&w, format!("{who} {a:?} on market {market} changed market {other}"), Predicate::Whole);
+                run.fail(
+                    &w,
+                    format!("{who} {a:?} on market {market} changed market {other}"),
+                    Predicate::Whole,
+                );
             }
         }
         // Both attackers are one: everything back.
@@ -1653,7 +2491,11 @@ fn two_markets(run: &mut Run) {
             *began.entry(token).or_default() += RICH as u128;
         }
         if dominates(&end, &began) {
-            run.fail(&w, format!("the attacker ends with {end:?}, having begun with {began:?}"), Predicate::Whole);
+            run.fail(
+                &w,
+                format!("the attacker ends with {end:?}, having begun with {began:?}"),
+                Predicate::Whole,
+            );
         }
         run.note("sum worlds played on two markets", 1.0);
         run.end(w);
@@ -1662,7 +2504,11 @@ fn two_markets(run: &mut Run) {
 
 fn omniscient(run: &mut Run) {
     while !run.done() {
-        let (mut w, _fee) = usual(run, &[0, 300, 1000, 3000, 100_000], run.rng.clone().pick(&[1u32, 4, 32]));
+        let (mut w, _fee) = usual(
+            run,
+            &[0, 300, 1000, 3000, 100_000],
+            run.rng.clone().pick(&[1u32, 4, 32]),
+        );
         let p0 = w.price(1);
         let start = worth(&w.m, "mallory");
         let n = run.rng.range(50, 400);
@@ -1696,7 +2542,10 @@ fn omniscient(run: &mut Run) {
         }
         let end = change(&worth(&w.m, "mallory"), &start, &px(p0));
         run.note("max attacker's result of an episode among random honest traders (quote atoms at the first price; theirs to lose)", end);
-        run.note("min attacker's result of an episode among random honest traders", end);
+        run.note(
+            "min attacker's result of an episode among random honest traders",
+            end,
+        );
         run.end(w);
     }
 }

@@ -25,6 +25,8 @@ const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) =>
 const SCHEMES = (process.env.EX_SCHEMES ?? "light,dark").split(",");
 const SHOTS = process.env.EX_SHOTS ?? "";
 const BASE = `https://127.0.0.1:${PORT}/`;
+// THE DEVICE'S ZONE: one where neither the hour nor the minute is UTC's. Every time on the page is this device's.
+const ZONE = "Asia/Kolkata";
 
 if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
 
@@ -172,6 +174,18 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("chart");
     ok((await w.count("#plot svg")) === 1, "no price chart");
     ok((await w.text("#ohlc")).includes("O"), "no figures over the price chart");
+    // TIMES ARE THE DEVICE'S (it is five and a half hours ahead of UTC, ZONE below): an hour's candle begins at half
+    // past, and the axis says so; the tape's times are the device's hours; and no zone is named outside Details.
+    const axis = (await page.locator("#plot svg text").allTextContents()).filter((t) => t.includes(":"));
+    ok(axis.length > 1 && axis.every((t) => /^\d{1,2}:30\s[AP]M$/.test(t)), `the chart's hours are not the device's: ${axis.join(" | ")}`);
+    await w.section("trades");
+    const tape = await page.locator("#traderows .tr span:last-child").allInnerTexts();
+    // (the dummy's clock starts 17 Dec 2026 14:30 UTC, 8 in the evening on this device: its last trades are of that evening)
+    ok(tape.length > 3 && tape.every((t) => /^[5-8]:\d\d:\d\d\sPM$/.test(t)), `the tape's times are not the device's: ${tape.slice(0, 4).join(" | ")}`);
+    const zoned = await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => !e.closest("#details, script, style")).flatMap((e) => [...[...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent), e.getAttribute("title") ?? ""]).filter((t) => /UTC|GMT/.test(t)));
+    ok(zoned.length === 0, `a zone is named: ${zoned.join(" | ")}`);
+    ok(/^Since Dec 17, 5:30\sAM$/.test(await page.getAttribute("#today", "title")), `the day's start is not said in the device's time: ${await page.getAttribute("#today", "title")}`);
+    await w.section("chart");
     await w.press("#ivals button:nth-child(6)");
     await w.until("the 1d candles", async () => (await w.count("#plot svg")) === 1);
     await w.press("#mode button:nth-child(2)");
@@ -293,7 +307,8 @@ async function stage1(context, narrow, scheme, tag) {
     await w.choose("#e-expires", "3600");
     await w.press("#ok");
     await w.toast("Time set");
-    await w.until("the row says when", async () => (await w.text(when)).startsWith("cancels at"));
+    // (an hour from the dummy's start: 9 in the evening on this device)
+    await w.until("the row says when, in the device's time", async () => /^cancels at\sDec\s17,\s9:0\d\sPM/.test(await w.text(when)));
     // marked, it is shown on the depth chart
     await w.press('#acct tr[data-mark="9101"] td:nth-child(3)');
     await w.until("the depth chart", async () => (await page.getAttribute("#mode button:nth-child(2)", "aria-pressed")) === "true");
@@ -464,28 +479,6 @@ async function states(context, narrow, tag) {
     await done(w, `${tag} expiring`);
 }
 
-// --------------------------------------------- the wallet must ask first
-async function needsUser(context, narrow, tag) {
-    const w = await open(context, "tick=off&state=needs-user", narrow);
-    await w.atab("balances");
-    const avail = async () => num(await w.text('#acct tr[data-token="2"] [data-available]'));
-    const usd = await avail();
-    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    await w.type("#d-amt", "100");
-    await w.press("#ok");
-    // nothing is deposited yet: the sheet stays, says so, and offers the wallet's page
-    await w.until("the wallet is offered", async () => (await w.count("#dask")) === 1 && (await w.text("#dmsg")).startsWith("Approve in your wallet"));
-    // ONE button, and no address on the page: where the wallet's page is, is not the page's to build
-    ok((await w.page.evaluate(() => document.querySelector("#dask").tagName)) === "BUTTON" && (await w.text("#dask")) === "Open wallet" && (await w.count("#dmsg a")) === 0, "the wallet is not offered by one button");
-    await w.see("#dask");
-    await w.targets("the sheet while the wallet must ask");
-    ok((await w.count("dialog[open]")) === 1 && (await w.value("#d-amt")) === "100", "the sheet did not stay as it was");
-    // ... and the same button sends the intent again
-    await w.press("#ok");
-    await w.until("deposited on the second press", async () => (await w.count("dialog")) === 0 && Math.abs((await avail()) - usd - 100) < 0.01);
-    await done(w, `${tag} needs-user`);
-}
-
 // ----------------------------------------------------------------- stage 2
 async function stage2(context, narrow, tag) {
     const w = await open(context, "tick=off&stage2=on&show=position", narrow);
@@ -554,6 +547,49 @@ async function stage2(context, narrow, tag) {
     await done(w, `${tag} stage2`);
 }
 
+// ----------------------------------------------- a network with no market yet
+/** THE FIRST MARKET, made from the page by a person who has two tokens in the wallet and nothing at the exchange. */
+async function firstMarket(context, narrow, tag) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
+    await page.goto(BASE + "?tick=off&markets=none&show=nowallet");
+    await page.waitForSelector("#firstmarket");
+    const w = walker(page, narrow);
+    w.errors = errors;
+    await w.overflow("at the start");
+    let presses = 0;
+    const press = async (selector) => (presses++, await w.press(selector));
+    const shown = async (selector) => (await page.locator(selector).evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().width > 0).length));
+    ok((await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets New market", "a network with no market does not say so with the one thing to do");
+    ok((await shown("main button")) === 1, "more than one thing to do is offered on a network with no market");
+    await press("#firstmarket");
+    await w.targets("the new market sheet, the wallet not shown");
+    // Nothing at the exchange and the wallet not shown: one thing to do.
+    ok((await w.text("dialog h3")) === "New market" && (await w.text("#ok")) === "Show wallet", "with the wallet not shown the sheet does not offer to show it");
+    ok((await shown("dialog .primary")) === 1 && (await w.count("#m-b")) === 0 && (await page.isDisabled("#m-base")), "more than the one thing to do is offered");
+    await press("#ok");
+    await w.until("the person's tokens, as the wallet lists them", async () => (await w.text("#ok")) === "Create" && (await w.count("#m-base option")) === 3);
+    await w.targets("the new market sheet");
+    ok((await w.value("#m-base")) === "1" && (await w.value("#m-quote")) === "2", "the first two of the person's tokens are not the ones chosen");
+    ok((await w.text("#m-bmax")) === "50,000 PSI" && (await w.text("#m-qmax")) === "82,000 USD", `what there is of each is not what is in the wallet: ${await w.text("#m-bmax")} | ${await w.text("#m-qmax")}`);
+    ok((await shown("dialog .primary")) === 1 && (await w.count("#d-read")) === 0, "the sheet has more than its one primary action");
+    await w.type("#m-b", "1000");
+    await w.type("#m-q", "250");
+    await press("#ok");
+    await w.toast("Market created");
+    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.text("#pair")) === "PSI/USD" && (await w.text("#feestat")) === "0.10%");
+    ok(presses === 3, `the first market took ${presses} presses, not 3`);
+    ok((await w.count("dialog")) === 0, "the sheet did not close");
+    // What it took came out of the wallet: all of it is in the pool, and the shares are the person's.
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
+    await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 PSI");
+    await w.press("dialog .foot .ghost");
+    await done(w, `${tag} first market`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -569,7 +605,7 @@ try {
         for (const [width, height] of SIZES) {
             const narrow = width <= 700;
             const run = async (name, device, walk) => {
-                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false });
+                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false, timezoneId: ZONE, locale: "en-US" });
                 const start = Date.now(), at = checks; // prettier-ignore
                 try {
                     await walk(context);
@@ -592,7 +628,7 @@ try {
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
-            await run("the wallet must ask", "light", (c) => needsUser(c, narrow, tag));
+            await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
         }
         await browser.close();

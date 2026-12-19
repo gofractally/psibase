@@ -55,6 +55,15 @@ type Query {
   """
   balances(tokens: [Int!]): [Balance!]
   """
+  The person's tokens AS THE WALLET LISTS THEM (the wallet's own
+  list: its first hundred lines, a line that holds nothing included),
+  each as `balances` has it. What a new market can be made of: its
+  first liquidity is paid from the exchange balance and, for what
+  that lacks, from the wallet (`create_market`). Null: the wallet has
+  not let this app read (`request_read`).
+  """
+  walletTokens: [Balance!]
+  """
   The person's history with the exchange, ONE LINE AN ACTION (a
   match: the transfers one action made, with the deal's average
   price), newest first, at most 100 a page; `before`: an entry's seq,
@@ -64,7 +73,8 @@ type Query {
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
   `read`: the wallet lets this app read the person's balances, as
-  the wallet last said (an action or a navigation). `deposit`:
+  the wallet last said on the live query this plugin keeps open on
+  it (it says again, by itself, when the person lets it). `deposit`:
   false. (The wallet tells an app nothing of a standing permission
   for a destination: whether a deposit is asked each time is seen
   when it is made.)
@@ -278,8 +288,8 @@ type Stop {
 
 """
 The person's funds for one token. `spot`: the exchange balance.
-`wallet`: outside the exchange; null: this app may not read it (it
-is as of the last action or navigation, never live).
+`wallet`: what is in the person's wallet, as the wallet says it
+(live); null: this app may not read it.
 """
 type Balance {
   token: TokenInfo!

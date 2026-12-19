@@ -41,7 +41,16 @@ pub const POOL: u8 = 1;
 /// which the index does not keep: list (16)) with the pool as the action
 /// left it. `POOL`: a pool changed without a trade (event 1); `side`,
 /// `traded_base`, `traded_quote`, `fee` and `seq` are 0.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
 pub struct Record {
     pub kind: u8,
     /// `TRADED`: the price the trade reached (event 3's `px`): the last

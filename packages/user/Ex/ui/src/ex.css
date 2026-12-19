@@ -55,6 +55,9 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .stat small{font-size:11px;color:var(--ink3)}
 .stat b{font-weight:550;font-size:13px}
 #live{margin-left:auto;display:flex;align-items:center;gap:8px}
+.unread{display:flex;align-items:center;gap:8px}
+#app[data-markets="none"]{display:block}
+.first{min-height:48px;padding:0 22px;border-radius:8px;font-size:16px;font-weight:650;background:var(--accent);color:var(--accent-ink)}
 .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--ink2)}
 .badge i{width:8px;height:8px;border-radius:50%;background:var(--up)}
 .badge.off{background:var(--warn-soft);color:var(--warn)} .badge.off i{background:var(--warn);border-radius:1px}
@@ -124,6 +127,8 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .types button{min-height:44px;padding:0 14px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent}
 .types button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .fld{display:block;margin:10px 12px 0}
+/* the form with a price in it (Available, Rests at, You pay) ends above the bottom of a window 800 high under the dock's bar */
+#form>.fld{margin-top:8px}
 .fld>span{display:block;font-size:12px;color:var(--ink2);margin-bottom:4px}
 .inp{display:flex;align-items:center;border:1px solid var(--line);background:var(--field);border-radius:8px;min-height:46px;padding:0 12px}
 .inp:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
@@ -195,8 +200,8 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0}
 .two>*{min-width:0}
 .inp input{width:100%}
-#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;
-  font-size:13px;box-shadow:var(--shadow);z-index:50;white-space:nowrap}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:22px;
+  font-size:13px;box-shadow:var(--shadow);z-index:50;width:max-content;max-width:calc(100vw - 24px);text-align:center}
 
 #ntabs{display:none}
 .modes{margin:12px 12px 0}.modes button{flex:1}
@@ -231,7 +236,7 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #app[data-ntab=book]>.panel:not(#strip):not(#book),
   #app[data-ntab=trades]>.panel:not(#strip):not(#trades),
   #app[data-ntab=order]>.panel:not(#strip):not(#form),
-  #app[data-ntab=account]>.panel:not(#strip):not(#account){display:none}
+  #app[data-ntab=account]>.panel:not(#strip):not(#account):not(#details){display:none}
   #chart{height:440px}
   #book{height:auto} #bookrows{overflow:visible} .side{overflow:visible}
   .lv{min-height:44px;font-size:15px} .tr{min-height:32px;font-size:14px}
@@ -285,20 +290,19 @@ td.does{font-size:12.5px;max-width:190px;line-height:1.25;padding-top:4px;paddin
 /* (narrow: what a stop does is under the market's name, and wraps there) */
 span.does{font-size:12.5px;line-height:1.25;white-space:normal}
 .mini.when.dim{color:var(--ink3)}
-#toast a{color:inherit;font-weight:650;margin-left:8px}
+#toast a,#toast button{color:inherit;font-weight:650;margin-left:8px;min-height:0;text-decoration:underline}
 @media (max-width:700px){
   button.mini.show-n{display:block;margin-left:auto}
   /* an order's time, under the market's name: pressed there to change it */
-  button.mini.when-n{margin-left:-6px;padding:0 6px;font-size:12.5px;font-weight:500;white-space:nowrap;text-align:left}
+  button.mini.when-n{margin-left:-6px;padding:0 6px;font-size:12.5px;font-weight:500;white-space:normal;line-height:1.25;text-align:left}
   button.mini.when-n.dim{color:var(--ink3)}
   /* everything a row can do is there on a narrow page too: its controls wrap under one another */
   #acct td.act{white-space:normal;width:auto}
   #acct td.act .mini{display:inline-block}
 }
-#dask{display:inline-flex;align-items:center;margin-left:8px;text-decoration:none}
 /* a select is as tall as every other control in every engine (WebKit's own menu button ignores a height) */
 .kind select,dialog select{appearance:none;-webkit-appearance:none;padding-right:34px;background-repeat:no-repeat;background-position:right 12px center;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238a93a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
-/* the word at the foot of the page never takes a press meant for what is under it (its link does) */
-#toast{pointer-events:none} #toast a{pointer-events:auto}
+/* the word at the foot of the page never takes a press meant for what is under it (its link or its one button does) */
+#toast{pointer-events:none} #toast a,#toast button{pointer-events:auto}
 td.wrap{white-space:normal}

@@ -1,0 +1,1 @@
+{ walletTokens { token { id name precision listable } wallet spot inOrders claimable } }

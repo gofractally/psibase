@@ -23,7 +23,11 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
         .split(',')
         .filter(|n| !n.is_empty())
         .map(|n| {
-            let id: String = n.trim_end_matches(".vec.json").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            let id: String = n
+                .trim_end_matches(".vec.json")
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
             format!("#[test]\nfn {prefix}{id}() {{\n    play(\"{folder}\", \"{n}\");\n}}\n")
         })
         .collect()
@@ -34,8 +38,16 @@ fn main() {
     // The shared vectors, those the stress driver found, this package's
     // own, and traces the stress driver exported for a replay (the folder
     // is there only when a replay is being made).
-    let sets = [("vectors", "vector_"), ("vectors/found", "vector_"), ("tests/vectors-b", "vector_b_"), ("tests/vectors-stress", "stress_")];
-    let text: String = sets.iter().map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}")))).collect();
+    let sets = [
+        ("vectors", "vector_"),
+        ("vectors/found", "vector_"),
+        ("tests/vectors-b", "vector_b_"),
+        ("tests/vectors-stress", "stress_"),
+    ];
+    let text: String = sets
+        .iter()
+        .map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}"))))
+        .collect();
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vector_tests.rs");
     std::fs::write(out, text).unwrap();
 }

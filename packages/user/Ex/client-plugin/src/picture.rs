@@ -25,12 +25,64 @@ pub type Rank = u32;
 /// A UI event of `ex`, decoded (`wire::event`). Numbers as in live.md 4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ev {
-    MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32, base_precision: u8, side_pool_of: u32 },
-    PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64, time: u32 },
-    LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: Px, time: u32, seq: u64 },
-    OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
-    ConfigChanged { max_levels: u32 },
+    MarketCreated {
+        market: u32,
+        base: u32,
+        quote: u32,
+        fee_ppm: u32,
+        share_token: u32,
+        base_precision: u8,
+        side_pool_of: u32,
+    },
+    PoolChanged {
+        market: u32,
+        x: u64,
+        y: u64,
+        t: u64,
+        fx: u64,
+        fy: u64,
+        time: u32,
+    },
+    LevelChanged {
+        market: u32,
+        side: u8,
+        m: u16,
+        x: i8,
+        generation: u32,
+        r: u64,
+        s: u128,
+        acc: u128,
+        open: bool,
+    },
+    Traded {
+        market: u32,
+        side: u8,
+        base: u64,
+        quote: u64,
+        fee: u64,
+        pool_base: u64,
+        levels: u32,
+        px: Px,
+        time: u32,
+        seq: u64,
+    },
+    OrderChanged {
+        account: String,
+        order: u64,
+        market: u32,
+        side: u8,
+        m: u16,
+        x: i8,
+        generation: u32,
+        s: u128,
+        acc0: u128,
+        taken: u64,
+        kind: u8,
+        open: bool,
+    },
+    ConfigChanged {
+        max_levels: u32,
+    },
 }
 
 pub const DAY: u32 = 86_400;
@@ -65,7 +117,15 @@ pub fn higher(a: Px, b: Px) -> bool {
 
 impl Candle {
     fn of(start: u32, t: &Trade) -> Candle {
-        Candle { start, open: t.px, high: t.px, low: t.px, close: t.px, base: t.base, quote: t.quote }
+        Candle {
+            start,
+            open: t.px,
+            high: t.px,
+            low: t.px,
+            close: t.px,
+            base: t.base,
+            quote: t.quote,
+        }
     }
     fn add(&mut self, t: &Trade) {
         if higher(t.px, self.high) {
@@ -143,16 +203,40 @@ pub struct MarketP {
 impl MarketP {
     pub fn created(e: &Ev) -> Option<MarketP> {
         match *e {
-            Ev::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => {
-                Some(MarketP { id: market, base, quote, bp: base_precision, fee_ppm, share_token, side_pool_of, ..MarketP::default() })
-            }
+            Ev::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+            } => Some(MarketP {
+                id: market,
+                base,
+                quote,
+                bp: base_precision,
+                fee_ppm,
+                share_token,
+                side_pool_of,
+                ..MarketP::default()
+            }),
             _ => None,
         }
     }
 
     /// Event 1.
     fn pool(&mut self, e: &Ev) {
-        if let Ev::PoolChanged { market, x, y, t, fx, fy, .. } = *e {
+        if let Ev::PoolChanged {
+            market,
+            x,
+            y,
+            t,
+            fx,
+            fy,
+            ..
+        } = *e
+        {
             if market == self.id {
                 (self.x, self.y, self.t, self.fx, self.fy) = (x, y, t, fx, fy);
             }
@@ -188,7 +272,28 @@ impl MarketP {
 
 fn trade_of(e: &Ev) -> Option<(u32, Trade)> {
     match *e {
-        Ev::Traded { market, side, base, quote, fee, px, time, seq, .. } => Some((market, Trade { seq, side, base, quote, fee, px, time })),
+        Ev::Traded {
+            market,
+            side,
+            base,
+            quote,
+            fee,
+            px,
+            time,
+            seq,
+            ..
+        } => Some((
+            market,
+            Trade {
+                seq,
+                side,
+                base,
+                quote,
+                fee,
+                px,
+                time,
+            },
+        )),
         _ => None,
     }
 }
@@ -234,8 +339,16 @@ impl Base {
         match e {
             Ev::MarketCreated { market, .. } => {
                 // A new market arrives whole, where the pages held reach the end of the list.
-                if !self.more || self.markets.keys().next_back().is_some_and(|last| market <= last) {
-                    self.markets.entry(*market).or_insert_with(|| MarketP::created(e).expect("event 0"));
+                if !self.more
+                    || self
+                        .markets
+                        .keys()
+                        .next_back()
+                        .is_some_and(|last| market <= last)
+                {
+                    self.markets
+                        .entry(*market)
+                        .or_insert_with(|| MarketP::created(e).expect("event 0"));
                 }
             }
             Ev::PoolChanged { market, time, .. } => {
@@ -273,7 +386,8 @@ impl Base {
         let through = ((index_block as u64) << 32) | 0xffff_ffff;
         for row in rows {
             if let Some(held) = self.markets.get_mut(&row.id) {
-                (held.last, held.prev_close, held.day, held.last_seq) = (row.last, row.prev_close, row.day, through);
+                (held.last, held.prev_close, held.day, held.last_seq) =
+                    (row.last, row.prev_close, row.day, through);
             }
         }
         self.behind = false;
@@ -314,7 +428,11 @@ impl Side {
     fn beyond(&self, side: u8, rank: Rank) -> bool {
         match side {
             BID => self.levels.keys().next().is_none_or(|worst| rank < *worst),
-            _ => self.levels.keys().next_back().is_none_or(|worst| rank > *worst),
+            _ => self
+                .levels
+                .keys()
+                .next_back()
+                .is_none_or(|worst| rank > *worst),
         }
     }
 
@@ -338,21 +456,43 @@ impl Side {
     /// exist there, is not pictured: a deeper page brings it when the
     /// levels held run dry.
     #[allow(clippy::too_many_arguments)]
-    fn level(&mut self, side: u8, rank: Rank, generation: u32, r: u64, s: u128, acc: u128, open: bool) {
+    fn level(
+        &mut self,
+        side: u8,
+        rank: Rank,
+        generation: u32,
+        r: u64,
+        s: u128,
+        acc: u128,
+        open: bool,
+    ) {
         if self.more && self.beyond(side, rank) {
             return;
         }
-        match (open && r > 0).then_some(Gen { generation, r, s, acc }) {
+        match (open && r > 0).then_some(Gen {
+            generation,
+            r,
+            s,
+            acc,
+        }) {
             // A newer generation, or new figures of the one held.
             Some(gen) => {
-                if self.levels.get(&rank).is_none_or(|held| held.generation <= generation) {
+                if self
+                    .levels
+                    .get(&rank)
+                    .is_none_or(|held| held.generation <= generation)
+                {
                     self.levels.insert(rank, gen);
                 }
             }
             // The generation held is empty or closed: the level leaves the
             // picture. (An older generation's event says nothing of the one held.)
             None => {
-                if self.levels.get(&rank).is_some_and(|held| held.generation <= generation) {
+                if self
+                    .levels
+                    .get(&rank)
+                    .is_some_and(|held| held.generation <= generation)
+                {
                     self.levels.remove(&rank);
                 }
             }
@@ -418,18 +558,40 @@ impl Open {
     pub fn apply(&mut self, block: u32, e: &Ev) {
         self.block = self.block.max(block);
         match e {
-            Ev::PoolChanged { market, x, y, t, fx, fy, time } if *market == self.market.id => {
+            Ev::PoolChanged {
+                market,
+                x,
+                y,
+                t,
+                fx,
+                fy,
+                time,
+            } if *market == self.market.id => {
                 self.market.pool(e);
                 self.chain_time = self.chain_time.max(*time);
                 self.pool_time = *time;
                 for (interval, series) in &mut self.points {
                     let start = time - time % interval;
-                    let point = series.entry(start).or_insert(Point { start, ..Point::default() });
-                    (point.base, point.quote, point.shares) = (x.saturating_add(*fx), y.saturating_add(*fy), *t);
+                    let point = series.entry(start).or_insert(Point {
+                        start,
+                        ..Point::default()
+                    });
+                    (point.base, point.quote, point.shares) =
+                        (x.saturating_add(*fx), y.saturating_add(*fy), *t);
                     keep(series);
                 }
             }
-            Ev::LevelChanged { market, side, m, x, generation, r, s, acc, open } if *market == self.market.id && *side <= ASK => {
+            Ev::LevelChanged {
+                market,
+                side,
+                m,
+                x,
+                generation,
+                r,
+                s,
+                acc,
+                open,
+            } if *market == self.market.id && *side <= ASK => {
                 let rank = Price { m: *m, x: *x }.rank();
                 self.sides[*side as usize].level(*side, rank, *generation, *r, *s, *acc, *open);
             }
@@ -451,7 +613,11 @@ impl Open {
 
     /// The trades not yet in what is derived from trades, oldest first.
     fn fold(&mut self) {
-        let fresh: Vec<Trade> = self.tape.range(self.folded + 1..).map(|(_, t)| *t).collect();
+        let fresh: Vec<Trade> = self
+            .tape
+            .range(self.folded + 1..)
+            .map(|(_, t)| *t)
+            .collect();
         for t in fresh {
             self.market.trade(&t);
             for (interval, series) in &mut self.candles {
@@ -497,7 +663,11 @@ impl Open {
     /// newer are added on top.
     pub fn candles_read(&mut self, interval: u32, index_block: u32, rows: Vec<Candle>) {
         let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
-        for t in self.tape.values().filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded) {
+        for t in self
+            .tape
+            .values()
+            .filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded)
+        {
             let start = t.time - t.time % interval;
             Candle::put(&mut series, start, t);
         }
@@ -512,10 +682,18 @@ impl Open {
         if self.block > index_block && now > 0 {
             let start = now - now % interval;
             let m = &self.market;
-            let point = series.entry(start).or_insert(Point { start, ..Point::default() });
-            (point.base, point.quote, point.shares) = (m.x.saturating_add(m.fx), m.y.saturating_add(m.fy), m.t);
+            let point = series.entry(start).or_insert(Point {
+                start,
+                ..Point::default()
+            });
+            (point.base, point.quote, point.shares) =
+                (m.x.saturating_add(m.fx), m.y.saturating_add(m.fy), m.t);
         }
-        for t in self.tape.values().filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded) {
+        for t in self
+            .tape
+            .values()
+            .filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded)
+        {
             if let Some(point) = series.get_mut(&(t.time - t.time % interval)) {
                 match t.side {
                     0 => point.fee_quote = point.fee_quote.saturating_add(t.fee),
@@ -528,7 +706,10 @@ impl Open {
     }
 
     pub fn best(&self, side: u8) -> Option<Price> {
-        self.sides[side as usize].best_first(side).next().map(|(rank, _)| Price::from_rank(*rank))
+        self.sides[side as usize]
+            .best_first(side)
+            .next()
+            .map(|(rank, _)| Price::from_rank(*rank))
     }
 }
 
@@ -565,9 +746,17 @@ impl MyOrder {
     pub fn follow(&mut self, r: u64, s_all: u128, acc: u128, open: bool) {
         self.remaining = match s_all {
             0 => 0,
-            _ => w(self.s).mul(w(r)).div_floor(w(s_all)).to_u64().unwrap_or(u64::MAX),
+            _ => w(self.s)
+                .mul(w(r))
+                .div_floor(w(s_all))
+                .to_u64()
+                .unwrap_or(u64::MAX),
         };
-        self.earned = w(self.s).mul(w(acc.saturating_sub(self.acc0))).shr(64).to_u64().unwrap_or(u64::MAX);
+        self.earned = w(self.s)
+            .mul(w(acc.saturating_sub(self.acc0)))
+            .shr(64)
+            .to_u64()
+            .unwrap_or(u64::MAX);
         self.open = open;
     }
 }
@@ -595,7 +784,17 @@ impl Mine {
             self.recent = (block, Vec::new());
         }
         match e {
-            Ev::LevelChanged { market, side, m, x, generation, r, s, acc, open } => {
+            Ev::LevelChanged {
+                market,
+                side,
+                m,
+                x,
+                generation,
+                r,
+                s,
+                acc,
+                open,
+            } => {
                 let at = (*market, *side, *m, *x, *generation);
                 for order in self.orders.values_mut().filter(|o| o.at() == at) {
                     order.follow(*r, *s, *acc, *open);
@@ -603,19 +802,48 @@ impl Mine {
                 self.recent.1.retain(|(key, _)| *key != at);
                 self.recent.1.push((at, (*r, *s, *acc, *open)));
             }
-            Ev::OrderChanged { account, order, market, side, m, x, generation, s, acc0, taken, kind, open } if *account == self.user => {
+            Ev::OrderChanged {
+                account,
+                order,
+                market,
+                side,
+                m,
+                x,
+                generation,
+                s,
+                acc0,
+                taken,
+                kind,
+                open,
+            } if *account == self.user => {
                 // `open` false: the order is gone (the model and the service
                 // send its last `s` with it, not 0: CONTRACT-NOTES).
                 if !*open {
                     self.orders.remove(order);
                     return;
                 }
-                match self.orders.get_mut(order).filter(|held| held.s == *s && held.acc0 == *acc0 && held.generation == *generation) {
+                match self.orders.get_mut(order).filter(|held| {
+                    held.s == *s && held.acc0 == *acc0 && held.generation == *generation
+                }) {
                     // The same shares of the same generation: only what was taken changed.
                     // (Whether its generation is open is the level's to say.)
                     Some(held) => held.taken = *taken,
                     None => {
-                        let mut new = MyOrder { id: *order, market: *market, side: *side, m: *m, x: *x, generation: *generation, s: *s, acc0: *acc0, taken: *taken, kind: *kind, remaining: 0, earned: 0, open: true };
+                        let mut new = MyOrder {
+                            id: *order,
+                            market: *market,
+                            side: *side,
+                            m: *m,
+                            x: *x,
+                            generation: *generation,
+                            s: *s,
+                            acc0: *acc0,
+                            taken: *taken,
+                            kind: *kind,
+                            remaining: 0,
+                            earned: 0,
+                            open: true,
+                        };
                         match self.recent.1.iter().find(|(key, _)| *key == new.at()) {
                             Some((_, (r, s_all, acc, open))) => new.follow(*r, *s_all, *acc, *open),
                             None => self.unknown += 1,
@@ -630,11 +858,20 @@ impl Mine {
 
     /// Per token: what the person's open orders hold (in the token each
     /// offers) and what they can collect (in the token each receives).
-    pub fn in_orders(&self, markets: &dyn Fn(u32) -> Option<(u32, u32)>) -> BTreeMap<u32, (u64, u64)> {
+    pub fn in_orders(
+        &self,
+        markets: &dyn Fn(u32) -> Option<(u32, u32)>,
+    ) -> BTreeMap<u32, (u64, u64)> {
         let mut out: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
         for o in self.orders.values() {
-            let Some((base, quote)) = markets(o.market) else { continue };
-            let (offers, receives) = if o.side == BID { (quote, base) } else { (base, quote) };
+            let Some((base, quote)) = markets(o.market) else {
+                continue;
+            };
+            let (offers, receives) = if o.side == BID {
+                (quote, base)
+            } else {
+                (base, quote)
+            };
             let held = out.entry(offers).or_default();
             held.0 = held.0.saturating_add(o.remaining);
             let due = out.entry(receives).or_default();
@@ -656,27 +893,46 @@ pub struct Picture {
 impl Picture {
     /// A market as the picture has it: the open one first (its book is live).
     pub fn market(&self, id: u32) -> Option<&MarketP> {
-        self.open.get(&id).map(|o| &o.market).or_else(|| self.base.as_ref().and_then(|b| b.markets.get(&id)))
+        self.open
+            .get(&id)
+            .map(|o| &o.market)
+            .or_else(|| self.base.as_ref().and_then(|b| b.markets.get(&id)))
     }
 
     pub fn max_levels(&self) -> u32 {
-        self.base.as_ref().map(|b| b.max_levels).or_else(|| self.open.values().next().map(|o| o.max_levels)).unwrap_or(ex_model::math::MAX_LEVELS_DEFAULT)
+        self.base
+            .as_ref()
+            .map(|b| b.max_levels)
+            .or_else(|| self.open.values().next().map(|o| o.max_levels))
+            .unwrap_or(ex_model::math::MAX_LEVELS_DEFAULT)
     }
 
     /// The block of the last event or answer of any part.
     pub fn block(&self) -> u32 {
-        let parts = self.base.iter().map(|b| b.block).chain(self.open.values().map(|o| o.block)).chain(self.mine.iter().map(|m| m.block));
+        let parts = self
+            .base
+            .iter()
+            .map(|b| b.block)
+            .chain(self.open.values().map(|o| o.block))
+            .chain(self.mine.iter().map(|m| m.block));
         parts.max().unwrap_or(0)
     }
 
     /// Every part held is followed (the node sends this plugin its events).
     pub fn followed(&self) -> bool {
-        self.base.as_ref().is_none_or(|b| b.followed) && self.open.values().all(|o| o.followed) && self.mine.as_ref().is_none_or(|m| m.followed)
+        self.base.as_ref().is_none_or(|b| b.followed)
+            && self.open.values().all(|o| o.followed)
+            && self.mine.as_ref().is_none_or(|m| m.followed)
     }
 
     /// The newest chain time any part heard of. 0: none.
     pub fn chain_time(&self) -> u32 {
-        self.base.iter().map(|b| b.chain_time).chain(self.open.values().map(|o| o.chain_time)).max().unwrap_or(0)
+        self.base
+            .iter()
+            .map(|b| b.chain_time)
+            .chain(self.open.values().map(|o| o.chain_time))
+            .max()
+            .unwrap_or(0)
     }
 
     /// The turn of the day for every market held, by the chain's time.

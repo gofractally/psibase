@@ -236,8 +236,8 @@ shape! {
 
 shape! {
     /// The person's funds for one token. `spot`: the exchange balance.
-    /// `wallet`: outside the exchange; null: this app may not read it (it
-    /// is as of the last action or navigation, never live).
+    /// `wallet`: what is in the person's wallet, as the wallet says it
+    /// (live); null: this app may not read it.
     pub struct Balance {
         pub token: TokenInfo,
         pub wallet: Option<u64>,

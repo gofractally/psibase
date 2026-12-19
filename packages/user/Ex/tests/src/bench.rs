@@ -8,7 +8,9 @@ use crate::rules::{level_row, paid_row, pool_row, spot};
 use crate::tables::*;
 use crate::{EnterResult, OrderInput, Pair, PlaceResult, Ratio, TakeResult};
 use psibase::services::token_types::{Precision, Quantity};
-use psibase::services::tokens::{self, Address, Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags};
+use psibase::services::tokens::{
+    self, Address, Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags,
+};
 use psibase::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -46,8 +48,17 @@ pub fn address_text(a: &Address) -> String {
 
 pub fn address_of(text: &str) -> Address {
     let parts: Vec<&str> = text.split('.').collect();
-    assert_eq!(parts.len(), 4, "an address is trustee.beneficiary.kind.tag: {text}");
-    Address { trustee: acct(parts[0]), beneficiary: acct(parts[1]), kind: Kind(parts[2].parse().unwrap()), tag: Tag(parts[3].parse().unwrap()) }
+    assert_eq!(
+        parts.len(),
+        4,
+        "an address is trustee.beneficiary.kind.tag: {text}"
+    );
+    Address {
+        trustee: acct(parts[0]),
+        beneficiary: acct(parts[1]),
+        kind: Kind(parts[2].parse().unwrap()),
+        tag: Tag(parts[3].parse().unwrap()),
+    }
 }
 
 /// What an action did: its refusal or its result as JSON, and the
@@ -67,7 +78,8 @@ impl Done {
     }
     pub fn u64(&self, field: &str) -> u64 {
         let v = &self.ok().result[field];
-        v.as_u64().unwrap_or_else(|| panic!("no number {field} in {}", self.result))
+        v.as_u64()
+            .unwrap_or_else(|| panic!("no number {field} in {}", self.result))
     }
     pub fn id(&self) -> u64 {
         self.ok().result.as_u64().unwrap()
@@ -86,10 +98,26 @@ pub fn refusal(trace: &TransactionTrace) -> Option<String> {
 
 fn collect(traces: &[ActionTrace], out: &mut Vec<Sent>) {
     for t in traces {
-        if t.action.service == TOKENS && t.action.sender == EX && t.action.method == MethodNumber::from("transfer") {
-            let a: tokens::action_structs::transfer = psio::from_pssz(&t.action.rawData).expect("a transfer's arguments");
-            let data = if a.data.is_empty() { Value::Null } else { serde_json::from_str(&psio::pjson_json::to_json(&a.data).expect("pjson")).expect("json") };
-            out.push(Sent { token: a.token_id, from: a.from, to: a.to, amount: a.amount.value, memo: a.memo.to_string(), data });
+        if t.action.service == TOKENS
+            && t.action.sender == EX
+            && t.action.method == MethodNumber::from("transfer")
+        {
+            let a: tokens::action_structs::transfer =
+                psio::from_pssz(&t.action.rawData).expect("a transfer's arguments");
+            let data = if a.data.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&psio::pjson_json::to_json(&a.data).expect("pjson"))
+                    .expect("json")
+            };
+            out.push(Sent {
+                token: a.token_id,
+                from: a.from,
+                to: a.to,
+                amount: a.amount.value,
+                memo: a.memo.to_string(),
+                data,
+            });
         }
         let inner: Vec<ActionTrace> = t
             .inner_traces
@@ -124,7 +152,12 @@ impl Bench {
     pub fn issued_by(chain: Chain, issuer: &str) -> Bench {
         let issuer = acct(issuer);
         chain.new_account(issuer).unwrap();
-        Bench { chain, issuer, accounts: Vec::new(), tokens: Vec::new() }
+        Bench {
+            chain,
+            issuer,
+            accounts: Vec::new(),
+            tokens: Vec::new(),
+        }
     }
 
     pub fn account(&mut self, name: &str) -> AccountNumber {
@@ -138,16 +171,31 @@ impl Bench {
 
     /// A token of the issuer `mint`; listable or with no setting at all.
     pub fn token(&mut self, precision: u8, listable: bool) -> u32 {
-        let settings = if listable { crate::chain::LISTABLE } else { TokenSettings(0) };
+        let settings = if listable {
+            crate::chain::LISTABLE
+        } else {
+            TokenSettings(0)
+        };
         self.token_with(precision, settings.0, 0).unwrap()
     }
 
     /// A token of the issuer `mint` with these settings and these actions
     /// it may come to route to its issuer.
-    pub fn token_with(&mut self, precision: u8, settings: u8, may_proxy: u8) -> Result<u32, String> {
-        let precision = Precision::new(precision).map_err(|_| format!("the token service has no precision {precision}"))?;
+    pub fn token_with(
+        &mut self,
+        precision: u8,
+        settings: u8,
+        may_proxy: u8,
+    ) -> Result<u32, String> {
+        let precision = Precision::new(precision)
+            .map_err(|_| format!("the token service has no precision {precision}"))?;
         let id = tokens::Wrapper::push_from(&self.chain, self.issuer)
-            .createWith(precision, Quantity::from(u64::MAX), TokenSettings(settings), Proxies(may_proxy))
+            .createWith(
+                precision,
+                Quantity::from(u64::MAX),
+                TokenSettings(settings),
+                Proxies(may_proxy),
+            )
             .get()
             .map_err(|e| e.to_string())?;
         self.tokens.push(id);
@@ -156,13 +204,21 @@ impl Bench {
 
     /// The time of the block being built, in seconds.
     pub fn now(&self) -> u32 {
-        let status: psibase::StatusRow = self.chain.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().expect("the status row");
+        let status: psibase::StatusRow = self
+            .chain
+            .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("the status row");
         status.current.time.ticks()
     }
 
     /// The number of the block being built.
     pub fn block(&self) -> u32 {
-        let status: psibase::StatusRow = self.chain.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().expect("the status row");
+        let status: psibase::StatusRow = self
+            .chain
+            .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("the status row");
         status.current.blockNum
     }
 
@@ -184,23 +240,66 @@ impl Bench {
         if let Some(e) = m.mint(token, amount.into(), memo("")).trace.error_text() {
             return Err(format!("mint: {e}"));
         }
-        match m.transfer(token, Address::own(self.issuer), Address::own(account), amount.into(), memo(""), vec![], TransferFlags(0), Terms(0)).trace.error_text() {
+        match m
+            .transfer(
+                token,
+                Address::own(self.issuer),
+                Address::own(account),
+                amount.into(),
+                memo(""),
+                vec![],
+                TransferFlags(0),
+                Terms(0),
+            )
+            .trace
+            .error_text()
+        {
             Some(e) => Err(format!("give: {e}")),
             None => Ok(()),
         }
     }
 
     /// The person's own transfer between two addresses.
-    pub fn transfer(&self, sender: AccountNumber, token: u32, from: Address, to: Address, amount: u64) -> Option<String> {
-        tokens::Wrapper::push_from(&self.chain, sender).transfer(token, from, to, amount.into(), memo(""), vec![], TransferFlags(0), Terms(0)).trace.error_text()
+    pub fn transfer(
+        &self,
+        sender: AccountNumber,
+        token: u32,
+        from: Address,
+        to: Address,
+        amount: u64,
+    ) -> Option<String> {
+        tokens::Wrapper::push_from(&self.chain, sender)
+            .transfer(
+                token,
+                from,
+                to,
+                amount.into(),
+                memo(""),
+                vec![],
+                TransferFlags(0),
+                Terms(0),
+            )
+            .trace
+            .error_text()
     }
 
     /// `ex.open` and the person's own deposit WALLET -> SPOT.
     pub fn deposit(&self, account: AccountNumber, token: u32, amount: u64) {
         self.open(account, token).ok();
         if amount != 0 {
-            let refused = self.transfer(account, token, Address::own(account), spot(EX, account), amount);
-            assert!(refused.is_none(), "deposit: {refused:?} wallet {} open {:?}", self.wallet(account, token), self.open(account, token).refused);
+            let refused = self.transfer(
+                account,
+                token,
+                Address::own(account),
+                spot(EX, account),
+                amount,
+            );
+            assert!(
+                refused.is_none(),
+                "deposit: {refused:?} wallet {} open {:?}",
+                self.wallet(account, token),
+                self.open(account, token).refused
+            );
         }
     }
 
@@ -212,17 +311,31 @@ impl Bench {
 
     /// What a row holds, asked as one of its parties.
     pub fn at(&self, token: u32, address: Address) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap().amount.value
+        tokens::Wrapper::push_from(&self.chain, address.trustee)
+            .getEscrow(token, address)
+            .get()
+            .unwrap()
+            .amount
+            .value
     }
     /// The terms a row is on.
     pub fn terms(&self, token: u32, address: Address) -> u8 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap().terms.0
+        tokens::Wrapper::push_from(&self.chain, address.trustee)
+            .getEscrow(token, address)
+            .get()
+            .unwrap()
+            .terms
+            .0
     }
     pub fn spot(&self, account: AccountNumber, token: u32) -> u64 {
         self.at(token, spot(EX, account))
     }
     pub fn wallet(&self, account: AccountNumber, token: u32) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, account).getBalance(token, account).get().map(|q| q.value).unwrap_or(0)
+        tokens::Wrapper::push_from(&self.chain, account)
+            .getBalance(token, account)
+            .get()
+            .map(|q| q.value)
+            .unwrap_or(0)
     }
 
     fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
@@ -233,16 +346,40 @@ impl Bench {
         }
         let events = super::events::taken(&self.chain);
         // (The pusher starts a new block after every push, reads too.)
-        Done { refused, result, sent, events }
+        Done {
+            refused,
+            result,
+            sent,
+            events,
+        }
     }
 
     pub fn open(&self, sender: AccountNumber, token: u32) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).open(token);
-        Done { refused: refusal(&r.trace), result: Value::Null, sent: Vec::new(), events: super::events::taken(&self.chain) }
+        Done {
+            refused: refusal(&r.trace),
+            result: Value::Null,
+            sent: Vec::new(),
+            events: super::events::taken(&self.chain),
+        }
     }
 
-    pub fn create_market(&mut self, sender: AccountNumber, base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).createMarket(base, quote, base_amount, quote_amount, fee_ppm);
+    pub fn create_market(
+        &mut self,
+        sender: AccountNumber,
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        fee_ppm: u32,
+    ) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).createMarket(
+            base,
+            quote,
+            base_amount,
+            quote_amount,
+            fee_ppm,
+        );
         let result = r.get().map(|id| json!(id)).unwrap_or(Value::Null);
         if r.trace.error_text().is_none() {
             let share = self.market(result.as_u64().unwrap() as u32).share_token;
@@ -251,13 +388,69 @@ impl Bench {
         self.done(r.trace, result)
     }
 
-    pub fn enter_pool(&mut self, sender: AccountNumber, market: u32, base: u64, quote: u64, at_least: u64) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).enterPool(market, base, quote, at_least);
+    pub fn enter_pool(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        base: u64,
+        quote: u64,
+        at_least: u64,
+    ) -> Done {
+        let r =
+            crate::Wrapper::push_from(&self.chain, sender).enterPool(market, base, quote, at_least);
         let result = r.get().map(|e: EnterResult| json!({ "shares": e.shares, "sold": pair_json(&e.sold), "bought": pair_json(&e.bought), "fee": e.fee, "paidIn": pair_json(&e.paidIn), "returned": pair_json(&e.returned), "levels": e.levels })).unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
 
-    pub fn exit_pool(&mut self, sender: AccountNumber, market: u32, shares: u64, at_least: Pair) -> Done {
+    /// Rule 4b, the read: its answer, and like any action what `ex` sent
+    /// and said in it (nothing).
+    pub fn in_proportion(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        token: u32,
+        amount: u64,
+    ) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).inProportion(market, token, amount);
+        let result = r.get().map(|other| json!(other)).unwrap_or(Value::Null);
+        self.done(r.trace, result)
+    }
+
+    /// ONE transaction of several actions: the transfers `ex` sent and the
+    /// events it emitted over all of them, and what each action returned,
+    /// packed, in the actions' order.
+    pub fn push_all(&mut self, actions: Vec<Action>) -> (Done, Vec<Vec<u8>>) {
+        let mut trx = Transaction {
+            tapos: Default::default(),
+            actions,
+            claims: vec![],
+        };
+        self.chain.fill_tapos(&mut trx, 2);
+        let trace = self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        });
+        let returned = trace
+            .action_traces
+            .last()
+            .filter(|root| !root.raw_retval.is_empty())
+            .map(|root| {
+                psio::from_pssz::<Vec<Vec<u8>>>(&root.raw_retval).expect("the actions' results")
+            })
+            .unwrap_or_default();
+        // A push by hand starts no block after it, and events are read of finished blocks.
+        self.chain.start_block();
+        (self.done(trace, Value::Null), returned)
+    }
+
+    pub fn exit_pool(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        shares: u64,
+        at_least: Pair,
+    ) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).exitPool(market, shares, at_least);
         self.done(r.trace, Value::Null)
     }
@@ -272,8 +465,25 @@ impl Bench {
     }
 
     /// A post-only order of `amount` base at the price `quote / base`.
-    pub fn post(&mut self, sender: AccountNumber, market: u32, side: u8, amount: u64, limit: Ratio) -> Done {
-        self.place_limit(sender, OrderInput { market, mode: 0, side, amount, limit, kind: 1 })
+    pub fn post(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        side: u8,
+        amount: u64,
+        limit: Ratio,
+    ) -> Done {
+        self.place_limit(
+            sender,
+            OrderInput {
+                market,
+                mode: 0,
+                side,
+                amount,
+                limit,
+                kind: 1,
+            },
+        )
     }
 
     pub fn cancel(&mut self, sender: AccountNumber, order: u64) -> Done {
@@ -292,8 +502,18 @@ impl Bench {
         self.done(r.trace, Value::Null)
     }
 
-    pub fn take(&mut self, sender: AccountNumber, market: u32, mode: u8, side: u8, amount: u64, worst: Ratio, at_least: u64) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).take(market, mode, side, amount, worst, at_least);
+    pub fn take(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        mode: u8,
+        side: u8,
+        amount: u64,
+        worst: Ratio,
+        at_least: u64,
+    ) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender)
+            .take(market, mode, side, amount, worst, at_least);
         let result = r.get().map(|t: TakeResult| json!({ "base": t.base, "quote": t.quote, "fee": t.fee, "levels": t.levels })).unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -306,31 +526,64 @@ impl Bench {
     // `ex`'s own rows, read from its tables.
 
     pub fn market(&self, id: u32) -> MarketRow {
-        self.chain.open::<MarketRow, MarketTable>().get_index_pk().get(&id).expect("the market")
+        self.chain
+            .open::<MarketRow, MarketTable>()
+            .get_index_pk()
+            .get(&id)
+            .expect("the market")
     }
     pub fn pool(&self, id: u32) -> PoolRow {
-        self.chain.open::<PoolRow, PoolTable>().get_index_pk().get(&id).expect("the pool")
+        self.chain
+            .open::<PoolRow, PoolTable>()
+            .get_index_pk()
+            .get(&id)
+            .expect("the pool")
     }
     pub fn markets(&self) -> Vec<MarketRow> {
-        self.chain.open::<MarketRow, MarketTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<MarketRow, MarketTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     pub fn gens(&self) -> Vec<GenRow> {
-        self.chain.open::<GenRow, GenTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<GenRow, GenTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     pub fn orders(&self) -> Vec<OrderRow> {
-        self.chain.open::<OrderRow, OrderTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<OrderRow, OrderTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     pub fn order(&self, id: u64) -> Option<OrderRow> {
-        self.chain.open::<OrderRow, OrderTable>().get_index_pk().get(&id)
+        self.chain
+            .open::<OrderRow, OrderTable>()
+            .get_index_pk()
+            .get(&id)
     }
     pub fn book(&self) -> Vec<BookRow> {
-        self.chain.open::<BookRow, BookTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<BookRow, BookTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
 
     /// Everything a refused action must leave as it was: `ex`'s rows and
     /// every row of the token service that `ex` or an account holds.
     pub fn picture(&self) -> String {
-        let mut out = format!("{:?}\n{:?}\n{:?}\n{:?}\n", self.markets(), self.gens(), self.orders(), self.book());
+        let mut out = format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n",
+            self.markets(),
+            self.gens(),
+            self.orders(),
+            self.book()
+        );
         for m in self.markets() {
             out += &format!("{:?}\n", self.pool(m.id));
         }
@@ -350,30 +603,62 @@ impl Bench {
         for m in self.markets() {
             let p = self.pool(m.id);
             // I1: the pool's rows are reserve plus pot.
-            let (has_base, has_quote) = (self.at(m.base, pool_row(EX, m.id)), self.at(m.quote, pool_row(EX, m.id)));
+            let (has_base, has_quote) = (
+                self.at(m.base, pool_row(EX, m.id)),
+                self.at(m.quote, pool_row(EX, m.id)),
+            );
             if has_base != p.x + p.fx || has_quote != p.y + p.fy {
-                faults.push(format!("I1 market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})", m.id, p.x + p.fx, p.y + p.fy));
+                faults.push(format!(
+                    "I1 market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
+                    m.id,
+                    p.x + p.fx,
+                    p.y + p.fy
+                ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.
-            let paid = (self.at(m.base, paid_row(EX, m.id)), self.at(m.quote, paid_row(EX, m.id)));
-            let due = |side: u8| gens.iter().filter(|g| g.market == m.id && g.side == side).map(|g| g.due).sum::<u64>();
+            let paid = (
+                self.at(m.base, paid_row(EX, m.id)),
+                self.at(m.quote, paid_row(EX, m.id)),
+            );
+            let due = |side: u8| {
+                gens.iter()
+                    .filter(|g| g.market == m.id && g.side == side)
+                    .map(|g| g.due)
+                    .sum::<u64>()
+            };
             // A bid generation's proceeds are base, an ask generation's quote.
             let summed = (due(math::BID), due(math::ASK));
             if paid != (p.unclaimed_base, p.unclaimed_quote) || summed != paid {
                 faults.push(format!("I3 market {}: PAID holds {paid:?}, unclaimed ({}, {}), the generations' due {summed:?}", m.id, p.unclaimed_base, p.unclaimed_quote));
             }
             // I5: the share token's supply is T. I4: ISSUER holds nothing.
-            let share = tokens::Wrapper::push_from(&self.chain, EX).getToken(m.share_token).get().unwrap().expect("the share token");
+            let share = tokens::Wrapper::push_from(&self.chain, EX)
+                .getToken(m.share_token)
+                .get()
+                .unwrap()
+                .expect("the share token");
             if share.issued - share.retired != p.t {
-                faults.push(format!("I5 market {}: supply {}, T {}", m.id, share.issued - share.retired, p.t));
+                faults.push(format!(
+                    "I5 market {}: supply {}, T {}",
+                    m.id,
+                    share.issued - share.retired,
+                    p.t
+                ));
             }
-            let own = tokens::Wrapper::push_from(&self.chain, EX).getBalance(m.share_token, EX).get().map(|q| q.value).unwrap_or(0);
+            let own = tokens::Wrapper::push_from(&self.chain, EX)
+                .getBalance(m.share_token, EX)
+                .get()
+                .map(|q| q.value)
+                .unwrap_or(0);
             if own != 0 {
                 faults.push(format!("I4 market {}: ISSUER holds {own} shares", m.id));
             }
             // I6: the pool's floors.
             if p.x < math::minx(m.bp) || p.y < math::MINY {
-                faults.push(format!("I6 market {}: reserves ({}, {}) under the floor", m.id, p.x, p.y));
+                faults.push(format!(
+                    "I6 market {}: reserves ({}, {}) under the floor",
+                    m.id, p.x, p.y
+                ));
             }
         }
         // I2: a level's row holds the sum of R over its generations.
@@ -381,7 +666,8 @@ impl Bench {
         for g in &gens {
             *levels.entry((g.market, g.side, g.rank)).or_default() += g.r;
         }
-        let markets: BTreeMap<u32, MarketRow> = self.markets().into_iter().map(|m| (m.id, m)).collect();
+        let markets: BTreeMap<u32, MarketRow> =
+            self.markets().into_iter().map(|m| (m.id, m)).collect();
         for ((market, side, rank), r) in levels {
             let m = &markets[&market];
             let token = if side == math::BID { m.quote } else { m.base };
@@ -399,7 +685,9 @@ impl Bench {
             e.1 += o.s;
         }
         for g in &gens {
-            let (n, s) = counted.remove(&(g.market, g.side, g.rank, g.g)).unwrap_or_default();
+            let (n, s) = counted
+                .remove(&(g.market, g.side, g.rank, g.g))
+                .unwrap_or_default();
             if n != g.n || (g.open && s != g.s) || (!g.open && s > g.s) {
                 faults.push(format!("generation {:?}: {n} orders with {s} shares", g));
             }
@@ -420,8 +708,18 @@ impl Bench {
     pub fn s1(sender: AccountNumber, done: &Done) -> Vec<String> {
         done.sent
             .iter()
-            .filter(|s| s.from.trustee == EX && s.from.kind.0 == crate::rules::KIND_SPOT && s.from.beneficiary != sender)
-            .map(|s| format!("S1: {} taken from {} in an action of {sender}", s.amount, address_text(&s.from)))
+            .filter(|s| {
+                s.from.trustee == EX
+                    && s.from.kind.0 == crate::rules::KIND_SPOT
+                    && s.from.beneficiary != sender
+            })
+            .map(|s| {
+                format!(
+                    "S1: {} taken from {} in an action of {sender}",
+                    s.amount,
+                    address_text(&s.from)
+                )
+            })
             .collect()
     }
 }

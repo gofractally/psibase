@@ -26,7 +26,7 @@ const QUERIES: [&str; 4] = [
     "{ markets { id pool { base quote shares } last { m x } day { start base } prevClose { m x } } stamp { block } }",
     "{ market(id: 1) { id pool { base quote } bestBid { m x } bestAsk { m x } last { m x } } book(market: 1) { side price { m x } remaining } trades(market: 1) { seq side base quote time } }",
     "{ orders { id market side price { m x } remaining claimable open } }",
-    "{ balances { token { id } spot inOrders claimable } }",
+    "{ balances { token { id } wallet spot inOrders claimable } }",
 ];
 
 /// A fresh read of everything the plugin holds, from the REAL query
@@ -34,13 +34,26 @@ const QUERIES: [&str; 4] = [
 fn fresh(rig: &mut Rig) -> Picture {
     let block = rig.head();
     let base = wire::base(rig.ask(None, &wire::base_query()).as_bytes(), block).unwrap();
-    let open = wire::open(rig.ask(None, &wire::open_query(1, 100)).as_bytes(), block).unwrap().unwrap();
-    let (mine, _) = wire::mine(rig.ask(Some(ALICE), &wire::mine_query(ALICE)).as_bytes(), block, ALICE).unwrap();
-    Picture { base: Some(base), open: [(1, open)].into(), mine: Some(mine) }
+    let open = wire::open(rig.ask(None, &wire::open_query(1, 100)).as_bytes(), block)
+        .unwrap()
+        .unwrap();
+    let (mine, _) = wire::mine(
+        rig.ask(Some(ALICE), &wire::mine_query(ALICE)).as_bytes(),
+        block,
+        ALICE,
+    )
+    .unwrap();
+    Picture {
+        base: Some(base),
+        open: [(1, open)].into(),
+        mine: Some(mine),
+    }
 }
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
-fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_read_for_the_load_only(chain: Chain) -> Result<(), Error> {
+fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_read_for_the_load_only(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut w = World::with_markets(chain);
     w.rig.act(BOB, &take(1, 0, 4_000, 1_000, 1)).unwrap();
     // A block with no trade and no pool change before the load: `indexBlock`
@@ -50,21 +63,36 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     w.rig.sign_in(ALICE);
     let queries: Vec<Query> = QUERIES.iter().map(|text| w.rig.open(text, "{}")).collect();
     let loaded = ex_client_plugin::held();
-    assert!(loaded.base.as_ref().unwrap().behind && !loaded.open[&1].caught_up, "the load is behind the head by the service's own word");
+    assert!(
+        loaded.base.as_ref().unwrap().behind && !loaded.open[&1].caught_up,
+        "the load is behind the head by the service's own word"
+    );
     // THE LOAD: the one subscription, opened anew as each of the three views brought its part; nothing else.
     let subscribed = w.rig.subscribed_taken();
-    assert_eq!(subscribed.len(), 3, "the list, the open market, the person: {subscribed:?}");
-    assert!(w.rig.reads_taken().is_empty(), "nothing but the subscriptions is read before a later block is heard");
+    assert_eq!(
+        subscribed.len(),
+        3,
+        "the list, the open market, the person: {subscribed:?}"
+    );
+    assert!(
+        w.rig.reads_taken().is_empty(),
+        "nothing but the subscriptions is read before a later block is heard"
+    );
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut done, mut refused, mut trades, mut fills, mut days) = (0, 0, 0, 0, 0);
     let mut spots: Vec<Vec<(u64, u64)>> = Vec::new();
+    let mut purses: Vec<Vec<(u64, Option<u64>)>> = Vec::new();
     for step in 0..200 {
         let who = PEOPLE[rng.below(3) as usize];
         for action in w.action(&mut rng, who).unwrap_or_default() {
             match w.rig.act(who, &action) {
                 Ok(out) => {
                     done += 1;
-                    trades += out.events.iter().filter(|e| matches!(e, model::Event::Traded { .. })).count();
+                    trades += out
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e, model::Event::Traded { .. }))
+                        .count();
                 }
                 Err(_) => refused += 1,
             }
@@ -80,16 +108,72 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
         if let Err(why) = played::agrees(&held, &fresh(&mut w.rig)) {
             panic!("step {step}: what the plugin holds by the chain's events is not what a fresh read gives: {why}");
         }
-        fills += held.mine.as_ref().unwrap().orders.values().filter(|o| o.earned > 0).count();
+        fills += held
+            .mine
+            .as_ref()
+            .unwrap()
+            .orders
+            .values()
+            .filter(|o| o.earned > 0)
+            .count();
         // HER EXCHANGE BALANCES are no part of that picture: they are the token service's own rows of what
         // `ex` holds for her, read by the wallet's query (the rig) and said by the wallet's live `heldBy`.
         // What the view is shown at this block is the model's ledger, token by token.
         let shown = w.rig.newest(&queries[3]);
-        let said: Vec<(u64, u64)> = shown["data"]["balances"].as_array().unwrap_or_else(|| panic!("step {step}: the balances: {shown}")).iter().map(|b| (b["token"]["id"].as_u64().unwrap(), number(&b["spot"]))).collect();
+        let said: Vec<(u64, u64)> = shown["data"]["balances"]
+            .as_array()
+            .unwrap_or_else(|| panic!("step {step}: the balances: {shown}"))
+            .iter()
+            .map(|b| (b["token"]["id"].as_u64().unwrap(), number(&b["spot"])))
+            .collect();
         let ledger = &w.rig.mock.model.ledger;
-        let model: Vec<(u64, u64)> = said.iter().map(|(token, _)| (*token, ledger.balance(&model::Address::spot(ALICE), *token as u32))).collect();
-        assert_eq!(said, model, "step {step}: her exchange balances as the view is shown them, and the ledger's");
-        assert!(said.len() >= 3, "the three tokens of the two markets: {said:?}");
+        let model: Vec<(u64, u64)> = said
+            .iter()
+            .map(|(token, _)| {
+                (
+                    *token,
+                    ledger.balance(&model::Address::spot(ALICE), *token as u32),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said, model,
+            "step {step}: her exchange balances as the view is shown them, and the ledger's"
+        );
+        assert!(
+            said.len() >= 3,
+            "the three tokens of the two markets: {said:?}"
+        );
+        // WHAT IS IN HER WALLET is the token service's own row of her balance, said by the wallet's live
+        // `userBalances` (the rig answers it from the REAL token service, by the wallet's own query of one
+        // balance): the model's ledger at this block, token by token, with no call that reads a figure.
+        let own: Vec<(u64, Option<u64>)> = shown["data"]["balances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                (
+                    b["token"]["id"].as_u64().unwrap(),
+                    (!b["wallet"].is_null()).then(|| number(&b["wallet"])),
+                )
+            })
+            .collect();
+        let model_own: Vec<(u64, Option<u64>)> = said
+            .iter()
+            .map(|(token, _)| {
+                (
+                    *token,
+                    Some(ledger.balance(&model::Address::wallet(ALICE), *token as u32)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            own, model_own,
+            "step {step}: what is in her wallet as the view is shown it, and the ledger's"
+        );
+        if purses.last() != Some(&own) {
+            purses.push(own);
+        }
         if spots.last() != Some(&said) {
             spots.push(said);
         }
@@ -98,22 +182,85 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
             // trades and the list rows the index had not at the load.
             let reads = w.rig.reads_taken();
             assert_eq!(reads.len(), 2, "{reads:?}");
-            assert_eq!(reads.iter().filter(|r| r.contains("tradesAfter")).count(), 1);
-            assert_eq!(reads.iter().filter(|r| r.contains("markets(first: 100)")).count(), 1);
+            assert_eq!(
+                reads.iter().filter(|r| r.contains("tradesAfter")).count(),
+                1
+            );
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|r| r.contains("markets(first: 100)"))
+                    .count(),
+                1
+            );
             assert!(!held.base.as_ref().unwrap().behind && held.open[&1].caught_up);
         }
     }
     eprintln!("NOTE join fold: {done} actions done, {refused} refused, {trades} trades, {fills} filled-order observations, {days} days passed");
     assert!(done > 150 && trades > 40 && fills > 50 && days > 2, "the stream is too thin to say anything: {done} done, {trades} trades, {fills} fills, {days} days");
-    assert!(spots.len() > 30, "her balances moved too seldom to say anything: {}", spots.len());
-    assert_eq!((w.rig.wallet.opened.len(), w.rig.wallet.lives.len()), (1, 1), "ONE query on the wallet, opened once: {:?}", w.rig.wallet.opened);
+    assert!(
+        spots.len() > 30,
+        "her balances moved too seldom to say anything: {}",
+        spots.len()
+    );
+    eprintln!(
+        "NOTE join fold: what is in her wallet moved {} times",
+        purses.len() - 1
+    );
+    assert!(
+        purses.len() > 5,
+        "what is in her wallet moved too seldom to say anything: {}",
+        purses.len()
+    );
+    assert_eq!(
+        (w.rig.wallet.opened.len(), w.rig.wallet.lives.len()),
+        (1, 1),
+        "ONE query on the wallet, opened once: {:?}",
+        w.rig.wallet.opened
+    );
+    // (And ONE for what is in her wallet. It names the tokens in view, so it is opened anew when a token comes
+    // into view, a new market's shares that she holds, and only then: every opening is for more tokens than
+    // the one before it, never for the same again, and the one that stands names every token shown.)
+    let shown: Vec<u32> = purses
+        .last()
+        .unwrap()
+        .iter()
+        .map(|(token, _)| *token as u32)
+        .collect();
+    let opened = &w.rig.wallet.own_opened;
+    assert_eq!(
+        (w.rig.wallet.own_lives.len(), opened.last()),
+        (1, Some(&shown)),
+        "{opened:?}"
+    );
+    assert!(
+        opened.windows(2).all(|pair| pair[1].len() > pair[0].len()
+            && pair[0].iter().all(|token| pair[1].contains(token))),
+        "the query on the wallet was opened anew for no new token: {opened:?}"
+    );
+    assert!(
+        w.rig
+            .wallet
+            .calls
+            .iter()
+            .all(|call| call != "balances_of_user"),
+        "no call read her balances: {:?}",
+        w.rig.wallet.calls
+    );
     // EVENTS ONLY: the node was not read once more, and nothing was subscribed to again.
     assert_eq!(w.rig.reads_taken(), Vec::<String>::new());
     assert!(w.rig.subscribed_taken().is_empty());
-    assert!(w.rig.slept.is_empty(), "no pause of the plugin's own: {:?}", w.rig.slept);
+    assert!(
+        w.rig.slept.is_empty(),
+        "no pause of the plugin's own: {:?}",
+        w.rig.slept
+    );
     for query in &queries {
         w.rig.serve(None);
-        assert!(w.rig.items.remove(&query.request).unwrap_or_default().len() > 20, "the view was told along the way");
+        assert!(
+            w.rig.items.remove(&query.request).unwrap_or_default().len() > 20,
+            "the view was told along the way"
+        );
     }
     w.rig.b.sound();
     Ok(())
@@ -121,11 +268,22 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
 
 /// A 64-bit number of an answer: a number, or its decimal text.
 fn number(v: &Value) -> u64 {
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or_else(|| panic!("a number: {v}"))
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("a number: {v}"))
 }
 
 fn order(market: u32, side: &str, amount: u64, quote: u64, base: u64, kind: &str) -> OrderInput {
-    OrderInput { market, mode: "SPOT".into(), side: side.into(), amount, limit: RatioInput { quote, base }, kind: kind.into(), expires: None, auto: false }
+    OrderInput {
+        market,
+        mode: "SPOT".into(),
+        side: side.into(),
+        amount,
+        limit: RatioInput { quote, base },
+        kind: kind.into(),
+        expires: None,
+        auto: false,
+    }
 }
 
 /// One intent of alice's view: what it MEANS is given to the model, the
@@ -143,9 +301,19 @@ fn balances_agree(w: &mut World) {
     let tokens: Vec<u32> = w.rig.mock.model.ledger.tokens.keys().copied().collect();
     for person in PEOPLE {
         for token in &tokens {
-            let (own, spot) = (w.rig.b.wallet(acct(person), *token), w.rig.b.spot(acct(person), *token));
+            let (own, spot) = (
+                w.rig.b.wallet(acct(person), *token),
+                w.rig.b.spot(acct(person), *token),
+            );
             let ledger = &w.rig.mock.model.ledger;
-            assert_eq!((own, spot), (ledger.balance(&model::Address::wallet(person), *token), ledger.balance(&model::Address::spot(person), *token)), "{person}'s token {token}: own balance, exchange balance");
+            assert_eq!(
+                (own, spot),
+                (
+                    ledger.balance(&model::Address::wallet(person), *token),
+                    ledger.balance(&model::Address::spot(person), *token)
+                ),
+                "{person}'s token {token}: own balance, exchange balance"
+            );
         }
         w.rig.roll();
     }
@@ -154,64 +322,205 @@ fn balances_agree(w: &mut World) {
 use super::super::bench::acct;
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
-fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(chain: Chain) -> Result<(), Error> {
+fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut w = World::new(chain);
     let (base, quote, other) = (w.base, w.quote, w.other);
     w.rig.sign_in(ALICE);
     let rig = &mut w.rig;
     // Every argument differs from its neighbours, so that two given in the
     // wrong order cannot do the same thing.
-    intent(rig, "create_market", psio::to_pssz(&(base, quote, 10_000_000u64, 20_000_000u64, 3000u32)), vec![model::Action::CreateMarket { base, quote, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }]);
+    intent(
+        rig,
+        "create_market",
+        psio::to_pssz(&(base, quote, 10_000_000u64, 20_000_000u64, 3000u32)),
+        vec![model::Action::CreateMarket {
+            base,
+            quote,
+            base_amount: 10_000_000,
+            quote_amount: 20_000_000,
+            fee_ppm: 3000,
+        }],
+    );
     let market = 1u32;
     // A deposit through the wallet: `open` and the person's own transfer, in ONE transaction. A withdrawal: the transfer.
     intent(
         rig,
         "deposit",
         psio::to_pssz(&(other, 70_000u64, "SPOT".to_string(), None::<u32>, false)),
-        vec![model::Action::Open { token: other }, model::Action::TokensTransfer { token: other, from: model::Address::wallet(ALICE), to: model::Address::spot(ALICE), amount: 70_000 }],
+        vec![
+            model::Action::Open { token: other },
+            model::Action::TokensTransfer {
+                token: other,
+                from: model::Address::wallet(ALICE),
+                to: model::Address::spot(ALICE),
+                amount: 70_000,
+            },
+        ],
     );
     intent(
         rig,
         "withdraw",
         psio::to_pssz(&(quote, 31_000u64)),
-        vec![model::Action::TokensTransfer { token: quote, from: model::Address::spot(ALICE), to: model::Address::wallet(ALICE), amount: 31_000 }],
+        vec![model::Action::TokensTransfer {
+            token: quote,
+            from: model::Address::spot(ALICE),
+            to: model::Address::wallet(ALICE),
+            amount: 31_000,
+        }],
     );
     // Orders: a bid and an ask that rest, a post-only, a market buy that takes the ask's level.
-    intent(rig, "place_limit", psio::to_pssz(&(order(market, "BUY", 40_000, 190, 100, "STANDARD"),)), vec![limit(market, 0, 40_000, 190, 100)]);
-    intent(rig, "place_limit", psio::to_pssz(&(order(market, "SELL", 30_000, 205, 100, "STANDARD"),)), vec![limit(market, 1, 30_000, 205, 100)]);
+    intent(
+        rig,
+        "place_limit",
+        psio::to_pssz(&(order(market, "BUY", 40_000, 190, 100, "STANDARD"),)),
+        vec![limit(market, 0, 40_000, 190, 100)],
+    );
+    intent(
+        rig,
+        "place_limit",
+        psio::to_pssz(&(order(market, "SELL", 30_000, 205, 100, "STANDARD"),)),
+        vec![limit(market, 1, 30_000, 205, 100)],
+    );
     intent(
         rig,
         "place_limit",
         psio::to_pssz(&(order(market, "SELL", 25_000, 230, 100, "POST_ONLY"),)),
-        vec![model::Action::PlaceLimit(model::OrderInput { market, mode: 0, side: 1, amount: 25_000, limit: model::Ratio { quote: 230, base: 100 }, kind: 1 })],
+        vec![model::Action::PlaceLimit(model::OrderInput {
+            market,
+            mode: 0,
+            side: 1,
+            amount: 25_000,
+            limit: model::Ratio {
+                quote: 230,
+                base: 100,
+            },
+            kind: 1,
+        })],
     );
-    let orders: Vec<u64> = rig.mock.model.orders.iter().filter(|(_, o)| o.owner == ALICE).map(|(id, _)| *id).collect();
+    let orders: Vec<u64> = rig
+        .mock
+        .model
+        .orders
+        .iter()
+        .filter(|(_, o)| o.owner == ALICE)
+        .map(|(id, _)| *id)
+        .collect();
     assert_eq!(orders.len(), 3);
     intent(
         rig,
         "take",
-        psio::to_pssz(&(market, "BUY".to_string(), 200_000u64, RatioInput { quote: 220, base: 100 }, 3u64)),
-        vec![model::Action::Take { market, mode: 0, side: 0, amount: 200_000, worst_price: model::Ratio { quote: 220, base: 100 }, at_least: 3 }],
+        psio::to_pssz(&(
+            market,
+            "BUY".to_string(),
+            200_000u64,
+            RatioInput {
+                quote: 220,
+                base: 100,
+            },
+            3u64,
+        )),
+        vec![model::Action::Take {
+            market,
+            mode: 0,
+            side: 0,
+            amount: 200_000,
+            worst_price: model::Ratio {
+                quote: 220,
+                base: 100,
+            },
+            at_least: 3,
+        }],
     );
-    assert!(rig.mock.model.order_figures(orders[1]).is_some_and(|(remaining, _)| remaining < 30_000), "the take reached alice's own ask");
-    intent(rig, "claim", psio::to_pssz(&(orders[1],)), vec![model::Action::Claim { order: orders[1] }]);
-    intent(rig, "cancel", psio::to_pssz(&(orders[0],)), vec![model::Action::Cancel { order: orders[0] }]);
-    intent(rig, "cancel_all", psio::to_pssz(&(market,)), vec![model::Action::CancelAll { market }]);
+    assert!(
+        rig.mock
+            .model
+            .order_figures(orders[1])
+            .is_some_and(|(remaining, _)| remaining < 30_000),
+        "the take reached alice's own ask"
+    );
+    intent(
+        rig,
+        "claim",
+        psio::to_pssz(&(orders[1],)),
+        vec![model::Action::Claim { order: orders[1] }],
+    );
+    intent(
+        rig,
+        "cancel",
+        psio::to_pssz(&(orders[0],)),
+        vec![model::Action::Cancel { order: orders[0] }],
+    );
+    intent(
+        rig,
+        "cancel_all",
+        psio::to_pssz(&(market,)),
+        vec![model::Action::CancelAll { market }],
+    );
     // The pool: in with unequal amounts, out with a floor on the quote that the base's amount would not pass.
-    intent(rig, "enter_pool", psio::to_pssz(&(market, 30_000u64, 80_000u64, 5u64)), vec![model::Action::EnterPool { market, base: 30_000, quote: 80_000, at_least: 5 }]);
+    intent(
+        rig,
+        "enter_pool",
+        psio::to_pssz(&(market, 30_000u64, 80_000u64, 5u64)),
+        vec![model::Action::EnterPool {
+            market,
+            base: 30_000,
+            quote: 80_000,
+            at_least: 5,
+        }],
+    );
     let m = &rig.mock.model.markets[&market];
-    let shares = rig.mock.model.ledger.balance(&model::Address::spot(ALICE), m.share_token) / 3;
+    let shares = rig
+        .mock
+        .model
+        .ledger
+        .balance(&model::Address::spot(ALICE), m.share_token)
+        / 3;
     let floor_quote = (m.y as u128 * shares as u128 / m.t as u128) as u64 - 2;
-    assert!(floor_quote > (m.x as u128 * shares as u128 / m.t as u128) as u64 + 1_000, "the two floors must not be interchangeable");
-    intent(rig, "exit_pool", psio::to_pssz(&(market, shares, 1u64, floor_quote)), vec![model::Action::ExitPool { market, shares, at_least: model::Pair { base: 1, quote: floor_quote } }]);
+    assert!(
+        floor_quote > (m.x as u128 * shares as u128 / m.t as u128) as u64 + 1_000,
+        "the two floors must not be interchangeable"
+    );
+    intent(
+        rig,
+        "exit_pool",
+        psio::to_pssz(&(market, shares, 1u64, floor_quote)),
+        vec![model::Action::ExitPool {
+            market,
+            shares,
+            at_least: model::Pair {
+                base: 1,
+                quote: floor_quote,
+            },
+        }],
+    );
     // What the wallet's side was asked for, exactly: two payments, each with the token's places.
-    let asked: Vec<(u32, String, String)> = rig.wallet.payments.iter().map(|p| (p.token, p.amount.clone(), p.memo.clone())).collect();
-    assert_eq!(asked, [(other, "70000".to_string(), "deposit".to_string()), (quote, "310.00".to_string(), "withdraw".to_string())]);
+    let asked: Vec<(u32, String, String)> = rig
+        .wallet
+        .payments
+        .iter()
+        .map(|p| (p.token, p.amount.clone(), p.memo.clone()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (other, "70000".to_string(), "deposit".to_string()),
+            (quote, "310.00".to_string(), "withdraw".to_string())
+        ]
+    );
     // A refusal is the service's own word, and nothing is applied.
     let before = rig.applied.len();
     rig.meant = Some(vec![model::Action::Cancel { order: orders[0] }]);
     let receipt = rig.intent("cancel", psio::to_pssz(&(orders[0],)));
-    assert_eq!((receipt.state.as_str(), receipt.refused.as_deref(), rig.applied.len()), (state::REFUSED, Some("no order"), before));
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.refused.as_deref(),
+            rig.applied.len()
+        ),
+        (state::REFUSED, Some("no order"), before)
+    );
     assert_eq!(rig.applied.len(), 12, "one transaction an intent");
     balances_agree(&mut w);
     w.rig.b.sound();
@@ -221,32 +530,122 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
 /// The page's query files with the variables a page sends (a u64 as its
 /// decimal text, as `ui/src/hooks-live.ts` writes it).
 const PAGE: [(&str, &str, &str); 22] = [
-    ("auto-permission", include_str!("../../../ui/src/queries/auto-permission.graphql"), "{}"),
-    ("balances", include_str!("../../../ui/src/queries/balances.graphql"), "{}"),
-    ("balances of two", include_str!("../../../ui/src/queries/balances.graphql"), r#"{"tokens":[1,3]}"#),
-    ("book", include_str!("../../../ui/src/queries/book.graphql"), r#"{"market":1}"#),
-    ("candles", include_str!("../../../ui/src/queries/candles.graphql"), r#"{"market":1,"interval":60,"last":50}"#),
-    ("candles of a day", include_str!("../../../ui/src/queries/candles.graphql"), r#"{"market":1,"interval":86400}"#),
-    ("has-permission", include_str!("../../../ui/src/queries/has-permission.graphql"), r#"{"token":1}"#),
-    ("market", include_str!("../../../ui/src/queries/market.graphql"), r#"{"id":1}"#),
-    ("markets", include_str!("../../../ui/src/queries/markets.graphql"), r#"{"first":100}"#),
-    ("orders", include_str!("../../../ui/src/queries/orders.graphql"), "{}"),
-    ("orders of a market", include_str!("../../../ui/src/queries/orders.graphql"), r#"{"market":2}"#),
-    ("parse-price", include_str!("../../../ui/src/queries/parse-price.graphql"), r#"{"market":1,"side":"BUY","text":"1.95"}"#),
-    ("pool-entry", include_str!("../../../ui/src/queries/pool-entry.graphql"), r#"{"market":1,"base":"30000","quote":"70000"}"#),
-    ("pool-history", include_str!("../../../ui/src/queries/pool-history.graphql"), r#"{"market":1,"interval":60,"last":50}"#),
-    ("quote", include_str!("../../../ui/src/queries/quote.graphql"), r#"{"market":1,"side":"BUY","amount":"50000","limitQuote":"205","limitBase":"100","kind":"STANDARD"}"#),
-    ("quote of a market order", include_str!("../../../ui/src/queries/quote.graphql"), r#"{"market":1,"side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#),
-    ("rate-history", include_str!("../../../ui/src/queries/rate-history.graphql"), r#"{"market":1,"token":1,"interval":60}"#),
-    ("side-pools-of", include_str!("../../../ui/src/queries/side-pools-of.graphql"), r#"{"market":1}"#),
-    ("stamp", include_str!("../../../ui/src/queries/stamp.graphql"), "{}"),
-    ("stops", include_str!("../../../ui/src/queries/stops.graphql"), "{}"),
-    ("trades", include_str!("../../../ui/src/queries/trades.graphql"), r#"{"market":1,"last":50}"#),
-    ("history", include_str!("../../../ui/src/queries/history.graphql"), r#"{"last":20}"#),
+    (
+        "auto-permission",
+        include_str!("../../../ui/src/queries/auto-permission.graphql"),
+        "{}",
+    ),
+    (
+        "balances",
+        include_str!("../../../ui/src/queries/balances.graphql"),
+        "{}",
+    ),
+    (
+        "balances of two",
+        include_str!("../../../ui/src/queries/balances.graphql"),
+        r#"{"tokens":[1,3]}"#,
+    ),
+    (
+        "book",
+        include_str!("../../../ui/src/queries/book.graphql"),
+        r#"{"market":1}"#,
+    ),
+    (
+        "candles",
+        include_str!("../../../ui/src/queries/candles.graphql"),
+        r#"{"market":1,"interval":60,"last":50}"#,
+    ),
+    (
+        "candles of a day",
+        include_str!("../../../ui/src/queries/candles.graphql"),
+        r#"{"market":1,"interval":86400}"#,
+    ),
+    (
+        "has-permission",
+        include_str!("../../../ui/src/queries/has-permission.graphql"),
+        r#"{"token":1}"#,
+    ),
+    (
+        "market",
+        include_str!("../../../ui/src/queries/market.graphql"),
+        r#"{"id":1}"#,
+    ),
+    (
+        "markets",
+        include_str!("../../../ui/src/queries/markets.graphql"),
+        r#"{"first":100}"#,
+    ),
+    (
+        "orders",
+        include_str!("../../../ui/src/queries/orders.graphql"),
+        "{}",
+    ),
+    (
+        "orders of a market",
+        include_str!("../../../ui/src/queries/orders.graphql"),
+        r#"{"market":2}"#,
+    ),
+    (
+        "parse-price",
+        include_str!("../../../ui/src/queries/parse-price.graphql"),
+        r#"{"market":1,"side":"BUY","text":"1.95"}"#,
+    ),
+    (
+        "pool-entry",
+        include_str!("../../../ui/src/queries/pool-entry.graphql"),
+        r#"{"market":1,"base":"30000","quote":"70000"}"#,
+    ),
+    (
+        "pool-history",
+        include_str!("../../../ui/src/queries/pool-history.graphql"),
+        r#"{"market":1,"interval":60,"last":50}"#,
+    ),
+    (
+        "quote",
+        include_str!("../../../ui/src/queries/quote.graphql"),
+        r#"{"market":1,"side":"BUY","amount":"50000","limitQuote":"205","limitBase":"100","kind":"STANDARD"}"#,
+    ),
+    (
+        "quote of a market order",
+        include_str!("../../../ui/src/queries/quote.graphql"),
+        r#"{"market":1,"side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#,
+    ),
+    (
+        "rate-history",
+        include_str!("../../../ui/src/queries/rate-history.graphql"),
+        r#"{"market":1,"token":1,"interval":60}"#,
+    ),
+    (
+        "side-pools-of",
+        include_str!("../../../ui/src/queries/side-pools-of.graphql"),
+        r#"{"market":1}"#,
+    ),
+    (
+        "stamp",
+        include_str!("../../../ui/src/queries/stamp.graphql"),
+        "{}",
+    ),
+    (
+        "stops",
+        include_str!("../../../ui/src/queries/stops.graphql"),
+        "{}",
+    ),
+    (
+        "trades",
+        include_str!("../../../ui/src/queries/trades.graphql"),
+        r#"{"market":1,"last":50}"#,
+    ),
+    (
+        "history",
+        include_str!("../../../ui/src/queries/history.graphql"),
+        r#"{"last":20}"#,
+    ),
 ];
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
-fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(chain: Chain) -> Result<(), Error> {
+fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut w = World::with_markets(chain);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     for _ in 0..90 {
@@ -260,7 +659,11 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     }
     w.rig.roll();
     let rig = &mut w.rig;
-    assert!(rig.mock.model.orders.values().any(|o| o.owner == ALICE) && rig.mock.index.values().all(|i| i.tape.len() > 5), "the state is too thin to say anything");
+    assert!(
+        rig.mock.model.orders.values().any(|o| o.owner == ALICE)
+            && rig.mock.index.values().all(|i| i.tape.len() > 5),
+        "the state is too thin to say anything"
+    );
     // The same state for both: the mock as it is now, before the chain goes on.
     let state = rig.mock.clone();
 
@@ -268,7 +671,10 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     // of the page; a block later (the load's handover) its answers are taken.
     rig.store = Store::default();
     rig.sign_in(ALICE);
-    let opened: Vec<Query> = PAGE.iter().map(|(_, text, variables)| rig.open(text, variables)).collect();
+    let opened: Vec<Query> = PAGE
+        .iter()
+        .map(|(_, text, variables)| rig.open(text, variables))
+        .collect();
     rig.roll();
     let over_chain: Vec<Value> = opened.iter().map(|query| rig.latest(query)).collect();
 
@@ -285,19 +691,40 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         })
         .collect();
     host.block();
-    let over_mock: Vec<Value> = prepared.iter().map(|(prepared, watch)| prepared.read(&host.watched(*watch).last().expect("an answer").answer)).collect();
+    let over_mock: Vec<Value> = prepared
+        .iter()
+        .map(|(prepared, watch)| {
+            prepared.read(&host.watched(*watch).last().expect("an answer").answer)
+        })
+        .collect();
 
     let mut differences = Vec::new();
     for (((name, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
-        assert!(chain.get("data").is_some_and(|d| !d.is_null()), "{name}: the plugin answers nothing over the chain: {chain}");
+        assert!(
+            chain.get("data").is_some_and(|d| !d.is_null()),
+            "{name}: the plugin answers nothing over the chain: {chain}"
+        );
         parted(name, chain, mock, &mut differences);
     }
     // THE PERSON'S HISTORY: the token service of today answers no read of one pair's transfers, whoever
     // asks; `ex+1`'s call ends the request, the node answers 500 with the token service's words, and the
     // host fails the plugin's read with them. The mock's token service and the played host do the same.
-    let refused = format!("the node refused the query (500): {}", super::wire::NO_PAIR_READ);
-    for (over, history) in [("the chain", over_chain.last().unwrap()), ("the mock", over_mock.last().unwrap())] {
-        assert_eq!((&history["data"]["history"], history["errors"][0]["message"].as_str()), (&Value::Null, Some(refused.as_str())), "the history over {over}: {history}");
+    let refused = format!(
+        "the node refused the query (500): {}",
+        super::wire::NO_PAIR_READ
+    );
+    for (over, history) in [
+        ("the chain", over_chain.last().unwrap()),
+        ("the mock", over_mock.last().unwrap()),
+    ] {
+        assert_eq!(
+            (
+                &history["data"]["history"],
+                history["errors"][0]["message"].as_str()
+            ),
+            (&Value::Null, Some(refused.as_str())),
+            "the history over {over}: {history}"
+        );
     }
     assert!(differences.is_empty(), "the plugin answers the page differently over the chain and over the mock: {differences:#?}");
     Ok(())
@@ -309,7 +736,14 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
 fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(), Error> {
     let mut w = World::with_markets(chain);
     // A book: three bids and three asks around the pool's price (2.00), one of them alice's.
-    for (who, side, amount, quote) in [(BOB, 0u8, 40_000u64, 196u64), (CAROL, 0, 55_000, 192), (ALICE, 0, 30_000, 188), (BOB, 1, 35_000, 204), (CAROL, 1, 60_000, 208), (BOB, 1, 45_000, 213)] {
+    for (who, side, amount, quote) in [
+        (BOB, 0u8, 40_000u64, 196u64),
+        (CAROL, 0, 55_000, 192),
+        (ALICE, 0, 30_000, 188),
+        (BOB, 1, 35_000, 204),
+        (CAROL, 1, 60_000, 208),
+        (BOB, 1, 45_000, 213),
+    ] {
         w.rig.act(who, &limit(1, side, amount, quote, 100)).unwrap();
     }
     w.rig.act(CAROL, &take(1, 0, 20_000, 1_000, 1)).unwrap();
@@ -331,19 +765,34 @@ fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(
         ("SELL", 20_000, 225, 100, "POST_ONLY", None),
         ("BUY", 1, 150, 100, "STANDARD", None),
     ];
-    const FIELDS: &str = "base quote fee atMost levels restsAt { m x } rests returned minimum reach { m x } refused";
+    const FIELDS: &str =
+        "base quote fee atMost levels restsAt { m x } rests returned minimum reach { m x } refused";
     let mut differences = Vec::new();
     for (side, amount, quote, base, kind, at_least) in orders {
-        let least = at_least.map(|n| format!(", atLeast: {n}")).unwrap_or_default();
+        let least = at_least
+            .map(|n| format!(", atLeast: {n}"))
+            .unwrap_or_default();
         let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: {kind} }}{least}) {{ {FIELDS} }} }} }}");
         let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
         assert!(service.get("errors").is_none(), "{asked}: {service}");
-        let least = at_least.map(|n| format!(r#","atLeast":"{n}""#)).unwrap_or_default();
-        let variables = format!(r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"{kind}"{least}}}"#);
+        let least = at_least
+            .map(|n| format!(r#","atLeast":"{n}""#))
+            .unwrap_or_default();
+        let variables = format!(
+            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"{kind}"{least}}}"#
+        );
         let plugin = rig.now(text, &variables);
         assert!(plugin.get("errors").is_none(), "{variables}: {plugin}");
-        parted(&format!("{side} {amount} at {quote}/{base} {kind} {at_least:?}"), &service["data"]["public"]["quote"], &plugin["data"]["quote"], &mut differences);
+        parted(
+            &format!("{side} {amount} at {quote}/{base} {kind} {at_least:?}"),
+            &service["data"]["public"]["quote"],
+            &plugin["data"]["quote"],
+            &mut differences,
+        );
     }
-    assert!(differences.is_empty(), "the service's quote and the plugin's part: {differences:#?}");
+    assert!(
+        differences.is_empty(),
+        "the service's quote and the plugin's part: {differences:#?}"
+    );
     Ok(())
 }
