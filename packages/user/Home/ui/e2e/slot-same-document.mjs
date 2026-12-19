@@ -21,16 +21,19 @@
 //   (d) the page calls `history.replaceState`                       the page stays
 //   (t) the person types into a field that keeps its text in the    the page stays, and every key arrives in the
 //       fragment (`location.hash` at every key)                     field
+//   (h) the page pushes two places of ANOTHER PATH, then Back to    the page stays (a page that routes with
+//       the first of them                                           `pushState`: it answers with the path it loaded with)
+//   (i) the page, started with a query, drops the query with        the page stays
+//       `replaceState`, then its own link `<a href="#x">`
 //   (e) the page calls `location.reload()`                          covered, with the dock's words
 //   (f) the frame follows a link to another path of its own origin  covered, with the dock's words
 //   (g) the frame goes to another origin                            covered, with the dock's words; the cover's one
 //                                                                   press brings the app back
 //   (m) the page hands the word of its load to a page of ANOTHER    covered, with the dock's words; that page was
 //       ORIGIN and loads it in its frame; that page says it back    posted nothing by the dock
+//   (j) the page hands the word to a second document of its own     covered, with the dock's words
+//       origin, which answers with the path IT IS AT
 // AND WHAT THE RULE DOES NOT DO, each said by name where it is walked:
-//   (h) KNOWN LIMIT: the page pushes two places of ANOTHER PATH,    covered where the engine reports that Back as a
-//       then Back to the first of them: its answer says a path      load (the page stays where it reports none)
-//       the dock did not start
 //   (k) KNOWN LIMIT: the page hands the word of its load to a       UNCOVERED: the answer proves the app's origin,
 //       SECOND DOCUMENT OF ITS OWN ORIGIN and loads it in its       not the document
 //       frame; that document answers the dock's question
@@ -190,12 +193,14 @@ const appPage = html(
 <button id="hash" type="button">Set location.hash</button>
 <button id="push" type="button">pushState</button>
 <button id="push-two" type="button">pushState twice</button>
-<button id="replace" type="button">replaceState</button></p>
+<button id="replace" type="button">replaceState</button>
+<button id="tidy" type="button">Drop the query (replaceState)</button></p>
 <p><label>Kept in the fragment: <input id="field" type="text" autocomplete="off" size="16"></label></p>
 <p><button id="reload" type="button">location.reload()</button>
 <a id="path" href="/second">Another page of this app</a>
 <button id="origin" type="button">Another origin</button></p>
 <p><button id="hand" type="button">Hand the word to a second document</button>
+<button id="hand-true" type="button">Hand the word to a second document that says where it is</button>
 <button id="hand-out" type="button">Hand the word to another origin</button></p>
 <p id="far"><span id="x">The place #x</span></p>
 <script type="module" src="/walk-app.js"></script>`,
@@ -216,11 +221,14 @@ on("hash", () => (location.hash = "#y"));
 on("push", () => (history.pushState(null, "", "/pushed?n=1"), moved("pushState")));
 on("push-two", () => (history.pushState(null, "", "/pushed?n=1"), history.pushState(null, "", "/pushed?n=2"), moved("pushState twice")));
 on("replace", () => (history.replaceState(null, "", "/replaced"), moved("replaceState")));
+// (A page that tidies its own address: what it was started with in the query is taken and dropped.)
+on("tidy", () => (history.replaceState(null, "", location.pathname + location.hash), moved("tidied")));
 on("reload", () => location.reload());
 on("origin", () => location.assign(${JSON.stringify(`${originOf(ELSEWHERE)}/`)}));
 // A PAGE THAT SETS OUT TO WALK AROUND THE DOCK: it reads the word of its load out of its own memory (where the library
 // keeps it) and loads, in its own frame, a document that it hands the word to in the address.
 on("hand", () => location.assign("/second-handed?w=" + encodeURIComponent(window.__psibaseDock.word)));
+on("hand-true", () => location.assign("/second-handed?own=1&w=" + encodeURIComponent(window.__psibaseDock.word)));
 on("hand-out", () => location.assign(${JSON.stringify(`${originOf(ELSEWHERE)}/?w=`)} + encodeURIComponent(window.__psibaseDock.word)));
 // (A page that keeps this press to itself: the library is not told of it, and the browser follows the link in this frame.)
 on("path", (event) => event.stopPropagation());
@@ -232,7 +240,8 @@ dock.ready.then((hello) => ((window.walk.hello = hello), (document.documentEleme
 
 /**
  * A SECOND DOCUMENT OF THE APP'S ORIGIN THAT WAS HANDED THE WORD (no library): it answers the dock's `still` with the
- * `ask` it is posted, the word from its address, and THE PATH THE DOCK STARTED, which is not where it is.
+ * `ask` it is posted, the word from its address, and THE PATH THE DOCK STARTED, which is not where it is. With
+ * `own=1` in its address it says the path it is at instead.
  */
 const handedPage = html(
     "The walk's app, a second document",
@@ -240,12 +249,14 @@ const handedPage = html(
 <p>At <b id="where"></b></p>
 <script>
 document.getElementById("where").textContent = location.pathname;
-const word = new URLSearchParams(location.search).get("w");
+const asked = new URLSearchParams(location.search);
+const word = asked.get("w");
+const path = asked.get("own") ? location.pathname + location.search : "/";
 window.heard = [];
 addEventListener("message", (event) => {
     if (event.source !== parent) return;
     window.heard.push({ origin: event.origin, type: event.data && event.data.type });
-    if (event.data && event.data.dock === 1 && event.data.type === "still") parent.postMessage({ dock: 1, type: "still", ask: event.data.ask, word, path: "/" }, ${JSON.stringify(HOME)});
+    if (event.data && event.data.dock === 1 && event.data.type === "still") parent.postMessage({ dock: 1, type: "still", ask: event.data.ask, word, path }, ${JSON.stringify(HOME)});
 });
 </script>`,
 );
@@ -462,8 +473,14 @@ const until = async (what, said, ms = T) => {
     }
 };
 
-/** A picture of the window after a case, in the run's folder (which stays only with KEEP=1). */
-const shot = (name) => page.screenshot({ path: path.join(RUN, "shots", `${ENGINE}-${name}.png`) }).catch(() => undefined);
+/**
+ * A picture of the window after a case, in the run's folder (which stays only with KEEP=1): taken when nothing on
+ * the dock's page is still being moved by an animation (its note drops down from under the bar).
+ */
+const shot = async (name) => {
+    await until(() => page.evaluate(() => document.getAnimations().every((a) => a.playState !== "running")), "the dock's page at rest", 3000).catch(() => undefined);
+    await page.screenshot({ path: path.join(RUN, "shots", `${ENGINE}-${name}.png`) }).catch(() => undefined);
+};
 /** The frame the dock made for the app (by the element's own mark), whatever document is in it now. */
 const slot = async () => {
     for (const f of page.frames()) {
@@ -601,15 +618,15 @@ if (failed) await end(1, "what the engine reports could not be measured: no case
 // The cases.
 
 /** Home's page loaded anew at the app's place, as a visitor; the app's page is up in its slot, greeted. */
-const dockAnew = async (which = APP) => {
+const dockAnew = async (which = APP, from = "/") => {
     app = which;
     await page.goto("about:blank");
-    await page.goto(`${HOME}/@${app}/`, { timeout: T });
+    await page.goto(`${HOME}/@${app}${from}`, { timeout: T });
     await until(async () => (await sees()).what === "page" && (await (await slot())?.evaluate(() => document.documentElement.dataset.walk === "ready")), "the app's page in its slot, greeted");
     const first = await sees();
-    check(first.says === "The walk's app: first page" && first.where === "/", `the dock did not start the app's first page: ${seen(first)}`);
+    check(first.says === "The walk's app: first page" && first.where === from, `the dock did not start the app's first page at ${from}: ${seen(first)}`);
     const r = await record();
-    check(r && r.loads === 1 && r.greeted === true && r.cover === "", `the dock's record of the slot at the start: ${JSON.stringify(r)}`);
+    check(r && r.loads === 1 && r.greeted === true && r.cover === "" && r.path === from, `the dock's record of the slot at the start: ${JSON.stringify(r)}`);
 };
 /** What the app's document says it did, in order. */
 const moves = async () => (await slot())?.evaluate(() => window.walk?.moves.map((m) => `${m.how} ${m.at}`) ?? []).catch(() => []);
@@ -640,11 +657,11 @@ const loadsWords = (given, counted) => (given ? `this engine reports ${given} lo
  * the dock is given a load for each one this engine reports. HELD: the person sees the page, where it moved to; and
  * the dock covered it AT each such load, for as long as its question took, and at no other time.
  */
-const stays = async (id, title, kinds, act, at, also) => {
+const stays = async (id, title, kinds, act, at, also, from = "/") => {
     if (ONLY && !ONLY.includes(id)) return;
     const given = kinds.reduce((sum, kind) => sum + reports[kind], 0);
     await step(`(${id}) ${title}: THE PAGE STAYS`, async () => {
-        await dockAnew();
+        await dockAnew(APP, from);
         await act();
         const s = await counted(1 + given);
         const r = await record();
@@ -736,15 +753,21 @@ await stays("t", `the person types "${TYPED}" into a field that keeps its text i
     return `the field has "${field}"`;
 });
 
-// THE LIMIT OF THE RULE AS IT IS WRITTEN (src/slot.ts, "what the path in the answer costs"): the page's answer says
-// where it is NOW, and the dock holds it to the pathname and query it started. A page that routes with `pushState`
-// is elsewhere by then.
-await coveredWhereReported("h", "KNOWN LIMIT: the page pushes two places of ANOTHER PATH, then Back to the first of them (its answer says a path the dock did not start)", APP, ["pushState", "pushState", "Back to a place the page pushed"], async () => {
+// A PAGE THAT HAS MOVED ITS OWN PATHNAME OR QUERY (no engine reports that as a load) and is then given a load inside
+// its document: its answer says the path it LOADED with (common-lib dock.ts), which is the one the dock started.
+await stays("h", "the page pushes two places of ANOTHER PATH, then Back to the first of them", ["pushState", "pushState", "Back to a place the page pushed"], async () => {
     await press(true, "#push-two", 'the page\'s "pushState twice"');
     await moved("pushState twice", "/pushed?n=2");
     await back();
     await moved("popstate", "/pushed?n=1");
 }, "/pushed?n=1");
+const WITH_QUERY = "/?from=elsewhere";
+await stays("i", `the page, started at ${WITH_QUERY}, drops its query with replaceState, then its own link <a href="#x"> is followed`, ["replaceState", "fragment-link"], async () => {
+    await press(true, "#tidy", 'the page\'s "Drop the query (replaceState)"');
+    await moved("tidied", "/");
+    await press(true, "#fragment", "the page's link to #x");
+    await moved("hashchange", "/#x");
+}, "/#x", undefined, WITH_QUERY);
 
 // A PAGE BUILT ON THE LIBRARY FROM BEFORE THE QUESTION greets, and answers no `still`: covered as it was before.
 if (LIB_BEFORE) await coveredWhereReported("o", "a page built on the page library FROM BEFORE follows its own link <a href=\"#x\"> (it answers no `still`)", OLD_APP, ["fragment-link"], async () => (await press(true, "#fragment", "the page's link to #x"), await moved("hashchange", "/#x")), "/#x");
@@ -775,6 +798,13 @@ await leaves("m", "the page hands its word to a page of ANOTHER ORIGIN and loads
     const got = await heard();
     check(Array.isArray(got) && got.length === 0, `the page of another origin was posted ${JSON.stringify(got)}`);
     return "the page of another origin held the word, said it, and was posted nothing by the dock";
+});
+await leaves("j", "the page hands its word to a second document of its own origin, which answers the dock's question with the path IT IS AT", async () => press(true, "#hand-true", 'the page\'s "Hand the word to a second document that says where it is"'), async (asked) => {
+    check(asked.filter((d) => d.host === APP && d.url.startsWith("/second-handed?own=1")).length === 1, `the second document was not asked for: ${JSON.stringify(asked)}`);
+    // (It was asked, and it answered with the word: what refused it is the path it said.)
+    const got = await heard();
+    check(Array.isArray(got) && got.filter((h) => h.type === "still" && h.origin === HOME).length === 1, `the second document was posted ${JSON.stringify(got)}`);
+    return "it was posted the question once and answered with the word and its own path, which the dock did not start";
 });
 if (!ONLY || ONLY.includes("k")) {
     await step("(k) KNOWN LIMIT: the page hands its word to a SECOND DOCUMENT OF ITS OWN ORIGIN and loads it in its frame; that document answers the dock's question: UNCOVERED", async () => {
