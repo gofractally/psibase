@@ -10,6 +10,14 @@
 //! `key-roots-core`, change the event's number there, or have the plugin
 //! read another service's event as the directory's, and this fails:
 //! deployed plugins know an event by its number and its record.
+//!
+//! THE TWO ACCOUNTS' NUMBERS FOLLOW LONG NAMES (2026-12-19): the record is
+//! as it was (its length, the two accounts, the kind, on or off); `alice`
+//! is 0x09178f0000000000 and `chat` 0x4dade00000000000 in the coding of
+//! account names that head has since train/10, taken from
+//! `doc/consensus/vectors/account-names.json` (alice) and from the Python
+//! coder `programs/psinode/tests/name.py` (both), not from the coder this
+//! test runs. Before, the bytes held the two numbers of the older coding.
 
 mod common;
 
@@ -18,9 +26,9 @@ use key_roots_client_plugin::picture::event;
 use psibase::UiEvents;
 
 /// `KeyPublished { alice, chat, kind 2, on }`.
-const PUBLISHED: &str = "1200b82a1b83aedf040034ee4d4488bd050201";
+const PUBLISHED: &str = "1200000000008f17090000000000e0ad4d0201";
 /// `KeyPublished { alice, chat, kind 1, off }`.
-const REMOVED: &str = "1200b82a1b83aedf040034ee4d4488bd050100";
+const REMOVED: &str = "1200000000008f17090000000000e0ad4d0100";
 
 #[test]
 fn the_services_event_is_the_bytes_stated_and_the_plugin_reads_the_same_members() {
