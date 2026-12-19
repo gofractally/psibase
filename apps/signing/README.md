@@ -128,7 +128,14 @@ A remote endpoint's JSON claim about finality is not a cryptographic finality
 proof. The daemon rejects stale chain timestamps, mismatched deployment/key
 identities, and mutation of previously observed finalized requests. Its journal
 is flushed before signature publication, and an OS lock prevents concurrent use
-of the same journal. Provider queues use separate pending indexes and bounded
+of the same journal. What keeps a provider from signing another provider's
+rows is the KEY, not the name a row carries: every key is derived from the
+provider's own secret, and a key row or a request whose public key is not
+the derived one is refused with nothing signed, journalled or published
+(`offchain/daemon`'s tests, run by `./build.sh test`; each fails if its
+check is taken out). What the daemon cannot tell is a request its node
+invented under the provider's own key: it believes its node about what was
+asked. Provider queues use separate pending indexes and bounded
 read pages. Provider resource pricing/admission and hardware key backends remain
 production integration work; do not expose an unfunded daemon to arbitrary
 request volume.
