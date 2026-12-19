@@ -153,6 +153,10 @@ pub mod ui {
             status: u8,
             batch: u32,
             txid: BoundedString<TXID>,
+            /// While it is asked for and in no batch yet
+            /// ([`status::QUEUED`]): from when (seconds since 1970)
+            /// anybody may have its batch made (`makeBatch`). Otherwise 0.
+            due: u64,
         },
         /// THE BRIDGE NOW HAS `signed` OF THE THREE SIGNERS' SIGNATURES
         /// for `batch`'s Bitcoin transaction `txid` (`gather`); 0: the
@@ -208,8 +212,30 @@ fn say_request(r: &Withdrawal, status: u8) {
         status,
         batch: r.batch,
         txid: said(&r.txid),
+        due: if status == ui::status::QUEUED {
+            due(r)
+        } else {
+            0
+        },
     }
     .emit(&[r.owner]);
+}
+/// From when a queued withdrawal's batch may be made, as `makeBatch` rules
+/// it: once as many are queued as a batch takes, at once; otherwise when
+/// the request has waited the policy's time. (An older request in the queue
+/// makes the batch due sooner than this says; never later.)
+pub fn due(r: &Withdrawal) -> u64 {
+    let p = policy(&config());
+    let queued = RequestTable::read()
+        .get_index_by_status()
+        .range((0, 0)..=(0, u64::MAX))
+        .take(p.batch_size as usize)
+        .count();
+    if queued >= p.batch_size as usize {
+        r.created
+    } else {
+        r.created + p.batch_seconds as u64
+    }
 }
 /// Says how many signatures the bridge has for a batch's transaction
 /// `txid`, to the accounts whose withdrawals it pays (a batch pays at most
@@ -338,6 +364,194 @@ fn proof(
         position,
     ));
     (tx, h)
+}
+/// How many signatures `makeBatch` and `bump` ask the signing app for in
+/// their own transaction, and how many more are asked for each time the
+/// signing app says one was published (a batch of many inputs is asked for
+/// in steps; `requestSigs` asks for the rest at once for whoever sends it).
+const ASK_AT_ONCE: u32 = 16;
+const ASK_WHEN_TOLD: u32 = 4;
+/// Asks the signing app for the signatures of `batch`'s revision that have
+/// not been asked for, at most `budget` of them: signer by signer (`only`:
+/// that signer alone), input by input. How many it asked for.
+fn ask_signers(
+    batch: u32,
+    rev: u32,
+    p: &btc::Policy,
+    plan: &btc::Plan,
+    only: Option<u8>,
+    budget: u32,
+) -> u32 {
+    let mut count = 0;
+    for signer in 0..3u8 {
+        if only.is_some_and(|only| only != signer) {
+            continue;
+        }
+        let Some(custody) = CustodyKeyTable::read().get_index_pk().get(&signer) else {
+            continue;
+        };
+        for (n, input) in plan.inputs.iter().enumerate() {
+            if count >= budget {
+                return count;
+            }
+            if SigningLinkTable::read()
+                .get_index_pk()
+                .get(&(batch, rev, signer, n as u32))
+                .is_some()
+            {
+                continue;
+            }
+            let Ok(digest) = btc::sighash(p, plan, n) else {
+                return count;
+            };
+            let request = signing::Wrapper::call().requestHash(
+                custody.key,
+                vec![input.branch, input.index],
+                btc::hex::encode(digest.as_ref()),
+            );
+            SigningLinkTable::read_write()
+                .put(&SigningLink {
+                    batch,
+                    revision: rev,
+                    signer,
+                    input: n as u32,
+                    request,
+                })
+                .unwrap();
+            SigAskTable::read_write()
+                .put(&SigAsk {
+                    request,
+                    batch,
+                    revision: rev,
+                    signer,
+                })
+                .unwrap();
+            count += 1;
+        }
+    }
+    count
+}
+/// What `signer` has published for every input of `batch`'s revision, as
+/// the transaction takes signatures; none while one is not asked for or
+/// not published yet, or is not this signer's.
+fn published(batch: u32, rev: u32, signer: u8, plan: &btc::Plan) -> Option<Vec<String>> {
+    let custody = CustodyKeyTable::read().get_index_pk().get(&signer)?;
+    let mut signatures = vec![];
+    for (n, input) in plan.inputs.iter().enumerate() {
+        let link = SigningLinkTable::read()
+            .get_index_pk()
+            .get(&(batch, rev, signer, n as u32))?;
+        let response = signing::Wrapper::call().findRequest(link.request)?;
+        if response.key != custody.key || response.path != vec![input.branch, input.index] {
+            return None;
+        }
+        let compact = btc::hex::decode(&response.signature).ok()?;
+        let sig = btc::bitcoin::secp256k1::ecdsa::Signature::from_compact(&compact).ok()?;
+        let mut bytes = sig.serialize_der().to_vec();
+        bytes.push(1);
+        signatures.push(btc::hex::encode(bytes));
+    }
+    Some(signatures)
+}
+/// A signer's checked signatures are the bridge's from here on: stored,
+/// said to whom the batch pays, and with two signers the transaction is
+/// made whole. Nothing is written if the transaction cannot be made whole.
+fn keep_signatures(
+    b: &Batch,
+    r: &mut Revision,
+    p: &btc::Policy,
+    plan: &btc::Plan,
+    signer: u8,
+    signatures: Vec<String>,
+) -> btc::Result<()> {
+    let mut responses: Vec<_> = SignatureTable::read()
+        .get_index_pk()
+        .range((b.id, r.revision, 0)..=(b.id, r.revision, 2))
+        .map(|s| (s.signer, s.signatures))
+        .collect();
+    responses.push((signer, signatures.clone()));
+    responses.sort_by_key(|(signer, _)| *signer);
+    let whole = if responses.len() >= 2 && r.raw.is_empty() {
+        Some(btc::finalize(p, plan, &responses)?)
+    } else {
+        None
+    };
+    SignatureTable::read_write()
+        .put(&SignerResponse {
+            batch: b.id,
+            revision: r.revision,
+            signer,
+            signatures,
+        })
+        .unwrap();
+    say_signed(b, responses.len() as u8, &plan.txid);
+    if let Some(raw) = whole {
+        r.raw = raw;
+        RevisionTable::read_write().put(r).unwrap();
+    }
+    Ok(())
+}
+/// THE SIGNING APP SAID THE SIGNATURE OF `request` WAS PUBLISHED. Run in the
+/// provider's own transaction, so NOTHING HERE ABORTS: what cannot be done
+/// now is left, and `gather` (anybody's to send) does it later. If the
+/// request is one of an open batch's current transaction: a few more of
+/// its signatures are asked for, if any are not yet; and once this signer
+/// has published one for every input they are checked and kept, as
+/// `gather` would.
+fn told(request: u64) {
+    let Some(ask) = SigAskTable::read().get_index_pk().get(&request) else {
+        return;
+    };
+    let Some(c) = ConfigTable::read().get_index_pk().get(&()) else {
+        return;
+    };
+    // As `gather`: nothing is taken while the bridge or the relay is stopped.
+    if c.paused
+        || btcrelay::Wrapper::call()
+            .findState()
+            .is_none_or(|relay| relay.paused)
+    {
+        return;
+    }
+    let Some(b) = BatchTable::read().get_index_pk().get(&ask.batch) else {
+        return;
+    };
+    if b.status != 0 || b.current_revision != ask.revision {
+        return;
+    }
+    let Some(mut r) = RevisionTable::read()
+        .get_index_pk()
+        .get(&(ask.batch, ask.revision))
+    else {
+        return;
+    };
+    let (Ok(p), Ok(plan)) = (
+        serde_json::from_str::<btc::Policy>(&r.policy),
+        serde_json::from_str::<btc::Plan>(&r.plan),
+    ) else {
+        return;
+    };
+    if btc::check_plan(&p, &plan).is_err() {
+        return;
+    }
+    ask_signers(ask.batch, ask.revision, &p, &plan, None, ASK_WHEN_TOLD);
+    if SignatureTable::read()
+        .get_index_pk()
+        .get(&(ask.batch, ask.revision, ask.signer))
+        .is_some()
+    {
+        return;
+    }
+    let Some(signatures) = published(ask.batch, ask.revision, ask.signer, &plan) else {
+        return;
+    };
+    let current = psibase::services::transact::Wrapper::call().currentBlock();
+    if current.commitNum < r.authorized_block
+        || btc::verify_signatures(&p, &plan, ask.signer, &signatures).is_err()
+    {
+        return;
+    }
+    let _ = keep_signatures(&b, &mut r, &p, &plan, ask.signer, signatures);
 }
 fn revision(batch: u32, rev: u32) -> Revision {
     RevisionTable::read()
@@ -504,6 +718,9 @@ pub mod service {
             .enumerate()
             .map(|(n, provider)| {
                 let key = signing::Wrapper::call().newKey(provider);
+                // The bridge is told of each signature under its keys
+                // (`sigPublished`).
+                signing::Wrapper::call().tellOwner(key, true);
                 CustodyKeyTable::read_write()
                     .put(&CustodyKey {
                         signer: n as u8,
@@ -514,6 +731,32 @@ pub mod service {
                 key
             })
             .collect()
+    }
+    /// A bridge whose keys were asked for before the signing app told a
+    /// key's owner of a signature: asks to be told, for each of its keys.
+    /// The bridge's own account sends it, once; `createKeys` does the same
+    /// for a new bridge.
+    #[action]
+    fn followSigs() {
+        assert_eq!(
+            get_sender(),
+            Wrapper::SERVICE,
+            "Custody key setup authority"
+        );
+        for custody in CustodyKeyTable::read().get_index_pk().iter() {
+            signing::Wrapper::call().tellOwner(custody.key, true);
+        }
+    }
+    /// The signing app's word that the signature of `request` is published
+    /// (`signing::owner`): see [`told`]. From the signing app only.
+    #[action]
+    fn sigPublished(request: u64) {
+        assert_eq!(
+            get_sender(),
+            signing::Wrapper::SERVICE,
+            "Only the signing app says a signature was published"
+        );
+        told(request);
     }
     #[action]
     fn init(policy_json: String, treasury: AccountNumber) -> u32 {
@@ -1041,6 +1284,10 @@ pub mod service {
         // (The transaction is fixed, and nobody has signed it yet: whoever
         // it pays knows its id from here on.)
         say_signed(&batch, 0, &plan.txid);
+        // The signers are asked here, by the bridge: nobody has to send
+        // `requestSigs` for a batch to be signed.
+        must(btc::check_plan(&p, &plan));
+        ask_signers(id, 0, &p, &plan, None, ASK_AT_ONCE);
         c.next_batch = c.next_batch.checked_add(1).expect("Batch IDs exhausted");
         save(&c);
         id
@@ -1086,8 +1333,11 @@ pub mod service {
         b.current_revision += 1;
         store_revision(&c, batch, b.current_revision, &plan, &p);
         BatchTable::read_write().put(&b).unwrap();
-        // (A new transaction: nobody has signed it yet.)
+        // (A new transaction: nobody has signed it yet, and the signers
+        // are asked for it.)
         say_signed(&b, 0, &plan.txid);
+        must(btc::check_plan(&p, &plan));
+        ask_signers(batch, b.current_revision, &p, &plan, None, ASK_AT_ONCE);
     }
     fn sign(batch: u32, rev: u32, signer: u8, signatures: Vec<String>) {
         let _c = live();
@@ -1113,24 +1363,7 @@ pub mod service {
                 .is_none(),
             "Signer already submitted"
         );
-        SignatureTable::read_write()
-            .put(&SignerResponse {
-                batch,
-                revision: rev,
-                signer,
-                signatures,
-            })
-            .unwrap();
-        let responses: Vec<_> = SignatureTable::read()
-            .get_index_pk()
-            .range((batch, rev, 0)..=(batch, rev, 2))
-            .map(|s| (s.signer, s.signatures))
-            .collect();
-        say_signed(&b, responses.len() as u8, &plan.txid);
-        if responses.len() >= 2 && r.raw.is_empty() {
-            r.raw = must(btc::finalize(&p, &plan, &responses));
-            RevisionTable::read_write().put(&r).unwrap();
-        }
+        must(keep_signatures(&b, &mut r, &p, &plan, signer, signatures));
     }
     #[action]
     fn requestSigs(batch: u32, rev: u32, signer: u8, max_requests: u32) {
@@ -1152,36 +1385,7 @@ pub mod service {
         let p: btc::Policy = serde_json::from_str(&r.policy).unwrap();
         let plan: btc::Plan = serde_json::from_str(&r.plan).unwrap();
         must(btc::check_plan(&p, &plan));
-        let custody = CustodyKeyTable::read().get_index_pk().get(&signer).unwrap();
-        let mut count = 0;
-        for (n, input) in plan.inputs.iter().enumerate() {
-            if SigningLinkTable::read()
-                .get_index_pk()
-                .get(&(batch, rev, signer, n as u32))
-                .is_some()
-            {
-                continue;
-            }
-            let digest = must(btc::sighash(&p, &plan, n));
-            let request = signing::Wrapper::call().requestHash(
-                custody.key,
-                vec![input.branch, input.index],
-                btc::hex::encode(digest.as_ref()),
-            );
-            SigningLinkTable::read_write()
-                .put(&SigningLink {
-                    batch,
-                    revision: rev,
-                    signer,
-                    input: n as u32,
-                    request,
-                })
-                .unwrap();
-            count += 1;
-            if count >= max_requests {
-                break;
-            }
-        }
+        ask_signers(batch, rev, &p, &plan, Some(signer), max_requests);
     }
     #[action]
     fn gather(batch: u32, rev: u32, signer: u8) {

@@ -390,4 +390,27 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+    /// The batch a hash request at the signing app belongs to: written
+    /// with each request the bridge makes, so that when the signing app
+    /// says a signature was published (`sigPublished`) the bridge finds
+    /// its batch with one read. (`SigningLinkTable` is the same link read
+    /// the other way.)
+    #[table(name = "SigAskTable", index = 14)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SigAsk {
+        #[primary_key]
+        pub request: u64,
+        pub batch: u32,
+        pub revision: u32,
+        pub signer: u8,
+    }
 }
