@@ -159,10 +159,11 @@ def parse_result(message):
     return sub, block, status, bytes(message[5 + at:])
 
 def parse_events(message):
-    '''A packed EventsOfBlock, [u32 12] block sub [where the list is]
-    -> (block, sub, [body]), each body a packed UiEventBody as it came'''
+    '''A packed EventsOfBlock, [u32 16] block sub [where the list is]
+    [the block's time] -> (block, sub, [body]), each body a packed
+    UiEventBody as it came'''
     (kind, fixed, block, sub, at) = struct.unpack_from('<BIIII', message, 0)
-    assert (kind, fixed, at) == (EVENTS, 12, 12), (kind, fixed, at)
+    assert (kind, fixed, at) == (EVENTS, 16, 16), (kind, fixed, at)
     items = message[5 + at:]
     bodies = []
     if items:

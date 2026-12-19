@@ -71,15 +71,16 @@ def parse(message):
     '''(kind, block, [(service, type, data)]) of a packed EventSocketMessage:
     which alternative, then that record. Every record starts with the size of
     its fixed part (it can gain members), which these readers step over.
-    0 subscribed [u8 4][u32 block]; 1 events [u32 12][u32 block][u32 sub]
-    [u32 where the list is][list of bodies]; 2 reset [u8 4][u32 block];
-    3 and 4 are read where they are expected.'''
+    0 subscribed [u8 4][u32 block]; 1 events [u32 16][u32 block][u32 sub]
+    [u32 where the list is][u32 the block's time][list of bodies];
+    2 reset [u8 4][u32 block]; 3 and 4 are read where they are expected.
+    (The time of an events message: frame_time.)'''
     assert isinstance(message, bytes), message
     kind = message[0]
     events = []
     if kind == EVENTS:
-        (fixed, block, sub, at) = struct.unpack_from('<IIII', message, 1)
-        assert (fixed, at) == (12, 12)
+        (fixed, block, sub, at, time) = struct.unpack_from('<IIIII', message, 1)
+        assert (fixed, at) == (16, 16)
         items = message[5 + at:]
         if items:
             # A list of variable-size items: where each begins, then the items
@@ -98,6 +99,13 @@ def parse(message):
         (fixed, block) = struct.unpack_from('<BI', message, 1)
         assert fixed == 4
     return kind, block, events
+
+def frame_time(message):
+    '''The block's time in a packed EventsOfBlock: its last member, the
+    header's time, seconds since 1970 (gofractally/psibase#2659).'''
+    assert message[0] == EVENTS, message[0]
+    (time,) = struct.unpack_from('<I', message, 1 + 4 + 4 + 4 + 4)
+    return time
 
 class Listener:
     def __init__(self, websocket):
@@ -133,6 +141,69 @@ class Listener:
         raise AssertionError('unexpected message: %r' % (parse(message),))
 
 class TestUiEvents(unittest.TestCase):
+    @testutil.psinode_test
+    async def test_block_time_before_the_block_ends(self, cluster):
+        '''The message with a transaction's events carries the time of its
+        block (gofractally/psibase#2659), and it is sent before the block is
+        finished: ahead of the block's own event, which is the last of the
+        block and has the same time.'''
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            # The emitter's events and every block's own event
+            await ws.send(request(subscribe=[
+                Filter(account_to_number(EMITTER), (1 << 56) - 1, UI),
+                Filter(account_to_number('transact'), 1 << 55, UI)]))
+            kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+            self.assertEqual(kind, SUBSCRIBED)
+            pushed = asyncio.create_task(asyncio.to_thread(
+                transact.push_action, 'alice', EMITTER, 'pub', {'bit': 0, 'text': 'timed'}))
+            # In the order they arrive: (block, the message's time, what it
+            # holds: the emitter's text or the block event's microseconds)
+            arrived = []
+            emitted = ended = None
+            while ended is None:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                kind, block, events = parse(message)
+                self.assertEqual(kind, EVENTS)
+                for service, type_, data in events:
+                    if service == account_to_number(EMITTER):
+                        self.assertEqual(data.decode(), 'timed')
+                        emitted = len(arrived)
+                        arrived.append((block, frame_time(message), 'timed'))
+                    else:
+                        # [u8 88], blockNum, time (microseconds), ...
+                        fixed, num, micros = struct.unpack_from('<BIq', data, 0)
+                        self.assertEqual((fixed, num), (88, block))
+                        if emitted is not None and block == arrived[emitted][0]:
+                            ended = len(arrived)
+                        arrived.append((block, frame_time(message), micros))
+            await pushed
+            block, time, _ = arrived[emitted]
+            # It came first, in a message of its own
+            self.assertLess(emitted, ended)
+            # Its time is the block's: what the block's own event says, and
+            # what the block's header says
+            self.assertNotEqual(time, 0)
+            self.assertEqual(arrived[ended][2], time * 1000000)
+            self.assertEqual(arrived[ended][1], time)
+            header = a.get_block_header(block)
+            self.assertEqual(header['blockNum'], block)
+            stamp = header['time']
+            if stamp.endswith('Z'):
+                stamp = stamp[:-1] + '+00:00'
+            import datetime
+            self.assertEqual(int(datetime.datetime.fromisoformat(stamp).timestamp()), time)
+            # Every message of a block says that block's time
+            for block, time, micros in arrived:
+                if micros != 'timed':
+                    self.assertEqual(micros, time * 1000000)
+
     @testutil.psinode_test
     async def test_ui_events(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
