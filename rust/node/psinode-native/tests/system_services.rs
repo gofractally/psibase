@@ -91,7 +91,8 @@ impl Chain {
             OpenMode::CreateNew,
         )
         .unwrap();
-        let mut system_context = SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
+        let mut system_context =
+            SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
         // (the events of a block stay in its context, for the tests that
         // read them: `applied_events`)
         system_context.keep_events = true;
@@ -2527,7 +2528,7 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         expiration: TimePointSec::from_ticks(3),
         ..Default::default()
     };
-    Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
         let mut told_so_far = applied_events(bc).len();
         for count in [3usize, 64, 65, 130] {
             let mut actions: Vec<Action> = (0..count).map(nothing).collect();
@@ -2561,40 +2562,67 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
             assert_eq!(applied.len(), count.div_ceil(64), "{count} senders");
         }
 
-        // A transaction that fails is in no block, and a trial run is in
-        // none: nobody is told
+        // A transaction that fails is in no block: nobody is told
         let mut actions: Vec<Action> = (0..65).map(nothing).collect();
-        actions.push(action(&sender_name(0), "no-such-svc", "nothing", Vec::new()));
+        actions.push(action(
+            &sender_name(0),
+            "no-such-svc",
+            "nothing",
+            Vec::new(),
+        ));
         push(bc, boot.clone(), actions).unwrap_err();
         assert_eq!(applied_events(bc).len(), told_so_far);
-        let trx = signed(boot.clone(), (0..66).map(nothing).collect());
-        {
-            let tc = TransactionContext::new(
-                bc,
-                Rc::new(SignedTransaction::default()),
-                DbMode::speculative(),
-            );
-            let result = tc.exec_non_trx_action(
-                0,
-                Action {
-                    sender: AccountNumber::default(),
-                    service: psibase::TRANSACTION_SERVICE,
-                    method: MethodNumber::from("execTrx"),
-                    rawData: psio::to_pssz(&(trx.transaction.clone(), true)).into(),
-                },
-            );
-            result.map_err(|e| e.what()).expect("the trial passes");
-            tc.set_failed();
+        // (three accounts, for the trial below)
+        let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
+        for i in 0..3 {
+            actions.push(action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(&sender_name(i)),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ));
         }
-        assert_eq!(applied_events(bc).len(), told_so_far);
-        // (and applied, it is announced: the trial above was of this one)
-        let id = id_of(&trx);
-        let (_, result) = bc.push_transaction(trx, true, true);
-        result.map_err(|e| e.what()).unwrap();
-        let applied = applied_events(bc).split_off(told_so_far);
-        assert_eq!(applied.len(), 2);
-        assert!(applied.iter().all(|(event_id, _)| *event_id == id));
+        actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+        push(bc, boot.clone(), actions).unwrap();
     });
+
+    // A trial run (execTrx, as r-transact runs what is pushed to a node)
+    // names a block, so it is of a block after the boot
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(applied_events(&bc), Vec::new());
+    let trx = signed(tapos_of(&chain, 5), (0..3).map(nothing).collect());
+    {
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::speculative(),
+        );
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: AccountNumber::default(),
+                service: psibase::TRANSACTION_SERVICE,
+                method: MethodNumber::from("execTrx"),
+                rawData: psio::to_pssz(&(trx.transaction.clone(), true)).into(),
+            },
+        );
+        result.map_err(|e| e.what()).expect("the trial passes");
+        tc.set_failed();
+        drop(session);
+    }
+    assert_eq!(applied_events(&bc), Vec::new());
+    // (and applied, it is announced: the trial above was of this one)
+    let id = id_of(&trx);
+    let (_, result) = bc.push_transaction(trx, true, true);
+    result.map_err(|e| e.what()).unwrap();
+    assert_eq!(applied_events(&bc), vec![(id, senders(3))]);
+    chain.finish(bc);
 }
 
 // ---------------------------------------------------------------------
