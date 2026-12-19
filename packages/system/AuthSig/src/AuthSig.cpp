@@ -110,23 +110,31 @@ namespace SystemService
          // The actions that change who controls the account, or could be used
          // to reach one that does. Only the owner key authorizes them (pause,
          // freeze and proposeRecovery also accept a replaced owner key).
+         //
+         // What is asked about may be a PATTERN (a consent: the
+         // allowedActions of transact::runAs), in which no service is any
+         // service and no method any method. A pattern that can match a
+         // control action is one (gofractally/psibase#2666).
          bool isControlAction(const ServiceMethod& action)
          {
+            if (action.service == AccountNumber{})
+               return true;
+            const bool any = action.method == MethodNumber{};
             if (action.service == AuthSig::service)
-               return action.method == setActiveMethod ||
+               return any || action.method == setActiveMethod ||
                       action.method == requestOwnerChangeMethod ||
                       action.method == requestPartnerChangeMethod ||
                       action.method == requestDelaysMethod || action.method == setKeysMethod ||
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
             if (action.service == Accounts::service)
-               return action.method == MethodNumber{"setAuthServ"};
+               return any || action.method == MethodNumber{"setAuthServ"};
             if (action.service == Transact::service)
-               return action.method == MethodNumber{"runAs"};
+               return any || action.method == MethodNumber{"runAs"};
             // Who owns an account under auth-delg: sent as an account this
             // one owns, it is put to this account.
             if (action.service == AccountNumber{"auth-delg"})
-               return action.method == MethodNumber{"setOwner"};
+               return any || action.method == MethodNumber{"setOwner"};
             return false;
          }
 

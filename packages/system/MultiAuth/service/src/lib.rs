@@ -170,7 +170,14 @@ pub fn outcome_word(outcome: u8) -> &'static str {
 /// Whether an action sent as the account changes who controls it.
 pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
-    let is = |name: &str| method == MethodNumber::from(name);
+    // What is asked about may be a PATTERN (a consent: the allowedActions
+    // of transact::runAs), in which no service is any service and no
+    // method any method. A pattern that can match a control action is one
+    // (gofractally/psibase#2666).
+    if service.value == 0 {
+        return true;
+    }
+    let is = |name: &str| method.value == 0 || method == MethodNumber::from(name);
     (service == SERVICE && (is("setRecord") || is("setDefiner")))
         || (service == accounts::SERVICE && is("setAuthServ"))
         || (service == transact::SERVICE && is("runAs"))

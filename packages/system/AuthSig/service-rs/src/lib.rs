@@ -285,9 +285,18 @@ pub mod service {
     // The actions that change who controls the account, or could be used
     // to reach one that does. Only the owner key authorizes them (pause,
     // freeze and proposeRecovery also accept a replaced owner key).
+    //
+    // What is asked about may be a PATTERN (a consent: the allowedActions
+    // of transact::runAs), in which no service is any service and no
+    // method any method. A pattern that can match a control action is one
+    // (gofractally/psibase#2666).
     fn is_control_action(action: &ServiceMethod) -> bool {
+        if action.service.value == 0 {
+            return true;
+        }
+        let any = action.method.value == 0;
         if action.service == get_service() {
-            return [
+            return any || [
                 "setActive",
                 "requestOwnerChange",
                 "requestPartnerChange",
@@ -301,15 +310,15 @@ pub mod service {
             .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
-            return action.method == method("setAuthServ");
+            return any || action.method == method("setAuthServ");
         }
         if action.service == TRANSACT {
-            return action.method == method("runAs");
+            return any || action.method == method("runAs");
         }
         // Who owns an account under auth-delg: sent as an account this
         // one owns, it is put to this account.
         if action.service == account!("auth-delg") {
-            return action.method == method("setOwner");
+            return any || action.method == method("setOwner");
         }
         false
     }
