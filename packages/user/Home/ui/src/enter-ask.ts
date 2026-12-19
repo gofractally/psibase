@@ -29,12 +29,30 @@
 // Then the dock runs the same step its own menu's row runs (main.ts `enterListed`), with the same confirmation of
 // the role stack by the supervisor's frame.
 
+// WHICH ACCOUNT IS MEANT, AND WHICH IS THE SAME (long names, gofractally/psibase#2608). The page names the account
+// by its NAME: up to 24 characters, by the chain's own rule (shared-ui `accountNamePattern`). An account is a number,
+// and a name whose code does not fit the number is hashed: the text of that number is `#...`, not the name, and it is
+// that text the registry and the accounts service answer an account as. So what is asked is held against what they
+// list BY NUMBER (`sameAccount`): the name and the text of its number are one account, and no two texts are compared.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+
 export const ENTER_ACCOUNT = "enter-account";
 
 /** Why an ask was not honoured. */
 export type EnterRefusal = "not-a-loaded-frame" | "no-press" | "bad-ask" | "not-its-auth-service" | "not-listed" | "not-made-here";
 
-const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,17}$/;
+/**
+ * Whether two texts are ONE ACCOUNT: each a name or the text of a number (`#...`), compared as the numbers they are.
+ * What is no account's text is the same as nothing, itself included.
+ */
+export const sameAccount = (one: string, other: string): boolean => {
+    const number = accountNumberFromString(one);
+    return number !== 0n && number === accountNumberFromString(other);
+};
+
+/** The registry's own row of `account` among `rows`, found by number; undefined: it lists none. */
+export const listedRow = <R extends { account: string }>(rows: readonly R[], account: string): R | undefined => rows.find((row) => sameAccount(row.account, account));
 
 /**
  * WHAT IS DECIDED THE MOMENT THE MESSAGE ARRIVES, before anything is asked of the node: the frame, the press, and
@@ -49,7 +67,7 @@ export const enterHeard = (heard: {
 }): { account: string } | EnterRefusal => {
     if (!heard.frame || !heard.frame.inFront || heard.frame.approval || heard.frame.left) return "not-a-loaded-frame";
     if (heard.pressed !== true) return "no-press";
-    if (typeof heard.account !== "string" || !ACCOUNT.test(heard.account)) return "bad-ask";
+    if (typeof heard.account !== "string" || !accountNamePattern.test(heard.account)) return "bad-ask";
     return { account: heard.account };
 };
 
@@ -59,11 +77,13 @@ export const enterHeard = (heard: {
  *   `authService`   the account's auth service, as the accounts service says now (undefined: no such account, or it did not say);
  *   `listed`        the accounts the registry lists for the account in use, asked now;
  *   `listedAtLoad`  those it listed when the frame was made (undefined: the dock did not know then).
+ * Each of these is an account's text as its source says it, a name or the text of a number: they are held against
+ * one another by number (`sameAccount`).
  */
 export const enterAsked = (asked: { app: string; account: string; authService: string | undefined; listed: readonly string[]; listedAtLoad: readonly string[] | undefined }): "enter" | EnterRefusal => {
-    if (asked.authService === undefined || asked.authService !== asked.app) return "not-its-auth-service";
-    if (!asked.listed.includes(asked.account)) return "not-listed";
-    if (asked.listedAtLoad === undefined || asked.listedAtLoad.includes(asked.account)) return "not-made-here";
+    if (asked.authService === undefined || !sameAccount(asked.authService, asked.app)) return "not-its-auth-service";
+    if (!listedRow(asked.listed.map((account) => ({ account })), asked.account)) return "not-listed";
+    if (asked.listedAtLoad === undefined || asked.listedAtLoad.some((listed) => sameAccount(listed, asked.account))) return "not-made-here";
     return "enter";
 };
 
