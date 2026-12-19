@@ -75,7 +75,13 @@ pub fn unsendable(account: &str, actions: &[Act]) -> Option<String> {
             actions.len()
         ));
     }
-    if let Some(other) = actions.iter().find(|a| a.sender != account) {
+    // (By number: the account and an action's sender may each be said by name or as the text of the number,
+    // which for an account with a hashed name are two texts. gofractally/psibase#2718 item 8.)
+    let own = account_number(account);
+    if let Some(other) = actions
+        .iter()
+        .find(|a| own.is_none() || account_number(&a.sender) != own)
+    {
         return Some(format!(
             "Every action must be sent by {account}; one is sent by {}.",
             other.sender

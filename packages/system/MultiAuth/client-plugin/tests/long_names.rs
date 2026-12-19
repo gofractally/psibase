@@ -19,7 +19,9 @@
 mod common;
 
 use auth_multi_client_plugin::api::events::MembersChanged;
-use common::{fresh, fresh_all, said as said_by_the_node, Host, Node, Prepared, SHARED};
+use auth_multi_client_plugin::api::{Invite, Member};
+use auth_multi_client_plugin::{hex, invite_members_args, set_record_args};
+use common::{fresh, fresh_all, said as said_by_the_node, Host, Node, Prepared, APP, SHARED, VIEW};
 use serde_json::{json, Value};
 
 /// A short name that is hashed, a name of 24 characters, and another: all
@@ -526,4 +528,91 @@ fn a_host_that_fails_the_names_fails_the_answer_that_had_one_to_name() {
         .unwrap()
         .unwrap_err()
         .contains("this host names no account"));
+}
+
+/// What the service lists of alice's proposals: one of each (number, account as the service says it),
+/// every one holding the same one action of auth-multi.
+fn listed(proposals: &[(u64, &str)], method: &str, data: &[u8]) -> String {
+    let rows: Vec<Value> = proposals
+        .iter()
+        .map(|(id, account)| {
+            json!({
+                "id": id.to_string(), "account": account, "onBehalfOf": [], "pointsAt": 0,
+                "proposer": "alice", "reason": "", "proposed": "2026-12-14T02:15:00Z",
+                "expires": "2026-12-21T02:15:00Z", "expired": false, "control": true,
+                "approved": [], "rejected": [], "canStillApprove": [], "approvalsNeeded": 2,
+                "approvals": 0, "complete": false, "steps": [], "sentAs": account,
+                "actions": [{ "sender": account, "service": "auth-multi", "method": method, "rawData": hex(data) }],
+            })
+        })
+        .collect();
+    json!({ "data": { "proposedBy": rows } }).to_string()
+}
+
+/// A change of an account's people is proposed, and the proposal's number
+/// is found among what the service lists of the person's: THE ACCOUNT'S,
+/// which the page says by name and the service as the text of its number.
+/// (A later proposal of another account that holds the same change is not it.)
+#[test]
+fn a_change_proposed_to_an_account_whose_name_is_long_is_found_again_by_the_accounts_number() {
+    let mut host = Host::start(three());
+    let member = |account: &str, level: &str| Member {
+        account: account.to_string(),
+        level: level.to_string(),
+        ..Member::default()
+    };
+    let members = vec![
+        member("alice", "approve"),
+        member(HASHED, "approve"),
+        member("bob", "view"),
+    ];
+    let change = set_record_args(TEAM, &members, 2, 2, false, 604_800).unwrap();
+    host.answers.push((
+        "proposedBy(".to_string(),
+        listed(
+            &[(41, &said_by_the_node(TEAM)), (57, "larimerllc")],
+            "setrecord",
+            &change,
+        ),
+    ));
+    let request = host.send(
+        APP,
+        VIEW,
+        "propose_set_record",
+        psio::to_pssz(&(
+            TEAM.to_string(),
+            members,
+            2u8,
+            2u8,
+            false,
+            604_800u32,
+            "a third".to_string(),
+        )),
+    );
+    assert_eq!(host.reply(request), Some(Ok(psio::to_pssz(&41u64))));
+}
+
+#[test]
+fn an_invite_proposed_to_an_account_whose_name_is_long_is_found_again_by_the_accounts_number() {
+    let mut host = Host::start(three());
+    let invites = vec![Invite {
+        person: "erin".to_string(),
+        level: "view".to_string(),
+    }];
+    let change = invite_members_args(TEAM, &invites).unwrap();
+    host.answers.push((
+        "proposedBy(".to_string(),
+        listed(
+            &[(43, &said_by_the_node(TEAM)), (58, "larimerllc")],
+            "invitemembers",
+            &change,
+        ),
+    ));
+    let request = host.send(
+        APP,
+        VIEW,
+        "propose_invite_members",
+        psio::to_pssz(&(TEAM.to_string(), invites, "the auditor".to_string())),
+    );
+    assert_eq!(host.reply(request), Some(Ok(psio::to_pssz(&43u64))));
 }

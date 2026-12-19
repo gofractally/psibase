@@ -597,6 +597,10 @@ pub struct Host {
     pub reads: Vec<String>,
     /// The plain queries the plugin had the host make (`query`).
     pub queries: Vec<String>,
+    /// What the node answers a plain query that holds the text: (text, the
+    /// answer's JSON), the first that fits. A query none fits is refused as
+    /// one the person may not see.
+    pub answers: Vec<(String, String)>,
     /// Every transaction the plugin had the host submit (answered or held).
     pub submitted: Vec<Vec<Action>>,
     /// Transactions are not answered until `applied` or `refused`.
@@ -711,12 +715,18 @@ impl Host {
                     // (What `approve` answers with: asked of the node after the fact.)
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
-                        self.queries
-                            .push(String::from_utf8(a.request.body).unwrap());
-                        psio::to_pssz(
-                            &br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
-                                .to_vec(),
-                        )
+                        let query = String::from_utf8(a.request.body).unwrap();
+                        let answer = self
+                            .answers
+                            .iter()
+                            .find(|(part, _)| query.contains(part.as_str()))
+                            .map(|(_, answer)| answer.clone().into_bytes())
+                            .unwrap_or_else(|| {
+                                br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
+                                    .to_vec()
+                            });
+                        self.queries.push(query);
+                        psio::to_pssz(&answer)
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();

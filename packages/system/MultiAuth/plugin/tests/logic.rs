@@ -1598,3 +1598,16 @@ fn the_actions_a_proposal_holds_are_listed_by_service_and_method_under_the_same_
         ["tokens", "auth-multi: sendPreApproved", "tokens: credit"]
     );
 }
+
+/// An account with a hashed name has two texts: its name, and the text of
+/// its number (gofractally/psibase#2718 item 8). An action is the
+/// account's own by its NUMBER, whichever text names the sender.
+#[test]
+fn an_action_whose_sender_is_the_account_under_its_other_text_can_be_sent() {
+    let team = "our-team-of-2026-treasur";
+    let said = name(team).to_string();
+    assert_eq!(
+        unsendable(team, &[act(&said, "tokens", "credit", &[])]),
+        None
+    );
+}

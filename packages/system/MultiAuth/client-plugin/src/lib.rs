@@ -80,6 +80,14 @@ pub fn account(name: &str) -> Result<AccountNumber> {
         .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
 }
 
+/// Whether two texts are of ONE ACCOUNT: by number (gofractally/psibase#2718
+/// item 8). An account is said by its name (the host, a person) or as the
+/// text of its number (the service), which for an account with a hashed
+/// name are two texts. Text that is no account's is nobody's.
+pub fn same_account(one: &str, other: &str) -> bool {
+    matches!((account(one), account(other)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn quoted(name: &str) -> Result<String> {
     account(name)?;
     Ok(format!("\"{name}\""))
@@ -1067,7 +1075,9 @@ impl ApiHandler for AuthMulti {
         let mine = self.proposed_by(person).await?;
         mine.iter()
             .filter(|p| {
-                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+                same_account(&p.account, &account)
+                    && p.actions.len() == 1
+                    && p.actions[0].data == change.data
             })
             .map(|p| p.id)
             .max()
@@ -1097,7 +1107,9 @@ impl ApiHandler for AuthMulti {
         let mine = self.proposed_by(person).await?;
         mine.iter()
             .filter(|p| {
-                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+                same_account(&p.account, &account)
+                    && p.actions.len() == 1
+                    && p.actions[0].data == change.data
             })
             .map(|p| p.id)
             .max()
@@ -1159,7 +1171,8 @@ impl ApiHandler for AuthMulti {
         if actions.is_empty() {
             return Ok(refused("There is nothing to send."));
         }
-        if let Some(other) = actions.iter().find(|a| a.sender != account) {
+        // (By number: the account and an action's sender may each be said by name or as the text of a number.)
+        if let Some(other) = actions.iter().find(|a| !same_account(&a.sender, &account)) {
             return Ok(refused(format!(
                 "Every action must be sent by {account}; one is sent by {}.",
                 other.sender
