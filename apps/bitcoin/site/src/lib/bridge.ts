@@ -89,12 +89,25 @@ export const depositProgressText = (confirmations: number, required: number, pro
  * signed, what is left is the account's own to do: `payout` says how far
  * that is (lib/proofs.ts `payoutStateText`).
  */
-export const withdrawalProgressText = (w: Pick<Withdrawal, "status" | "batch" | "signed">, payout?: string) =>
+export const withdrawalProgressText = (w: Pick<Withdrawal, "status" | "batch" | "signed">, payout?: string, batch?: string) =>
     w.status === 1
         ? `batch ${w.batch}, signed ${Math.min(w.signed, 3)} of 3${payout && w.signed >= 2 ? `, ${payout}` : ""}`
         : w.status === 0
-            ? "waiting for the next batch"
+            ? `waiting for the next batch${batch ? `, ${batch}` : ""}`
             : "waiting until the bridge can pay it";
+
+/** A withdrawal that waits for a batch, and from when (seconds since 1970) the bridge lets anybody have that batch made. */
+export interface QueuedWithdrawal {
+    id: bigint;
+    due: number;
+}
+
+/** The account's withdrawals that wait for a batch, the oldest first. (One whose time the bridge did not say is not among them.) */
+export const queuedWithdrawals = (withdrawals: readonly Pick<Withdrawal, "id" | "status" | "due">[]): QueuedWithdrawal[] =>
+    withdrawals
+        .filter((w) => w.status === 0 && BigInt(w.due) > 0n)
+        .map((w) => ({ id: BigInt(w.id), due: Number(w.due) }))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 /** A batch's payment that two of the three signers have signed: whole, and anybody's to send to Bitcoin. */
 export interface SignedPayout {

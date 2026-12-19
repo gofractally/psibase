@@ -16,8 +16,8 @@ import {
     withdrawalProgressText,
 } from "@/lib/bridge";
 import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
-import { payoutKey, payoutStateText, proofStateText } from "@/lib/proofs";
-import { relativeTime } from "@/lib/words";
+import { batchKey, batchStateText, payoutKey, payoutStateText, proofStateText } from "@/lib/proofs";
+import { clockTime, relativeTime } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
@@ -210,12 +210,20 @@ export const BridgeSection = () => {
                                 // person turned that off.
                                 const mine = w.status === 1 && w.signed >= 2 && proofs.payout?.batch === w.batch;
                                 const payout = mine ? proofs.states[payoutKey(w.batch)] : undefined;
+                                // Waiting for its batch: this page has the batch made once the time the
+                                // bridge named has come (the account's oldest such withdrawal).
+                                const next = w.status === 0 && proofs.queued?.id === BigInt(w.id);
+                                const making = next ? proofs.states[batchKey(BigInt(w.id))] : undefined;
                                 return (
                                     <li key={w.id.toString()} className="flex flex-wrap items-baseline gap-x-4 py-2.5 text-sm" data-kind="withdraw">
                                         <span className="w-20 font-medium">Withdraw</span>
                                         <span className="figures w-28">{formatBtc(w.amount)}</span>
                                         <span className="text-muted-foreground" data-testid="withdraw-progress">
-                                            {withdrawalProgressText(w, mine ? payoutStateText(payout, proofs.own) : undefined)}
+                                            {withdrawalProgressText(
+                                                w,
+                                                mine ? payoutStateText(payout, proofs.own) : undefined,
+                                                next && proofs.queued ? batchStateText(making, proofs.own, proofs.queued.due, proofs.due, clockTime) : undefined,
+                                            )}
                                         </span>
                                         {w.canCancel && (
                                             <Button
@@ -227,6 +235,18 @@ export const BridgeSection = () => {
                                                 data-testid="cancel-withdrawal"
                                             >
                                                 {cancelling === w.id ? "Cancelling…" : "Cancel"}
+                                            </Button>
+                                        )}
+                                        {next && proofs.due && making?.kind !== "working" && (!proofs.own || making !== undefined) && (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-7 rounded-lg"
+                                                disabled={proofs.busy}
+                                                onClick={proofs.start}
+                                                data-testid="make-batch"
+                                            >
+                                                {making?.kind === "failed" ? "Try again" : "Start it now"}
                                             </Button>
                                         )}
                                         {mine && bridge.sameNetwork && payout?.kind !== "working" && (!proofs.own || payout !== undefined) && (

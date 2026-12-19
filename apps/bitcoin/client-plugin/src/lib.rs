@@ -188,6 +188,7 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
                         batch: w.batch,
                         signed: w.signed,
                         txid: w.txid,
+                        due: w.due,
                         can_cancel: live::can_cancel(w.status),
                     })
                     .collect(),
@@ -467,6 +468,13 @@ impl ApiHandler for Bitcoin {
         signed_in()?;
         send(Service::pack().cancel(request)).await?;
         Ok(format!("Cancelled withdrawal {request}"))
+    }
+
+    async fn make_batch(&self) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        send(Service::pack().makeBatch()).await?;
+        Ok("Had the bridge make the next batch of withdrawals".to_string())
     }
 
     async fn prove_deposit(

@@ -154,6 +154,25 @@ export type ProofState =
 /** How a payment out that is signed is named among the proofs' states: by its batch. */
 export const payoutKey = (batch: number) => `payout:${batch}`;
 
+/** How a withdrawal that waits for its batch is named among the proofs' states: by its number. */
+export const batchKey = (id: bigint) => `batch:${id}`;
+
+/**
+ * What is said after "waiting for the next batch": from when it can be
+ * made (`at` writes that time), or how far having it made is. Nothing
+ * where there is nothing to add.
+ */
+export const batchStateText = (state: ProofState | undefined, own: boolean, due: number, reached: boolean, at: (seconds: number) => string) =>
+    state?.kind === "working"
+        ? state.what
+        : state?.kind === "failed"
+          ? `it could not be made: ${state.why}`
+          : !reached
+            ? `from ${at(due)}`
+            : own
+              ? "having it made is next"
+              : "it can be made now";
+
 /** How far a signed payment out is on its way to Bitcoin and back, as the Bridge screen says it. */
 export const payoutStateText = (state: ProofState | undefined, own: boolean) =>
     state?.kind === "working"

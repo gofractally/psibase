@@ -6,11 +6,11 @@ import { useLiveQuery } from "@/hooks/use-live-query";
 import { useRelay } from "@/hooks/use-relay";
 import { useWallet } from "@/hooks/use-wallet";
 import { broadcastTx } from "@/lib/bitcoin/esplora";
-import { type DepositPayment, type SignedPayout, outpointOf, signedPayouts } from "@/lib/bridge";
+import { type DepositPayment, type QueuedWithdrawal, type SignedPayout, outpointOf, queuedWithdrawals, signedPayouts } from "@/lib/bridge";
 import { bridgePlugin } from "@/lib/bridge-plugin";
 import { isMock } from "@/lib/keys-select";
 import { loadOwnProofs, saveOwnProofs } from "@/lib/prefs";
-import { type ProofState, depositStep, payoutKey, payoutStep } from "@/lib/proofs";
+import { type ProofState, batchKey, depositStep, payoutKey, payoutStep } from "@/lib/proofs";
 import type { Relay } from "@/lib/relay";
 
 export interface OwnProofs {
@@ -19,7 +19,8 @@ export interface OwnProofs {
     setOwn: (on: boolean) => void;
     /**
      * How far each is: a payment in by its output (`<txid>:<index>`), a
-     * signed payment out by its batch (`payoutKey`); none: nothing was tried.
+     * signed payment out by its batch (`payoutKey`), a withdrawal that
+     * waits for its batch by its number (`batchKey`); none: nothing was tried.
      */
     states: Record<string, ProofState>;
     /** Proves one payment in now: what "Prove it now" and "Try again" press. */
@@ -28,6 +29,12 @@ export interface OwnProofs {
     payout: SignedPayout | undefined;
     /** Sends that payment to Bitcoin, or proves it, now: what "Send it now" and "Try again" press. */
     settle: () => void;
+    /** The account's oldest withdrawal that waits for a batch, if any: the one this page has the batch made for. */
+    queued: QueuedWithdrawal | undefined;
+    /** The time the bridge named for that batch has come, by this device's clock. */
+    due: boolean;
+    /** Has the batch made now: what "Start it now" and "Try again" press. */
+    start: () => void;
     /** One of them is on its way. */
     busy: boolean;
 }
@@ -41,6 +48,8 @@ export const useOwnProofs = (): OwnProofs => {
 };
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** How long after the time the bridge named the page waits before it has a batch made: this device's clock may be ahead of the chain's. */
+const DUE_MARGIN_MS = 3000;
 const count = (headers: string[]) => `${headers.length} Bitcoin header${headers.length === 1 ? "" : "s"}`;
 
 /**
@@ -55,15 +64,22 @@ const count = (headers: string[]) => `${headers.length} Bitcoin header${headers.
  * A PAYMENT OUT that two of the three signers have signed is whole, and
  * public on this network (the page's `payout` query): this sends it to
  * Bitcoin where Bitcoin does not have it, and proves it once Bitcoin has
- * confirmed it, which settles the withdrawal. (Making the batch and
- * gathering the signers' signatures is not done here.)
+ * confirmed it, which settles the withdrawal.
  *
- * WHEN IT ACTS. Nothing here runs on a clock. A step is tried when what it
- * stands on changed: the wallet found the payment deep enough or saw
- * another Bitcoin block, the relay said another block (its live answer),
- * or the bridge said the payment was signed. Each is tried once for each
- * such state; one the chain refused is not tried again until the person
- * presses "Try again".
+ * A WITHDRAWAL THAT WAITS FOR ITS BATCH has the batch made from here, once
+ * the time the bridge named for it has come (`make_batch`: the bridge
+ * fixes the payment and asks its signers; their signatures reach the
+ * bridge in the signers' own transactions, and the bridge says each).
+ * Nobody else has to start a payment out.
+ *
+ * WHEN IT ACTS. Nothing of the chain is read on a clock. A step is tried
+ * when what it stands on changed: the wallet found the payment deep enough
+ * or saw another Bitcoin block, the relay said another block (its live
+ * answer), or the bridge said the payment was signed. Each is tried once
+ * for each such state; one the chain refused is not tried again until the
+ * person presses "Try again". THE ONE TIMER is set to the time the bridge
+ * SAID a batch may be made from: when it fires the page sends its intent,
+ * and reads nothing.
  */
 export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
     const { status, proofs: source, source: chain, scan } = useWallet();
@@ -158,6 +174,36 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
         [attempt, source, chain, account],
     );
 
+    // THE ACCOUNT'S OLDEST WITHDRAWAL THAT WAITS FOR A BATCH, and whether the
+    // time the bridge named for it has come (this device's clock, a little
+    // late rather than early: the chain's clock is what the bridge goes by).
+    const waiting = useMemo(() => queuedWithdrawals(bridge.overview?.mine.withdrawals ?? []), [bridge.overview]);
+    const queued = waiting[0];
+    const dueAt = queued?.due;
+    const [reached, setReached] = useState(0);
+    useEffect(() => {
+        if (dueAt === undefined) return;
+        const left = dueAt * 1000 + DUE_MARGIN_MS - Date.now();
+        if (left <= 0) {
+            setReached(dueAt);
+            return;
+        }
+        const timer = setTimeout(() => setReached(dueAt), left);
+        return () => clearTimeout(timer);
+    }, [dueAt]);
+    const due = dueAt !== undefined && reached >= dueAt;
+    const open = bridge.overview?.bridge.ready === true && !bridge.overview.bridge.paused && !bridge.overview.bridge.relayPaused;
+
+    const make = useCallback(
+        (asked: QueuedWithdrawal) =>
+            attempt(batchKey(asked.id), "having the batch made…", /no pending withdrawals/i, "in a batch, being signed…", async (say) => {
+                await bridgePlugin().callAs(account, "make_batch", {});
+                // (The bridge's own word that the withdrawal is in a batch takes this line's place.)
+                say({ kind: "working", what: "the signers are asked…" });
+            }),
+        [attempt, account],
+    );
+
     const deposits = bridge.deposits;
     const able = relay !== undefined && account !== null && bridge.sameNetwork;
     /** The newest Bitcoin block the wallet has seen: a payment out is looked for again at each. */
@@ -165,11 +211,26 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
 
     useEffect(() => {
         // What is no longer in progress has nothing to say.
-        const open = new Set(deposits.map(outpointOf));
-        for (const p of payouts) open.add(payoutKey(p.batch));
-        for (const key of tried.current.keys()) if (!open.has(key)) tried.current.delete(key);
-        setStates((was) => (Object.keys(was).every((key) => open.has(key)) ? was : Object.fromEntries(Object.entries(was).filter(([key]) => open.has(key)))));
-        if (!own || !able || !relay || running.current) return;
+        const inProgress = new Set(deposits.map(outpointOf));
+        for (const p of payouts) inProgress.add(payoutKey(p.batch));
+        for (const w of waiting) inProgress.add(batchKey(w.id));
+        for (const key of tried.current.keys()) if (!inProgress.has(key)) tried.current.delete(key);
+        setStates((was) =>
+            Object.keys(was).every((key) => inProgress.has(key)) ? was : Object.fromEntries(Object.entries(was).filter(([key]) => inProgress.has(key))),
+        );
+        if (!own || running.current) return;
+        // A batch that is due: made from here (it needs nothing of Bitcoin, and no relay block).
+        if (queued && due && open && account !== null && !isMock()) {
+            const key = batchKey(queued.id);
+            const at = `due:${queued.due}`;
+            const was = tried.current.get(key);
+            if (was !== at && was !== "failed") {
+                tried.current.set(key, at);
+                void make(queued);
+                return;
+            }
+        }
+        if (!able || !relay) return;
         if (required !== undefined)
             for (const payment of deposits) {
                 if (payment.confirmations < required) continue;
@@ -191,7 +252,7 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
             }
         }
         // (`busy`: when one is done, the next is looked for.)
-    }, [own, able, relay, required, deposits, payouts, payout, raw, tip, busy, run, pay]);
+    }, [own, able, relay, required, deposits, payouts, payout, raw, tip, busy, run, pay, waiting, queued, due, open, account, make]);
 
     const prove = useCallback(
         (payment: DepositPayment) => {
@@ -208,6 +269,15 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
         void pay(payout, relay, raw);
     }, [relay, payout, raw, tip, pay]);
 
-    const value = useMemo(() => ({ own, setOwn, states, prove, payout, settle, busy }), [own, setOwn, states, prove, payout, settle, busy]);
+    const start = useCallback(() => {
+        if (!queued || account === null || running.current) return;
+        tried.current.set(batchKey(queued.id), `due:${queued.due}`);
+        void make(queued);
+    }, [queued, account, make]);
+
+    const value = useMemo(
+        () => ({ own, setOwn, states, prove, payout, settle, queued, due, start, busy }),
+        [own, setOwn, states, prove, payout, settle, queued, due, start, busy],
+    );
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 };

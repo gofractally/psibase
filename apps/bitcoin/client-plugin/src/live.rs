@@ -503,6 +503,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 service_fee,
                 status: state,
                 batch,
+                due,
                 ..
             } if own(owner) => {
                 let changed = mine(k, &|mine| {
@@ -531,6 +532,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                             .map(|at| &mine.withdrawals[at])
                             .filter(|was| was.batch == batch)
                             .map_or_else(String::new, |was| was.txid.clone()),
+                        due,
                         can_cancel: can_cancel(state),
                     };
                     match at {

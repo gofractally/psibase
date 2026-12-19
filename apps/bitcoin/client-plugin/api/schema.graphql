@@ -177,6 +177,12 @@ type Withdrawal {
   whole (`payout`), and anybody may send it to Bitcoin.
   """
   txid: String!
+  """
+  While it waits for a batch (status 0): from when (seconds since
+  1970) its batch may be made, by anybody (`make_batch`). The bridge
+  says it; 0 otherwise.
+  """
+  due: UInt64!
   "The signed-in account may still cancel it: it is in no batch."
   canCancel: Boolean!
 }
