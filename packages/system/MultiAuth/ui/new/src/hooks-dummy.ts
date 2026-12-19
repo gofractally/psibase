@@ -15,9 +15,10 @@
 // as those who are in it allow.
 import type { Draft, Group, Live, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
 
+// (As the plugin's `name_rule()` says it, client-plugin/src/lib.rs: a name has 24 characters at the most.)
 export const SAMPLE_RULE: NameRule = {
     min: 8,
-    max: 10,
+    max: 24,
     allowed: "abcdefghijklmnopqrstuvwxyz0123456789-",
     firstLetter: false,
     lastHyphen: false,
