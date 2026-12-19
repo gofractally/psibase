@@ -494,8 +494,16 @@ impl ApiHandler for Plugin {
             fingerprint,
             secret: sealed,
         });
-        let action =
-            Service::pack().giftInvite(id, payload, Quantity::new(fuel), Quantity::new(gift));
+        // (`reserve`: the cost quoted above, which is what was paid for.
+        // Compile-only adjustment for gofractally/psibase#2673: the
+        // plugin's owner replaces this.)
+        let action = Service::pack().giftInvite(
+            id,
+            payload,
+            Quantity::new(fuel),
+            Quantity::new(gift),
+            Quantity::new(cost),
+        );
         tx.add(action.method.to_string(), action.rawData.to_vec())
             .await?;
         let applied = tx.submit().await.map_err(plain)?;
