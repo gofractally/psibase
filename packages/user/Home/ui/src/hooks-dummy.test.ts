@@ -2,7 +2,7 @@
 // what the person does changes what is watched.
 import { describe, expect, it } from "vitest";
 
-import type { BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, Watch } from "./hooks";
 import { type ReadOnce, type Shown, type Watched, hooksDummy } from "./hooks-dummy";
 
 const watching = <T>(watch: Watch<T>) => {
@@ -329,5 +329,56 @@ describe("acting in the background: the supervisor's side, as the dummy answers 
         const next = dummy.backgroundAsk("psitube", "Finish uploads")!;
         expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: next }, "allow", 5000)).toEqual({ ok: true });
         expect(await dummy.hooks.backgroundSet("psitube", false)).toEqual({ ok: true });
+    });
+});
+
+describe("acting in the background: what an app submitted, as the dummy tells it", () => {
+    /** A dummy with a row that is on, one that is off, and whoever listens. */
+    const heard = () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [
+            { app: "mail", on: true, reason: "Fetch new mail", at: 1 },
+            { app: "psitube", on: false, reason: "Finish uploads", at: 2 },
+        ];
+        const events: BackgroundActed[] = [];
+        const stop = dummy.hooks.backgroundActs((event) => void events.push(event));
+        return { dummy, events, stop };
+    };
+
+    it("an app whose switch is on submits: whoever listens is told the app, when, the fuel, that it was applied, and the app's words", () => {
+        const { dummy, events } = heard();
+        expect(dummy.backgroundAct("mail", "Fetched 3 new messages", { at: 1234, fuel: "40000", applied: false })).toBe(true);
+        expect(events).toEqual([{ kind: "dock-background-acted", app: "mail", at: 1234, fuel: "40000", applied: false, words: "Fetched 3 new messages" }]);
+    });
+    it("said with nothing more: applied, no fuel, now", () => {
+        const { dummy, events } = heard();
+        const before = Date.now();
+        dummy.backgroundAct("mail", "");
+        expect([events[0].applied, events[0].fuel, events[0].words]).toEqual([true, "0", ""]);
+        expect(events[0].at).toBeGreaterThanOrEqual(before);
+    });
+    it("an app whose switch is off, and one that never asked, cannot: nothing is submitted and nobody is told", () => {
+        const { dummy, events } = heard();
+        expect([dummy.backgroundAct("psitube", "Uploaded"), dummy.backgroundAct("chat", "Delivered")]).toEqual([false, false]);
+        expect(events).toEqual([]);
+    });
+    it("switched off by the person, the app can no longer; switched on again, it can", async () => {
+        const { dummy, events } = heard();
+        await dummy.hooks.backgroundSet("mail", false);
+        expect(dummy.backgroundAct("mail", "Fetched")).toBe(false);
+        await dummy.hooks.backgroundSet("mail", true);
+        expect(dummy.backgroundAct("mail", "Fetched")).toBe(true);
+        expect(events.map((event) => event.words)).toEqual(["Fetched"]);
+    });
+    it("whoever stopped listening is not told, and each listener has its own copy", () => {
+        const { dummy, events, stop } = heard();
+        const other: BackgroundActed[] = [];
+        dummy.hooks.backgroundActs((event) => void other.push(event));
+        dummy.backgroundAct("mail", "one");
+        events[0].words = "changed by a listener";
+        stop();
+        dummy.backgroundAct("mail", "two");
+        expect(events.length).toBe(1);
+        expect(other.map((event) => event.words)).toEqual(["one", "two"]);
     });
 });

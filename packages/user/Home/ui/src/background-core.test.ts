@@ -1,11 +1,11 @@
-// ACTING IN THE BACKGROUND, WHAT HOME KEEPS OF IT (background-core.ts): which question is up and when a press on it is
-// taken; and the switches as the supervisor lists them. The supervisor's side is the dummy's (hooks-dummy.ts), or a
+// ACTING IN THE BACKGROUND, WHAT HOME KEEPS OF IT (background-core.ts): Home's own sentences; which question is up and
+// when a press on it is taken; the switches as the supervisor lists them; and the notices of what apps submitted. The supervisor's side is the dummy's (hooks-dummy.ts), or a
 // hand here where its answer has to come late or not at all.
 import { describe, expect, it } from "vitest";
 
-import { BACKGROUND_HOLD_MS, BACKGROUND_NAME, BACKGROUND_WORDS, backgroundQuestions, backgroundSwitches } from "./background-core";
+import { BACKGROUND_HOLD_MS, BACKGROUND_NAME, BACKGROUND_WORDS, backgroundNotices, backgroundQuestions, backgroundSwitches, backgroundWay, fuelShare, noticeFacts } from "./background-core";
 import { backgroundRows } from "./background-settings";
-import type { BackgroundAnswer, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, Live } from "./hooks";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, Live } from "./hooks";
 import { hooksDummy } from "./hooks-dummy";
 
 /** The questions over the dummy, with a clock the test moves and a count of the times the view was told to draw. */
@@ -38,7 +38,23 @@ const settled = () => new Promise<void>((done) => setTimeout(done, 0));
 
 describe("the words", () => {
     it("Home's name for it, and what the two buttons and the × say", () => {
-        expect([BACKGROUND_NAME, BACKGROUND_WORDS.allow, BACKGROUND_WORDS["not-now"], BACKGROUND_WORDS.close]).toEqual(["Background activity", "Allow", "Not now", "Close"]);
+        expect([BACKGROUND_NAME, BACKGROUND_WORDS.allow, BACKGROUND_WORDS["not-now"], BACKGROUND_WORDS.close]).toEqual(["Background transactions", "Allow", "Not now", "Close"]);
+    });
+    it("the question names the app, and says in Home's words what is approved", () => {
+        expect(BACKGROUND_WORDS.asks("Mail")).toBe("Mail would like to submit transactions in the background for the following purposes:");
+    });
+    it("what allowing means: fuel, a notice each time, and the way to the switches as Home's settings name it", () => {
+        expect(backgroundWay()).toBe("Settings › Apps");
+        expect([BACKGROUND_WORDS.fuel, BACKGROUND_WORDS.told, BACKGROUND_WORDS.change(backgroundWay())]).toEqual(["These may use your fuel.", "You will be notified each time it acts.", "You can change this at any time in Settings › Apps."]);
+    });
+    it("the line over the switches", () => {
+        expect(BACKGROUND_WORDS.group).toBe("These apps may submit transactions in the background. This may use your fuel.");
+    });
+    it("the notice names the app and counts: one transaction, several; and how fuel and a refusal are said", () => {
+        expect([BACKGROUND_WORDS.acted("Mail", 1), BACKGROUND_WORDS.acted("Mail", 3)]).toEqual(["Mail submitted a transaction in the background", "Mail submitted 3 transactions in the background"]);
+        expect(BACKGROUND_WORDS.used("0.4%")).toBe("0.4% of your fuel");
+        expect([BACKGROUND_WORDS.refused(1, 1), BACKGROUND_WORDS.refused(1, 3), BACKGROUND_WORDS.refused(2, 3)]).toEqual(["was refused", "1 was refused", "2 were refused"]);
+        expect(BACKGROUND_WORDS.notices).toBe("Notifications");
     });
 });
 
@@ -339,15 +355,17 @@ describe("the switches as rows of Home's settings", () => {
         ]);
         expect(rows.slice(0, 2)).toEqual([
             { tag: "div", attrs: { class: "rule" }, kids: [] },
-            { tag: "div", attrs: { class: "head" }, kids: [{ tag: "span", attrs: {}, kids: ["Background activity"] }] },
+            { tag: "div", attrs: { class: "head" }, kids: [{ tag: "span", attrs: {}, kids: ["Background transactions"] }] },
         ]);
-        expect(rows.slice(2)).toEqual([
+        // (Home's own line, as a line of plain words of the settings frame; then the rows.)
+        expect(rows[2]).toEqual({ tag: "p", attrs: { class: "said", id: "bg-group" }, kids: ["These apps may submit transactions in the background. This may use your fuel."] });
+        expect(rows.slice(3)).toEqual([
             {
                 tag: "button",
                 attrs: { class: "item switch-row", type: "button", role: "switch", "aria-checked": "true", "data-do": "background", "data-app": "mail" },
                 kids: [
                     { tag: "mark", attrs: { of: "mail" }, kids: [] },
-                    { tag: "div", attrs: {}, kids: ["App mail", { tag: "small", attrs: {}, kids: ["Fetch new mail"] }] },
+                    { tag: "div", attrs: {}, kids: ["App mail", { tag: "small", attrs: { class: "app-said" }, kids: ["Fetch new mail"] }] },
                     { tag: "span", attrs: { class: "switch on", "aria-hidden": "true" }, kids: [] },
                 ],
             },
@@ -356,10 +374,124 @@ describe("the switches as rows of Home's settings", () => {
                 attrs: { class: "item switch-row", type: "button", role: "switch", "aria-checked": "false", "data-do": "background", "data-app": "psitube" },
                 kids: [
                     { tag: "mark", attrs: { of: "psitube" }, kids: [] },
-                    { tag: "div", attrs: {}, kids: ["App psitube", { tag: "small", attrs: {}, kids: ["Finish uploads"] }] },
+                    { tag: "div", attrs: {}, kids: ["App psitube", { tag: "small", attrs: { class: "app-said" }, kids: ["Finish uploads"] }] },
                     { tag: "span", attrs: { class: "switch", "aria-hidden": "true" }, kids: [] },
                 ],
             },
         ]);
+    });
+});
+
+describe("fuel used, as a share of the person's fuel when full", () => {
+    it("tenths of a percent under ten, whole percents from there, and less than shows", () => {
+        expect([fuelShare("40000", "10000000"), fuelShare("120000", "10000000"), fuelShare("1000000", "10000000"), fuelShare("2540000", "10000000"), fuelShare("300000", "10000000")]).toEqual(["0.4%", "1.2%", "10%", "25%", "3%"]);
+        expect(fuelShare("1", "10000000")).toBe("under 0.1%");
+    });
+    it("nothing used, no capacity, or no number: no share", () => {
+        expect([fuelShare("0", "10000000"), fuelShare("40000", "0"), fuelShare("lots", "10000000"), fuelShare("40000", "")]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+});
+
+describe("the notices: one line for an app, until the person closes it", () => {
+    /** The notices over a hand that says what apps did, and a count of the times the view was told to draw. */
+    const told = () => {
+        let hear: (event: BackgroundActed) => void = () => undefined;
+        let stopped = 0;
+        const notices = backgroundNotices({
+            backgroundActs: (onEvent) => {
+                hear = onEvent;
+                return () => {
+                    stopped++;
+                    hear = () => undefined;
+                };
+            },
+        });
+        const drawn = { times: 0 };
+        const unsubscribe = notices.subscribe(() => void drawn.times++);
+        const acts = (app: string, at: number, how: { fuel?: string; applied?: boolean; words?: string } = {}) => hear({ kind: "dock-background-acted", app, at, fuel: how.fuel ?? "40000", applied: how.applied ?? true, words: how.words ?? `${app} did ${at}` });
+        return { notices, drawn, unsubscribe, acts, stops: () => stopped, lines: () => notices.snapshot().map((line) => [line.app, line.count, line.refused, line.fuel, line.last.at, line.last.words]) };
+    };
+
+    it("nobody acted: no line; and nothing is heard before the start", () => {
+        const { notices, acts, lines, drawn } = told();
+        acts("mail", 1);
+        expect(lines()).toEqual([]);
+        expect(drawn.times).toBe(0);
+        expect(notices.snapshot()).toBe(notices.snapshot());
+    });
+    it("an app acted: its line, with the one transaction, its fuel and the app's words; the view is told once", () => {
+        const { notices, acts, lines, drawn } = told();
+        notices.start();
+        acts("mail", 5, { fuel: "40000", words: "Fetched 3 new messages" });
+        expect(lines()).toEqual([["mail", 1, 0, "40000", 5, "Fetched 3 new messages"]]);
+        expect(drawn.times).toBe(1);
+    });
+    it("the same app again: still one line, where it was, with the count, the fuel together, the refused counted, and the last one's time and words", () => {
+        const { notices, acts, lines, drawn } = told();
+        notices.start();
+        acts("mail", 5);
+        acts("tokens", 6, { fuel: "7" });
+        acts("mail", 8, { applied: false, fuel: "2" });
+        acts("mail", 9, { fuel: "junk", words: "the last" });
+        expect(lines()).toEqual([
+            ["mail", 3, 1, "40002", 9, "the last"],
+            ["tokens", 1, 0, "7", 6, "tokens did 6"],
+        ]);
+        expect(drawn.times).toBe(4);
+    });
+    it("closed: that app's line goes and the others stay; what the app does after starts its line anew, under the others", () => {
+        const { notices, acts, lines, drawn } = told();
+        notices.start();
+        acts("mail", 1);
+        acts("mail", 2);
+        acts("tokens", 3);
+        notices.close("mail");
+        expect(lines()).toEqual([["tokens", 1, 0, "40000", 3, "tokens did 3"]]);
+        expect(drawn.times).toBe(4);
+        acts("mail", 4);
+        expect(lines().map((line) => line.slice(0, 2))).toEqual([["tokens", 1], ["mail", 1]]);
+    });
+    it("closing an app that has no line changes nothing, and the view is not told", () => {
+        const { notices, acts, drawn } = told();
+        notices.start();
+        acts("mail", 1);
+        const before = notices.snapshot();
+        notices.close("tokens");
+        expect(notices.snapshot()).toBe(before);
+        expect(drawn.times).toBe(1);
+    });
+    it("stopped: the events are let go of, and nothing more is heard; a view that no longer listens is not told", () => {
+        const { notices, acts, lines, drawn, unsubscribe, stops } = told();
+        const stop = notices.start();
+        acts("mail", 1);
+        unsubscribe();
+        acts("mail", 2);
+        expect(drawn.times).toBe(1);
+        stop();
+        expect(stops()).toBe(1);
+        acts("mail", 3);
+        expect(lines()).toEqual([["mail", 2, 0, "80000", 2, "mail did 2"]]);
+    });
+    it("over the supervisor's own side: only an app whose switch is on is ever heard of", () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [
+            { app: "mail", on: true, reason: "", at: 1 },
+            { app: "psitube", on: false, reason: "", at: 2 },
+        ];
+        const notices = backgroundNotices(dummy.hooks);
+        notices.start();
+        dummy.backgroundAct("psitube", "uploaded");
+        dummy.backgroundAct("mail", "fetched", { at: 7, fuel: "5" });
+        expect(notices.snapshot().map((line) => [line.app, line.count, line.fuel, line.last.at, line.last.words])).toEqual([["mail", 1, "5", 7, "fetched"]]);
+    });
+    it("Home's facts of a line, in their order: when the last was, the fuel as a share, and what was refused", () => {
+        const line = (count: number, refused: number, fuel: string) => ({ app: "mail", count, refused, fuel, last: { kind: "dock-background-acted" as const, app: "mail", at: 99, fuel: "1", applied: true, words: "" } });
+        const time = (at: number) => `at ${at}`;
+        expect(noticeFacts(line(1, 0, "40000"), "10000000", time)).toEqual(["at 99", "0.4% of your fuel"]);
+        expect(noticeFacts(line(1, 1, "40000"), "10000000", time)).toEqual(["at 99", "0.4% of your fuel", "was refused"]);
+        expect(noticeFacts(line(3, 1, "120000"), "10000000", time)).toEqual(["at 99", "1.2% of your fuel", "1 was refused"]);
+        expect(noticeFacts(line(3, 2, "0"), "10000000", time)).toEqual(["at 99", "2 were refused"]);
+        // (The network does not bill, or the fuel is not known: no word of fuel.)
+        expect(noticeFacts(line(1, 0, "40000"), undefined, time)).toEqual(["at 99"]);
     });
 });

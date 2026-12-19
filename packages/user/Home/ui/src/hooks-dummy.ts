@@ -8,7 +8,7 @@
 // ACTING IN THE BACKGROUND (hooks.ts `BackgroundHooks`) is answered as the supervisor answers Home: its record of the
 // apps that asked, its question when an app asks (`backgroundAsk`, here the test's or the mock's hand), and its own
 // refusals. The live hooks do not answer these yet.
-import type { BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
 
@@ -92,6 +92,8 @@ export const hooksDummy = () => {
     const tell = (event: BackgroundAsked | BackgroundOver) => {
         for (const hear of [...heard]) hear({ ...event });
     };
+    /** Whoever is told of each transaction an app submits in the background. */
+    const acts = new Set<(event: BackgroundActed) => void>();
     /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
     const turned = (what: Turned, args: unknown, turn: () => BackgroundWhy | undefined): Promise<BackgroundSaid> => {
         done.push({ did: what, with: args });
@@ -192,6 +194,10 @@ export const hooksDummy = () => {
             heard.add(onEvent);
             return () => void heard.delete(onEvent);
         },
+        backgroundActs: (onEvent) => {
+            acts.add(onEvent);
+            return () => void acts.delete(onEvent);
+        },
         backgroundAnswer: (of, answer, shown_ms) =>
             turned("backgroundAnswer", { session: of.session, ask: of.ask, answer, shown_ms }, () => {
                 if (!Number.isSafeInteger(of.ask) || !ANSWERS.includes(answer) || typeof shown_ms !== "number" || Number.isNaN(shown_ms)) return "not-an-answer";
@@ -259,6 +265,16 @@ export const hooksDummy = () => {
             if (!up) return;
             asks = asks.filter((one) => one !== up);
             tell({ kind: "dock-background-over", session: up.session, ask });
+        },
+        /**
+         * AN APP SUBMITS A TRANSACTION IN THE BACKGROUND, with its own words for it. Only an app whose switch is on
+         * can: for any other (off, or never asked) nothing is submitted, nobody is told, and this says false.
+         */
+        backgroundAct(app: string, words: string, how: { at?: number; fuel?: string; applied?: boolean } = {}): boolean {
+            if (!data.background.some((row) => row.app === app && row.on)) return false;
+            const event: BackgroundActed = { kind: "dock-background-acted", app, at: how.at ?? Date.now(), fuel: how.fuel ?? "0", applied: how.applied ?? true, words };
+            for (const hear of [...acts]) hear({ ...event });
+            return true;
         },
         /** The questions that are up, in the order they were asked. */
         get backgroundAsking() {

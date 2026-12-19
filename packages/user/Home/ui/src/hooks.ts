@@ -72,11 +72,18 @@ export type BackgroundRow = { app: string; on: boolean; reason: string; at: numb
 export type BackgroundWhy = "not-the-dock" | "not-signed-in" | "not-an-answer" | "too-soon" | "not-a-page" | "not-an-app" | "not-asked" | "unavailable";
 /** The supervisor's word on an answer or on a switch that was turned. Refused: nothing changed. */
 export type BackgroundSaid = { ok: true } | { ok: false; why: BackgroundWhy };
+/**
+ * An app that may submitted a transaction in the background (`dock-background-acted`): the app, when (ms since 1970),
+ * the fuel it used (a whole number of the fuel token's smallest unit, in digits, as `Fuel` has them), whether the
+ * network applied it, and the app's own plain words for what it did (160 characters at most; none: "").
+ * (The supervisor's write-up has no such event yet: this is what Home needs of it.)
+ */
+export type BackgroundActed = { kind: "dock-background-acted"; app: string; at: number; fuel: string; applied: boolean; words: string };
 
 /**
  * WHAT HOME'S QUESTION AND HOME'S SWITCHES ASK OF THE SUPERVISOR, each member one message of its contract. The dummy
  * hooks answer them (a mock, the tests of the views). THE LIVE HOOKS DO NOT YET: when they do, `HomeHooks` has these
- * four and the views (background.tsx, background-settings.ts) are as they are.
+ * five and the views (background.tsx, background-settings.ts) are as they are.
  */
 export interface BackgroundHooks {
     /** Each question that comes and each that is over, as the supervisor says them. The function returned stops it. */
@@ -87,6 +94,8 @@ export interface BackgroundHooks {
     backgroundList: Watch<BackgroundRow[]>;
     /** `background-set`: the switch of an app that asked. */
     backgroundSet(app: string, on: boolean): Promise<BackgroundSaid>;
+    /** Each transaction an app submits in the background, of who is signed in, as it is submitted; the function returned stops it. */
+    backgroundActs(onEvent: (event: BackgroundActed) => void): () => void;
 }
 
 /** The dock's way to the apps' plugins (carry.ts): a question, an event, a channel kept open for events, a live query. */
