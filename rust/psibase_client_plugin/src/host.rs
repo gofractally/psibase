@@ -384,7 +384,7 @@ crate::interface! {
         fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
         // ---- sending in the background (see [`background`]); a host
         // without it answers "no such method" ----
-        /// Whether the person switched "May send in the background" on for
+        /// Whether the person switched "Background transactions" on for
         /// the asking plugin's app, for the account signed in now. Use
         /// [`background`].
         fn background() -> bool;
@@ -1242,7 +1242,7 @@ pub const BACKGROUND_REASON_MAX: usize = 160;
 pub const BACKGROUND_WORDS_MAX: usize = 120;
 
 /// Whether this plugin's app may SEND IN THE BACKGROUND: the person
-/// switched "May send in the background" on for it, for the account signed
+/// switched "Background transactions" on for it, for the account signed
 /// in now, on this device. Nobody is asked. False also for nobody signed
 /// in and while a role is in use.
 ///
@@ -1251,7 +1251,11 @@ pub const BACKGROUND_WORDS_MAX: usize = 120;
 /// question. A host signs one only if all of this holds, and refuses with
 /// a sentence that names what did not:
 /// - the switch is on (this call);
-/// - a page of the app is open in that client;
+/// - a page of the app is open in that client, WHERE THE CLIENT CAN TELL
+///   THE PERSON OF IT: in the browser, a page of the app open in Home (the
+///   app open at its own address only is refused: "... no page of <app> is
+///   open in Home, where the person is told of each transaction sent in
+///   the background");
 /// - it was sent with [`Transaction::submit_under`], with words that say
 ///   what it is (at most [`BACKGROUND_WORDS_MAX`] characters);
 /// - every action is this plugin's own service's (never an account-control
@@ -1262,6 +1266,14 @@ pub const BACKGROUND_WORDS_MAX: usize = 120;
 ///   bought in the background"), and the app says so at the person's next
 ///   look.
 ///
+/// THE PERSON IS TOLD OF EACH ONE, once, when the network has answered:
+/// the app, the time, whether it was applied, and THE WORDS GIVEN TO
+/// `submit_under`, shown as the app's own and exactly as given. Write them
+/// for the person who reads them later with nothing else beside them
+/// ("Cancel order 7, which expired"). One that was signed and sent and
+/// that the network refused is told as well; one a host refused before
+/// signing is not.
+///
 /// A host without the call answers "no such method"
 /// (`Error::is_unknown_method`): nothing is sent in the background there.
 pub fn background() -> Call<bool> {
@@ -1270,7 +1282,16 @@ pub fn background() -> Call<bool> {
 
 /// Asks the person, ONCE, whether this plugin's app may send in the
 /// background; `reason` is the app's own words for why (plain text, at
-/// most [`BACKGROUND_REASON_MAX`] characters), shown with the question.
+/// most [`BACKGROUND_REASON_MAX`] characters).
+///
+/// THE QUESTION IS THE CLIENT'S OWN, in its own fixed sentences: "<App>
+/// would like to submit transactions in the background for the following
+/// purposes:", then `reason`, set apart as what the app says, then that
+/// these may use the person's fuel, that they are told each time it acts,
+/// and where the setting is changed. A client cannot check `reason`
+/// against what the plugin later sends, so it never words the approval
+/// with it: write the purposes ("Cancel your orders when they expire"),
+/// not a question.
 ///
 /// Only inside a call the app's OWN page made, while that call is open:
 /// anywhere else it is refused and nobody is asked. Already on: true.

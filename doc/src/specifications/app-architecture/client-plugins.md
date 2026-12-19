@@ -537,12 +537,16 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
   nobody is there, until an app has a fuel budget of its own, gofractally/psibase#2531;
   where a refill would be needed it is refused and the plugin is told it needs fuel);
   every action's service is `p`; `p` is not on the denylist; nothing is published with
-  it; and the user has "May send in the
-  background" switched ON for `p` on this device, read at that moment from the host's own
-  record, which no plugin and no page of an app can write. A page of `p` must be open: it
-  is signed through that page. The whole rule, the calls an app asks and is woken by, and
-  where the switch is kept: `packages/user/Supervisor/BACKGROUND-SEND.md`. Without the
-  mark, `under` = `p` is refused as before.
+  it; and the user has "Background transactions" switched ON for `p` on this device, read
+  at that moment from the host's own record, which no plugin and no page of an app can
+  write. A page of `p` must be open WHERE THE PERSON CAN BE TOLD: in the browser a page
+  of `p` that the dock (Home) carries, and it is signed through that page (the app open
+  at its own address only is refused). *Every one is told to the person*, once, when the
+  network has answered: the app, the time, applied or not, and the words the plugin gave
+  `submit_under`, shown as the app's own (the browser host posts it to the dock's top
+  page and to no other window). The whole rule, the calls an app asks and is woken by,
+  and where the switch is kept: `packages/user/Supervisor/BACKGROUND-SEND.md`. Without
+  the mark, `under` = `p` is refused as before.
 
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
