@@ -294,6 +294,10 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
                     if let Err(e) = ex_model::check2::no_default(&next) {
                         return Err(format!("seed {seed} step {step} ({who} {a:?}): {e}"));
                     }
+                    // And at the pool as it stands (run 5, rule 15's thing 3).
+                    if let Err(e) = ex_model::check2::no_default_at(&next, true) {
+                        return Err(format!("seed {seed} step {step} ({who} {a:?}): {e}"));
+                    }
                 }
                 pic.step(&out);
                 pic.agrees(&next)

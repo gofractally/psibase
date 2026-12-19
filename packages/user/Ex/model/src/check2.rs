@@ -115,11 +115,14 @@ pub fn no_default(m: &Model) -> Result<(), String> {
 }
 
 /// I16's test, and with `as_it_stands` the SAME test with the pool's reserves AS THEY STAND in
-/// place of the average. The second is a MEASURE, promised by no rule (run 5, 19 Dec, the long
-/// run's seed 155): a cover sells into the pool as it stands, and the tie keeps the band's
-/// width between the two harmless only for a position INSIDE ITS LINE; one that an action
-/// left outside its line can pass I16 at the average and be short at the pool already. The
-/// streams count the steps that first leave a position so, by the action's name.
+/// place of the average. A cover sells into the pool as it stands, and the tie keeps the
+/// band's width between the two harmless only for a position INSIDE ITS LINE; one that an
+/// action left outside its line can pass I16 at the average and be short at the pool already
+/// (run 5, 19 Dec, the long run's seed 155: a `payBack` under its sender's break-even). Since
+/// rule 15's "a repayment never weakens" it is ASSERTED BESIDE I16 wherever I16 is
+/// (`held_as_written`, the worlds and the streams): it names the step that leaves a position
+/// short, not the poke after it. No rule of its own promises it; a state that fails it is a
+/// finding.
 pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
     for (id, m2) in &m.s2.markets {
         let Some(mk) = m.markets.get(id) else {
@@ -225,6 +228,77 @@ pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// NEVER WEAKER BY ONE'S OWN ACTION (run 5, the coordinator's word on rule 15, 19 Dec;
+/// actions-2.md rule 15 and I17). For each position of the SENDER that owes a token `t`
+/// after the step, with `C`, `C'` its margin row's balance of the other token before and
+/// after, `D'` what it owes after, and `D` what the shares it had BEFORE are worth at the
+/// share price AFTER (`debt_of(ds before, SD after, DS after)`: interest and other people's
+/// covers move the share price inside the same action and are not the sender's doing), the
+/// position is WEAKER when `C' * D < C * D'`. Then:
+/// - after a `payBack`: never (rule 15: a repayment never weakens the position);
+/// - after any other action: only if a margin test passed after it: the position is inside
+///   its line (M3: `toSpot`, `withdrawMargin`, a margin take that took no new debt), or it
+///   took new debt and meets the creation test (M4: a margin take that borrowed).
+/// A position a cover step of this action covered is left out (K3 to K6 are the rules' own
+/// doing, with their own checks).
+pub fn never_weaker(
+    before: &Model,
+    sender: &str,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
+    let paying = matches!(action, Action::Two(Action2::PayBack { .. }));
+    for ((who, id), p) in &after.s2.positions {
+        if who != sender || p.ds == [0, 0] {
+            continue;
+        }
+        if out
+            .more
+            .covers
+            .iter()
+            .any(|c| c.account == *who && c.market == *id)
+        {
+            continue;
+        }
+        let (Some(mk), Some(m2)) = (after.markets.get(id), after.s2.markets.get(id)) else {
+            continue;
+        };
+        let was = before.s2.positions.get(&(who.clone(), *id));
+        let row = Address::margin(who, *id);
+        let tokens = [mk.base, mk.quote];
+        for t in 0..2 {
+            if p.ds[t] == 0 {
+                continue;
+            }
+            let debt = &m2.debt[t];
+            let had = was.map_or(0, |b| b.ds[t]);
+            let d = crate::debt::debt_of(had, debt.sd, debt.ds);
+            let d1 = crate::debt::debt_of(p.ds[t], debt.sd, debt.ds);
+            let c = before.ledger.balance(&row, tokens[1 - t]);
+            let c1 = after.ledger.balance(&row, tokens[1 - t]);
+            if w(c1).mul(w(d)) >= w(c).mul(w(d1)) {
+                continue;
+            }
+            let figures = format!(
+                "{who} in market {id}, token {t}: collateral {c} -> {c1}, debt {d} -> {d1} (at the share price after)"
+            );
+            if paying {
+                return fail(format!(
+                    "rule 15: a repayment left its sender weaker: {figures}"
+                ));
+            }
+            let borrowed = p.ds[t] > had && after.creation(*id, t, p, None).is_ok();
+            if !borrowed && !after.inside_position(*id, p) {
+                return fail(format!(
+                    "I17: {action:?} left its sender weaker with no margin test passed after it: {figures}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether every market's parameters, and the defaults, keep the tie that
 /// "no default" needs (`MarginParams::holds`). Since run 5's 21:00 decision
 /// rule 21 refuses parameters that do not (the band off; a band of 5%
@@ -237,14 +311,17 @@ pub fn tied(m: &Model) -> bool {
 
 /// I16 for a driver that runs the rules AS WRITTEN (the vectors): after a
 /// step of a run whose parameters kept the tie throughout, every position
-/// can be covered in full and K6 booked nothing.
+/// can be covered in full, at the average and at the pool as it stands, and
+/// K6 booked nothing.
 pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
     if let Some((mk, t, loss, _)) = out.more.losses.first() {
         return fail(format!(
             "I16, no default: K6 booked a loss of {loss} of token {t} of market {mk}"
         ));
     }
-    no_default(after)
+    no_default(after)?;
+    // And at the pool as it stands (run 5, the coordinator's word on rule 15, thing 3).
+    no_default_at(after, true)
 }
 
 /// C4's bound, the test, as the checker reads it (run 5, the coordinator's 22:30 decision,
@@ -791,6 +868,8 @@ pub fn check_step(
     let moves = matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. });
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));
+    // Rule 15 and I17 (run 5): no action leaves its sender's position weaker untested.
+    never_weaker(before, sender, action, after, out)?;
     // S2, I10: by the transfers.
     // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
     let looked = |a: &Address| {

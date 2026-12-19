@@ -3109,3 +3109,179 @@ rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount
 
 `hold-read-answers` step 22 is the refusal `covers come first` of a `toSpot`; the coordinator's
 22:30 decision E (accepted with nothing moved) will re-pin that step when it is built.
+
+### 19 Dec: rule 15 built: a repayment never weakens the position (the coordinator's word, shape (a)); I17; I16 at the pool as it stands
+
+The coordinator's word on rule 15 is in `actions-2.md` at the rule, verbatim (the `COORDINATOR`
+line after the seed-155 finding). This section is what was built for it and what it measured.
+The section before the merge ("the long run's seed 155 ... a hole, not mended") stands as the
+finding; its emulation is gone (below).
+
+**The rule** (`src/debt.rs`: `Own`, the sale's `own`, `pay_back`). `C`, `D`: the position's
+collateral and debt in atoms when the sale begins (after C1, M1, M2, K1), taken once.
+`F = 1,000,000 + fee_ppm`.
+
+| | a long (owes quote, sells base) | a short (owes base, buys it) |
+|---|---|---|
+| a resting level at `P` is filled only if | `P * C * 1,000,000 >= D * F` | `P * D * F <= C * 1,000,000` |
+| a pool leg is the largest `dx` (within `worstPrice`, 9b, the next level, the need) with | `(Y - dy) * C * 1,000,000 >= (X + dx) * D * F` | `(Y + dy) * D * F <= (X - dx) * C * 1,000,000` |
+| the exact test after every leg (`S` given so far with fees, `D'` by M2's own arithmetic) | `D' = 0` or `(C - S) * D >= C * D'` | the same |
+
+A leg that fails the exact test is not made and the sale ends. Part sold: accepted, `stopped` as
+before (0 for a price bound, 3 where the band left pool trade undone that the price bounds
+allowed). Nothing sold: `nothing done`. A repayment so small that M2 would lower `SD` by nothing
+is left to M2's refusal `too little to repay` (so `repay-too-little` did not change).
+The cost, as the coordinator wrote it: he cannot sell collateral through `payBack` below his own
+break-even; he can bring the owed token, add collateral, or name a better price.
+
+**Thing 1: the trace, by hand** (`tests/fuzz2.rs`, `seed_155_step_1332_by_hand`; the state is the
+trace's own, reached with `RepayAnyPrice` planted up to the step). Fee 1,000 ppm; pool
+975,017,828 base and 103,251,715,839 quote (105.897); bob owes 85,703,630 quote against 849,488
+base (break-even 100.889, with the fee 100.990); `payBack(65,943,103, any price)`; a bid rests at
+99.125.
+
+| | the rule | the rule before (`RepayAnyPrice`) |
+|---|---|---|
+| pool leg | 20,572 base for 2,178,472 (the band ends it) | the same |
+| the bid at 99.125 | not touched | 643,275 base for 63,764,634 |
+| sold, fee, `stopped` | 20,572, 21, 3 | 663,847, 665, 0 |
+| owes against | 83,525,159 against 828,895 | 19,760,525 against 184,976 |
+| `C' * D` and `C * D'` | 71,039,310,388,850 >= 70,953,620,268,592 | 15,853,114,662,880 < 16,786,328,861,200 |
+| inside his line; coverable at the pool as it stands | yes; yes | no; no |
+
+(The finding's "pool leg of 21,237" was the transfer to the pool under the rule before: 20,572
+sold and the whole sale's fee of 665. Under the rule 20,593 leave his row: 20,572 and a fee of 21.)
+
+`seed_155_books_nothing` is green by the rule. `seed_155_is_red_under_any_price`: with the rule
+before planted the same stream is red at step 1332, named by the checker ("rule 15: a repayment
+left its sender weaker: bob in market 1, token 1: collateral 849488 -> 184976, debt 85703632 ->
+19760525"), one step before K6 booked.
+
+The same shape made by actions, both sides: vectors `payback-not-under-break-even` and
+`payback-short-not-over-break-even`; the long's figures typed in `tests/hand2.rs`
+(`a_repayment_sells_nothing_under_break_even`). The pool leg's bound to the atom needs a state
+set by hand (`a_repayments_pool_leg_ends_at_break_even_to_the_atom`: `dx` = 953,918 holds, one
+atom more does not): under the rules the band ends a pool leg before the break-even does, a
+position being covered long before the pool is that near its break-even.
+
+**The emulation is deleted** from `tests/fuzz2.rs`: `EX_GUARD`, the `GUARD` switch, `guarded`,
+`seed_155_holds_when_no_repayment_weakens` and `HELD_155`; and the measuring aids `EX_NOW`,
+`short_now`, `first_now` (the test at the pool as it stands is asserted now). `EX_TRACE`,
+`EX_FROM` and `EX_ALL` stay.
+
+**Thing 2: I17, never weaker by one's own action** (`check2::never_weaker`, called first in
+`check2::check_step`: every vector, stream, world and walk). Weaker: `C' * D < C * D'`, with `D`
+the debt his shares before are worth at the share price after. Every action:
+
+| action | what holds it | rule |
+|---|---|---|
+| `take` in margin mode, new debt | the creation test | M4 (9m step 5) |
+| `take` in margin mode, no new debt | inside the line after | M3 (9m step 5) |
+| `toSpot`, `withdrawMargin` | inside the line after | M3 (12) |
+| `payBack` | never weaker, by the sale's own test | 15 |
+| `toMargin`, `credit`, M2 inside any action | they add or repay: never weaker | 12, 23, M2 |
+| a cover step of the sender's own position (K1, K1b, K1c, 14) | left out: K3 to K6, with their own checks | K3 to K6 |
+| every other action | does not debit the sender's margin row | S2, I10 |
+
+No other action was found that weakens its sender with no test after: nothing stopped this part.
+Fault for the property itself: `ToSpotNoLine` (new: `toSpot` and `withdrawMargin` skip M3); the
+checker names `m-move-line` step 5 by I17 (`collateral_taken_out_past_the_line_is_named`).
+
+**The count of weakening repayments.** The streams print two counts. By the rule's reading: 0,
+asserted (the checker after every step, and the long test at its end). By the raw figures (the
+debt before the action began, so the action's own clock step's interest is counted against the
+repayment): 2 in seeds 0 to 300; the finding's 16 were counted this way. Such a repayment sold
+over its break-even; the hour's interest charged by the same action was more than the sale
+gained, and a `poke` would have charged it too. By hand, typed:
+`a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged` (30,023 repaid over
+break-even, 2,427 of interest: `C' * D` by the rule's reading 1,937,804,802,960,150 >=
+1,937,799,109,563,159; by the raw figures 1,937,793,732,272,460, lower). The emulation's guard
+used the raw figures, so it also held repayments of this kind.
+
+**Seeds 0 to 300, once** (`EX_FROM=0 EX_SEEDS=301 EX_ALL=1`, 525 s; the line as printed, the
+"weaker" count then still by the raw figures):
+
+| | the rule built, seeds 0 to 300 | the emulation (`EX_GUARD`), the other machine's 1,000 seeds at 9af1d4964a |
+|---|---|---|
+| failing seeds | none | none |
+| repayments that repaid | 2,511 | 8,220 |
+| the bound cut short (sold less than the rule before would have) | 1 | (the guard held 56 whole) |
+| the bound left nothing to sell (`nothing done`) | 14 | |
+| left weaker, the rule's reading | 0 (asserted every step) | |
+| left weaker, raw figures | 2 | 0 (the guard withheld them) |
+| borrows, cover steps | 9,718, 5,537 | 32,604, 17,848 |
+| K6 losses, steps short | 0, 0 | 0, 0 |
+
+Read against the guard: it held 56 in 1,000 seeds, about 17 in 300; here 1 + 14 are the bound's
+and 2 are repayments the guard would have held for interest alone. A held repayment mostly
+becomes `nothing done`, seldom a partial fill: in these streams a repayment that would weaken
+usually has nothing but prices under its break-even to sell into.
+
+**Thing 3: I16 at the pool as it stands** (`check2::no_default_at(m, true)`): asserted by
+default beside I16 in `check2::held_as_written` (the vectors), `World` (every held world and
+walk of `tests/adv.rs`, `tests/k2.rs`, `tests/lend.rs`) and the streams (`tests/fuzz2.rs`,
+`tests/lend.rs`). It holds everywhere it was run with rule 15 in: the 198 vectors, the whole
+suite, seeds 0 to 300. What it adds: it names the step that leaves a position short (seed 155:
+step 1332), where I16 at the average did not and K6 named the poke after (1333).
+
+**Pinned rows that moved** (`the_streams_hold_no_default`; rule 15 is in force in every row):
+
+| row | before | now |
+|---|---|---|
+| the rules before 21:00 | 487, 1,058, 21, 240,303, 22, 454, 47, 0, 0, 0 | 486, 1,058, 20, 240,303, 19, 457, 44, 0, 0, 0 |
+| part one | 487, 576, 3, 36, 1, 0, 36, 22, 28, 0 | 489, 571, 6, 41, 1, 0, 39, 22, 27, 0 |
+| the least position planted off | 493, 602, 5, 89, 0, 5, 44, 19, 21, 0 | 490, 605, 3, 89, 0, 0, 43, 20, 22, 0 |
+| the rules as they stand | 429, 222, 0, 0, 0, 0, 22, 2, 6, 252 | the same |
+| tenth steps | 427, 298, 0, 0, 0, 0, 21, 24, 6, 253 | the same |
+
+The first failure of the first row is now "erin owes 1199491 ... collateral 16073" (seed 12, step
+567). With the least position planted off K6 still books 3 times; no step is left short of dust
+by I16's measure any more, so that test asks only for K6's bookings.
+
+**Fault to red.**
+
+| fault | red in |
+|---|---|
+| `RepayAnyPrice` (new, `payback`: rule 15 as it was) | both new vectors (step 11 of the long's: the checker's "rule 15: a repayment left its sender weaker"); `seed_155_is_red_under_any_price`; the trace's step and the hand cases |
+| `EvenWithoutFee` (new, `payback`) | `payback-not-under-break-even` step 12 (the bid at 93.375 is filled) and the short's; the pool leg by hand (1,454,270 base where 953,918) |
+| `EvenGuardOff` (new, `payback`) | `payback-not-under-break-even` step 11 (the one atom is sold: 501,086,458 against 5,369,069) |
+| `ToSpotNoLine` (new, `m-move`) | `m-move-line` step 5, named by I17 |
+
+**What the text did not decide** (each built in its smallest reading; shapes at the rule):
+1. `C` and `D` are taken once, when the sale begins. So a second `payBack` in the same block can
+   fill a level the first left (the vectors' last step). Other shape: re-read after every fill.
+2. Nothing sold is `nothing done`. Other shape: accepted with nothing sold, so that K1's covers
+   and the clock step stand (as K2's `stopped` 2).
+3. No `stopped` code says "his own break-even ended the sale": it is 0, as for `worstPrice`.
+   Other shape: a code 4.
+4. A leg the exact test refuses ends the sale, also where a better level waits behind a pool leg
+   of a few atoms. Other shape: pass over that leg and go on.
+5. "Weaker" is read with the debt before at the share price after the action (the action's own
+   interest is not the repayment's doing). Other shape: the raw figures, under which a small
+   repayment after a gap would be cut by the interest its own clock step charges.
+
+**Not done.** The trace's own state is pinned in `tests/fuzz2.rs` (it needs the stream), not in
+`tests/hand2.rs`; `tests/hand2.rs` and the vectors carry the same shape made by actions. The
+1,000-seed run was not made here.
+
+**For another machine**, on the commit of this section, in `packages/user/Ex/model` of a full
+checkout (not run here):
+
+- `EX_SEEDS=1000 EX_ALL=1 cargo test --offline --locked -p ex-model --target <host> --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+  (about 30 to 35 minutes; seeds 11 to 1010). Expected: no failing seed, and one line beginning
+  `RULE 15, seeds 11..1011:` with the rule's own figures (repaid; cut short; nothing sold; weaker
+  0, and the count by the raw figures alone with its first case; borrows; cover steps; K6 losses
+  0; steps short 0), to be read against the emulation's run at 9af1d4964a.
+
+**Checks on this commit.**
+- `tools/check-rustfmt.sh`: names 7 files, all under `packages/user/Tokens`; none under
+  `packages/user/Ex`.
+- `ex-vec check`: 198 vectors, 0 failed (I16 at the pool as it stands held with it).
+- `ex-vec coverage`: 198 vectors, 34 rules and 26 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults` (once): 207 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+- Suite through the logger, every binary, note "run 5: rule 15, a repayment never weakens":
+  `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
+  runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
+  live 7, live2 3, math 10, proportion 2, vectors 5.

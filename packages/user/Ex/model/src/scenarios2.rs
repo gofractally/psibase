@@ -1982,6 +1982,48 @@ fn pay_backs() -> Vec<(String, Value)> {
             .step("bob", pay_back(1, 0, ANY_SELL))
             .done(),
     );
+    // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
+    out.push(
+        long(s2("payback-not-under-break-even", &["15", "9b", "I17"], "Rule 15, run 5 (the coordinator's word on rule 15, 19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION. `payBack` sells collateral only at a price that, with the fee, is not under the position's own break-even (debt over collateral), and after every leg `C' * D >= C * D'`, exact. Bob owes 501,086,550 quote against 5,369,071 base (his collateral is set so): break-even 93.328, with the fee of 0.1% 93.422. Carol sells into the pool to the band's edge (97.5; `stopped = 3`). Dave rests three bids: 200,000 base at 96 (over bob's break-even), 500,000 at 93.375 (over his break-even, UNDER it once the fee is counted) and 3,000,000 at 93 (under it). (1) Bob's `payBack` of ONE atom: one base atom would raise 97 quote and its fee is one more base atom, two atoms of collateral for 97 of debt where his collateral is worth 93.3 an atom: the exact test does not make the leg and nothing is sold, `nothing done` (planted: the exact test not asked: accepted, an atom weaker). (2) His `payBack` of everything: the pool leg takes the 106,485 base the band lets it (10,381,239 quote), the bid at 96 is filled whole (200,000 base, 19,200,000 quote), and the sale STOPS at the bid at 93.375: 93.375 * 5,369,071 * 1,000,000 < 501,086,555 * 1,001,000 (what he owes at that second). `stopped = 3` (the band left pool trade undone); 29,581,239 repaid, fee 307; he owes 471,505,317 against 5,062,279, and both bids under his break-even are untouched. (Planted, the break-even taken without the fee: the bid at 93.375 is taken too. Planted, the rule before, any price: all three bids are taken and he is left WEAKER, break-even 93.33 before and 93.55 after; the model's checker says so.) (3) The same `payBack` again, in the same block: his position is stronger now (break-even 93.141, with the fee 93.234), so the bid at 93.375 is over it and is filled, 500,000 base for 46,687,500; the bid at 93 is still under it and stays. The break-even is taken ONCE, when a `payBack`'s sale begins.", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
+            .then(|v| {
+                // His collateral is set so that the bid at 93.375 lies between his break-even
+                // and his break-even with the fee: `C = D * 1.0005 / 93.375`.
+                let m = v.model();
+                let pos = &m.s2.positions[&("bob".to_string(), 1)];
+                let d = m.debt(1, 1, pos.ds[1]) as u128;
+                let c = (d * 1_000_500 * 8 / (747 * 1_000_000)) as u64;
+                vec![("bob", to_spot(1, 1, pos.held[0] - c))]
+            })
+            .step("carol", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .step("dave", post(1, BUY, 200_000, p(768)))
+            .step("dave", post(1, BUY, 500_000, p(747)))
+            .step("dave", post(1, BUY, 3_000_000, p(744)))
+            .step("bob", pay_back(1, 1, ANY_SELL))
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .same()
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .done(),
+    );
+    out.push(
+        short(s2("payback-short-not-over-break-even", &["15", "9b", "I17"], "Rule 15, run 5 (the coordinator's word on rule 15), for a SHORT: the mirror of `payback-not-under-break-even`. Dave owes 5,005,001 base against 535,802,874 quote (his collateral is set so): he can buy back at 107.053 at most, with the fee at 106.946. Carol buys the pool up to the band's edge (102.5; `stopped = 3`). Alice rests three asks: 200,000 base at 104 (under his break-even), 500,000 at 107 (under it, OVER it once the fee is counted) and 3,000,000 at 107.5 (over it). (1) Dave's `payBack` of ONE base atom is taken: it costs 103 quote and a fee of 1, under the 107 his collateral holds for each atom he owes (for a short an atom of what he owes is a hundred atoms of collateral, and the fee's rounding is small beside it). (2) His `payBack` of everything: the pool sells him the 101,279 base the band lets it, the ask at 104 is taken whole, and the sale stops at the ask at 107 (`stopped = 3`): 301,279 base repaid for 31,182,119 quote and 31,183 of fee. (Planted, the break-even without the fee: the ask at 107 is taken. Planted, any price: all three asks, and he is left weaker.) (3) Again in the same block: he is stronger (107.274, with the fee 107.167), the ask at 107 is under it and is taken; the ask at 107.5 stays.", DEBT).usual().step("alice", post(1, BUY, 10_000_000, p(799))), "dave", 1_000_000_000, 5_000_000)
+            .then(|v| {
+                // The mirror: the ask at 107 lies between his break-even without the fee and with it.
+                let m = v.model();
+                let pos = &m.s2.positions[&("dave".to_string(), 1)];
+                let d = m.debt(1, 0, pos.ds[0]) as u128;
+                let c = (d * 856 * 1_000_500 / (8 * 1_000_000)) as u64;
+                vec![("dave", to_spot(1, 2, pos.held[1] - c))]
+            })
+            .step("carol", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .step("alice", post(1, SELL, 200_000, p(832)))
+            .step("alice", post(1, SELL, 500_000, p(856)))
+            .step("alice", post(1, SELL, 3_000_000, p(860)))
+            .step("dave", pay_back(1, 1, ANY_BUY))
+            .step("dave", pay_back(1, 0, ANY_BUY))
+            .same()
+            .step("dave", pay_back(1, 0, ANY_BUY))
+            .done(),
+    );
     out
 }
 

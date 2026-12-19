@@ -299,6 +299,19 @@ impl World {
             self.defaults += 1;
             self.first_default.get_or_insert((self.steps, self.now, t));
         }
+        // I16 AT THE POOL AS IT STANDS (run 5, the coordinator's word on rule 15, thing 3):
+        // beside I16, in every world that is held.
+        if self.held {
+            if let Err(t) = ex_model::check2::no_default_at(&self.m, true) {
+                panic!(
+                    "{}step {} at {} ({who} {a:?}): {t}\n{}",
+                    self.tag,
+                    self.steps,
+                    self.now,
+                    lines(&self.m)
+                );
+            }
+        }
         assert!(
             !self.held || out.more.losses.is_empty(),
             "{}step {} at {} ({who} {a:?}): K6 booked {:?}",

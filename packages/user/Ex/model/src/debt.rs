@@ -100,7 +100,7 @@ pub fn rkey(collateral: u64, ds: u128) -> u128 {
 // The line (M3), the creation test (M4), the walk (W).
 
 use crate::clock::{self, Band};
-use crate::fault::Fault;
+use crate::fault::{Fault, Faults};
 use crate::ledger::Address;
 use crate::math::*;
 use crate::model::{add, narrow, no, Data, Event, Legs, LevelKey, Model, Run, TakeResult, R};
@@ -496,6 +496,108 @@ struct SaleOpts {
     /// (The candidate of run 4, not the contract.) The average the worst
     /// price of a cover step is measured from; none: K4 as written.
     worst: Option<i64>,
+    /// Rule 15 (run 5, the coordinator's word on rule 15): the sale never
+    /// leaves the position weaker; none: a cover step's sale.
+    own: Option<Own>,
+}
+
+/// Rule 15 (run 5, the coordinator's word on rule 15, 19 Dec): "a repayment
+/// never weakens the position". The position's own figures when its
+/// `payBack`'s sale begins: collateral `C` and debt `D` in atoms, its debt
+/// shares, the market's `SD[t]` and `DS[t]`, the fee's rate.
+#[derive(Clone, Copy)]
+struct Own {
+    c: u64,
+    d: u64,
+    ds: u128,
+    sd: u64,
+    total: u128,
+    ppm: u32,
+    f: Faults,
+}
+
+impl Own {
+    /// Break-even with the fee counted, as two products: `D * (PPM + fee_ppm)`
+    /// and `C * PPM`. A price `P` (quote per base) is at or above a long's
+    /// break-even when `P * C * PPM >= D * (PPM + fee_ppm)`, at or under a
+    /// short's when `P * D * (PPM + fee_ppm) <= C * PPM`.
+    fn sides(&self) -> (W, W) {
+        // PLANTED (EvenWithoutFee): the fee is left out.
+        let fee = if self.f.has(Fault::EvenWithoutFee) {
+            0
+        } else {
+            self.ppm as u64
+        };
+        (w(self.d).mul(w(PPM + fee)), w(self.c).mul(w(PPM)))
+    }
+
+    /// A level at `p` is not under break-even (a long sells into bids; a
+    /// short buys from asks).
+    fn level(&self, sell: bool, p: Price) -> bool {
+        let (d, c) = self.sides();
+        if sell {
+            p.scaled().mul(c) >= d.shl(64)
+        } else {
+            p.scaled().mul(d) <= c.shl(64)
+        }
+    }
+
+    /// The pool's price AFTER a leg, reserves `(x, y)`, is not under break-even.
+    fn pool(&self, sell: bool, x: W, y: W) -> bool {
+        let (d, c) = self.sides();
+        if sell {
+            y.mul(c) >= x.mul(d)
+        } else {
+            y.mul(d) <= x.mul(c)
+        }
+    }
+
+    /// THE EXACT TEST, after a leg: with `gone` of the collateral given so
+    /// far (fees with it) and `raised` of the token owed, `C' * D >= C * D'`,
+    /// where `C' = C - gone` and `D'` is what M2's repayment of
+    /// `min(raised, D)` leaves owing, by M2's own arithmetic. (A repayment
+    /// that would lower `SD` by nothing is M2's own refusal, `too little to
+    /// repay`: it is left to M2.)
+    /// PLANTED (EvenGuardOff): not asked.
+    fn holds(&self, gone: u64, raised: u64) -> bool {
+        if raised >= self.d || self.f.has(Fault::EvenGuardOff) {
+            return true;
+        }
+        let (burn, drop) = repay_figures(self.ds, self.d, self.sd, self.total, raised, self.f);
+        if drop == 0 {
+            return true;
+        }
+        let after = debt_of(self.ds - burn, self.sd - drop, self.total - burn);
+        w(self.c.saturating_sub(gone)).mul(w(self.d)) >= w(self.c).mul(w(after))
+    }
+}
+
+/// M2's figures for a repayment of `r` by `ds` shares that owe `owes`: the
+/// shares burnt, and what `SD` falls by.
+fn repay_figures(ds: u128, owes: u64, sd: u64, total: u128, r: u64, f: Faults) -> (u128, u64) {
+    let burn = if r >= owes {
+        ds
+    } else if f.has(Fault::RepayBurnRoundsUp) {
+        // PLANTED: ceil.
+        w(ds)
+            .mul(w(r))
+            .div_ceil(w(owes))
+            .to_u128()
+            .expect("under ds")
+            .min(ds)
+    } else {
+        w(ds)
+            .mul(w(r))
+            .div_floor(w(owes))
+            .to_u128()
+            .expect("under ds")
+    };
+    let drop = w(burn)
+        .mul(w(sd))
+        .div_floor(w(total.max(1)))
+        .to_u64()
+        .expect("at most SD");
+    (burn, drop)
 }
 
 /// What K4's sale did.
@@ -550,28 +652,7 @@ impl Run {
         let f = self.f();
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         let owes = debt_of(*ds, d.sd, d.ds);
-        let burn = if r >= owes {
-            *ds
-        } else if f.has(Fault::RepayBurnRoundsUp) {
-            // PLANTED: ceil.
-            w(*ds)
-                .mul(w(r))
-                .div_ceil(w(owes))
-                .to_u128()
-                .expect("under ds")
-                .min(*ds)
-        } else {
-            w(*ds)
-                .mul(w(r))
-                .div_floor(w(owes))
-                .to_u128()
-                .expect("under ds")
-        };
-        let drop = w(burn)
-            .mul(w(d.sd))
-            .div_floor(w(d.ds.max(1)))
-            .to_u64()
-            .expect("at most SD");
+        let (burn, drop) = repay_figures(*ds, owes, d.sd, d.ds, r, f);
         // PLANTED (RepayForNothing): the rule before run 5.
         if own && r < owes && drop == 0 && !f.has(Fault::RepayForNothing) {
             return no("too little to repay");
@@ -1076,6 +1157,8 @@ impl Run {
                 o.limit.is_none_or(|l| within(side, p, l, f))
                     // (The candidate.) A level beyond the edge is not taken.
                     && !(o.worst.is_some() && band.beyond(!sell, p.scaled()))
+                    // Rule 15 (run 5): nor one under the position's own break-even.
+                    && o.own.is_none_or(|e| e.level(sell, p))
             });
             let pool_beats_limit = o.limit.is_none_or(|l| {
                 let (yb, xq) = (w(y).mul(w(l.base)), w(x).mul(w(l.quote)));
@@ -1107,12 +1190,26 @@ impl Run {
                     let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
                         .saturating_add(1)
                         .min(room);
-                    let free =
-                        sell_pool_leg(x, y, reach, &bounds, f, |dx, dy| band.sell(x, y, dx, dy));
+                    // Rule 15 (run 5): the pool's price after the leg is not under the
+                    // position's own break-even.
+                    let even = |dx: u64, dy: u64| {
+                        o.own
+                            .is_none_or(|e| e.pool(true, w(x).add(w(dx)), w(y - dy)))
+                    };
+                    let free = sell_pool_leg(x, y, reach, &bounds, f, |dx, dy| {
+                        band.sell(x, y, dx, dy) && even(dx, dy)
+                    });
                     let dx = free.min(afford(left));
                     let dy = sell_proceeds(x, y, dx, f);
                     if dx > 0 && dy > 0 {
                         let fe = fee(dx, ppm);
+                        // Rule 15, the exact test: a leg that would leave the position
+                        // weaker is not made, and the sale ends.
+                        if o.own.is_some_and(|e| {
+                            !e.holds(held_c - left + dx + fe, s.raised.saturating_add(dy))
+                        }) {
+                            break;
+                        }
                         let m = self.mk(mk);
                         m.x = add(m.x, dx)?;
                         m.y -= dy;
@@ -1143,14 +1240,19 @@ impl Run {
                     }
                     if o.bounded
                         && band.bounds()
-                        && free < sell_pool_leg(x, y, reach, &bounds, f, |_, _| true)
+                        && free < sell_pool_leg(x, y, reach, &bounds, f, even)
                     {
                         s.stopped = 3;
                     }
                 } else {
                     // A buy of exactly what is needed.
-                    let free =
-                        buy_pool_leg(x, y, need, bp, &bounds, f, |dx, dy| band.buy(x, y, dx, dy));
+                    let even = |dx: u64, dy: u128| {
+                        o.own
+                            .is_none_or(|e| e.pool(false, w(x - dx), w(y).add(w(dy))))
+                    };
+                    let free = buy_pool_leg(x, y, need, bp, &bounds, f, |dx, dy| {
+                        band.buy(x, y, dx, dy) && even(dx, dy)
+                    });
                     let dx = largest(free, |dx| {
                         let dy = buy_cost(x, y, dx, f);
                         dy <= u64::MAX as u128 && dy + fee(dy as u64, ppm) as u128 <= left as u128
@@ -1158,6 +1260,11 @@ impl Run {
                     if dx > 0 {
                         let dy = narrow(buy_cost(x, y, dx, f))?;
                         let fe = fee(dy, ppm);
+                        if o.own.is_some_and(|e| {
+                            !e.holds(held_c - left + dy + fe, s.raised.saturating_add(dx))
+                        }) {
+                            break;
+                        }
                         let m = self.mk(mk);
                         m.x -= dx;
                         m.y = add(m.y, dy)?;
@@ -1187,7 +1294,7 @@ impl Run {
                     }
                     if o.bounded
                         && band.bounds()
-                        && free < buy_pool_leg(x, y, need, bp, &bounds, f, |_, _| true)
+                        && free < buy_pool_leg(x, y, need, bp, &bounds, f, even)
                     {
                         s.stopped = 3;
                     }
@@ -1232,11 +1339,20 @@ impl Run {
             } else {
                 (quote_ceil(d, p).ok_or("overflow")?, d)
             };
+            let fe = fee(gives, ppm);
+            // Rule 15, the exact test (before K2 counts the leg).
+            if o.own.is_some_and(|e| {
+                !e.holds(
+                    held_c - left + gives + fe,
+                    s.raised.saturating_add(delivers),
+                )
+            }) {
+                break;
+            }
             if o.bounded && self.k2_ends2(key, g, delivers) {
                 s.stopped = 2;
                 break;
             }
-            let fe = fee(gives, ppm);
             let grown = gen
                 .acc
                 .checked_add(acc_step(gives, gen.s))
@@ -1422,6 +1538,7 @@ impl Run {
                 },
                 limit: None,
                 worst,
+                own: None,
             },
         )?;
         if worst.is_some() && s.sold == 0 && !s.out_of_collateral && p.held[c] > 0 {
@@ -1685,6 +1802,20 @@ impl Run {
         let tokens = [m.base, m.quote];
         let d = self.m.debt(mk, t, p.ds[t]);
         let target = if amount == 0 { d } else { amount.min(d) };
+        // Run 5, the coordinator's word on rule 15: a repayment never weakens the
+        // position. PLANTED (RepayAnyPrice): the rule before, any price `worstPrice` lets.
+        let own = (!self.f().has(Fault::RepayAnyPrice)).then(|| {
+            let debt = &self.m.s2.markets[&mk].debt[t];
+            Own {
+                c: p.held[c],
+                d,
+                ds: p.ds[t],
+                sd: debt.sd,
+                total: debt.ds,
+                ppm: m.fee_ppm,
+                f: self.f(),
+            }
+        });
         let s = self.sale(
             mk,
             t,
@@ -1696,6 +1827,7 @@ impl Run {
                 levels: self.m.max_levels,
                 limit: Some(limit),
                 worst: None,
+                own,
             },
         )?;
         if s.raised == 0 {

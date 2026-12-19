@@ -2328,3 +2328,266 @@ fn the_clocks_cover_keeps_its_transfers_to_the_bound() {
         "{said}"
     );
 }
+
+/// Run 5, the coordinator's word on rule 15 (19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION, by
+/// typed figures, on the vector `payback-not-under-break-even` (the shape of the long run's seed
+/// 155, step 1332: a pool leg the band cuts short, then resting bids; the trace's own state and
+/// figures are pinned in tests/fuzz2.rs, `seed_155_step_1332_by_hand`).
+///
+/// Bob owes 501,086,550 quote against `C` = 5,369,071 base; the fee is 1,000 ppm. Dave's bids:
+/// 96 (768 / 8), 93.375 (747 / 8), 93 (744 / 8). The seconds since have charged interest: when
+/// the sale of step 11 begins he owes 501,086,554, at step 12 `D` = 501,086,555.
+#[test]
+fn a_repayment_sells_nothing_under_break_even() {
+    use ex_model::vector::Trouble;
+    let name = "payback-not-under-break-even";
+    let v = run(name);
+    let bob = |m: &Model| {
+        let p = &m.s2.positions[&("bob".to_string(), 1)];
+        (m.debt(1, 1, p.ds[1]), p.held[0])
+    };
+    // What he owes when a step's sale begins: the block's clock step first (a poke of carol's).
+    let begins = |steps: usize, time: u32| {
+        let mut m = state(name, steps);
+        m.at_block(time);
+        let poke = Action::Two(ex_model::stage2::Action2::Poke { market: 1 });
+        bob(&m.step(time, "carol", &poke).unwrap().0)
+    };
+    assert_eq!(bob(&state(name, 7)), (501_086_550, 5_369_071));
+    assert_eq!(begins(11, 1011), (501_086_554, 5_369_071));
+    assert_eq!(begins(12, 1012), (501_086_555, 5_369_071));
+    let (d, c) = (501_086_555u128, 5_369_071u128);
+    // The price test, `P * C * 1,000,000 >= D * (1,000,000 + fee_ppm)`, with `P` in eighths:
+    // 96:     768 * C * 1,000,000 = 4,123,446,528,000,000 >= 8 * D * 1,001,000 = 4,012,701,132,440,000.
+    // 93.375: 747 * C * 1,000,000 = 4,010,696,037,000,000 <  4,012,701,132,440,000: NOT taken,
+    //         though it is over the bare break-even: 747 * C = 4,010,696,037 >= 8 * D = 4,008,692,440.
+    // 93:     744 * C = 3,994,588,824 < 4,008,692,440: under it.
+    assert_eq!(768 * c * 1_000_000, 4_123_446_528_000_000);
+    assert_eq!(8 * d * 1_001_000, 4_012_701_132_440_000);
+    assert_eq!(747 * c * 1_000_000, 4_010_696_037_000_000);
+    assert_eq!(
+        (747 * c, 8 * d, 744 * c),
+        (4_010_696_037, 4_008_692_440, 3_994_588_824)
+    );
+    // (1) One atom: 1 base raises 97 quote and its fee is 1 base. `(C - 2) * D >= C * (D - 97)`
+    // asks 97 * C = 520,799,887 >= 2 * 501,086,554 = 1,002,173,108. It does not hold: nothing is sold.
+    assert_eq!((97 * c, 2 * 501_086_554u128), (520_799_887, 1_002_173_108));
+    assert_eq!(refused(&v, 11), "nothing done");
+    // (2) Everything: the pool leg the band lets (106,485 base for 10,381,239), the bid at 96
+    // whole (200,000 base for 19,200,000 = 200,000 * 96); fee ceil(106,485 / 1,000) + 200 = 307.
+    let take = |v: &serde_json::Value, step: usize| {
+        let r = result(v, step);
+        ["base", "quote", "fee", "levels", "repaid", "stopped"].map(|k| num(&r[k]))
+    };
+    assert_eq!(
+        (106_485 + 200_000, 10_381_239 + 19_200_000),
+        (306_485, 29_581_239)
+    );
+    assert_eq!(take(&v, 12), [306_485, 29_581_239, 307, 1, 29_581_239, 3]);
+    // He owes 501,086,555 - 29,581,239 = 471,505,316, and one atom of M2's rounding: 471,505,317,
+    // against 5,369,071 - 306,485 - 307 = 5,062,279. `C' * D` = 5,062,279 * 501,086,555 =
+    // 2,536,639,944,558,845 >= `C * D'` = 5,369,071 * 471,505,317 = 2,531,545,523,850,507.
+    assert_eq!(bob(&state(name, 13)), (471_505_317, 5_062_279));
+    assert_eq!(5_062_279 * d, 2_536_639_944_558_845);
+    assert_eq!(c * 471_505_317, 2_531_545_523_850_507);
+    // (3) Again, in the same block: 747 * 5,062,279 * 1,000,000 = 3,781,522,413,000,000 >=
+    // 8 * 471,505,317 * 1,001,000 = 3,775,814,578,536,000: the bid at 93.375 is over his
+    // break-even now and is filled whole, 500,000 base for 46,687,500; the bid at 93 is not:
+    // 744 * 5,062,279 * 1,000,000 = 3,766,335,576,000,000.
+    assert_eq!(begins(13, 1012), (471_505_317, 5_062_279));
+    assert_eq!(747u128 * 5_062_279 * 1_000_000, 3_781_522_413_000_000);
+    assert_eq!(8u128 * 471_505_317 * 1_001_000, 3_775_814_578_536_000);
+    assert_eq!(744u128 * 5_062_279 * 1_000_000, 3_766_335_576_000_000);
+    assert_eq!(take(&v, 13), [500_000, 46_687_500, 500, 1, 46_687_500, 3]);
+    assert_eq!(bob(&state(name, 14)), (424_817_818, 4_561_779));
+
+    // PLANTED, each seen red on this vector.
+    // The rule before (any price). The one atom of (1) is sold, and the checker names it.
+    match vector::write(&file(name), Faults::one(Fault::RepayAnyPrice)) {
+        Err(Trouble::Invariant(11, t)) => assert!(
+            t.starts_with("rule 15: a repayment left its sender weaker: bob in market 1, token 1: collateral 5369071 -> 5369069"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // And in (2) all three bids are taken: he owes 145,817,819 against 1,558,778, WEAKER:
+    // 1,558,778 * 501,086,555 = 781,082,698,029,790 < 5,369,071 * 145,817,819 = 782,906,223,276,149.
+    let any = at(name, 13, Faults::one(Fault::RepayAnyPrice));
+    assert_eq!(bob(&any), (145_817_819, 1_558_778));
+    assert_eq!(1_558_778 * d, 781_082_698_029_790);
+    assert_eq!(c * 145_817_819, 782_906_223_276_149);
+    // The break-even without the fee: the bid at 93.375 is taken in (2) already.
+    let bare = at(name, 13, Faults::one(Fault::EvenWithoutFee));
+    assert_eq!(bob(&bare), (424_817_817, 4_561_779));
+    // The exact test not asked: the one atom is sold, two atoms of collateral for 97 of debt.
+    let dust = at(name, 12, Faults::one(Fault::EvenGuardOff));
+    assert_eq!(bob(&dust), (501_086_458, 5_369_069));
+}
+
+/// Rule 15's bound on a POOL leg, to the atom, on a state SET BY HAND (no action makes it: the
+/// rules cover a position long before the pool is this near its break-even). The state of
+/// `payback-not-under-break-even` before dave's bids, with the band taken off and the pool's
+/// reserves set to `X` = 1,000,000,000 base and `Y` = 93,600,000,000 quote (93.6) by hand. Bob
+/// owes `D` = 501,086,555 against `C` = 5,369,071: break-even with the fee 93.4216. He sends
+/// `payBack(400,000,000)`.
+///
+/// The leg is the largest `dx` with `(Y - dy) * C * 1,000,000 >= (X + dx) * D * 1,001,000`:
+/// `dx` = 953,918 pays `dy` = 89,201,633 and holds (502,066,115,699,107,057,000,000 >=
+/// 502,066,115,034,856,862,490,000); one atom more pays 89,201,727 and does not
+/// (502,066,115,194,414,383,000,000 < 502,066,115,536,444,504,045,000). Fee 954. He owes
+/// 411,884,923 against 4,414,199 and is not weaker; `stopped` 0, as when `worstPrice` ends a sale.
+#[test]
+fn a_repayments_pool_leg_ends_at_break_even_to_the_atom() {
+    use ex_model::stage2::Action2;
+    let by_hand = |faults: Faults| {
+        let mut m = at("payback-not-under-break-even", 8, Faults::NONE);
+        m.s2.markets.get_mut(&1).unwrap().params.speed_ppm = 0;
+        let pool = m.markets.get_mut(&1).unwrap();
+        (pool.x, pool.y) = (1_000_000_000, 93_600_000_000);
+        m.faults = faults;
+        m.at_block(1012);
+        let act = Action::Two(Action2::PayBack {
+            market: 1,
+            amount: 400_000_000,
+            worst_price: ANY_SELL,
+        });
+        let (next, out) = m.step(1012, "bob", &act).unwrap();
+        let p = &next.s2.positions[&("bob".to_string(), 1)];
+        let weaker = ex_model::check2::never_weaker(&m, "bob", &act, &next, &out).is_err();
+        (
+            (next.markets[&1].x, next.markets[&1].y),
+            (next.debt(1, 1, p.ds[1]), p.held[0]),
+            out.more.take.unwrap().stopped,
+            weaker,
+        )
+    };
+    let (c, d) = (5_369_071u128, 501_086_555u128);
+    let (x, y) = (1_000_000_000u128, 93_600_000_000u128);
+    let dy = |dx: u128| y * dx / (x + dx);
+    assert_eq!((dy(953_918), dy(953_919)), (89_201_633, 89_201_727));
+    assert_eq!(
+        (y - 89_201_633) * c * 1_000_000,
+        502_066_115_699_107_057_000_000
+    );
+    assert_eq!(
+        (x + 953_918) * d * 1_001_000,
+        502_066_115_034_856_862_490_000
+    );
+    assert_eq!(
+        (y - 89_201_727) * c * 1_000_000,
+        502_066_115_194_414_383_000_000
+    );
+    assert_eq!(
+        (x + 953_919) * d * 1_001_000,
+        502_066_115_536_444_504_045_000
+    );
+    assert_eq!(
+        by_hand(Faults::NONE),
+        (
+            (1_000_953_918, 93_510_798_367),
+            (411_884_923, 4_414_199),
+            0,
+            false
+        )
+    );
+    // Not weaker: 4,414,199 * 501,086,555 = 2,211,895,769,994,445 >= 5,369,071 * 411,884,923.
+    assert_eq!(4_414_199 * d, 2_211_895_769_994_445);
+    assert_eq!(c * 411_884_923, 2_211_439_395_416_533);
+    assert!(2_211_895_769_994_445u128 >= 2_211_439_395_416_533);
+    // PLANTED. Without the fee the leg runs on to the bare break-even: 1,454,270 base.
+    assert_eq!(
+        by_hand(Faults::one(Fault::EvenWithoutFee)).0,
+        (1_001_454_270, 93_464_077_996)
+    );
+    // The rule before: the leg raises all he asked, 4,291,846 base for 400,000,046, and he is
+    // left weaker: 1,072,933 * 501,086,555 < 5,369,071 * 101,086,510.
+    assert_eq!(
+        by_hand(Faults::one(Fault::RepayAnyPrice)),
+        (
+            (1_004_291_846, 93_199_999_954),
+            (101_086_510, 1_072_933),
+            0,
+            true
+        )
+    );
+    assert!(537_632_300_715_815u128 < 542_740_649_332_210);
+}
+
+/// I17 (run 5, the coordinator's word on rule 15, thing 2): no action leaves its sender's
+/// position weaker with no margin test passed after it. Seen red: `toSpot` with its line
+/// planted off (`ToSpotNoLine`) takes out the atom `m-move-line` refuses at its step 5, and
+/// the checker names the step by this invariant.
+#[test]
+fn collateral_taken_out_past_the_line_is_named() {
+    use ex_model::vector::Trouble;
+    assert!(vector::write(&file("m-move-line"), Faults::NONE).is_ok());
+    match vector::write(&file("m-move-line"), Faults::one(Fault::ToSpotNoLine)) {
+        Err(Trouble::Invariant(5, t)) => assert!(
+            t.starts_with("I17: ToSpot") && t.contains("left its sender weaker with no margin test passed after it: bob in market 1, token 1"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Rule 15 and the interest of the action's own clock step (run 5; why the streams count a
+/// repayment "weaker by the raw figures alone"). After `payback-not-under-break-even` bob owes
+/// 424,817,818 quote against 4,561,779 base. An hour later he sends `payBack(30,000)`. The
+/// action's clock step charges the hour's interest first, 2,427: the shares he had are worth
+/// 424,820,245. The sale: 308 base into the pool for 30,023, fee 1. He owes 424,790,221 against
+/// 4,561,470.
+/// THE RULE'S READING, the debt before at the share price after: `C' * D` = 4,561,470 *
+/// 424,820,245 = 1,937,804,802,960,150 >= `C * D'` = 4,561,779 * 424,790,221 =
+/// 1,937,799,109,563,159: not weaker, the sale was over his break-even.
+/// THE RAW FIGURES, the debt before the action began: 4,561,470 * 424,817,818 =
+/// 1,937,793,732,272,460 < 1,937,799,109,563,159: lower, by the hour's interest alone (2,427,
+/// where the sale gained about 1,300 over his break-even); a `poke` would have charged it too.
+#[test]
+fn a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged() {
+    use ex_model::model::TakeResult;
+    use ex_model::stage2::Action2;
+    let m = {
+        let mut m = at("payback-not-under-break-even", 14, Faults::NONE);
+        m.at_block(1012 + 3600);
+        m
+    };
+    let bob = |m: &Model| {
+        let p = &m.s2.positions[&("bob".to_string(), 1)];
+        (m.debt(1, 1, p.ds[1]), p.held[0])
+    };
+    let act = Action::Two(Action2::PayBack {
+        market: 1,
+        amount: 30_000,
+        worst_price: ANY_SELL,
+    });
+    let (next, out) = m.step(1012 + 3600, "bob", &act).unwrap();
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 308,
+            quote: 30_023,
+            fee: 1,
+            levels: 0
+        })
+    );
+    assert_eq!(bob(&m), (424_817_818, 4_561_779));
+    assert_eq!(bob(&next), (424_790_221, 4_561_470));
+    let debt = &next.s2.markets[&1].debt[1];
+    let had = m.s2.positions[&("bob".to_string(), 1)].ds[1];
+    assert_eq!(ex_model::debt::debt_of(had, debt.sd, debt.ds), 424_820_245);
+    assert_eq!(4_561_470u128 * 424_820_245, 1_937_804_802_960_150);
+    assert_eq!(4_561_779u128 * 424_790_221, 1_937_799_109_563_159);
+    assert_eq!(4_561_470u128 * 424_817_818, 1_937_793_732_272_460);
+    assert!(
+        1_937_804_802_960_150u128 >= 1_937_799_109_563_159
+            && 1_937_793_732_272_460u128 < 1_937_799_109_563_159
+    );
+    ex_model::check2::never_weaker(&m, "bob", &act, &next, &out).unwrap();
+    // PLANTED: with the pool's proceeds rounded up the typed figures no longer come out. (The
+    // rule before sells the same here, the pool being over his break-even; the rule's reading
+    // is seen red in `a_repayment_sells_nothing_under_break_even`.)
+    let mut bent = m.clone();
+    bent.faults = Faults::one(Fault::PoolSellRoundsUp);
+    let (bent, _) = bent.step(1012 + 3600, "bob", &act).unwrap();
+    assert_ne!(bob(&bent), (424_790_221, 4_561_470));
+}

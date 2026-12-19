@@ -259,6 +259,11 @@ faults! {
     InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
     InterestBoundExact = "interest", "C4b: the interest's bound asks I16's own test of the weakest, without the ppm more that covers the rounding of the positions beside it (the rule before 19 Dec 01:20)";
     SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
+    // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
+    RepayAnyPrice = "payback", "rule 15 as it was before run 5's word on it: `payBack` sells collateral at any price `worstPrice` lets it, under the position's own break-even too, and may leave its sender weaker";
+    EvenWithoutFee = "payback", "rule 15's break-even is taken without the fee: the pool leg of a `payBack` runs on to the bare break-even";
+    EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
+    ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }
 

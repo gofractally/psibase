@@ -1658,7 +1658,8 @@ impl Run {
                 // After it the position owes nothing or is inside its line (M3).
                 let mut after = p.clone();
                 after.held[t] -= amount;
-                if !self.m.inside_position(mk, &after) {
+                // PLANTED (ToSpotNoLine): not tested.
+                if !self.m.inside_position(mk, &after) && !self.f().has(Fault::ToSpotNoLine) {
                     return no("over the margin limit");
                 }
                 // Point 5: what is left is a position of size.

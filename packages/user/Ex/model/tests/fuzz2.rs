@@ -578,14 +578,19 @@ fn name(a: &Action) -> &'static str {
 
 #[derive(Default, PartialEq, Debug)]
 struct Seen {
-    /// A MEASURE (run 5, seed 155): steps that first left a position short AT THE POOL AS IT
-    /// STANDS while I16 (at the average) held, by the action's name; and the first.
-    short_now: BTreeMap<&'static str, u32>,
-    first_now: Option<String>,
-    /// A MEASURE: accepted `payBack`s that left their sender's own position weaker (`weakens`).
+    /// Accepted `payBack`s that left their sender's own position weaker (`weakens`). Rule 15
+    /// (run 5, the coordinator's word): NONE by the rule's reading, and the checker says so
+    /// after every step. `weak_by_interest`: those whose raw figures alone are lower, because
+    /// the action's own clock step charged more interest than the sale gained (and the first).
     weak: u32,
-    /// `EX_GUARD` (a measuring aid): `payBack`s not sent because they would weaken their sender.
-    guarded: u32,
+    weak_by_interest: u32,
+    first_by_interest: Option<String>,
+    /// Rule 15's break-even at work, measured against the rule before it (the same step sent
+    /// under the planted `RepayAnyPrice`): `payBack`s that repaid and sold LESS collateral than
+    /// the rule before would have (the bound cut them short), and `payBack`s refused `nothing
+    /// done` that the rule before would have taken (the bound left nothing to sell).
+    cut_short: u32,
+    nothing_sold: u32,
     /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
     /// interest not charged.
     cut: u32,
@@ -851,32 +856,92 @@ impl Shadow {
     }
 }
 
-thread_local! {
-    /// The measuring aid `EX_GUARD` for one test's own streams (a test runs on its own thread).
-    static GUARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// Whether `who`'s position in `market` is WEAKER in `next` than in `m`: for a token it still
+/// owes, collateral over debt is lower (`C' * D < C * D'`, exact). Collateral as I16 reads it
+/// (the margin row as it stands). Two readings of `D`, the debt before:
+/// - `.0`, THE RULE'S (rule 15, I17; written here apart from the checker): what the shares he
+///   had before are worth at the share price AFTER the action. The action's own clock step
+///   charges interest whatever he sends; that is not the repayment's doing.
+/// - `.1`, THE RAW FIGURES: what he owed before the action began (less what his row held of the
+///   token owed, which M2 repays first), the step's own interest counted against the repayment.
+fn weakens(m: &Model, next: &Model, who: &str, market: u32) -> (bool, bool) {
+    let (Some(mk), Some(p), Some(p1)) = (
+        m.markets.get(&market),
+        m.s2.positions.get(&(who.to_string(), market)),
+        next.s2.positions.get(&(who.to_string(), market)),
+    ) else {
+        return (false, false);
+    };
+    let row = Address::margin(who, market);
+    let tokens = [mk.base, mk.quote];
+    let mut weak = (false, false);
+    for t in 0..2 {
+        if p.ds[t] == 0 || p1.ds[t] == 0 {
+            continue;
+        }
+        let (c, c1) = (
+            m.ledger.balance(&row, tokens[1 - t]) as u128,
+            next.ledger.balance(&row, tokens[1 - t]) as u128,
+        );
+        let d1 = next
+            .debt(market, t, p1.ds[t])
+            .saturating_sub(next.ledger.balance(&row, tokens[t])) as u128;
+        if d1 == 0 {
+            continue;
+        }
+        let after = &next.s2.markets[&market].debt[t];
+        // ceil(ds_before * SD_after / DS_after)
+        let exact = w(p.ds[t])
+            .mul(w(after.sd))
+            .div_ceil(w(after.ds))
+            .to_u128()
+            .expect("a debt");
+        let raw = m
+            .debt(market, t, p.ds[t])
+            .saturating_sub(m.ledger.balance(&row, tokens[t])) as u128;
+        weak.0 |= c1 * exact < c * d1;
+        weak.1 |= c1 * raw < c * d1;
+    }
+    weak
 }
 
-/// Whether `who`'s position in `market` is WEAKER in `next` than in `m`: for a token it still
-/// owes, collateral over debt is lower (`C' * D < C * D'`, exact). Debt and collateral as I16
-/// reads them (M1 first: the row's own balance of the owed token repays).
-fn weakens(m: &Model, next: &Model, who: &str, market: u32) -> bool {
-    let read = |m: &Model, t: usize| -> Option<(u128, u128)> {
-        let mk = m.markets.get(&market)?;
-        let p = m.s2.positions.get(&(who.to_string(), market))?;
-        if p.ds[t] == 0 {
-            return None;
+/// A stream's clock: mostly the same block or the next second; now and then a long gap.
+fn tick(rng: &mut Rng) -> u32 {
+    match rng.below(40) {
+        0..=15 => 0,
+        16..=27 => 1,
+        28..=32 => 2 + rng.below(30) as u32,
+        33..=35 => 600,
+        36..=37 => 3600,
+        38 => 86_400,
+        _ => {
+            if rng.below(6) == 0 {
+                31_536_000
+            } else {
+                7 * 86_400
+            }
         }
-        let row = Address::margin(who, market);
-        let tokens = [mk.base, mk.quote];
-        let d = m
-            .debt(market, t, p.ds[t])
-            .saturating_sub(m.ledger.balance(&row, tokens[t]));
-        Some((m.ledger.balance(&row, tokens[1 - t]) as u128, d as u128))
-    };
-    (0..2).any(|t| match (read(m, t), read(next, t)) {
-        (Some((c, d)), Some((c1, d1))) => d1 > 0 && c1 * d < c * d1,
-        _ => false,
-    })
+    }
+}
+
+/// The state a stream reaches BEFORE its step `at` (the block's time set), the time, and the
+/// step itself: the stream's own clock, actions and model, nothing checked.
+fn before_step(seed: u64, flavour: usize, at: u32, faults: Faults) -> (Model, u32, String, Action) {
+    let mut rng = Rng(seed ^ (flavour as u64) << 32);
+    let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
+    let mut now = 1000u32;
+    for i in 0.. {
+        now = now.saturating_add(tick(&mut rng)).min(4_000_000_000);
+        m.at_block(now);
+        let (who, act) = action(&mut rng, &m, flavour);
+        if i == at {
+            return (m, now, who.to_string(), act);
+        }
+        if let Ok((next, _)) = m.step(now, who, &act) {
+            m = next;
+        }
+    }
+    unreachable!()
 }
 
 /// Runs `steps` random actions; the first invariant that fails, with its step.
@@ -934,28 +999,11 @@ fn stream_under(
     let mut shadow = Shadow::default();
     let mut pictures = vec![(Picture::read(&m), Picture2::read(&m))];
     let mut now = 1000u32;
-    let guard = GUARD.with(|g| g.get()) || std::env::var("EX_GUARD").is_ok();
-    let mut short_before = false;
     for i in 0..steps {
         if i == steps / 2 {
             pictures.push((Picture::read(&m), Picture2::read(&m)));
         }
-        // The clock: mostly the same block or the next second; now and then a long gap.
-        let gap = match rng.below(40) {
-            0..=15 => 0,
-            16..=27 => 1,
-            28..=32 => 2 + rng.below(30) as u32,
-            33..=35 => 600,
-            36..=37 => 3600,
-            38 => 86_400,
-            _ => {
-                if rng.below(6) == 0 {
-                    31_536_000
-                } else {
-                    7 * 86_400
-                }
-            }
-        };
+        let gap = tick(&mut rng);
         now = now.saturating_add(gap).min(4_000_000_000);
         if gap == 0 {
             seen.same_block += 1;
@@ -1019,21 +1067,35 @@ fn stream_under(
                 Err(t) => eprintln!("  -> refused {t}"),
             }
         }
-        // MEASURING AID (run 5, 19 Dec, seed 155; no rule is built): with `EX_GUARD` set, a
-        // `payBack` that would leave its sender's own position WEAKER (collateral over debt
-        // lower than before) is not sent, as if rule 15 refused it. For the measure of what
-        // the candidate mend of rule 15 closes and what it stops.
-        if guard {
-            if let Action::Two(Action2::PayBack { market, .. }) = &act {
-                if let Ok((next, _)) = m.step(now, who, &act) {
-                    if weakens(&m, &next, who, *market) {
-                        seen.guarded += 1;
-                        continue;
-                    }
+        // Rule 15's break-even, measured (run 5): what the SAME `payBack` does under the rule
+        // before (planted `RepayAnyPrice`), beside what it does under the rules.
+        let sold = |r: &Result<(Model, Outcome), String>| match r {
+            Ok((_, out)) => match (&act, &out.result) {
+                (Action::Two(Action2::PayBack { .. }), Answer::Take(r)) => Some((r.base, r.quote)),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let stepped = m.step(now, who, &act);
+        if matches!(act, Action::Two(Action2::PayBack { .. })) && faults == Faults::NONE {
+            let mut twin = m.clone();
+            twin.faults = Faults::one(Fault::RepayAnyPrice);
+            match (sold(&stepped), sold(&twin.step(now, who, &act))) {
+                (Some(a), Some(b)) if a != b && a != (0, 0) => seen.cut_short += 1,
+                (Some((0, 0)), Some(b)) if b != (0, 0) => seen.nothing_sold += 1,
+                (None, Some(b)) if b != (0, 0) => {
+                    // Only the refusal for nothing sold is the bound's.
+                    assert_eq!(
+                        stepped.as_ref().err().map(String::as_str),
+                        Some("nothing done"),
+                        "seed {seed}, step {i}"
+                    );
+                    seen.nothing_sold += 1
                 }
+                _ => {}
             }
         }
-        match m.step(now, who, &act) {
+        match stepped {
             Ok((next, out)) => {
                 if !shadow_only {
                     check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
@@ -1065,18 +1127,32 @@ fn stream_under(
                         return Err(said(format!("K6 booked a loss: {l:?}")));
                     }
                     ex_model::check2::no_default(&next).map_err(&said)?;
-                    let short = ex_model::check2::no_default_at(&next, true);
-                    if let (Err(t), false) = (&short, short_before) {
-                        *seen.short_now.entry(name(&act)).or_default() += 1;
-                        if std::env::var("EX_NOW").is_ok() {
-                            eprintln!("SHORT-NOW {}", said(t.clone()));
-                        }
-                        seen.first_now.get_or_insert(said(t.clone()));
-                    }
-                    short_before = short.is_err();
+                    // I16 AT THE POOL AS IT STANDS (run 5, the coordinator's word on rule
+                    // 15, thing 3): asserted beside I16. It names the step that leaves a
+                    // position short, not the poke after it.
+                    ex_model::check2::no_default_at(&next, true).map_err(&said)?;
                 }
                 if let Action::Two(Action2::PayBack { market, .. }) = &act {
-                    seen.weak += weakens(&m, &next, who, *market) as u32;
+                    let (exact, raw) = weakens(&m, &next, who, *market);
+                    seen.weak += exact as u32;
+                    if raw && !exact {
+                        seen.weak_by_interest += 1;
+                        seen.first_by_interest.get_or_insert_with(|| {
+                            let figures = |m: &Model| {
+                                let p = &m.s2.positions[&(who.to_string(), *market)];
+                                (
+                                    p.held,
+                                    [0, 1].map(|t| m.debt(*market, t, p.ds[t])),
+                                    m.s2.markets[market].debt.clone().map(|d| (d.sd, d.ds)),
+                                )
+                            };
+                            said(format!(
+                                "held, owed, (SD, DS) before {:?} and after {:?}",
+                                figures(&m),
+                                figures(&next)
+                            ))
+                        });
+                    }
                 }
                 // I16 (run 5), measured: K6's losses by size, and the positions the state
                 // after the step could not cover in full, by their collateral in atoms.
@@ -1242,12 +1318,13 @@ fn part_one() -> Faults {
 #[test]
 fn the_streams_hold_no_default() {
     // Before 21:00 (run 5, 22:30: the streams' amounts are of size now, and the clock's K1,
-    // the interest bound and the slice's limit are in force in every row): K6 books 21
-    // times, the most 240,303; 22 steps leave a position of 10,000 atoms of collateral or
-    // more that cannot be covered in full. The first, pinned.
+    // the interest bound and the slice's limit are in force in every row; 19 Dec: and rule
+    // 15's "a repayment never weakens", which re-pinned the rows that plant something off):
+    // K6 books 20 times, the most 240,303; 19 steps leave a position of 10,000 atoms of
+    // collateral or more that cannot be covered in full. The first, pinned.
     let (written, first) = held_streams(true, Faults::NONE);
     println!("streams before 21:00: {written:?}; first: {first:?}");
-    // Part one: one such step (what the cover ahead closes), and K6 books 3 times, 36 atoms
+    // Part one: one such step (what the cover ahead closes), and K6 books 6 times, 41 atoms
     // at most.
     let (one, none) = held_streams(false, part_one());
     println!("streams under part one: {one:?}");
@@ -1268,7 +1345,7 @@ fn the_streams_hold_no_default() {
     assert_eq!(written, WRITTEN);
     let first = first.expect("a first failure");
     assert!(
-        first.contains("erin owes 1195312 of token 1 of market 2 with collateral 16010")
+        first.contains("erin owes 1199491 of token 1 of market 2 with collateral 16073")
             && first.contains("seed 12, flavour 5, step 567"),
         "{first}"
     );
@@ -1276,20 +1353,26 @@ fn the_streams_hold_no_default() {
     assert_eq!(none.is_some(), one[4] > 0);
     assert_eq!(one, PART_ONE);
     assert_eq!(held, THE_RULES);
-    // Seen red: without the least position five steps leave dust short and K6 books 5 times.
+    // Seen red: without the least position K6 books 3 times (dust, 89 atoms at most). (Until
+    // rule 15's "a repayment never weakens", 19 Dec, five steps also left dust short by I16's
+    // measure and K6 booked 5 times; none is left short now.)
     assert_eq!(dusty, LEAST_OFF);
-    assert!(dusty[5] > 0 && dusty[2] > 0, "{dusty:?}");
+    assert!(dusty[2] > 0, "{dusty:?}");
     // (Part two: with the least position and the cover ahead in force, tenth steps book
     // nothing in these streams any more; they end 24 takes before their first leg where the
     // least cover ends 2. K3's least cover is held red by its own vectors and reports.)
     assert_eq!(tenth, TENTH);
 }
-const WRITTEN: [u64; 10] = [487, 1_058, 21, 240_303, 22, 454, 47, 0, 0, 0];
-const PART_ONE: [u64; 10] = [487, 576, 3, 36, 1, 0, 36, 22, 28, 0];
+// 19 Dec, rule 15 (a repayment never weakens) in force in every row: the three rows that
+// plant something off were [487, 1_058, 21, 240_303, 22, 454, 47, 0, 0, 0],
+// [487, 576, 3, 36, 1, 0, 36, 22, 28, 0] and [493, 602, 5, 89, 0, 5, 44, 19, 21, 0]; the
+// rules as they stand and the tenth steps did not move.
+const WRITTEN: [u64; 10] = [486, 1_058, 20, 240_303, 19, 457, 44, 0, 0, 0];
+const PART_ONE: [u64; 10] = [489, 571, 6, 41, 1, 0, 39, 22, 27, 0];
 // 19 Dec (a cover made ahead pays the pool, K1b (b)): 222 cover steps, 22 of a whole debt,
 // where 223 and 23 while the sender was paid; nothing short, nothing booked, as before.
 const THE_RULES: [u64; 10] = [429, 222, 0, 0, 0, 0, 22, 2, 6, 252];
-const LEAST_OFF: [u64; 10] = [493, 602, 5, 89, 0, 5, 44, 19, 21, 0];
+const LEAST_OFF: [u64; 10] = [490, 605, 3, 89, 0, 0, 43, 20, 22, 0];
 const TENTH: [u64; 10] = [427, 298, 0, 0, 0, 0, 21, 24, 6, 253];
 
 /// THE LONG RUN of `the_streams_hold_no_default`, for another machine (not part of the suite):
@@ -1312,20 +1395,19 @@ fn the_streams_hold_no_default_long() {
         .unwrap_or(11);
     let all = std::env::var("EX_ALL").is_ok();
     let mut row = [0u64; 10];
-    let (mut failed, mut guarded) = (vec![], 0u32);
-    let (mut weak, mut paid, mut short) = (0u32, 0u32, BTreeMap::<&'static str, u32>::new());
+    let mut failed = vec![];
+    let (mut weak, mut paid) = (0u32, 0u32);
+    let (mut by_interest, mut first_by_interest) = (0u32, None);
+    let (mut cut_short, mut nothing_sold) = (0u32, 0u32);
     for seed in from..from + seeds {
         match stream_under(seed, 5, STEPS, Faults::NONE, false, false) {
             Ok(seen) => {
-                guarded += seen.guarded;
+                cut_short += seen.cut_short;
+                nothing_sold += seen.nothing_sold;
                 weak += seen.weak;
+                by_interest += seen.weak_by_interest;
+                first_by_interest = first_by_interest.or(seen.first_by_interest.clone());
                 paid += seen.paid_back;
-                for (k, v) in &seen.short_now {
-                    *short.entry(*k).or_default() += v;
-                }
-                if let Some(t) = seen.first_now.as_ref().filter(|_| all) {
-                    println!("SHORT AT THE POOL seed {seed}: {t}");
-                }
                 tally(&mut row, &seen)
             }
             Err(t) if all => {
@@ -1335,11 +1417,17 @@ fn the_streams_hold_no_default_long() {
             Err(t) => panic!("{t}"),
         }
     }
+    // THE BUILT RULE'S OWN FIGURES (rule 15, run 5), one line, to be read against the other
+    // machine's run of the emulation (`EX_GUARD`, commit 9af1d4964a: 56 held, 8,220 repaid, 0
+    // weaker, 32,604 borrows, 17,848 cover steps, 0 losses, 0 steps short, no failing seed).
     println!(
-        "failing seeds of {from}..{}: {failed:?}; payBacks the guard held: {guarded}",
-        from + seeds
+        "RULE 15, seeds {from}..{}: failing seeds {failed:?}; in the seeds that passed: payBacks that repaid {paid}; of them the break-even bound cut short {cut_short}; payBacks it left with nothing sold (`nothing done`) {nothing_sold}; left their sender weaker {weak} (and {by_interest} more by the raw figures alone: the action's own clock step charged more interest than the sale gained); borrows {}; cover steps {}; K6 losses {}; steps short {} and of dust {} (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)",
+        from + seeds, row[0], row[1], row[2], row[4], row[5]
     );
-    println!("in the seeds that passed: payBacks that repaid {paid}, of them left their sender weaker {weak}; steps that first left a position short at the pool as it stands (I16 at the average holding), by action: {short:?}");
+    if let Some(t) = first_by_interest {
+        println!("the first of those by the raw figures alone: {t}");
+    }
+    assert_eq!(weak, 0, "rule 15: a repayment left its sender weaker");
     assert!(
         failed.is_empty(),
         "{} seeds failed: {failed:?}",
@@ -1357,27 +1445,135 @@ fn seed_155_books_nothing() {
     stream_under(155, 5, STEPS, Faults::NONE, false, false).unwrap_or_else(|t| panic!("{t}"));
 }
 
-/// THE SAME SEED WITH THE CANDIDATE MEND OF RULE 15 EMULATED IN THE TEST (no rule is built; the
-/// mend waits for the coordinator): a `payBack` that would leave its sender's own position
-/// weaker (collateral over debt lower than before) is not sent. The stream then runs its 1,500
-/// steps with "no default" kept and nothing booked. A MEASURE of what the candidate closes
-/// and stops, not a test of a rule: when rule 15 is mended this test goes and
-/// `seed_155_books_nothing` is green by the rule itself.
+/// The same seed under rule 15 as it was (planted `RepayAnyPrice`): the checker names the
+/// repayment that left its sender weaker, at its own step, one step before K6 booked.
 #[test]
-fn seed_155_holds_when_no_repayment_weakens() {
-    GUARD.with(|g| g.set(true));
-    let seen = stream_under(155, 5, STEPS, Faults::NONE, false, false);
-    GUARD.with(|g| g.set(false));
-    let seen = seen.unwrap_or_else(|t| panic!("{t}"));
-    println!(
-        "seed 155 with no weakening repayment sent: {} held, {} repaid, {} left weaker, short at the pool {:?}",
-        seen.guarded, seen.paid_back, seen.weak, seen.short_now
+fn seed_155_is_red_under_any_price() {
+    let t = fuzz(155, 5, STEPS, Faults::one(Fault::RepayAnyPrice))
+        .err()
+        .expect("the rule before run 5's word on rule 15");
+    println!("{t}");
+    assert!(
+        t.contains("rule 15: a repayment left its sender weaker") && t.contains("step 1332"),
+        "{t}"
     );
-    assert_eq!((seen.guarded, seen.weak), HELD_155);
-    assert!(seen.short_now.is_empty(), "{:?}", seen.first_now);
 }
-// One repayment is held (step 1332's); none of the five that repay leaves its sender weaker.
-const HELD_155: (u32, u32) = (1, 0);
+
+/// RULE 15 BY HAND, FROM THE LONG RUN'S TRACE (run 5, the coordinator's word on rule 15): step
+/// 1332 of seed 155, on the state the rule before reaches (the trace's own; planted
+/// `RepayAnyPrice` up to the step), sent under the rule and under the rule before.
+///
+/// Market 1, fee 1,000 ppm. The pool holds 975,017,828 base and 103,251,715,839 quote (105.897).
+/// Bob owes `D` = 85,703,630 quote against `C` = 849,488 base: break-even 100.889, with the fee
+/// 100.990. He sends `payBack(65,943,103, any price)`. A bid rests at 99.125 (793 / 8).
+///
+/// THE RULE. The pool is over his break-even, so the pool leg is made: the band (9b) lets the
+/// pool take 20,572 base, for 2,178,472 quote (105.89 a base); the fee is 21 base, so 20,593
+/// leave his row. The bid at 99.125 is under his break-even with the fee
+/// (99.125 * 849,488 * 1,000,000 = 84,205,498,000,000 < 85,703,630 * 1,001,000 =
+/// 85,789,333,630,000) and is NOT taken; it stays as it was. `stopped` = 3. He then owes
+/// 83,525,159 (85,703,630 - 2,178,472, and one atom of M2's rounding) against 828,895:
+/// `C' * D` = 828,895 * 85,703,630 = 71,039,310,388,850 >= `C * D'` = 849,488 * 83,525,159 =
+/// 70,953,620,268,592: not weaker. He is inside his line, and could be covered in full at the
+/// pool as it stands.
+///
+/// THE RULE BEFORE (planted). The same pool leg, then 643,275 base to the bid at 99.125 for
+/// 63,764,634 quote: 663,847 base sold, 665 of fee. He owes 19,760,525 against 184,976:
+/// 184,976 * 85,703,630 = 15,853,114,662,880 < 849,488 * 19,760,525 = 16,786,328,861,200:
+/// WEAKER (break-even 106.83 where it was 100.89), outside his line, and short at the pool
+/// as it stands; the next step's cover then books the loss the long run found.
+#[test]
+fn seed_155_step_1332_by_hand() {
+    use ex_model::check2::{never_weaker, no_default_at};
+    use ex_model::model::TakeResult;
+    use ex_model::stage2::TakeMore;
+    let (mut m, now, who, act) = before_step(155, 5, 1332, Faults::one(Fault::RepayAnyPrice));
+    assert_eq!(who, "bob");
+    assert_eq!(
+        act,
+        Action::Two(Action2::PayBack {
+            market: 1,
+            amount: 65_943_103,
+            worst_price: Ratio {
+                quote: 1,
+                base: u64::MAX
+            }
+        })
+    );
+    let key = ("bob".to_string(), 1);
+    let figures = |m: &Model| {
+        let p = &m.s2.positions[&key];
+        (m.debt(1, 1, p.ds[1]), p.held)
+    };
+    let bid = (
+        1,
+        ex_model::math::BID,
+        ex_model::Price { m: 793, x: -3 }.rank(),
+    );
+    assert_eq!(
+        (m.markets[&1].x, m.markets[&1].y, m.markets[&1].fee_ppm),
+        (975_017_828, 103_251_715_839, 1_000)
+    );
+    assert_eq!(figures(&m), (85_703_630, [849_488, 0]));
+    // The rule.
+    m.faults = Faults::NONE;
+    let (next, out) = m.step(now, &who, &act).expect("accepted");
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 20_572,
+            quote: 2_178_472,
+            fee: 21,
+            levels: 0
+        })
+    );
+    assert_eq!(
+        out.more.take,
+        Some(TakeMore {
+            borrowed: 0,
+            repaid: 2_178_472,
+            covers: 0,
+            stopped: 3
+        })
+    );
+    assert_eq!(figures(&next), (83_525_159, [828_895, 0]));
+    assert_eq!(
+        out.transfers.iter().map(|t| t.amount).collect::<Vec<_>>(),
+        [20_593]
+    );
+    assert_eq!(
+        next.levels[&bid], m.levels[&bid],
+        "the bid at 99.125 is not touched"
+    );
+    assert!(next.inside_position(1, &next.s2.positions[&key]));
+    never_weaker(&m, &who, &act, &next, &out).unwrap();
+    no_default_at(&next, true).unwrap();
+    // The rule before, planted.
+    m.faults = Faults::one(Fault::RepayAnyPrice);
+    let (next, out) = m.step(now, &who, &act).expect("accepted");
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 663_847,
+            quote: 65_943_106,
+            fee: 665,
+            levels: 1
+        })
+    );
+    assert_eq!(figures(&next), (19_760_525, [184_976, 0]));
+    assert_eq!(
+        out.transfers.iter().map(|t| t.amount).collect::<Vec<_>>(),
+        [63_764_634, 643_275, 21_237]
+    );
+    assert!(!next.inside_position(1, &next.s2.positions[&key]));
+    let weaker = never_weaker(&m, &who, &act, &next, &out).unwrap_err();
+    assert!(
+        weaker.contains("rule 15: a repayment left its sender weaker")
+            && weaker.contains("collateral 849488 -> 184976"),
+        "{weaker}"
+    );
+    assert!(no_default_at(&next, true).is_err());
+}
 
 #[test]
 fn the_streams_keep_every_invariant() {
