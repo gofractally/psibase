@@ -8,7 +8,7 @@ use common::{num, refused, result, row, run, state, t, transfers};
 use ex_model::check::{check_invariants, check_state};
 use ex_model::fault::{Fault, Faults};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::{Address, Ratio};
+use ex_model::{Address, Event, Pair, Ratio};
 use serde_json::Value;
 
 fn pool(v: &Value) -> [u128; 5] {
@@ -334,4 +334,106 @@ fn a_refused_action_changes_nothing() {
     // And an accepted one answers as typed.
     let (_, out) = m.step(2000, "bob", &Action::Claim { order: 2 }).unwrap();
     assert!(matches!(out.result, Answer::None));
+}
+
+/// Rule 4b on the pinned pool. After the pinned leg the pool's rows hold
+/// 999,375,586 base and 100,062,480,414 + 62,481 (the pot) = 100,062,542,895
+/// quote.
+/// 1,000,000 base: 1,000,000 * 100,062,542,895 / 999,375,586 = 100,125,062.39,
+/// so 100,125,063 (rounded down it is ...062; on the reserves alone, without
+/// the pot, it is 100,125,000 exactly, the pinned price).
+/// 100,000,000 quote: 100,000,000 * 999,375,586 / 100,062,542,895 =
+/// 998,750.94, so 998,751 (without the pot: 998,752).
+#[test]
+fn the_read_in_proportion_on_the_pinned_pool() {
+    let m = state("pool-leg-pinned", 2);
+    assert_eq!([m.ledger.balance(&Address::pool(1), 1), m.ledger.balance(&Address::pool(1), 2)], [999_375_586, 100_062_542_895]);
+    assert_eq!(m.in_proportion(1, 1, 1_000_000), Ok(100_125_063));
+    assert_eq!(m.in_proportion(1, 2, 100_000_000), Ok(998_751));
+    // One atom of the cheaper token asks for one atom of the dearer: the
+    // least whole amount. One atom of the dearer: 100.125..., so 101.
+    assert_eq!(m.in_proportion(1, 2, 1), Ok(1));
+    assert_eq!(m.in_proportion(1, 1, 1), Ok(101));
+    // The refusals, in their order.
+    for (market, token, amount, text) in [(2, 1, 5, "no market"), (2, 9, 0, "no market"), (1, 3, 0, "not this market's token"), (1, 9, 5, "not this market's token"), (1, 1, 0, "zero amount"), (1, 2, 0, "zero amount"), (1, 1, u64::MAX, "overflow")] {
+        assert_eq!(m.in_proportion(market, token, amount), Err(text.to_string()), "inProportion({market}, {token}, {amount})");
+    }
+    // The end of the u64: 184,237,029,512,635,896 base is the most whose
+    // answer fits (floor((2^64 - 1) * 999,375,586 / 100,062,542,895)); one
+    // atom more is `overflow`. 2^64 - 1 quote is answered, rounded up.
+    assert_eq!(m.in_proportion(1, 1, 184_237_029_512_635_896), Ok(18_446_744_073_709_551_564));
+    assert_eq!(m.in_proportion(1, 1, 184_237_029_512_635_897), Err("overflow".to_string()));
+    assert_eq!(m.in_proportion(1, 2, u64::MAX), Ok(184_237_029_512_635_897));
+    // As an action it is a read: the state is the same, nothing is sent or said.
+    let (next, out) = m.step(2000, "erin", &Action::InProportion { market: 1, token: 1, amount: 1_000_000 }).unwrap();
+    assert!(next == m && out.transfers.is_empty() && out.events.is_empty());
+    assert!(matches!(out.result, Answer::Amount(100_125_063)));
+}
+
+/// Rule 4b between atoms of very different worth (`proportion-far-apart`):
+/// 4,000,000,000 base atoms and 90,000 quote atoms. One quote atom is
+/// 44,444.4 base atoms: 44,445. One base atom is 0.0000225 quote atoms: 1.
+/// With pots of 150,000 base and 7 quote after a buy of 100,000,000 (2,308
+/// quote paid, fee 7) and a sale of 50,000,000 (1,168 quote received, fee
+/// 150,000 base): rows 3,950,150,000 and 91,147; one quote atom is
+/// 43,338.2: 43,339.
+#[test]
+fn the_read_in_proportion_far_apart() {
+    let v = run("proportion-far-apart");
+    assert_eq!([result(&v, 1), result(&v, 2)], ["1", "44445"]);
+    let m = state("proportion-far-apart", 5);
+    assert_eq!([m.ledger.balance(&Address::pool(1), 1), m.ledger.balance(&Address::pool(1), 2)], [3_950_150_000, 91_147]);
+    assert_eq!([m.markets[&1].fx, m.markets[&1].fy], [150_000, 7]);
+    assert_eq!([result(&v, 5), result(&v, 6)], ["1", "43339"]);
+    // One atom of each is in proportion and buys no whole share: each row
+    // is paid in two parts, each rounded up, and the pots hold something.
+    assert_eq!(refused(&v, 7), "too few shares");
+    // 7 quote atoms: 7 * 3,950,150,000 / 91,147 = 303,367.6: 303,368.
+    assert_eq!(result(&v, 8), "303368");
+    let r = result(&v, 9);
+    assert_eq!([num(&r["sold"]["base"]), num(&r["sold"]["quote"]), num(&r["bought"]["base"]), num(&r["bought"]["quote"]), num(&r["fee"]), num(&r["levels"])], [0; 6]);
+    // 263,331 shares of 4,000,000,000: 6 quote atoms of the reserve and 1
+    // of the pot (7 * 263,331 / 4,000,000,000 rounded up); 260,040 + 10
+    // base. What comes back, 43,318 base atoms, is under one quote atom's
+    // worth (43,339).
+    assert_eq!([num(&r["shares"]), num(&r["paidIn"]["base"]), num(&r["paidIn"]["quote"]), num(&r["returned"]["base"]), num(&r["returned"]["quote"])], [263_331, 260_050, 7, 43_318, 0]);
+}
+
+/// WHICH SIDE rule 4 finds in excess, seen on the real entry
+/// (`proportion-at-a-level`, before its last four steps): the pool's rows
+/// hold 1,002,628,090 base and 100,137,505,726 quote, and the best bid, 51
+/// quote at 99.875, cannot buy an atom. Rule 4 closes such a bid exactly
+/// when it finds BASE in excess, so the bid tells.
+///
+/// From the base side, 1,000,000: the answer is 99,875,026
+/// (1,000,000 * 100,137,505,726 = 100,137,505,726,000,000 lies between
+/// 99,875,025 and 99,875,026 times 1,002,628,090, that is
+/// 100,137,505,554,452,250 and 100,137,506,557,080,340). With it base is
+/// not in excess: the bid stays. With one atom less it is: the bid goes.
+/// From the quote side, 100,000,000: the answer is 1,001,252
+/// (100,262,809,000,000,000 between 1,001,251 and 1,001,252 times
+/// 100,137,505,726). With it QUOTE is not in excess and base is over by
+/// under an atom: the bid goes. With one atom less quote is in excess: the
+/// bid stays. None of the four makes a leg.
+#[test]
+fn which_side_rule_4_finds_in_excess() {
+    let m = state("proportion-at-a-level", 13);
+    assert_eq!([m.ledger.balance(&Address::pool(1), 1), m.ledger.balance(&Address::pool(1), 2)], [1_002_628_090, 100_137_505_726]);
+    assert_eq!(m.ledger.balance(&Address::level(1, 0, ex_model::Price { m: 799, x: -3 }.rank()), 2), 51);
+    assert_eq!(m.in_proportion(1, 1, 1_000_000), Ok(99_875_026));
+    assert_eq!(m.in_proportion(1, 2, 100_000_000), Ok(1_001_252));
+    for (base, quote, bid_closed) in [(1_000_000, 99_875_026, false), (1_000_000, 99_875_025, true), (1_001_252, 100_000_000, true), (1_001_251, 100_000_000, false)] {
+        let act = Action::EnterPool { market: 1, base, quote, at_least: 0 };
+        let (next, out) = m.step(2000, "dave", &act).unwrap();
+        check_invariants(&m, "dave", &act, &next, &out).unwrap();
+        let Answer::Enter(r) = &out.result else { panic!("{:?}", out.result) };
+        assert_eq!((r.sold, r.bought, r.fee, r.levels), (Pair::default(), Pair::default(), 0, 0), "({base}, {quote})");
+        assert!(!out.events.iter().any(|e| matches!(e, Event::Traded { .. })), "({base}, {quote})");
+        let closed: Vec<_> = out.events.iter().filter(|e| matches!(e, Event::LevelChanged { .. })).collect();
+        if bid_closed {
+            assert!(matches!(closed[..], [Event::LevelChanged { market: 1, side: 0, m: 799, x: -3, r: 51, open: false, .. }]), "({base}, {quote}): {closed:?}");
+        } else {
+            assert!(closed.is_empty(), "({base}, {quote}): {closed:?}");
+        }
+    }
 }

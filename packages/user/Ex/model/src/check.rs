@@ -131,6 +131,10 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
             return fail(format!("S1: {a} token {token} fell in an action of {sender}"));
         }
     }
+    // Rule 4b is a read: nothing changes, nothing is sent, nothing is said.
+    if matches!(action, Action::InProportion { .. }) && (before != after || !out.transfers.is_empty() || !out.events.is_empty()) {
+        return fail("4b: a read changed something, sent a transfer or an event".into());
+    }
     // I6: no row of another market changes.
     let mut touched = BTreeSet::new();
     for (id, mk) in &after.markets {

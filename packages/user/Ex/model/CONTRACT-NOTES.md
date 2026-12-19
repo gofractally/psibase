@@ -307,3 +307,60 @@ order (32). One `poolChanged` if any sweep reached the fee pot (1). `balanceChan
 market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10. List 13 (iii)
 does not raise it: a swept closed generation now sends the one event an open one already sent.
 Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.
+
+## Rule 4b: the read `inProportion` (2026-12-19; numbered and worded in this tree)
+
+`actions.md` has no such rule. Another service enters a pool with both tokens "at the market's
+own ratio" in one transaction and must know the second amount before it pays in; rule 4 takes
+any proportion and SELLS an excess. The number 4b is this tree's (14 to 23 are stage 2's; 7b is
+the precedent), and so is the one new text, `not this market's token`, which is the text stage
+2's margin actions already refuse a token with.
+
+**`inProportion(market, token, amount) -> u64`**, by anybody, holding nothing:
+
+1. `no market`.
+2. `token` is neither the market's base nor its quote: `not this market's token`.
+3. `amount = 0`: `zero amount`.
+4. `G` and `O`: what the pool's ROWS hold of `token` and of the other token, reserve plus fee
+   pot (`Market::totals`, the one measure rule 4's conversion uses). The answer is
+   `ceil(amount * O / G)`, in 512 bits; `overflow` when it does not fit a u64.
+
+Nothing is written, sent or said (`check_step`: the state after it is the state before it).
+
+**What the answer is.** The least `other` with `amount * O <= other * G`: rule 4's first test
+read from the other side, "the GIVEN token is not in excess". The two are in proportion
+exactly, or the other token is over by less than one of its atoms.
+
+**No leg, whatever the book holds.** Rule 4 converts whole atoms of the token in excess and
+never past the proportion (`more` in `Run::enter`). With `E = other * G - amount * O < G`, a
+leg that gives up `s >= 1` atoms of the other token needs `E >= s * G` and more: none fits. So
+`enterPool(amount, answer)` (in the market's order) has `sold`, `bought`, `fee` and `levels`
+0, sends no `traded`, and its three transfers name no trade.
+
+**"The least amount that makes no leg" is NOT the rule, and would be no rule.** With one atom
+less the given token is in excess by at most what one atom of the other is worth; a leg must
+take in at least one whole atom of the other (a leg that is paid nothing is not made: the
+pool's `dy > 0`, a level's H2), which needs more than that excess. So one atom less makes no leg either, and
+"no leg" holds over a range of amounts whose lower end follows no formula. "Not in excess" is
+the statement rule 4 itself tests, and it has one answer.
+
+**What rule 4 does with the answer besides.** When `token` is the QUOTE and the answer is not
+exact, BASE is over by under an atom: rule 4 then looks at the bids, and a best bid that cannot
+buy an atom is closed and passed over (TS G1; one `levelChanged` each, `open = false`; they
+count toward `max_levels` and not in `levels`). From the base side the asks are looked at and
+nothing is touched. `proportion-at-a-level` holds both; `which_side_rule_4_finds_in_excess`
+(`tests/hand.rs`) uses such a bid to SEE on the real entry which side rule 4 found in excess,
+with the answer and with one atom less.
+
+**What comes back** (`returned`), with `T` shares before the entry and unless the shares reach
+the u64's end: of the given token less than `G / T + max(2, 2 * G / O)`, of the other less than
+`O / T + max(2, 1 + 2 * O / G)`. Under one share's price in that token, plus two atoms or what
+two atoms of the other token are worth in it. Each of the pool's four figures grows to exactly
+`ceil(old * (T + shares) / T)`: the price moves by that rounding and no more. An amount that
+does not pay for one share is rule 4's `too few shares` (`proportion-far-apart`: one atom of
+each while a pot holds something).
+
+**Held by:** `tests/proportion.rs` (the property against the model's own `enterPool` over
+states written down, with levels better than the pool on either side, and states reached by
+actions; the eight planted faults of family `proportion`, each found), `tests/hand.rs` (typed
+figures), the four `proportion-` vectors.
