@@ -28,6 +28,10 @@ const PPM: u64 = 1_000_000;
 
 pub const OVER_LIMIT: &str = "over the margin limit";
 
+/// K1's turn at `createMarket`, and at the first clock step of a market
+/// made before stage 2: quote.
+pub const FIRST_TURN: u8 = 1;
+
 /// What is owed of a token nobody has borrowed yet.
 pub fn no_debt(market: u32, t: u8) -> DebtRow {
     DebtRow {
@@ -546,11 +550,18 @@ impl<'a, W: World> Act<'a, W> {
         (row.account != self.sender).then(|| self.inside(&Position::of(Some(row))))
     }
 
-    /// K1's ORDER BETWEEN THE TWO TOKENS, AND THE ONE PLACE IT IS: quote
-    /// before base, always. (Every look for "the weakest that is outside"
-    /// goes through here: K1, K1b's reading of a trial, K1a.)
+    /// K1's ORDER BETWEEN THE TWO TOKENS, AND THE ONE PLACE IT IS: K1
+    /// TAKES TURNS. The token whose turn it is (the clock row's
+    /// `cover_turn`, quote at first), then the other; a step that covered
+    /// leaves the turn with the token it did not cover ([`Act::step`]).
+    /// (Every look for "the weakest that is outside" goes through here:
+    /// K1, rule 14, K1b's reading of a trial, K1a.)
     fn cover_order(&self) -> [usize; 2] {
-        [1, 0]
+        if self.clock.cover_turn == 0 {
+            [0, 1]
+        } else {
+            [1, 0]
+        }
     }
 
     /// The first weakest position, in K1's order, that is not inside its
@@ -1209,8 +1220,12 @@ impl<'a, W: World> Act<'a, W> {
         )?;
         // The cover carries the average (D28): event 8 says so.
         let moved = (math::lq(self.p.x, self.p.y) - lq0) << 16;
-        if moved != 0 {
+        // K1's turn: the token this step did not cover is next. Event 8
+        // says both.
+        let next = (1 - t) as u8;
+        if moved != 0 || self.clock.cover_turn != next {
             self.clock.slow += moved;
+            self.clock.cover_turn = next;
             self.w.put_clock(&self.clock);
             self.stepped = true;
         }

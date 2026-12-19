@@ -130,7 +130,12 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                 let e: ui::ClockChanged = psio::from_pssz(data).unwrap();
                 (
                     "clockChanged",
-                    vec![json!(e.market), s(e.slow), json!(e.time)],
+                    vec![
+                        json!(e.market),
+                        s(e.slow),
+                        json!(e.time),
+                        json!(e.coverTurn),
+                    ],
                 )
             }
             ui::POSITION_CHANGED => {

@@ -281,7 +281,8 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
         Some(ClockRow {
             market: m1,
             time,
-            slow
+            slow,
+            cover_turn: 1
         }),
         "market 1's clock did not start at the pool's price and the block's time"
     );
@@ -289,7 +290,7 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
     let first: Vec<Value> = events.iter().take(2).map(|(_, e)| e.clone()).collect();
     let expected = vec![
         json!({ "name": "paramsChanged", "fields": [m1, serde_json::to_value(stand).unwrap()] }),
-        json!({ "name": "clockChanged", "fields": [m1, slow.to_string(), time] }),
+        json!({ "name": "clockChanged", "fields": [m1, slow.to_string(), time, 1] }),
     ];
     assert_eq!(
         first, expected,
@@ -377,7 +378,8 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
             Some(ClockRow {
                 market: m2,
                 time,
-                slow: crate::math::slow_at(pool.x, pool.y)
+                slow: crate::math::slow_at(pool.x, pool.y),
+                cover_turn: 1
             })
         )
     );

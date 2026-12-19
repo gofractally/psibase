@@ -726,7 +726,8 @@ on an Apple-silicon workstation, release build.
 
 ## Stage 2, sub-stages 2c and 2d: what is owed and the covers (C3, C4, C4b, M1 to M4, K1, K3 to K5, rules 9m, 14, 15; events 7, 13, 18, 19)
 
-Built, with the model at 76226001a9: the debt of a market's two tokens and its shares, the rate and
+Built, with the model at 76226001a9 and K1's turn with the model at 459d3260b9: the debt of a
+market's two tokens and its shares, the rate and
 its gate (C3), interest in the clock step with its bound (C4, C4b), borrowing in a margin take (9m,
 M2 to M4 with the least position), the moves of rule 12 under the line, `payBack` (rule 15), the
 weakest index, the cover step (K3 to K5), K1 with K1a, K1b and K1c, `cover` (rule 14), what is taken
@@ -766,11 +767,18 @@ ends a leg, the pool keeps all the interest.
   arithmetic to keep equal to the first. The entry functions `take_as`, `place_limit_as` and
   `enter_pool_as` carry `trial: bool`: a trial makes no K1 of its own and reaches K5's cap and K6
   as the model counts them, so that K3's search is the model's.
-- K1's ORDER BETWEEN THE TWO TOKENS IS ONE FUNCTION, `Act::cover_order` (`rules/debt.rs`): quote
-  before base, always, as the model has it at 76226001a9. Every look for "the weakest that is
-  outside" (K1, K1b's reading of a trial, K1a) goes through `Act::first_outside`, which asks it.
-  TAKING TURNS (the market keeping which token is next) was not in the model when this was built
-  and is not here: it is a change of that function and one stored figure.
+- K1 TAKES TURNS BETWEEN THE TWO TOKENS (the coordinator's decision of 19 Dec; the model at
+  a172658cdf), AND THE ORDER IS ONE FUNCTION, `Act::cover_order` (`rules/debt.rs`): the token whose
+  turn it is, then the other. THE TURN IS ONE STORED FIGURE, `cover_turn` in the market's clock row
+  (table 11; 1 quote at `createMarket` and at the first clock step of a market made before stage
+  2; 0 base): the row a cover step already writes for the average, so no row and no index more.
+  A step that covered a position owing `t` leaves the turn with the other token (`Act::step`); a
+  look that covers nobody leaves it. Every look for "the weakest that is outside" goes through
+  `cover_order`: K1 (the trade's, the clock's, `payBack`'s, the one before a taking out), rule 14,
+  K1b's reading of a trial, K1a. EVENT 8 has a fourth field, `coverTurn`, and is said when the
+  clock stepped, when a cover carried the average, and when a cover moved the turn. (Built first
+  with the fixed order, quote before base, at 5e0dd1d253: the change was that function, the
+  figure and the event's field.)
 - THE SERVICE BOOKS NO LOSS AND CAPS NO PENALTY (the 22:30 decision, H; the model's text at K5 and
   K6). `Act::cover_of` finds K3's amount, then TRIES THE VERY STEP it is about to make; if that
   step would leave debt with no collateral to pay for another atom (K6's condition) or pay less
@@ -810,7 +818,8 @@ ends a leg, the pool keeps all the interest.
 
 ### The driver, for 2c and 2d (`tests/src/driver2.rs`, `tests/src/bench.rs`)
 
-- 57 more vectors play (104 of the 125; 21 are the model's alone). ONE OF THE MODEL'S OWN PLAYS BY
+- 58 more vectors play (105 of the 126 at the model's 459d3260b9; 21 are the model's alone: 17
+  place a lend order, one needs every part, four are by hand). ONE OF THE MODEL'S OWN PLAYS BY
   HAND: `hold-cannot-cover` (`config.byHand` with `config.noBooking`), the vector of the service's
   rule above. Its parameters are past rule 21's tie, so no action can make them the defaults: the
   tester writes the row of the defaults between blocks with the tree's coders
@@ -841,6 +850,8 @@ ends a leg, the pool keeps all the interest.
     section 6's bound, a cover step's counted apart (at most `Lc + 4` a step, as many steps as
     `covers_per_action`, or as `cover` was asked for).
   - C3: the rate and `stepped` move only in a clock step that advanced with BORROW open.
+  - K1's TURN: after an action the turn is the token its last cover step did NOT cover (read from
+    the step's transfers: the collateral it sold), and unchanged where it made none.
   - I16, no default, at the average AND at the pool as it stands, for every position by its
     margin rows as they stand (not in a state made by hand: nobody promises it there).
   - I17 with rule 15: a sender's position is weaker after its own action only if it took more debt

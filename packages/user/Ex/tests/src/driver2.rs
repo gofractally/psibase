@@ -759,6 +759,25 @@ fn audit_step(
                 m.id, was.clocks[i]
             ));
         }
+        // K1's TURN, apart from the service's own figure: after an action the turn is the token its last
+        // cover step did NOT cover (the collateral that step sold), and where it made none the turn is as
+        // it was.
+        if let (Some(c0), Some(c1)) = (&was.clocks[i], &clock) {
+            let last = sent.iter().rev().find(|s| {
+                word(s) == "cover" && is(&s.from, KIND_MARGIN) && s.from.tag.0 as u32 == m.id
+            });
+            let want = match last {
+                Some(s) if s.token == m.base => 0,
+                Some(_) => 1,
+                None => c0.cover_turn,
+            };
+            if c1.cover_turn != want {
+                faults.push(format!(
+                    "K1's turn, market {}: it was {} and is {}; by the action's cover steps it is {want}",
+                    m.id, c0.cover_turn, c1.cover_turn
+                ));
+            }
+        }
         // The seconds the market's clock advanced by.
         let dt = match (&was.clocks[i], &clock) {
             (Some(c0), Some(c1)) if c1.time > c0.time => c1.time - c0.time,
@@ -1482,7 +1501,7 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
         ));
     }
     if let Some(id) = number_after(query, "market(id: ") {
-        if query.contains("clock { time slow referenceReserves { base quote } }") {
+        if query.contains("clock { time slow coverTurn referenceReserves { base quote } }") {
             let (Some(c), p) = (b.clock(id), b.pool(id)) else {
                 return Some(Err("the market has no clock".into()));
             };
@@ -1493,7 +1512,7 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
                 (p.x, p.y)
             };
             return Some(Ok(
-                json!({ "public": { "market": { "clock": { "time": c.time - SHIFT, "slow": c.slow.to_string(), "referenceReserves": { "base": rr.0, "quote": rr.1 } } } } }),
+                json!({ "public": { "market": { "clock": { "time": c.time - SHIFT, "slow": c.slow.to_string(), "coverTurn": c.cover_turn, "referenceReserves": { "base": rr.0, "quote": rr.1 } } } } }),
             ));
         }
         if query.contains("{ params {") {

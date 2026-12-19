@@ -596,6 +596,7 @@ pub fn create_market<W: World>(
         market: id,
         time: now,
         slow: math::slow_at(p.x, p.y),
+        cover_turn: debt::FIRST_TURN,
     };
     w.put_params(id, &params);
     w.put_clock(&clock);
@@ -872,6 +873,7 @@ impl<'a, W: World> Act<'a, W> {
                 market,
                 time: 0,
                 slow: 0,
+                cover_turn: debt::FIRST_TURN,
             },
             stepped: false,
             params_said: false,
@@ -935,6 +937,7 @@ impl<'a, W: World> Act<'a, W> {
                     market: id,
                     time: now,
                     slow: math::slow_after(c.slow, x, y, self.params.slowWindow, dt),
+                    cover_turn: c.cover_turn,
                 };
                 dt
             }
@@ -945,6 +948,7 @@ impl<'a, W: World> Act<'a, W> {
                     market: id,
                     time: now,
                     slow: math::slow_at(x, y),
+                    cover_turn: debt::FIRST_TURN,
                 };
                 0
             }

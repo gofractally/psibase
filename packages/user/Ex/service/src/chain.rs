@@ -514,6 +514,7 @@ impl World for OnChain {
                     market: c.market,
                     slow: c.slow,
                     time: c.time,
+                    coverTurn: c.cover_turn,
                 };
                 stream(&Audience::Public, ui::CLOCK_CHANGED, &psio::to_pssz(&e));
             }

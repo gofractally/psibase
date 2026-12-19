@@ -359,8 +359,10 @@ pub mod ui {
         pub time: u32,
     }
 
-    /// 8: a market's clock step advanced its clock (C1, C2). `slow`: log2
-    /// of the reference price, Q48.
+    /// 8: a market's clock step advanced its clock (C1, C2), or a cover
+    /// step carried its average or moved K1's turn. `slow`: log2 of the
+    /// reference price, Q48. `coverTurn`: the place of the token K1 looks
+    /// at first (1 quote, 0 base).
     #[derive(
         Debug,
         Clone,
@@ -377,6 +379,7 @@ pub mod ui {
         pub market: u32,
         pub slow: i64,
         pub time: u32,
+        pub coverTurn: u8,
     }
 
     /// 10, to the account only: its margin account of a market as `ex`
@@ -980,7 +983,10 @@ pub mod tables {
 
     /// A market's clock (C1, C2): the time of its last clock step and the
     /// average `slow`, log2 of the reference price in Q48. Written once
-    /// per block time, by the first action that names the market.
+    /// per block time, by the first action that names the market; and by
+    /// a cover step, which carries the average (K4) and moves K1'S TURN:
+    /// `cover_turn`, the place of the token whose weakest position the
+    /// next cover step looks at first (1 quote, at first; 0 base).
     #[table(name = "ClockTable", index = 11)]
     #[derive(
         Debug,
@@ -999,6 +1005,7 @@ pub mod tables {
         pub market: u32,
         pub time: u32,
         pub slow: i64,
+        pub cover_turn: u8,
     }
 
     /// A POSITION: a person's margin account of a market as `ex` has
