@@ -20,7 +20,7 @@ surprises").
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 | the chain's event | on a row, `applied: { block, at }`: `transact` said the transaction was applied as the account in that block; `at` is when this browser heard it |
 | a row "elsewhere" | `path: "elsewhere"`: a transaction applied as the account that this browser did not send. Its id, the block, when it was heard. No bytes, no app, no action: the event names none |
-| a mark | store `sent`, at `[chain, ":" + account, id]`: where the row with that id is. It is how the event finds its row. (No text of an account has a `:` in it.) |
+| a mark | store `sent`, at `[chain, ":" + account, id]`: where the row with that id is. It is how the event finds its row. (No text of an account has a `:` in it. `account` here and in a row's place is the account's one key, `filedAs`: a long name and the text of its number are the same.) |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
 browser kept" removes it; clearing one app's host state removes that app's line.

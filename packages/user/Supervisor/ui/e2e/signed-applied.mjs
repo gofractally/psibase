@@ -45,6 +45,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { accountNumber, accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
 import { carryOn, equip } from "./signup-steps.mjs";
 
 const port = process.argv[2];
@@ -307,7 +308,8 @@ await step("device A has Home open in another tab, as the same account; this pro
     check(there, `Home's page has no frame of the supervisor's host: ${a.home.frames().map((f) => short(f.url())).join(", ")}`);
     const sub = (await a.context.cookies(`${origin("home")}/`)).find((c) => c.name === "__Host-SESSION")?.value;
     const who = sub ? JSON.parse(Buffer.from(sub.split(".")[1], "base64url").toString()).sub : undefined;
-    check(who === K, `Home is entered as ${who}`);
+    // (The node's token names the account by its number's text: for a name too long to be spelled in its number that is "#" and 13 characters.)
+    check(who === K || (typeof who === "string" && accountNumberFromString(who) === accountNumber(K)), `Home is entered as ${who}`);
     if (shots) await a.home.screenshot({ path: `${shots}/a-home.png` });
     return `Home at ${short(a.home.url())}, entered as ${who}`;
 });
