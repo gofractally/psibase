@@ -1457,7 +1457,18 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 ///
 /// WHOSE rows: the sender's, by the broker's stamp. There is no argument
 /// for it.
-pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
+///
+/// `at_least`: the block the answer must be of, or later: the block of
+/// the event (or of the user's own command) the read is made because of.
+/// The node is asked for that block (`host::read_at`), and the answer
+/// says the block it was read at. `None`: THE NODE ANSWERED FROM BEFORE
+/// THAT BLOCK: what it says is not what the app holds as of the event,
+/// and is nobody's answer. (An answer that says no block is taken: there
+/// is nothing to hold it to.)
+pub(crate) async fn held_by(
+    token: u32,
+    at_least: u32,
+) -> Result<Option<(Vec<api::HeldByRow>, bool)>> {
     let app = own_data_app()?;
     signed_in()?;
     let (user, me) = (host::user(), state::me()?);
@@ -1471,9 +1482,19 @@ pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
         psibase_client_plugin::page::MAX_PAGE,
         "",
     )?;
-    let answer = match host::read(query.clone()).await {
-        Ok(read) => String::from_utf8(read.body)
-            .map_err(|_| Error::new("the wallet's answer is not text"))?,
+    let answer = match host::read_at(query.clone(), at_least).await {
+        Ok(read) => {
+            if read
+                .block
+                .as_ref()
+                .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
+            {
+                return Ok(None);
+            }
+            String::from_utf8(read.body)
+                .map_err(|_| Error::new("the wallet's answer is not text"))?
+        }
+        // (A client without that service: the plain read, which says no block.)
         Err(_) => host::query(query).await?,
     };
     let (view, _) = logic::list_page_from_json(&answer, me)?;
@@ -1502,7 +1523,10 @@ pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
             changed: crate::live::last_change(token, addr),
         })
         .collect();
-    Ok((rows, logic::held_through(&view, List::Mine).is_some()))
+    Ok(Some((
+        rows,
+        logic::held_through(&view, List::Mine).is_some(),
+    )))
 }
 
 async fn readers_app() -> Result<String> {

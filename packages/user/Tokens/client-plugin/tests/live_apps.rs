@@ -165,6 +165,134 @@ fn what_the_person_does_in_the_wallet_changes_the_apps_open_answer_with_nothing_
     assert_eq!(said["data"]["heldBy"]["rows"][0]["tag"], 6);
 }
 
+/// The rows of alice's that the node answers a read of token 1, as their
+/// members of the answer.
+fn row_members(rows: &[String]) -> String {
+    format!(
+        r#""mine":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":40"#,
+        rows.join(",")
+    )
+}
+
+/// The one read of the rows `app` holds for alice that the plugin asked
+/// with the block it wants: its request's number and that block (`None`:
+/// it named none).
+#[track_caller]
+fn read_for(app: &str) -> (u64, Option<u32>) {
+    let asked = reads();
+    assert_eq!(asked.len(), 1, "one read of the node: {asked:?}");
+    assert!(
+        asked[0].1.contains(&format!(
+            r#"mine(user: "alice", tokenId: 1, trustee: "{app}""#
+        )),
+        "{asked:?}"
+    );
+    (asked[0].0, asked[0].2)
+}
+
+/// A NODE THAT ANSWERS ONE BLOCK BEHIND THE EVENT IT SENT. The plugin
+/// hears of a change in block N and reads what the app holds again; the
+/// node answers that read from before block N (the answer's stamp says
+/// so). That answer is not what the app holds as of the event: it is not
+/// taken, and the read is made again when the subscription next brings
+/// something, with nothing waited for on a clock.
+///
+/// The faults this catches: the read after an event held as the answer
+/// though it was stamped below the event's block (the watcher is then one
+/// change behind for as long as nothing else changes: no read is made
+/// with the next update); an older answer that differs from what is held
+/// sent to the watcher (the figure goes back); the read not naming the
+/// event's block; the block asked for rising with every block that goes
+/// by, so that a node that stays one block behind is never believed.
+#[test]
+fn a_read_answered_from_before_the_events_block_is_not_taken_and_is_made_again_with_the_next_update(
+) {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let held = Prepared::new(HELD_BY);
+    let page = open_as(7, "shop", "shop", held.request(ONE));
+    let (first, _) = read_for("shop");
+    reply(first, OK, stamped(&row_members(&[]), 40));
+    assert_eq!(
+        held.read(&item(page).answer)["data"]["heldBy"]["rows"],
+        serde_json::json!([])
+    );
+
+    let (alice, shop) = (account("alice"), account("shop"));
+    let at = Addr::tagged(shop, alice, 16, 5);
+    let deposit = |seq: u64| Event::Transferred {
+        token: 1,
+        seq,
+        from: Addr::own(alice),
+        from_terms: 0,
+        to: at,
+        to_terms: terms::DEFAULT,
+        amount: 25000,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: alice,
+    };
+    let rows_of = |amount: u64| row_members(&[row("shop", 16, 5, amount, terms::DEFAULT)]);
+    let shown = |said: &serde_json::Value| said["data"]["heldBy"]["rows"][0]["amount"].clone();
+
+    // alice deposits 2.5 with the shop in block 42. The node answers the
+    // read that follows from block 41: nothing held yet.
+    let first_deposit = next_seq();
+    block(subscription, 42, vec![deposit(first_deposit)]);
+    let (behind, floor_42) = read_for("shop");
+    reply(behind, OK, stamped(&row_members(&[]), 41));
+    assert_eq!(
+        items(page),
+        vec![],
+        "an answer of before the event says nothing new"
+    );
+    // (It is not asked again by itself: the next update is what is
+    // waited for, and nothing else.)
+    assert_eq!(reads(), vec![], "no read before the next update");
+    // The subscription brings the next block (nothing of alice's in it):
+    // the read is made again, for the EVENT's block. The node, still one
+    // block behind the head, answers from block 42: that has the event,
+    // and is the answer.
+    block(subscription, 43, vec![]);
+    let (again, again_42) = read_for("shop");
+    reply(again, OK, stamped(&rows_of(25_000), 42));
+    assert_eq!(shown(&held.read(&item(page).answer)), "2.5000");
+
+    // A second deposit, in block 44; the node answers from block 41, when
+    // nothing was held: what the app was told stays (the figure does not
+    // go back), and no item is sent.
+    block(subscription, 44, vec![deposit(next_seq())]);
+    let (behind, floor_44) = read_for("shop");
+    reply(behind, OK, stamped(&row_members(&[]), 41));
+    assert_eq!(
+        items(page),
+        vec![],
+        "an answer of before the event is not what is held now"
+    );
+    // Still behind at the next update (block 43 of 44): asked again with
+    // the one after, and answered.
+    block(subscription, 45, vec![]);
+    let (behind, _) = read_for("shop");
+    reply(behind, OK, stamped(&rows_of(25_000), 43));
+    assert_eq!(items(page), vec![], "block 43 is before the event's");
+    block(subscription, 46, vec![]);
+    let (again, _) = read_for("shop");
+    reply(again, OK, stamped(&rows_of(50_000), 46));
+    assert_eq!(shown(&held.read(&item(page).answer)), "5.0000");
+
+    // Each read named the block of the event it was made for as the
+    // least its answer may be of, also when it was made again later.
+    assert_eq!(
+        (floor_42, again_42, floor_44),
+        (Some(42), Some(42), Some(44))
+    );
+    // Once answered, nothing more is read while nothing changes.
+    block(subscription, 47, vec![]);
+    assert_eq!(reads(), vec![], "a read that was taken is not made again");
+}
+
 const BALANCES: &str = "query($tokens: [Int!]!) { userBalances(tokens: $tokens) { units text } acceptances(first: 100) { edges { node { tokenId state } } } }";
 
 /// The fault this catches: the person's own balances told to an app the

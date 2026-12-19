@@ -25,6 +25,23 @@
 //! the user ([`announce_moves`]), and a page after a cursor never: what
 //! is older than an entry does not change.
 //!
+//! A READ MADE BECAUSE OF AN EVENT IS OF THE EVENT'S BLOCK, OR IT IS NOT
+//! THE ANSWER. The node answers a read from the head it has, which can be
+//! a block behind the event it has just sent. So a read of the node made
+//! here names the block the tables had come to when it was first made
+//! after the change (the event's block: `state::read_floor`) as the least
+//! its answer may be of, asked with `host::read_at`, and the answer says
+//! the block it was read at. One stamped BELOW that block is not taken
+//! ([`Outcome::Behind`]): what was taken before stays what the query is
+//! answered from (so nothing is sent: there is nothing new to say), it is
+//! not held as read, and the read is made again, FOR THE SAME BLOCK, when
+//! the plugin is next told anything ([`announce`]: the subscription's
+//! next update at the latest). The block asked for does not rise with the
+//! blocks that go by meanwhile: a node that stays one block behind the
+//! head is at the event's block with the next update, and its answer is
+//! taken then. Nothing here waits on a clock or asks twice in a row. (The
+//! read of what an app holds, `heldBy`, is made so.)
+//!
 //! WHO MAY OPEN ONE, AND WHAT EACH IS ANSWERED. The wallet's own view, or
 //! another app's plugin (`callers::Caller::Live`, held before the query is
 //! read). Every field then has ONE rule, which is the rule of the call the
@@ -122,6 +139,24 @@ fn moves() -> u64 {
 /// The count of changes no read was made at: what is kept under it is
 /// for one answer only.
 const NOT_HELD: u64 = u64::MAX;
+
+/// The count of a read whose last answer was of before the block it was
+/// asked for: what is kept under it is what was taken BEFORE (the query is
+/// answered from it meanwhile), for one answer only: the read is made
+/// again with the next.
+const BEHIND: u64 = u64::MAX - 1;
+
+/// What became of one read.
+enum Outcome {
+    /// Its answer.
+    Taken(Rc<dyn Any>),
+    /// The wallet's subscription has not been answered yet (the read
+    /// would wait for it).
+    NotYet,
+    /// The node answered from before the block the read was made for:
+    /// that is no answer.
+    Behind,
+}
 
 /// A field of the wallet's own view, asked by another app's plugin.
 pub const NOT_YOURS: &str = "this is for the wallet's own view";
@@ -262,8 +297,12 @@ type Read = std::result::Result<Rc<dyn Any>, String>;
 
 /// The reads one open query has made, each with the count of changes
 /// ([`data`]) it was made at.
+///
+/// And, of each read the node last answered from before the block it was
+/// made for ([`Outcome::Behind`]): the count of changes and the block it
+/// was made for, which it is made for again while that count stands.
 #[derive(Default)]
-pub struct Held(BTreeMap<Need, (u64, Read)>);
+pub struct Held(BTreeMap<Need, (u64, Read)>, BTreeMap<Need, (u64, u32)>);
 
 fn connection<T>(page: pcp::Connection<T>) -> Connection<T> {
     let (previous, next) = (
@@ -321,15 +360,15 @@ fn page(first: u32, after: u64) -> Page {
     }
 }
 
-fn kept<T: 'static>(value: T) -> Result<Option<Rc<dyn Any>>> {
-    Ok(Some(Rc::new(value)))
+fn kept<T: 'static>(value: T) -> Result<Outcome> {
+    Ok(Outcome::Taken(Rc::new(value)))
 }
 
-/// Makes one read. `None`: the wallet's subscription has not been
-/// answered yet (the read would wait for it).
-async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
+/// Makes one read. `floor`: the block a read of the node made here is for
+/// (its answer is of that block or later, or [`Outcome::Behind`]).
+async fn read(need: &Need, floor: u32) -> Result<Outcome> {
     if need.of_the_wallet() && !host::user().is_empty() && !state::answered()? {
-        return Ok(None);
+        return Ok(Outcome::NotYet);
     }
     let wallet = Tokens;
     match need {
@@ -380,7 +419,11 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
             wallet.history(*token, page(*first, *after)).await?,
         )?),
         Need::OwnBalance(token) => kept(crate::plugin::own_balance(*token).await?),
-        Need::HeldBy(token) => kept(crate::plugin::held_by(*token).await?),
+        // (Of the node, for the block of the change: see the module.)
+        Need::HeldBy(token) => match crate::plugin::held_by(*token, floor).await? {
+            Some(rows) => kept(rows),
+            None => Ok(Outcome::Behind),
+        },
         Need::UserBalance(token) => kept(wallet.balance_of_user(*token).await?),
         Need::Acceptances(first) => {
             kept(connection(wallet.acceptances(Page::first(*first)).await?))
@@ -829,9 +872,18 @@ impl Root<'_> {
 /// to have changed since.
 pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Live> {
     // What was read before the last change is read again if this run
-    // selects it; a read that failed is tried again with every run.
-    held.0
-        .retain(|need, (at, read)| *at == need.count() && read.is_ok());
+    // selects it; a read that failed is tried again with every run. What
+    // was TAKEN of each read that is made again is kept aside: it is what
+    // the query is answered from if the node answers the new read from
+    // before the block it is made for.
+    let mut before: BTreeMap<Need, Read> = BTreeMap::new();
+    held.0.retain(|need, (at, read)| {
+        let current = *at == need.count() && read.is_ok();
+        if !current && *at != NOT_HELD && read.is_ok() {
+            before.insert(need.clone(), read.clone());
+        }
+        current
+    });
     // (Each round makes the reads the round before noted; a query selects
     // a fixed set of them, so the second round has them all.)
     for _ in 0..3 {
@@ -858,12 +910,30 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
             // (The count as it was before the read was asked: a change
             // announced while it is on its way makes it be read again.)
             let now = need.count();
-            let read = match read(&need).await {
-                Ok(Some(value)) => (now, Ok(value)),
+            // (The block the read is for: the one it was last made for
+            // and answered from before, while nothing changed since;
+            // otherwise the block the tables are at now.)
+            let floor = match held.1.remove(&need) {
+                Some((at, floor)) if at == now => floor,
+                _ => state::read_floor(),
+            };
+            let read = match read(&need, floor).await {
+                Ok(Outcome::Taken(value)) => (now, Ok(value)),
                 // (Not yet: null for this answer, and not held: it is
                 // asked again with the next, which the wallet's first
                 // answer brings.)
-                Ok(None) => (NOT_HELD, Ok(Rc::new(()) as Rc<dyn Any>)),
+                Ok(Outcome::NotYet) => (NOT_HELD, Ok(Rc::new(()) as Rc<dyn Any>)),
+                // (An answer of before the block the read was made for:
+                // what was taken before stands for this answer, or null
+                // where nothing was; either way it is not held, and the
+                // read is made again with the next run.)
+                Ok(Outcome::Behind) => {
+                    held.1.insert(need.clone(), (now, floor));
+                    match before.remove(&need) {
+                        Some(was) => (BEHIND, was),
+                        None => (NOT_HELD, Ok(Rc::new(()) as Rc<dyn Any>)),
+                    }
+                }
                 Err(e) => (now, Err(e.text().to_string())),
             };
             held.0.insert(need, read);
