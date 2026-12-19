@@ -173,10 +173,15 @@ impl Bench {
         }
     }
 
+    /// The account of this name, made if it is new. (An account is its
+    /// NUMBER. A name the coding does not hold is hashed, and its number
+    /// does not give the spelling back: such an account is registered
+    /// under its spelling, which is what `AccountName` keeps.)
     pub fn account(&mut self, name: &str) -> AccountNumber {
         let a = acct(name);
         if !self.accounts.contains(&a) {
-            self.chain.new_account(a).unwrap();
+            let spelled: AccountName = name.parse().unwrap();
+            self.chain.new_account(spelled).unwrap();
             self.accounts.push(a);
         }
         a

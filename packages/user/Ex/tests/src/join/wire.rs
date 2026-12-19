@@ -13,6 +13,7 @@
 //! The events are held by the rig at every block: the chain's bytes are the
 //! mock's (`Rig::roll`).
 
+use super::super::bench::acct;
 use super::rig::Rig;
 use super::*;
 use ex_client_plugin::wire;
@@ -323,13 +324,19 @@ pub const PAIR_READS_EMPTY: &str = "the pair (ex, a person) has no chain: ex's r
 /// every person, and must be the mock's record read the same way: the
 /// token, the amount, the memo, the time, the kinds of both rows, and
 /// every figure of the data. (A seq's low half is the token service's own
-/// count; the mock's is its own.) How many were held.
-fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
+/// count; the mock's is its own.) The rows that were held, as the plugin
+/// reads the token service's, newest first.
+pub(super) fn the_token_services_log_is_the_mocks(
+    rig: &mut Rig,
+    people: &[&str],
+) -> Vec<wire::JTransfer> {
     use ex_client_plugin::memo;
     use psibase::services::tokens::Seq;
-    let rig = &mut w.rig;
     let ex = crate::Wrapper::SERVICE;
-    let persons = |accounts: [String; 4]| accounts.iter().any(|a| PEOPLE.contains(&a.as_str()));
+    // (Whose a transfer is, is held by NUMBER: the token service's record has the accounts' numbers, the
+    // mock's the model's names.)
+    let people_are: Vec<AccountNumber> = people.iter().map(|person| acct(person)).collect();
+    let persons = |accounts: [AccountNumber; 4]| accounts.iter().any(|a| people_are.contains(a));
     let (mut real, mut before) = (Vec::new(), Seq::NONE);
     for _ in 0..4 {
         let page = r_tokens::Wrapper::push_from(&rig.b.chain, ex)
@@ -340,14 +347,7 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
             page.transfers
                 .iter()
                 .map(ex_pkg::r_ex::transfer_row)
-                .filter(|r| {
-                    persons([
-                        r.from.0.to_string(),
-                        r.from.1.to_string(),
-                        r.to.0.to_string(),
-                        r.to.1.to_string(),
-                    ])
-                }),
+                .filter(|r| persons([r.from.0, r.from.1, r.to.0, r.to.1])),
         );
         before = page.last;
         if !page.more {
@@ -366,10 +366,10 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
                 .iter()
                 .filter(|r| {
                     persons([
-                        r.from.trustee.clone(),
-                        r.from.beneficiary.clone(),
-                        r.to.trustee.clone(),
-                        r.to.beneficiary.clone(),
+                        acct(&r.from.trustee),
+                        acct(&r.from.beneficiary),
+                        acct(&r.to.trustee),
+                        acct(&r.to.beneficiary),
                     ])
                 })
                 .cloned(),
@@ -380,7 +380,7 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
         }
     }
     let address = |trustee: String, beneficiary: String, kind: u8, tag: u64| serde_json::json!({ "trustee": trustee, "beneficiary": beneficiary, "kind": kind, "tag": tag.to_string() });
-    let held = real.len().min(mock.len());
+    let mut held = Vec::new();
     for (row, mocked) in real.iter().zip(&mock) {
         let of = |a: (AccountNumber, AccountNumber, u8, u64)| {
             address(a.0.to_string(), a.1.to_string(), a.2, a.3)
@@ -390,13 +390,14 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
             |a: &model::Address| address(a.trustee.clone(), a.beneficiary.clone(), a.kind, a.tag);
         let other: wire::JTransfer = serde_json::from_value(serde_json::json!({ "seq": 0, "time": mocked.time(), "tokenId": mocked.token, "from": at(&mocked.from), "to": at(&mocked.to), "amount": mocked.amount, "memo": mocked.memo, "data": mocked.data })).unwrap();
         assert_eq!(row.flags, mocked.flags, "{row:?} != {mocked:?}");
-        for person in PEOPLE {
+        for person in people {
             assert_eq!(
                 memo::decode(&service, played::number(person), played::number("ex")),
                 memo::decode(&other, played::number(person), played::number("ex")),
                 "for {person}: the token service's {row:?} != the mock's {mocked:?}"
             );
         }
+        held.push(service);
     }
     held
 }
@@ -486,7 +487,7 @@ fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(
     );
     w.rig.b.sound();
     // (Last: the read is a transaction of `ex`'s, in a block of its own.)
-    let held = the_token_services_log_is_the_mocks(&mut w);
+    let held = the_token_services_log_is_the_mocks(&mut w.rig, &PEOPLE).len();
     assert!(
         held >= 100,
         "too few of the exchange's transfers with people were held to the mock's: {held}"
