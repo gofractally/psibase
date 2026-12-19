@@ -176,29 +176,46 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 if mine.is_empty() {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: lend figures kept with no order of kind LEND in it"));
                 }
-                let mut size = 0u128;
+                // Run 5: `size` is the EARNING size, of the shares that gave no
+                // notice (`free`); the noticed shares are in the level's batch
+                // (`SN`, `E`) or in `due`, by the side rule: an order whose
+                // notice ends at or after `base` is in the batch. (The split is
+                // exact while `notice_secs` is not lowered while a notice runs;
+                // no stream and no vector lowers it. `SN + due` is exact always.)
+                let (mut size, mut free) = (0u128, 0u128);
                 if open {
                     let sl: u128 = mine.iter().map(|lo| lo.sl).sum();
-                    let noticed = mine.iter().filter(|lo| lo.notice_ends != 0);
-                    let sn: u128 = noticed.clone().map(|lo| lo.sl).sum();
-                    let e = noticed.fold(crate::wide::W::ZERO, |a, lo| {
-                        a.add(w(lo.sl).mul(w(lo.notice_ends)))
-                    });
-                    if (sl, sn, e) != (lg.sl, lg.sn, lg.e) {
-                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {}, its orders say {sl}, {sn}, {e}", lg.sl, lg.sn, lg.e));
+                    let (mut sn, mut due, mut e) = (0u128, 0u128, crate::wide::W::ZERO);
+                    for lo in mine.iter().filter(|lo| lo.notice_ends != 0) {
+                        if lg.base != 0 && lo.notice_ends >= lg.base {
+                            sn += lo.sl;
+                            e = e.add(w(lo.sl).mul(w(lo.notice_ends)));
+                        } else {
+                            due += lo.sl;
+                        }
+                    }
+                    if (sl, sn, e, due) != (lg.sl, lg.sn, lg.e, lg.due) {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {} due {} (base {}), its orders say {sl}, {sn}, {e}, {due}", lg.sl, lg.sn, lg.e, lg.due, lg.base));
+                    }
+                    if (lg.sn == 0) != (lg.base == 0) {
+                        return fail(format!(
+                            "I11: market {id} level {key:?} generation {g}: SN {} with base {}",
+                            lg.sn, lg.base
+                        ));
                     }
                     let gen = gen.expect("open");
                     if lg.sl > gen.s {
                         return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} over the generation's shares {}", lg.sl, gen.s));
                     }
-                    if lg.sl > 0 {
-                        size = w(lg.sl)
+                    free = sl - sn - due;
+                    if free > 0 {
+                        size = w(free)
                             .mul(w(gen.r))
                             .div_floor(w(gen.s))
                             .to_u128()
                             .unwrap_or(u128::MAX);
                     }
-                } else if (lg.sl, lg.sn) != (0, 0) {
+                } else if (lg.sl, lg.sn, lg.due, lg.base) != (0, 0, 0, 0) {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: closed, and still in the lend index (SL {})", lg.sl));
                 }
                 let earns = d.earn_edge != 0
@@ -212,10 +229,10 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 }
                 // What its orders may claim once it is settled at `A` as it stands.
                 let mut gacc = lg.gacc;
-                if earns && lg.sl > 0 && d.a > lg.snap_a {
+                if earns && free > 0 && d.a > lg.snap_a {
                     gacc += w(d.a - lg.snap_a)
                         .mul(w(size))
-                        .div_floor(w(lg.sl))
+                        .div_floor(w(free))
                         .to_u128()
                         .unwrap_or(0);
                 }
@@ -226,12 +243,17 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                     if lo.gacc0 > gacc {
                         return fail(format!("I11: market {id}: an order's gacc0 {} is ahead of its generation's {gacc}", lo.gacc0));
                     }
-                    let earned = lo.ifix as u128
-                        + w(lo.sl)
+                    // (Run 5, shape (c): under a notice it has what `giveNotice` fixed.)
+                    let accrued = if lo.notice_ends == 0 {
+                        w(lo.sl)
                             .mul(w(gacc - lo.gacc0))
                             .shr(64)
                             .to_u128()
-                            .unwrap_or(u128::MAX);
+                            .unwrap_or(u128::MAX)
+                    } else {
+                        0
+                    };
+                    let earned = lo.ifix as u128 + accrued;
                     if earned < lo.itaken as u128 {
                         return fail(format!("I11: market {id}: an order has taken {} of interest and earned {earned}", lo.itaken));
                     }

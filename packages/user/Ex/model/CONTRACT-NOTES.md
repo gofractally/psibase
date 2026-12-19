@@ -1913,3 +1913,90 @@ the checker has it: 4, and 5 for the last order of a closed generation that kept
 
 After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec faults` 166 caught, 0 still
 passing, 10 with no family, 1 waits (`LossFromOwed`); suite (logged) 109 tests pass, 120.0 s.
+
+### The 19:40 line: a noticed order earns nothing, and the level's notices re-base
+
+The coordinator's 19:40 line (actions-2.md K2) adopted shape (c) and required that a notice
+that has run out, ended or not, never shortens the warning of a notice given after it ran
+out, within two more scalars on the level row and no walk over orders. Both are built. The
+section above ("W as written") describes the rule this replaces; `RunOutCountsNothing` is gone
+from `fault.rs` (the exact count is computed in `tests/adv.rs` from the orders, `exact_size`).
+
+**Shape (c).** The earning size of a generation is that of the shares that gave no notice,
+`sf = SL - SN - due` (`lend_size`, `LIN`, L1). `giveNotice` runs L1, fixes the order's accrual
+into `ifix` and the order earns nothing from there; `endNotice` adds nothing. Interest is per
+token: the noticed size leaves `LIN`, and C4 gives what it would have earned to the token's
+earning lend orders, or leaves it with the pool where `LIN < SD` (shapes at L1).
+
+**The re-base.** The level row is `SL, SN, E, due, base, gacc, snapA`. `SN`, `E`: the current
+batch of notices. In `giveNotice` only: if the batch's earliest end has passed (`now >= base`)
+the whole batch moves to `due` and the notice starts a new batch; else it joins. An order's
+own leaving takes from the batch when `notice_ends >= base`, else from `due`. The coordinator's
+own candidate (re-base when the formula counts the batch at 0) is the planted fault
+`RebaseWhenAllOut`: it is count-neutral, equal in his three cases, and breaks the required
+outcome in the chain below.
+
+`adv_notice_left` (two orders of 10,000,000; the first notice left for the time given, then the
+second notice; ended at once and left un-ended give THE SAME row: cost 0; the lender earned 0
+under his notice):
+
+| left | second notice counts | first cover | ann worth less at 0, 6, 12, 24 h | cover steps |
+|---|---|---|---|---|
+| 1 hour | 10,000,000 of 10,000,000 | 2 h | 0, 11,820, 23,546, 38,022 | 14 |
+| 1 day | 10,000,000 | 2 h | 0, 12,154, 24,242, 39,586 | 14 |
+| 10 days | 10,000,000 | 2 h | 0, 31,979, 59,941, 98,928 | 14 |
+
+`adv_notice_overlap` (the second notice given with half the first left; then nobody touches
+the level's notices, 10 days for the equal sizes): the level says "all run out" at the batch's
+weighted mean end; the last notice ends at 24 h.
+
+| sizes | the first | nothing counted from | most under the exact count | first cover | ann worth less at 12, 18, 24 h |
+|---|---|---|---|---|---|
+| 10,000,000 and 10,000,000 | ended as it ran out | 24 h | 1 | 5 h | 31,827, 39,418, 42,911 |
+| | nobody touches | 18 h (6 h early) | 1,641,195 at 18 h | 5 h | 31,827, 42,460, 42,850 |
+| 15,000,000 and 5,000,000 | ended as it ran out | 24 h | 1 | 2 h | 38,916, 39,240, 42,719 |
+| | nobody touches | 15 h (9 h early) | 1,230,927 at 15 h | 2 h | 38,916, 42,292, 42,683 |
+
+`adv_notice_chain` (three orders of 4,900,000; A at 0 h, B at 17 h, C at 29 h; measured from
+C's notice; the exact count is 7,350,000 before and after it):
+
+| rule | A | counts before / after C's notice | nothing counted from | most under C's own | first cover | ann worth less at 0, 6, 12, 24 h |
+|---|---|---|---|---|---|---|
+| as built | left | 6,329,166 / 4,900,000 | 24 h | 1 | 0 h | 4,716, 11,976, 13,019, 26,978 |
+| as built | ended | 7,350,000 / 4,900,000 | 24 h | 1 | 0 h | 11,143, 11,921, 18,659, 26,596 |
+| candidate | left | 6,329,166 / 6,329,166 | 11 h | 2,154,528 at 10 h | 1 h | 0, 11,992, 23,919, 26,568 |
+| candidate | ended | 7,350,000 / 7,350,000 | 18 h | 921,354 at 18 h | 2 h | 0, 12,022, 18,811, 26,706 |
+
+Where the rule as built is WORSE than the candidate: at the re-base the old batch's running
+notices stop counting at once (1,429,166 of the formula's count, 2,450,000 against the exact
+count), the position is covered in that block, and it happens also where A was ended in time
+(`base` is the earliest end that ever joined). Where it is better: the new notice counts for
+its whole period (the candidate: 11 h of 24 with A left, minutes with a large A).
+
+Not decided by the text, written at the rule with shapes: which price (W); the side rule
+where `notice_secs` is lowered while a notice runs (W); the counted size in L2 of an order a
+re-base set aside (L2); interest per token and not per level (L1).
+
+Vectors: `notice-run-out` rewritten as the vector of the rule; `notice-rebase` new;
+`notice-thins` changed in figures (the order is paid 39 of interest, not 110,304; the pool's
+equity keeps 110,265); eleven more changed in fields only (event 9's `due`, `base`; the
+`lendBook` node's `dueShares`, `noticeBase`): vectors-2.md has the list.
+
+| planted | red in |
+|---|---|
+| `NoRebase` (a notice always joins) | vectors `notice-run-out` (bob's 1,000 atoms refused), `notice-rebase`; `hand2` (2,371,875,000 where 2,475,000,000 is typed); `adv` ("a notice given after another ran out counts whole"; the chain's promise) |
+| `RebaseWhenAllOut` (the candidate) | vector `notice-rebase` (the atom refused at C's notice is accepted); `hand2` (3,267,000,000 after C's notice; C counts nothing half a period on); `adv` ("a notice counts for its whole time whatever ran out before it: 3,548,526 under 3,735,291 at 4 h") |
+| `RebaseEarly` (a re-base at every notice) | vector `notice-rebase` (bob's 1,000 atoms after B's notice refused); `hand2` (3,960,000,000 where 4,257,000,000 is typed); `adv` (the chain's pinned row) |
+| `RebaseWrongSide` | vectors `notice-run-out` (the 50,000 refused), `notice-rebase`, `notice-thins`; `hand2` (the level counts 0); `adv` ("ending the old notice changes no count") |
+| `NoticedEarns` (the rule before (c)) | vectors `notice-run-out`, `notice-rebase`, `notice-thins`; `hand2` (more than 10,602); `adv` ("an order under notice earns nothing") |
+| `NoticeNotSettled` | vectors `notice-run-out` (`ifix` 0, no interest at `cancel`), `notice-rebase`, `notice-thins`; `hand2` (0 where 10,602 is typed) |
+| `DueStillCounted` | vector `notice-rebase` (`cancel` of the order set aside: `notice needed`) |
+| `NoticeSpillOff` (no family) | `hand2` `a_lowered_notice_period_leaves_no_shares_behind` (`due` keeps 990,000,000 for good; the level counts 1,980,000,000 where its orders hold 2,970,000,000) |
+| `NoticeNotClamped` | vector `notice-run-out` (step 17 refused); `hand2` (103,096,355 less); `adv` ("an order that gave no notice counts whole") |
+| `EndNoticeKeepsWeight` | vectors `notice-run-out`, `notice-rebase`, `notice-thins`; `hand2` (`due` keeps 2,475,000,000); `adv` ("an order that gave no notice counts whole"; "ended, the level counts what is left of the other notice: 3,095,851 of 3,405,436 at 13 h") |
+| `NoticeNotThinned` | `adv` ("the level counts no more than its orders commit: 20,000,000 over 15,000,000 at 0 h"), with its vectors of run 4 |
+
+After this piece: `ex-vec check` 179 vectors, 0 failed; `ex-vec coverage` 33 rules and 25
+refusal texts looked for, 0 not covered (rule 17 and 2g not looked for); `ex-vec faults` 172
+caught, 0 still passing, 11 with no family, 1 waits (`LossFromOwed`); suite (logged) 113 tests
+pass, 157.2 s.

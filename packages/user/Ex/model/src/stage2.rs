@@ -210,12 +210,32 @@ pub struct State {
 pub struct LendGen {
     /// `SL`: shares of its lendable orders.
     pub sl: u128,
-    /// `SN`: of those, shares under notice.
+    /// `SN`: of those, shares under notice in the level's current BATCH of
+    /// notices (run 5: the notices given while none of the batch had run out).
     pub sn: u128,
-    /// `E`: the sum of `sl * notice_ends` over them.
+    /// `E`: the sum of `sl * notice_ends` over the batch.
     pub e: W,
+    /// Run 5: shares of noticed orders that are OUT of the batch: they count
+    /// as nothing in W and, like every noticed share, earn nothing.
+    pub due: u128,
+    /// Run 5: the earliest `notice_ends` that ever joined the batch; 0: no batch.
+    pub base: u32,
     pub gacc: u128,
     pub snap_a: u128,
+}
+
+impl LendGen {
+    /// The shares that gave no notice: `SL - SN - due`. They count whole in
+    /// W, and they alone earn (run 5, shape (c)).
+    pub fn free(&self) -> u128 {
+        self.sl.saturating_sub(self.sn).saturating_sub(self.due)
+    }
+
+    /// THE SIDE RULE: a noticed order is in the batch (`SN`, `E`) when its
+    /// notice ends at or after `base`, and in `due` otherwise.
+    pub fn in_batch(&self, notice_ends: u32) -> bool {
+        self.base != 0 && notice_ends >= self.base
+    }
 }
 
 /// What an ORDER of kind LEND gains (section 2), with where it rests.
@@ -477,6 +497,8 @@ pub enum Event2 {
         sl: u128,
         sn: u128,
         e: W,
+        due: u128,
+        base: u32,
         gacc: u128,
         snap_a: u128,
     },
@@ -2197,6 +2219,8 @@ impl Run {
                     sl: lg.sl,
                     sn: lg.sn,
                     e: lg.e,
+                    due: lg.due,
+                    base: lg.base,
                     gacc: lg.gacc,
                     snap_a: lg.snap_a,
                 });

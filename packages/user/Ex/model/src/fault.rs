@@ -208,7 +208,15 @@ faults! {
     LendEventsMissing = "lend-place", "events 9 and 11 not sent";
     // Stage 2, run 5: the coordinator's (xi) to (xv); (xii) withdrawn, W as written.
     RepayForNothing = "repay", "a repayment the action itself brought that lowers the debt by nothing is accepted (the rule before run 5: the atom goes to the pot)";
-    RunOutCountsNothing = "notice", "W's formula not applied to a notice that has run out: it counts as nothing instead of negative (the rule the coordinator withdrew in run 5; it reads the level's orders)";
+    // Run 5, the 19:40 line: a noticed order earns nothing, and the level's notices re-base.
+    NoRebase = "notice", "a notice always joins the level's notices: one that ran out and was left takes from the warning of the next (the rule before the re-base)";
+    RebaseWhenAllOut = "notice", "the level's notices re-base only when the formula counts them at 0, not when the earliest has run out: a run-out notice hidden by one that still runs shortens the next";
+    RebaseEarly = "notice", "the level's notices re-base at every giveNotice, also while the earliest still runs: a running notice loses its count at once";
+    RebaseWrongSide = "notice", "an order's own end or cancel takes its shares from the wrong side of the level's notice figures";
+    NoticedEarns = "notice", "an order goes on earning under its notice (the rule before run 5's shape (c))";
+    NoticeNotSettled = "notice", "giveNotice does not fix what the order earned so far: it is lost";
+    DueStillCounted = "notice", "L2 takes an order's remaining size out of what the weakest counts though its level counts nothing of it any more (a re-base set it aside): it cannot leave while the weakest is inside its line";
+    NoticeSpillOff = "", "a noticed order's leaving takes from its own side only: after notice_secs was lowered the level's notice figures keep shares that are gone";
     NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out takes from the orders of its level that gave no notice";
     EndNoticeKeepsWeight = "notice", "endNotice does not take the order out of its level's SN and E: ending a run-out notice does not mend the level's count";
     FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";

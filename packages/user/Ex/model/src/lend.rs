@@ -23,6 +23,11 @@
 //!   - `lend_follow`: the same count, lowered per (account, market);
 //!   - `lender_text2` (run 5): the words of I15's refusal are chosen from
 //!     the sender's lend orders of THAT market.
+//!
+//! Run 5 (the coordinator's 19:40 line): shape (c), an order under notice
+//! earns nothing (`earning_shares`, `interest_of`, rule 16 in `notice2`), and
+//! the level's batch of notices with its re-base (`notice2`, `notice_leaves`,
+//! `LendGen::in_batch`). Neither depends on the two questions above.
 
 use crate::fault::Fault;
 use crate::ledger::Address;
@@ -93,7 +98,19 @@ impl Model {
         not_beyond(key.1, key.2, edge)
     }
 
-    /// `floor(SL * R / S)` of a generation in the lend index; 0 when it is not in it.
+    /// The shares of a generation that EARN (run 5, shape (c)): those that
+    /// gave no notice, `SL - SN - due`.
+    pub fn earning_shares(&self, lg: &LendGen) -> u128 {
+        // PLANTED (NoticedEarns): every lendable share, noticed or not.
+        if self.faults.has(Fault::NoticedEarns) {
+            lg.sl
+        } else {
+            lg.free()
+        }
+    }
+
+    /// The EARNING size `floor((SL - SN - due) * R / S)` of a generation in
+    /// the lend index; 0 when it is not in it.
     pub fn lend_size(&self, key: LevelKey, g: u32) -> u64 {
         let Some(lg) = self.s2.lend.get(&(key, g)).filter(|lg| lg.sl > 0) else {
             return 0;
@@ -106,7 +123,7 @@ impl Model {
         else {
             return 0;
         };
-        w(lg.sl)
+        w(self.earning_shares(lg))
             .mul(w(gen.r))
             .div_floor(w(gen.s))
             .to_u64()
@@ -173,7 +190,9 @@ impl Model {
     }
 
     /// An order's interest, `ifix + floor(sl * (gacc - gacc0) / 2^64) - itaken`,
-    /// with its generation as it was last settled.
+    /// with its generation as it was last settled. Run 5, shape (c): an order
+    /// under notice earns nothing from `giveNotice` on, where its accrual was
+    /// fixed: its interest is `ifix - itaken`.
     pub fn interest_of(&self, id: u64) -> u64 {
         let Some(lo) = self.s2.lend_orders.get(&id) else {
             return 0;
@@ -183,8 +202,13 @@ impl Model {
             .lend
             .get(&(lo.key, lo.g))
             .map_or(lo.gacc0, |lg| lg.gacc);
-        (lo.ifix as u128 + earned_q64(lo.sl, gacc, lo.gacc0)).saturating_sub(lo.itaken as u128)
-            as u64
+        // PLANTED (NoticedEarns): it goes on accruing.
+        let accrued = if lo.notice_ends == 0 || self.faults.has(Fault::NoticedEarns) {
+            earned_q64(lo.sl, gacc, lo.gacc0)
+        } else {
+            0
+        };
+        (lo.ifix as u128 + accrued).saturating_sub(lo.itaken as u128) as u64
     }
 
     /// L2: whether an order may leave now. An order that is not lendable is free.
@@ -220,8 +244,17 @@ impl Model {
             .any(|(key, g, _)| *key == lo.key && *g == lo.g)
         {
             let gen = &self.levels[&lo.key].gens[&lo.g];
+            let in_batch = self
+                .s2
+                .lend
+                .get(&(lo.key, lo.g))
+                .is_some_and(|lg| lg.in_batch(lo.notice_ends));
             let shares = if lo.notice_ends == 0 {
                 w(lo.sl)
+            } else if !in_batch && !self.faults.has(Fault::DueStillCounted) {
+                // Run 5: on the `due` side its level counts nothing of it.
+                // PLANTED (DueStillCounted): its own remaining time's size, as in the batch.
+                W::ZERO
             } else {
                 w(lo.sl)
                     .mul(w(lo.notice_ends - m2.time))
@@ -236,6 +269,41 @@ impl Model {
             0
         };
         line.inside(c, d, b.saturating_sub(mine))
+    }
+}
+
+/// Run 5: a noticed order's shares leave its level's notice figures, at its
+/// own end (16b), cancel, claim or fill. THE SIDE RULE says where they are:
+/// in the batch (`SN -= sl`, `E -= sl * notice_ends`) or in `due`. What one
+/// side cannot give is taken from the other, so `SN + due` is always the
+/// noticed shares of the level (it matters only where `notice_secs` was
+/// lowered while a notice ran: the order row does not keep when its notice
+/// began). When the batch empties, `E = 0` and `base = 0`.
+pub(crate) fn notice_leaves(lg: &mut LendGen, sl: u128, notice_ends: u32, f: crate::fault::Faults) {
+    // PLANTED (RebaseWrongSide): the other side; (NoticeSpillOff): its own side only.
+    let wrong = f.has(Fault::RebaseWrongSide);
+    let spill = !wrong && !f.has(Fault::NoticeSpillOff);
+    if lg.in_batch(notice_ends) != wrong {
+        let take = sl.min(lg.sn);
+        lg.sn -= take;
+        let part = w(sl).mul(w(notice_ends));
+        lg.e = if lg.e >= part {
+            lg.e.sub(part)
+        } else {
+            W::ZERO
+        };
+        if spill {
+            lg.due -= (sl - take).min(lg.due);
+        }
+    } else {
+        let take = sl.min(lg.due);
+        lg.due -= take;
+        if spill {
+            lg.sn -= (sl - take).min(lg.sn);
+        }
+    }
+    if lg.sn == 0 {
+        (lg.e, lg.base) = (W::ZERO, 0);
     }
 }
 
@@ -262,13 +330,14 @@ impl Run {
                 .filter(|(_, lg)| lg.sl > 0)
                 .filter_map(|((key, g), lg)| {
                     let gen = m.levels.get(key)?.gens.get(g).filter(|gen| gen.open)?;
-                    Some(((*key, *g), (gen.r, gen.s, lg.sl)))
+                    Some(((*key, *g), (gen.r, gen.s, m.earning_shares(lg))))
                 })
                 .collect();
     }
 
-    /// L1: settling a generation's interest. If it earns and `SL > 0`:
-    /// `gacc += floor((A - snapA) * floor(SL * R / S) / SL)`; always `snapA = A`.
+    /// L1: settling a generation's interest. With `sf = SL - SN - due`, the
+    /// shares that gave no notice (run 5, shape (c)): if it earns and `sf > 0`:
+    /// `gacc += floor((A - snapA) * floor(sf * R / S) / sf)`; always `snapA = A`.
     pub(crate) fn l1(&mut self, key: LevelKey, g: u32) {
         let t = lent_token(key.1);
         let Some(a) = self.m.s2.markets.get(&key.0).map(|m| m.debt[t].a) else {
@@ -277,7 +346,12 @@ impl Run {
         let earns = self.m.earns(key);
         // PLANTED (FillNotSettled): the generation as the change left it.
         let was = if self.f().has(Fault::FillNotSettled) {
-            let sl = self.m.s2.lend.get(&(key, g)).map_or(0, |lg| lg.sl);
+            let sl = self
+                .m
+                .s2
+                .lend
+                .get(&(key, g))
+                .map_or(0, |lg| self.m.earning_shares(lg));
             self.m
                 .levels
                 .get(&key)
@@ -571,20 +645,54 @@ impl Run {
                     .time
                     .checked_add(self.par(o.market).notice_secs)
                     .ok_or("overflow")?;
-                self.m
-                    .s2
-                    .lend_orders
-                    .get_mut(&order)
-                    .expect("lend order")
-                    .notice_ends = ends;
+                // Run 5, shape (c): L1 on its generation as the action found
+                // it, then what the order earned so far is fixed: it earns
+                // nothing from here on.
+                self.l1(lo.key, lo.g);
+                let f = self.f();
+                let (now, gacc) = (self.time, self.m.s2.lend[&(lo.key, lo.g)].gacc);
+                let rec = self.m.s2.lend_orders.get_mut(&order).expect("lend order");
+                // PLANTED (NoticeNotSettled): what it earned so far is dropped.
+                if !f.has(Fault::NoticeNotSettled) {
+                    let fixed = earned_q64(lo.sl, gacc, lo.gacc0);
+                    rec.ifix = (rec.ifix as u128 + fixed).min(u64::MAX as u128) as u64;
+                }
+                rec.gacc0 = gacc;
+                rec.notice_ends = ends;
                 let lg = self
                     .m
                     .s2
                     .lend
                     .get_mut(&(lo.key, lo.g))
                     .expect("its generation");
+                // Run 5, THE RE-BASE: when the earliest notice of the level's
+                // batch has run out, the whole batch moves to `due` (it counts
+                // nothing from here) and this notice starts a new batch. So a
+                // batch only ever holds notices given while none of it had run
+                // out, and a run-out notice never takes from one given after it.
+                let rebase = if f.has(Fault::NoRebase) {
+                    // PLANTED: always joins.
+                    false
+                } else if f.has(Fault::RebaseEarly) {
+                    // PLANTED: also while the earliest still runs.
+                    lg.sn > 0
+                } else if f.has(Fault::RebaseWhenAllOut) {
+                    // PLANTED: by the formula's count, not by the earliest end.
+                    lg.sn > 0 && lg.e <= w(lg.sn).mul(w(now))
+                } else {
+                    lg.sn > 0 && lg.base != 0 && now >= lg.base
+                };
+                if rebase {
+                    lg.due += lg.sn;
+                    (lg.sn, lg.e, lg.base) = (0, W::ZERO, 0);
+                }
                 lg.sn += lo.sl;
                 lg.e = lg.e.add(w(lo.sl).mul(w(ends)));
+                lg.base = if lg.base == 0 {
+                    ends
+                } else {
+                    lg.base.min(ends)
+                };
                 if !self.f().has(Fault::NoticeRateOff) {
                     let d = &mut self.m.s2.markets.get_mut(&o.market).expect("market").debt
                         [lent_token(lo.key.1)];
@@ -606,13 +714,20 @@ impl Run {
                 // C1 (the action names an order of the market), then L1.
                 self.clock_step(lo.key.0)?;
                 self.l1(lo.key, lo.g);
-                let gacc = self.m.s2.lend[&(lo.key, lo.g)].gacc;
-                let fixed = earned_q64(lo.sl, gacc, lo.gacc0);
+                let f = self.f();
+                // (Run 5, shape (c): its accrual was fixed at `giveNotice`.)
+                let fixed = if f.has(Fault::NoticedEarns) {
+                    // PLANTED: what it went on earning under the notice.
+                    let gacc = self.m.s2.lend[&(lo.key, lo.g)].gacc;
+                    earned_q64(lo.sl, gacc, lo.gacc0)
+                } else {
+                    0
+                };
                 let rec = self.m.s2.lend_orders.get_mut(&order).expect("lend order");
                 rec.ifix = (rec.ifix as u128 + fixed).min(u64::MAX as u128) as u64;
                 rec.sl = 0;
                 rec.notice_ends = 0;
-                let keeps = self.f().has(Fault::EndNoticeKeepsWeight);
+                let keeps = f.has(Fault::EndNoticeKeepsWeight);
                 let lg = self
                     .m
                     .s2
@@ -622,10 +737,9 @@ impl Run {
                 if lg.sl > 0 {
                     // (A generation that closed has left the index already.)
                     lg.sl -= lo.sl;
-                    // PLANTED (EndNoticeKeepsWeight): the level's `SN` and `E` keep it.
+                    // PLANTED (EndNoticeKeepsWeight): the level's notice figures keep it.
                     if !keeps {
-                        lg.sn -= lo.sl;
-                        lg.e = lg.e.sub(w(lo.sl).mul(w(lo.notice_ends)));
+                        notice_leaves(lg, lo.sl, lo.notice_ends, f);
                     }
                 }
                 let mut p = self.position_of(&lo.owner, lo.key.0);
@@ -668,8 +782,7 @@ impl Run {
                 {
                     lg.sl -= lo.sl;
                     if lo.notice_ends != 0 {
-                        lg.sn -= lo.sl;
-                        lg.e = lg.e.sub(w(lo.sl).mul(w(lo.notice_ends)));
+                        notice_leaves(lg, lo.sl, lo.notice_ends, f);
                     }
                 }
                 // PLANTED (LendCountKept): the count stays.
@@ -688,13 +801,14 @@ impl Run {
         let mut closed = vec![];
         for (key, g) in keys {
             let sl = self.m.s2.lend[&(key, g)].sl;
+            let earning = self.m.earning_shares(&self.m.s2.lend[&(key, g)]);
             let now = self
                 .m
                 .levels
                 .get(&key)
                 .and_then(|l| l.gens.get(&g))
                 .filter(|gen| gen.open)
-                .map(|gen| (gen.r, gen.s, sl));
+                .map(|gen| (gen.r, gen.s, earning));
             let was = self.x2.lend0.get(&(key, g)).copied();
             if was.is_some() && was != now {
                 self.l1(key, g);
@@ -702,7 +816,7 @@ impl Run {
             if now.is_none() && sl > 0 {
                 // It closed (TS A5): its orders stop being lendable and keep what they earned.
                 let lg = self.m.s2.lend.get_mut(&(key, g)).expect("lend generation");
-                (lg.sl, lg.sn, lg.e) = (0, 0, W::ZERO);
+                (lg.sl, lg.sn, lg.e, lg.due, lg.base) = (0, 0, W::ZERO, 0, 0);
                 closed.push((key, g));
             }
         }
@@ -724,6 +838,8 @@ impl Run {
                     sl: 0,
                     sn: 0,
                     e: W::ZERO,
+                    due: 0,
+                    base: 0,
                     ..last
                 },
             ));

@@ -2345,44 +2345,64 @@ fn run5_small() -> Vec<(String, Value)> {
             .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
             .done(),
     );
-    // (xii), withdrawn: W as written.
-    out.push(
-        long(
-            long(
-                lend_build(s2("notice-run-out", &["W", "16", "16b", "L2", "M3", "I11"], "W as written, for a notice that has run out and nobody has ended. (Run 5: the coordinator's (xii), which made such a notice count as nothing, was WITHDRAWN; the level's noticed part is read from its stored `SN` and `E`.) Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. Dave gives notice for the first (order 2) at time 1013; bob adds collateral. At time 91,013 that notice ran out an hour ago (1013 + 86,400 + 3,600) and nobody has ended it. (1) THE LEVEL'S NOTICED PART IS NEVER BELOW 0: the order whose notice ran out counts as nothing and the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: the run-out notice takes an hour's worth from the order that gave none, and this step is `over the margin limit`). (2) THE NEGATIVE COUNT: dave gives notice for the second order (bob needs it: accepted). `E - now * SN` now sums minus an hour of the first order and a whole day of the second: 82,800 of 86,400 of ONE order are counted, 2,371,875,000 quote where 2,475,000,000 are committed. Bob is outside his line and nobody has traded: one atom more is `over the margin limit` (planted: the formula not applied, the run-out notice counts as nothing: accepted). He adds 50,000 base; 37,402 may leave again and not an atom more: the run-out notice costs his position 13,598 base atoms of collateral. (3) ENDING IT MENDS IT: alice, anybody, ends the notice that ran out (16b): the level's `SN` and `E` lose it, the second order counts whole, and bob may take back the 13,598, to the atom (planted: `endNotice` leaves the order in the level's `SN` and `E`: refused).", LENDS))
-                    .usual()
-                    .step("alice", post(1, SELL, 100_000_000, p(801)))
-                    .step("dave", lend(1, BUY, 25_000_000, p(792)))
-                    .step("dave", lend(1, BUY, 25_000_000, p(792))),
-                "carol",
-                500_000_000,
-                90_000_000,
-            ),
-            "bob",
-            10_000_000,
-            5_000_000,
-        )
-        .then(|v| {
+    // The coordinator's 19:40 line: a noticed order earns nothing, and the
+    // level's notices re-base ((xii) withdrawn before it).
+    let stands = |v: V, base: u64| {
+        let mut v = v.usual().step("alice", post(1, SELL, 100_000_000, p(801)));
+        for _ in 0..(50_000_000 / base) {
+            v = v.step("dave", lend(1, BUY, base, p(792)));
+        }
+        long(long(v, "carol", 500_000_000, 90_000_000), "bob", 10_000_000, 5_000_000).then(|v| {
             let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
             vec![("bob", to_spot(1, 1, n))]
         })
+    };
+    // Bob to `slack` atoms inside his line, as the level counts now.
+    let to_line = |v: &V, slack: u64| {
+        let n = v.most("bob", slack + 1, 60_000_000, |n| to_spot(1, 1, n));
+        ("bob", to_spot(1, 1, n - slack))
+    };
+    out.push(
+        stands(lend_build(s2("notice-run-out", &["W", "16", "16b", "L1", "L2", "7L", "M3", "I11"], "The rule of run 5 for a notice that has run out and that nobody has ended (the coordinator's 19:40 line): it never takes from a notice given after it ran out, and an order earns nothing from `giveNotice` on. Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. An hour passes and the level earns. Dave gives notice for the first (order 2) at time 4,613: L1, then what it earned in that hour is FIXED (event 11: `ifix`; planted: not fixed, and it is lost), its shares leave the earning size (event 7: `lendIn` halves; planted: it goes on earning), and the level's batch of notices is that order: `SN`, `E`, `base` = 91,013 (event 9). Bob adds collateral. At time 94,613 the notice ran out an hour ago (4,613 + 86,400 + 3,600) and nobody has ended it. (1) THE BATCH NEVER COUNTS BELOW 0: the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: this step is `over the margin limit`). (2) THE RE-BASE: dave gives notice for the second order (bob needs it: accepted). The batch's earliest notice has run out (`now >= base`), so the whole batch, order 2, moves to `due` and the new notice starts a batch of its own: `SN` and `E` are order 3's alone, `base` = 181,013, `due` = order 2's shares. The level counts the whole of order 3, as before the notice: bob may still take his 1,000 atoms and not one more (planted: no re-base, the notice joins the run-out one and 82,800 of 86,400 of one order count: refused). (3) ENDING THE OLD ONE CHANGES NO COUNT: alice, anybody, ends order 2's notice (16b): its shares leave `due`, `SN` and `E` stay (event 9). Bob adds 50,000 base and may take back exactly 50,000 (planted: the shares taken from the wrong side: the batch is emptied and the level counts nothing: refused). (4) WHAT A NOTICED ORDER IS PAID: dave cancels order 2, now an ordinary order: paid as stage 1 and 10,602 of interest, what the hour before its notice earned it; the time under notice earned it nothing (planted: it went on earning). Order 3 earned alone from order 2's notice to its own: its `ifix` at its `giveNotice` is 21,077, its 10,602 of the first hour and 10,475 since (event 11); with both orders under notice no lendable atom of the level earns (event 7: `lendIn` 0).", LENDS)), 25_000_000)
+        .wait(3_600)
+        .step("carol", poke(1))
         .step("dave", give_notice(2))
         .step("bob", to_margin(1, 1, 3_000_000))
         .wait(89_998)
         .step("carol", poke(1))
-        .then(|v| {
-            let n = v.most("bob", 1_001, 3_000_000, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n - 1_000)), ("dave", give_notice(3)), ("bob", to_spot(1, 1, 1)), ("bob", to_margin(1, 1, 50_000))]
-        })
+        .then(|v| vec![to_line(v, 1_000), ("dave", give_notice(3))])
         .same()
         .then(|v| {
             let n = v.most("bob", 1, 50_000, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2))]
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2)), ("bob", to_margin(1, 1, 50_000))]
         })
         .same()
         .then(|v| {
-            let n = v.most("bob", 1, 50_000, |n| to_spot(1, 1, n));
-            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
+            let n = v.most("bob", 1, 60_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("dave", cancel(2))]
+        })
+        .done(),
+    );
+    out.push(
+        stands(lend_build(s2("notice-rebase", &["W", "16", "16b", "L2", "7L", "M3", "I11"], "The level's batch of notices and its re-base, with three notices (the coordinator's 19:40 line). Dave has FIVE equal lend orders on the bid at 99, 990,000,000 quote each (orders 2 to 6); bob's position stands on the level. A: dave gives notice for order 2 at time 1,016 (it ends at 87,416); bob adds collateral. B, 0.7 of a period later (time 61,496): A still runs, 0.3 of it is counted; bob goes to 1,000 atoms inside his line and dave gives notice for order 3. It JOINS the batch (`now < base`): `SN` and `E` hold both, `base` stays A's end, and the count does not move: bob takes his 1,000 atoms (planted: a re-base at every `giveNotice`: A's 0.3 is dropped at once: refused). C, at 1.2 periods (time 104,696): A ran out 0.2 of a period ago and nobody ended it; B has half its notice left, and the formula counts the batch at 0.3 of an order (A's negative weight against B: notices that run at the same time are counted together). Bob goes to 1,000 atoms inside his line and dave gives notice for order 4. The batch's earliest notice has run out, so THE WHOLE BATCH MOVES TO `due`, B with what was left of its count, and C starts a new batch (`base` = 191,096): bob's 1,000 atoms are gone, one atom is `over the margin limit` (THE PRICE of the rule; planted: re-base only when the formula counts the batch at 0: C joins, nothing is dropped now, and the step is accepted). He adds 100,000 base and 62,703 may leave again, found by asking the model: the re-base cost his position 38,297 base atoms of collateral. B, SET ASIDE, IS HELD NO LONGER THAN IT IS COUNTED: bob is inside his line by what the level counts, and that is nothing of order 3, so dave's `cancel` of it is accepted with half its notice left (L2; planted: its own remaining size taken out of what bob counts: `notice needed`); it is paid as stage 1 and the interest fixed at its `giveNotice`, and `due` loses its shares. HALF A PERIOD LATER (time 147,896) C's notice has half its time left and counts HALF AN ORDER, exactly: bob's line is found again (planted, the formula's count again: C had joined A's negative weight and counts nothing with half its notice left). Then alice ends A's notice: it leaves `due`; the batch is C's alone and no count moves.", LENDS)), 10_000_000)
+        .step("dave", give_notice(2))
+        .step("bob", to_margin(1, 1, 3_000_000))
+        .wait(60_478)
+        .step("carol", poke(1))
+        .then(|v| vec![to_line(v, 1_000), ("dave", give_notice(3)), ("bob", to_spot(1, 1, 1_000)), ("bob", to_margin(1, 1, 3_000_000))])
+        .wait(43_199)
+        .step("carol", poke(1))
+        .then(|v| vec![to_line(v, 1_000), ("dave", give_notice(4)), ("bob", to_spot(1, 1, 1)), ("bob", to_margin(1, 1, 100_000))])
+        .same()
+        .then(|v| {
+            let n = v.most("bob", 1, 100_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("dave", cancel(3)), ("bob", to_margin(1, 1, 3_000_000))]
+        })
+        .wait(43_199)
+        .step("carol", poke(1))
+        .then(|v| {
+            let n = v.most("bob", 1, 60_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("alice", end_notice(2)), ("bob", to_spot(1, 1, 1))]
         })
         .done(),
     );

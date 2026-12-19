@@ -1272,47 +1272,232 @@ fn a_lend_orders_claim_and_cancel_keep_their_bound() {
     }
 }
 
-/// W as written for a notice that has run out and that nobody has ended
-/// (run 5: the coordinator's (xii), which made it count as nothing, was
-/// withdrawn). Vector `notice-run-out`: two lend orders of 25,000,000 base
-/// at 99 on one level, 2,475,000,000 quote each. The first notice was
-/// given at 1013 and ended at 87,413.
-#[test]
-fn a_notice_that_ran_out_counts_negative_until_it_is_ended() {
-    assert_eq!(25_000_000u64 * 99, 2_475_000_000);
-    assert_eq!(1_013 + 86_400 + 3_600, 91_013);
-    let counted = |steps: usize, faults: Faults| -> Vec<u64> {
-        at("notice-run-out", steps, faults)
-            .walk_w(1, 1)
+/// The level's figures as W reads them: counted sizes, and the row of the bid at 99.
+fn level_at(name: &str, steps: usize, faults: Faults) -> (Vec<u64>, [u128; 3], u32) {
+    let m = at(name, steps, faults);
+    let counted = m.walk_w(1, 1).iter().map(|level| level.2).collect();
+    let row =
+        m.s2.lend
             .iter()
-            .map(|level| level.2)
-            .collect()
+            .find(|((key, _), _)| key.2 == ex_model::Price { m: 792, x: -3 }.rank())
+            .map(|(_, lg)| ([lg.sl, lg.sn, lg.due], lg.base))
+            .unwrap_or_default();
+    (counted, row.0, row.1)
+}
+
+/// Run 5, the coordinator's 19:40 line, on vector `notice-run-out`: two lend
+/// orders of 25,000,000 base at 99 on one level, 2,475,000,000 quote each.
+/// The first notice is given at 4,613, ends at 91,013 and is left un-ended.
+/// A notice that has run out takes nothing from the next one, and an order
+/// under notice earns nothing.
+#[test]
+fn a_run_out_notice_takes_nothing_from_the_next() {
+    const ORDER: u64 = 2_475_000_000;
+    assert_eq!(25_000_000u64 * 99, ORDER);
+    assert_eq!(4_613 + 86_400 + 3_600, 94_613);
+    let none = Faults::NONE;
+    // At 94,612 (the poke), 3,599 s past its end, the second order under no
+    // notice: the batch is clamped at 0 and the second order counts whole.
+    // Planted (no clamp): it loses ceil(2,475,000,000 * 3,599 / 86,400).
+    assert_eq!((ORDER * 3_599).div_ceil(86_400), 103_096_355);
+    assert_eq!(level_at("notice-run-out", 17, none).0, [ORDER]);
+    assert_eq!(
+        level_at("notice-run-out", 17, Faults::one(Fault::NoticeNotClamped)).0,
+        [ORDER - 103_096_355]
+    );
+    // At 94,613 the second notice is given. The batch's earliest end,
+    // 91,013, has passed: the first order's shares go to `due`, the second
+    // starts a batch that ends at 94,613 + 86,400, and counts whole.
+    assert_eq!(94_613 + 86_400, 181_013);
+    let (counted, row, base) = level_at("notice-run-out", 19, none);
+    assert_eq!(counted, [ORDER]);
+    assert_eq!(
+        (row, base),
+        ([2 * ORDER as u128, ORDER as u128, ORDER as u128], 181_013)
+    );
+    // Planted (no re-base): it joins, and `E - now * SN` is the order times
+    // (-3,600 + 86,400): 82,800 of 86,400 of ONE order.
+    assert_eq!(ORDER * 82_800 / 86_400, 2_371_875_000);
+    let (counted, row, base) = level_at("notice-run-out", 19, Faults::one(Fault::NoRebase));
+    assert_eq!(counted, [2_371_875_000], "planted: no re-base");
+    assert_eq!(
+        (row, base),
+        ([2 * ORDER as u128, 2 * ORDER as u128, 0], 91_013)
+    );
+    // Anybody ends the notice that ran out: its shares leave `due`, the
+    // batch is untouched and the count does not move.
+    let (counted, row, base) = level_at("notice-run-out", 22, none);
+    assert_eq!(counted, [ORDER]);
+    assert_eq!((row, base), ([ORDER as u128, ORDER as u128, 0], 181_013));
+    // Planted (the wrong side): the batch is emptied and `due` keeps the
+    // order that left: the level counts nothing.
+    let (counted, row, base) = level_at("notice-run-out", 22, Faults::one(Fault::RebaseWrongSide));
+    assert_eq!(counted, [0], "planted: the wrong side");
+    assert_eq!((row, base), ([ORDER as u128, 0, ORDER as u128], 0));
+    // Planted (endNotice keeps the weight): `due` keeps shares that are gone.
+    let (_, row, _) = level_at(
+        "notice-run-out",
+        22,
+        Faults::one(Fault::EndNoticeKeepsWeight),
+    );
+    assert_eq!(row, [ORDER as u128, ORDER as u128, ORDER as u128]);
+    // What the first order earned: the hour before its notice and no more.
+    // `A` stood at 79,022,870,319,798 (per 2^64 atoms of size) at its notice.
+    assert_eq!((ORDER as u128 * 79_022_870_319_798) >> 64, 10_602);
+    let interest =
+        |steps: usize, faults: Faults| at("notice-run-out", steps, faults).interest_of(2);
+    assert_eq!(interest(15, none), 10_602);
+    assert_eq!(interest(21, none), 10_602, "a day under notice later");
+    assert_eq!(
+        interest(15, Faults::one(Fault::NoticeNotSettled)),
+        0,
+        "planted: not fixed at giveNotice"
+    );
+    assert!(
+        interest(21, Faults::one(Fault::NoticedEarns)) > 10_602,
+        "planted: it went on earning"
+    );
+}
+
+/// The level's batch and its re-base on vector `notice-rebase`: five lend
+/// orders of 10,000,000 base at 99, 990,000,000 quote each; notices A at
+/// 1,016, B at 61,496 (0.7 of a period on), C at 104,696 (1.2 periods on).
+#[test]
+fn a_levels_notices_rebase_when_the_earliest_has_run_out() {
+    const ORDER: u64 = 990_000_000;
+    assert_eq!(10_000_000u64 * 99, ORDER);
+    assert_eq!(
+        (1_016 + 60_480, 1_016 + 103_680, 1_016 + 146_880),
+        (61_496, 104_696, 147_896)
+    );
+    let none = Faults::NONE;
+    let counted = |steps: usize, faults: Faults| level_at("notice-rebase", steps, faults).0;
+    // After B's notice (61,496): three orders gave none; A has 25,920 s of
+    // its 86,400 left, B all: the batch counts 1.3 orders.
+    assert_eq!(87_416 - 61_496, 25_920);
+    assert_eq!(ORDER * (25_920 + 86_400) / 86_400, 1_287_000_000);
+    assert_eq!(counted(21, none), [3 * ORDER + 1_287_000_000]);
+    // Planted (a re-base at every giveNotice): A's 0.3 is dropped.
+    assert_eq!(counted(21, Faults::one(Fault::RebaseEarly)), [4 * ORDER]);
+    // After C's notice (104,696). A ran out 17,280 s ago, B has 43,200 s
+    // left: the batch moves to `due` and C counts whole, with the two
+    // orders that gave no notice. The exact count would have B's half too.
+    let (now, row, base) = level_at("notice-rebase", 26, none);
+    assert_eq!(now, [3 * ORDER]);
+    assert_eq!(
+        (row, base),
+        (
+            [5 * ORDER as u128, ORDER as u128, 2 * ORDER as u128],
+            104_696 + 86_400
+        )
+    );
+    // Planted (re-base only when the formula counts 0): the formula counts
+    // (-17,280 + 43,200) / 86,400 = 0.3 of an order, so C joins: 1.3 orders.
+    assert_eq!(ORDER * (43_200 - 17_280 + 86_400) / 86_400, 1_287_000_000);
+    assert_eq!(
+        counted(26, Faults::one(Fault::RebaseWhenAllOut)),
+        [2 * ORDER + 1_287_000_000]
+    );
+    // Half a period later (147,896), B cancelled meanwhile: C has 43,200 s
+    // left and counts half an order, exactly.
+    assert_eq!(counted(35, none), [2 * ORDER + ORDER / 2]);
+    // Planted, the same (B, in the batch there, could not be cancelled): C
+    // joined A's and B's weight, -60,480 + 0 + 43,200 seconds of an order,
+    // under 0: C counts nothing with half its notice left.
+    assert_eq!(
+        counted(35, Faults::one(Fault::RebaseWhenAllOut)),
+        [2 * ORDER]
+    );
+}
+
+/// `notice_secs` lowered while notices run (the order row does not keep when
+/// its notice began, so the side rule can take an order of `due` for one of
+/// the batch): what one side cannot give is taken from the other, and the
+/// level's `SN + due` stays the noticed shares of its orders.
+#[test]
+fn a_lowered_notice_period_leaves_no_shares_behind() {
+    const ORDER: u128 = 990_000_000;
+    let play = |faults: Faults| {
+        // `notice-rebase` after the poke at 61,495: A (order 2) runs to 87,416.
+        let mut m = at("notice-rebase", 19, faults);
+        let step = |m: &mut Model, time: u32, who: &str, name: &str, args: serde_json::Value| {
+            let act = vector::action(name, &args).unwrap();
+            *m = m
+                .step(time, who, &act)
+                .unwrap_or_else(|t| panic!("{name} {args}: {t}"))
+                .0;
+        };
+        let order = |n: u64| serde_json::json!({ "order": n.to_string() });
+        // Dave lends twice an order's size more on the level: order 7.
+        step(
+            &mut m,
+            61_496,
+            "dave",
+            "placeLimit",
+            serde_json::json!({ "order": { "market": 1, "mode": 0, "side": 0, "amount": "20000000", "limit": { "quote": "792", "base": "8" }, "kind": 2 } }),
+        );
+        assert_eq!(m.s2.lend_orders[&7].sl, 2 * ORDER);
+        // Bob to his line, so every order of the level is needed (the most
+        // he may take back, found by asking the model; no figure of the test).
+        let takes = |m: &Model, n: u64| {
+            let args = serde_json::json!({ "market": 1, "token": 1, "amount": n.to_string() });
+            m.step(61_496, "bob", &vector::action("toSpot", &args).unwrap())
+        };
+        let (mut lo, mut hi) = (1u64, 60_000_000u64);
+        assert!(takes(&m, lo).is_ok() && takes(&m, hi).is_err());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if takes(&m, mid).is_ok() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        m = takes(&m, lo).expect("to the line").0;
+        // Order 7 joins A's batch: it ends at 61,496 + 86,400 = 147,896.
+        step(&mut m, 61_496, "dave", "giveNotice", order(7));
+        // The period is lowered to an hour.
+        let mut p = m.s2.markets[&1].params;
+        p.notice_secs = 3_600;
+        m = m
+            .step(
+                61_497,
+                "ex",
+                &Action::Two(ex_model::stage2::Action2::SetParams {
+                    market: 1,
+                    params: p,
+                }),
+            )
+            .expect("setParams")
+            .0;
+        // At 104,696 A has run out: order 3's notice re-bases. Its batch
+        // ends at 108,296, BEFORE order 7's notice, which is in `due`.
+        step(&mut m, 104_696, "dave", "giveNotice", order(3));
+        let row = |m: &Model| {
+            let lg = m.s2.lend.values().find(|lg| lg.sl > 0).expect("the level");
+            ([lg.sl, lg.sn, lg.due], lg.base)
+        };
+        assert_eq!(row(&m), ([7 * ORDER, ORDER, 3 * ORDER], 108_296));
+        // At 147,896 anybody ends the three notices: 7 (taken for one of the
+        // batch: the batch gives 1 order's shares, `due` the other), 3, 2.
+        step(&mut m, 147_896, "alice", "endNotice", order(7));
+        let after_7 = row(&m);
+        step(&mut m, 147_896, "alice", "endNotice", order(3));
+        step(&mut m, 147_896, "alice", "endNotice", order(2));
+        (after_7, row(&m), m.walk_w(1, 1)[0].2)
     };
-    // At 91,012 (the poke), 3,599 s past its end, with the second order
-    // under no notice: the level's noticed part is clamped at 0 and the
-    // second order counts whole. Planted (no clamp): it loses
-    // ceil(2,475,000,000 * 3,599 / 86,400) = 103,096,355.
-    assert_eq!((2_475_000_000u64 * 3_599).div_ceil(86_400), 103_096_355);
-    assert_eq!(counted(16, Faults::NONE), [2_475_000_000]);
+    let (after_7, end, counted) = play(Faults::NONE);
+    assert_eq!(after_7, ([5 * ORDER, 0, 2 * ORDER], 0));
+    assert_eq!(end, ([3 * ORDER, 0, 0], 0));
     assert_eq!(
-        counted(16, Faults::one(Fault::NoticeNotClamped)),
-        [2_475_000_000 - 103_096_355]
+        counted,
+        3 * ORDER as u64,
+        "the three orders that gave no notice"
     );
-    // At 91,013 the second notice is given: `E - now * SN` is
-    // 2,475,000,000 * (-3,600 + 86,400): 82,800 of 86,400 of ONE order.
-    assert_eq!(2_475_000_000u64 * 82_800 / 86_400, 2_371_875_000);
-    assert_eq!(counted(18, Faults::NONE), [2_371_875_000]);
-    assert_eq!(
-        counted(18, Faults::one(Fault::RunOutCountsNothing)),
-        [2_475_000_000],
-        "planted: the formula not applied"
-    );
-    // In the same block anybody ends the notice that ran out: the notice
-    // just given counts whole again.
-    assert_eq!(counted(23, Faults::NONE), [2_475_000_000]);
-    assert_eq!(
-        counted(23, Faults::one(Fault::EndNoticeKeepsWeight)),
-        [2_371_875_000],
-        "planted: ending does not mend"
-    );
+    // Planted (its own side only): `due` keeps an order's shares that are
+    // gone, for good: the level counts an order less than it holds.
+    let (after_7, end, counted) = play(Faults::one(Fault::NoticeSpillOff));
+    assert_eq!(after_7, ([5 * ORDER, 0, 3 * ORDER], 0));
+    assert_eq!(end, ([3 * ORDER, 0, ORDER], 0));
+    assert_eq!(counted, 2 * ORDER as u64);
 }
