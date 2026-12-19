@@ -1,11 +1,28 @@
 //! `roles`: the registry auth services tell who may act as which account
 //! (gofractally/psibase#2536). It answers "which accounts may this person
-//! act as" across auth services, each of which knows it only for itself.
+//! act as" across auth services, each of which knows it only for itself:
+//! an auth service says its one layer here (who may act as the account),
+//! and says so again whenever that changes.
 //!
-//! A row is `{user, account, authService, level}`. Only `authService`
-//! sets it, and only while it IS `account`'s auth service. The index on
-//! `{account, authService}` is what clears an auth service's rows once
-//! the account has selected another.
+//! A row is `{user, account, authService, level}`.
+//!
+//! THE RULE: A SERVICE WRITES ROWS ONLY UNDER ITS OWN NAME, AND A ROW IS
+//! ANSWERED ONLY WHILE THAT SERVICE IS THE ACCOUNT'S AUTH SERVICE, read
+//! from `accounts` for each answer (`roles+1`).
+//!
+//! So a writer need not be the account's auth service when it writes (an
+//! account may be given its members, or its owner, before it points at the
+//! service that keeps them). What that opens: any service may write a row
+//! that names any user for any account. It has to BE a service (an
+//! account with code), and its rows stand under its name: they can only
+//! ever be answered if THE ACCOUNT ITSELF makes that service its auth
+//! service. Until then they are never answered, and anybody may remove
+//! them (`clear`). What it costs is said at `roles+1`'s `told`: a row that
+//! is not answered still takes a place in a bounded read.
+//!
+//! The index on `{account, authService}` is what replaces a service's rows
+//! of an account (`set`), removes them (`clear`), and answers who may act
+//! as an account (`roles+1`: `actorsOf`).
 //!
 //! It runs on the main thread, as an ordinary service (the owner,
 //! 2026-12-13: "Lets maintain it in main thread for now, KISS"). The
@@ -13,11 +30,18 @@
 //! `apply` is all that would move there; it reads nothing but the message
 //! and this table.
 //!
-//! When an account selects another auth service nothing is removed by
-//! that change (it would be unbounded work in `accounts::setAuthServ`):
-//! the old rows stop being answered at once, because every read checks
-//! the account's auth service as it is now (`roles+1`), and anybody
-//! removes them a bounded number at a time (`clear`).
+//! When an account selects another auth service nothing is removed or
+//! told by that change: `accounts` does not call here (it would be
+//! unbounded work in `accounts::setAuthServ`, and a fault of this service
+//! would then stop an account from changing its auth service: a callee's
+//! abort cannot be contained). The rows of the service that left stop
+//! being answered at once, because every read checks the account's auth
+//! service as it is now (`roles+1`), and anybody removes them a bounded
+//! number at a time (`clear`).
+//!
+//! OWNERSHIP IS NOT HERE. `auth-delg` tells this service nothing: who owns
+//! an account is read from it for each answer (`roles+1`), so no event of
+//! this service says that an account was given an owner or another one.
 #![allow(non_snake_case)]
 
 /// The most rows one `clear` removes.
@@ -31,6 +55,49 @@ pub const MAX_SET: usize = 64;
 pub const VIEW: u8 = 1;
 pub const PROPOSE: u8 = 2;
 pub const APPROVE: u8 = 3;
+
+/// The auth service of owned accounts. A row under its name is marked
+/// `owned`, in an answer and in an event.
+pub const OWNED_BY: psibase::AccountNumber = psibase::account!("auth-delg");
+
+/// THE REGISTRY'S UI EVENTS: declarations only. Each is sent to the USER
+/// its row names, and to nobody else, after the row was written, and only
+/// when the row changed.
+///
+/// An event carries what this service has. What an answer of `rolesOf`
+/// says beyond it (`via`, `deeper`: the walk through roles of roles;
+/// `public`, `waiting`, `ready`: the auth service's own) is the query's:
+/// whoever shows a person their roles asks `rolesOf` again when an event
+/// names that person (a read caused by an event, not by a clock).
+///
+/// NOT TOLD (see the top of this file): that an account selected another
+/// auth service (a row whose service left the account is no longer
+/// answered, a row of the service it selected is answered from then on,
+/// and no event says either); and that an account was given an owner in
+/// `auth-delg`, which keeps no row here.
+#[psibase::ui_events]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RolesUi {
+    /// The row is there now, at `level` (1 view, 2 propose, 3 approve):
+    /// new, or its level changed. It is answered only while `authService`
+    /// is the account's auth service, which this does not say. `owned`:
+    /// the row is `OWNED_BY`'s.
+    #[bit(0)]
+    Set {
+        user: psibase::AccountNumber,
+        account: psibase::AccountNumber,
+        authService: psibase::AccountNumber,
+        level: u8,
+        owned: bool,
+    },
+    /// The row is gone: its key.
+    #[bit(1)]
+    Removed {
+        user: psibase::AccountNumber,
+        account: psibase::AccountNumber,
+        authService: psibase::AccountNumber,
+    },
+}
 
 /// The registry's query service: the one account, besides the person
 /// asked about, that an auth service answers `roleInfo` to.
@@ -160,45 +227,84 @@ pub mod tables {
     }
 }
 
-#[psibase::service(name = "roles", tables = "tables")]
+#[psibase::service(name = "roles", tables = "tables", ui_events = "crate::RolesUi")]
 pub mod service {
     use crate::tables::*;
     use crate::*;
     use psibase::services::accounts;
     use psibase::*;
 
-    const ONLY: &str = "not authorized: only the account's auth service says who may act as it";
+    const ONLY: &str = "not authorized: only a service says who may act as an account";
     const LEVEL: &str = "a level is 1 (view), 2 (propose) or 3 (approve)";
     const MIN: AccountNumber = AccountNumber::MIN;
     const MAX: AccountNumber = AccountNumber::MAX;
 
-    /// One message, applied to the index. THE PART THAT IS THE INDEXER'S:
-    /// it reads nothing but the message and this table. Level 0 removes.
-    fn apply(role: Role) {
-        let table = RoleTable::read_write();
-        if role.level == 0 {
-            table.erase(&(role.user, role.account, role.authService));
+    /// Who an event of a row is sent to: the user the row names, and
+    /// nobody else. (The null account is nobody.)
+    fn reader(user: AccountNumber) -> Vec<AccountNumber> {
+        if user.value == 0 {
+            Vec::new()
         } else {
-            table.put(&role).unwrap();
+            vec![user]
         }
     }
 
-    fn auth_service_of(account: AccountNumber) -> AccountNumber {
+    fn removed(row: &Role) {
+        RolesUi::Removed {
+            user: row.user,
+            account: row.account,
+            authService: row.authService,
+        }
+        .emit(&reader(row.user));
+    }
+
+    /// One message, applied to the index, and told to the user it names
+    /// if it changed the row. Level 0 removes. THE PART THAT IS THE
+    /// INDEXER'S: it reads nothing but the message and this table.
+    fn apply(role: Role) {
+        let table = RoleTable::read_write();
+        let key = (role.user, role.account, role.authService);
+        let before = table.get_index_pk().get(&key);
+        if role.level == 0 {
+            if before.is_some() {
+                table.erase(&key);
+                removed(&role);
+            }
+        } else if before.as_ref() != Some(&role) {
+            table.put(&role).unwrap();
+            RolesUi::Set {
+                user: role.user,
+                account: role.account,
+                authService: role.authService,
+                level: role.level,
+                owned: role.authService == OWNED_BY,
+            }
+            .emit(&reader(role.user));
+        }
+    }
+
+    /// The sender, which must be a service (an account with code): the
+    /// name its rows stand under. One read.
+    fn writer() -> AccountNumber {
         let sender = get_sender();
-        if !accounts::Wrapper::call().exists(account)
-            || accounts::Wrapper::call().getAuthOf(account) != sender
-        {
+        let code = kv_get::<CodeRow, _>(
+            &KvHandle::new(DbId::Native, &[], KvMode::Read),
+            &code_key(sender),
+        )
+        .unwrap();
+        if !code.is_some_and(|code| code.codeHash != Checksum256::default()) {
             abort_message(ONLY);
         }
         sender
     }
 
-    /// The sender, `account`'s auth service, says `user` may act as
-    /// `account` at `level` (1 view, 2 propose, 3 approve), or with 0
-    /// that it may no longer.
+    /// The sender, a service, says `user` may act as `account` at `level`
+    /// (1 view, 2 propose, 3 approve), or with 0 that it may no longer.
+    /// The row stands under the sender's name and is answered while the
+    /// sender is `account`'s auth service.
     #[action]
     fn tell(user: AccountNumber, account: AccountNumber, level: u8) {
-        let authService = auth_service_of(account);
+        let authService = writer();
         if level > APPROVE {
             abort_message(LEVEL);
         }
@@ -224,16 +330,16 @@ pub mod service {
         }
     }
 
-    /// The sender, `account`'s auth service, says who may act as
-    /// `account`, all of them: every row it told for the account before
-    /// that is not named now is removed. At most `MAX_SET` users.
+    /// The sender, a service, says who may act as `account`, all of them:
+    /// every row it told for the account before that is not named now is
+    /// removed. At most `MAX_SET` users.
     ///
     /// Returns what it had told before (a service does not read another
     /// service's table): what the auth service needs to say who was
     /// added and who was removed.
     #[action]
     fn set(account: AccountNumber, users: Vec<Grant>) -> Vec<Grant> {
-        let authService = auth_service_of(account);
+        let authService = writer();
         if users.len() > MAX_SET {
             abort_message("too many users");
         }
@@ -276,9 +382,10 @@ pub mod service {
         before
     }
 
-    /// Removes rows that `authService` told for `account`, now that it is
-    /// no longer the account's auth service: at most `most` (and at most
-    /// `MAX_CLEAR`). Anybody may. Returns how many.
+    /// Removes rows that `authService` told for `account`, while it is
+    /// not the account's auth service (it left, or the account never
+    /// selected it): at most `most` (and at most `MAX_CLEAR`). Anybody
+    /// may. Each user is told its row is gone. Returns how many.
     #[action]
     fn clear(account: AccountNumber, authService: AccountNumber, most: u32) -> u32 {
         if accounts::Wrapper::call().exists(account)
@@ -297,6 +404,7 @@ pub mod service {
                 break;
             };
             table.remove(&row);
+            removed(&row);
             cleared += 1;
         }
         cleared

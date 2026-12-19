@@ -6,7 +6,9 @@
 //!
 //! A ROW IS ANSWERED ONLY WHILE IT IS TRUE: its auth service is the
 //! account's auth service NOW, read from `accounts` for each answer.
-//! Rows of a former auth service are never answered, cleared or not.
+//! Rows of a service that left the account, or that the account never
+//! selected (a service writes under its own name for any account), are
+//! never answered, cleared or not.
 //!
 //! ACCOUNTS OWNED THROUGH `auth-delg` are answered without a row here:
 //! OWNERSHIP IS READ, NOT COPIED. A query service reads no other
@@ -26,10 +28,21 @@
 //! When rows were left out (the bound on rows, or on what is read of one
 //! account) the last row answered carries `more: true`.
 //!
-//! Default deny: it answers the signed-in account about itself, and
-//! about an account it can reach (the role in use). Anybody else is
-//! refused. A request another app's page passes on is answered as
+//! `rolesOf` is default deny: it answers the signed-in account about
+//! itself, and about an account it can reach (the role in use). Anybody
+//! else is refused. A request another app's page passes on is answered as
 //! nobody.
+//!
+//! `actorsOf(account)` and `actorsOfEach(accounts)` answer ANYBODY who may
+//! act as an account, one layer: the rows of its auth service, read
+//! through the table's index by account, and for an owned account its
+//! owner, read from `auth-delg`. (Who controls an account is public, as
+//! its auth service is.)
+//!
+//! `waiting` and `ready` are the auth service's own counts (`roleInfo`).
+//! TO BE TAKEN FROM THE AUTH SERVICE'S OWN PLUGIN AS LIVE FIELDS: the
+//! registry tells nobody when they change, and nothing new is to be
+//! built on `roleInfo`.
 #![allow(non_snake_case)]
 
 #[psibase::service(name = "roles+1")]
@@ -114,6 +127,14 @@ mod service {
         }
 
         /// The rows of the registry that name `user`, while each is true.
+        ///
+        /// At most `MAX_ROLES` rows are READ, answered or not: a row whose
+        /// service is not the account's auth service takes a place in the
+        /// read and is left out of the answer. So rows that name a person
+        /// for accounts that never selected their writer (any service may
+        /// write them) can push that person's roles out of this read; the
+        /// answer then says `more`, and anybody removes such rows
+        /// (`roles::clear`).
         fn told(&mut self, user: AccountNumber) -> (Vec<Direct>, bool) {
             self.of(user)
                 .told
@@ -129,7 +150,7 @@ mod service {
                                 row.account,
                                 row.authService,
                                 row.level,
-                                row.authService == auth_delegate::SERVICE,
+                                row.authService == roles::OWNED_BY,
                             )
                         })
                         .collect();
@@ -284,6 +305,70 @@ mod service {
         (result, cut)
     }
 
+    /// One that may act as an account: a row of the account's auth
+    /// service, or the account's owner.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Actor {
+        user: AccountNumber,
+        /// The service that says so: the account's auth service.
+        authService: AccountNumber,
+        /// `view`, `propose` or `approve`.
+        level: String,
+        /// Owned outright (`auth-delg`): full control.
+        owned: bool,
+        /// On the last row only, and only when rows were left out (more
+        /// than `roles::MAX_SET` rows of the auth service): true.
+        more: Option<bool>,
+    }
+
+    /// Who may act as `account`, one layer: the rows its auth service
+    /// told, at most `roles::MAX_SET` (what one `set` holds), read through
+    /// the index by account; and, of an owned account, the owner
+    /// `auth-delg` names (OWNERSHIP IS READ, NOT COPIED), last and once.
+    /// `None`: no such account.
+    ///
+    /// What it reads: two answers of `accounts`, at most `MAX_SET + 1`
+    /// rows of one range of the index, and of an owned account one answer
+    /// of `auth-delg`.
+    fn actors_of(account: AccountNumber) -> Option<Vec<Actor>> {
+        let auth_service = auth_of(account)?;
+        let owned = auth_service == roles::OWNED_BY;
+        let index = RoleTable::with_service(roles::SERVICE).get_index_by_account();
+        let mut rows = index.range((account, auth_service, MIN)..=(account, auth_service, MAX));
+        let mut result: Vec<Actor> = rows
+            .by_ref()
+            .take(roles::MAX_SET)
+            .map(|row| Actor {
+                user: row.user,
+                authService: auth_service,
+                level: level_word(row.level).to_string(),
+                owned,
+                more: None,
+            })
+            .collect();
+        let cut = rows.next().is_some();
+        if owned {
+            if let Some(owner) = auth_delegate::Wrapper::call().getOwner(account) {
+                if !result.iter().any(|actor| actor.user == owner) {
+                    result.push(Actor {
+                        user: owner,
+                        authService: auth_service,
+                        level: level_word(roles::APPROVE).to_string(),
+                        owned,
+                        more: None,
+                    });
+                }
+            }
+        }
+        if let (true, Some(last)) = (cut, result.last_mut()) {
+            last.more = Some(true);
+        }
+        Some(result)
+    }
+
+    /// The most accounts one `actorsOfEach` is asked about.
+    const MAX_ACCOUNTS: usize = 64;
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -312,6 +397,24 @@ mod service {
                 last.more = Some(true);
             }
             Ok(roles)
+        }
+
+        /// Who may act as `account`, one layer (not those who may act as
+        /// them in turn). Answered to anybody. None: no such account.
+        fn actorsOf(&self, account: AccountNumber) -> Option<Vec<Actor>> {
+            actors_of(account)
+        }
+
+        /// `actorsOf` of each of `accounts` (at most 64), in the order
+        /// asked, none at the place of an account that does not exist.
+        fn actorsOfEach(
+            &self,
+            accounts: Vec<AccountNumber>,
+        ) -> Result<Vec<Option<Vec<Actor>>>, String> {
+            if accounts.len() > MAX_ACCOUNTS {
+                return Err("at most 64 accounts in one query".into());
+            }
+            Ok(accounts.into_iter().map(actors_of).collect())
         }
     }
 
