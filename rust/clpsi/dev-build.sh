@@ -7,6 +7,10 @@
 #   <out>/echo/client/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
 #   <out>/shop/client/client-plugin.wasm      the echo plugin once more, as another app: a shop
 #   <out>/shop/cli/cli.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
+#   <out>/background/client/client-plugin.wasm   the echo plugin once more, as an app that sends in the background
+#   <out>/background/cli/cli.wasm     rust/clpsi/tests/background-view     (wasm32-unknown-unknown): the view that has
+#                                     its plugin send of its own accord and ask the person, with no key pressed
+#                                     (pty_test.py P11 runs the two as the app `nft`)
 #   <out>/nft|sites|profiles|contacts/client/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
 #   <out>/profiles|contacts/cli/cli.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
 #   <out>/www/client/client-plugin.wasm, cli/cli.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
@@ -49,6 +53,9 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
     cargo build --release --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-view" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
+# The view of the echo plugin as an app that sends in the background.
+(cd "$HERE/tests/background-view" && CARGO_TARGET_DIR="$TARGET/echo" \
+    cargo build --release --target wasm32-unknown-unknown)
 
 # The echo view once more, saying it was built for a contract no client
 # knows yet: for the test that clpsi refuses it in words.
@@ -88,6 +95,8 @@ put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT
 put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client/client-plugin.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client/client-plugin.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli/cli.wasm"
+put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/background/client/client-plugin.wasm"
+put "$TARGET/echo/wasm32-unknown-unknown/release/background_view.wasm" "$OUT/background/cli/cli.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_broker.wasm" "$OUT/supervisor.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$OUT/vault.wasm"
 ls -l "$OUT"/*/*/*.wasm "$OUT"/*.wasm

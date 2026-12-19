@@ -2,7 +2,11 @@
 # The terminal client's live drivers, whole, as one landing check:
 #
 #   rust/clpsi/tests/wallet_test.py --tcp   the wallet and the client, phase by phase
-#   rust/clpsi/tests/pty_test.py            the interactive terminal in a pseudo-terminal
+#   rust/clpsi/tests/pty_test.py            the interactive terminal in a pseudo-terminal; its last phase
+#                                           (P11) is sending in the background, end to end: the question on
+#                                           the screen, "Not now", `clpsi background on|off`, one transaction
+#                                           applied with no key pressed (read from the chain), what the
+#                                           person is told, and a second person of the home asked afresh
 #   rust/clpsi/tests/exchange_test.py       the exchange's plugin and view
 #   rust/clpsi/tests/landing_many_apps.py   the landing page with more than nine apps
 #

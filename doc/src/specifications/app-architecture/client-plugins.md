@@ -2213,8 +2213,25 @@ Known shortcuts and gaps in the prototype:
   passphrase one terminal gave are never used for another terminal's transaction; a
   read's and a push's block (`--at-least-block`) is the asking terminal's. *What is
   nobody's* (a plugin acted of its own accord, on an event or a timer; or the terminal has
-  left) is never put before whoever is attached, and it is not the user's "no" either:
-  a question, a transaction that crosses apps and a locked key's passphrase are refused
+  left) is never put before whoever is attached, and it is not the user's "no" either.
+  *A transaction no view asked for is not signed*, whatever kind it is (one that crosses
+  apps, one under a standing permission, one a plugin sends of its own accord with
+  `--yes` given): it is refused whole before anything is packed or asked, as the browser
+  host refuses one no page asked for, `host: no view asked for this transaction` (the
+  broker's `root` is 0), or, where the view's request it answers has ended since or was
+  another app's view's, with the sentence that says so (`driver.rs` `view_that_asked`).
+  *The one way through for it is the BACKGROUND branch* (above), which the terminal host
+  keeps as the browser does (`driver.rs` `in_background`): the app's own plugin's
+  `submit_under`, the user's switch on for the app (`clpsi background`), and a view of the
+  app open at a terminal of this run, whose transaction it then is; nobody is asked
+  anything for it, and `--yes` does not stand for the switch. What that rule refuses is
+  told `host: no view asked for this transaction: ` and which condition failed. What it
+  lets through is TOLD TO THE PERSON at that terminal when the network's answer is known
+  (`driver.rs` `acted`): clpsi's own sentence, and the app's words apart from it; on the
+  screen's bars in clpsi's colour until the person lets it go, or one line on the error
+  stream of a command's run.
+  A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
+  passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
   `needs-user`; `Error::needed()` is none for it; the word is the ONE constant
   `psibase_client_plugin::NO_TERMINAL`, built by `no_terminal(..)` and read by
