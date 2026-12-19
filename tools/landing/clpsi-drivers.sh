@@ -3,15 +3,14 @@
 #
 #   rust/clpsi/tests/wallet_test.py --tcp   the wallet and the client, phase by phase
 #   rust/clpsi/tests/pty_test.py            the interactive terminal in a pseudo-terminal
-#   rust/clpsi/tests/exchange_test.py       the exchange's plugin and view
 #   rust/clpsi/tests/landing_many_apps.py   the landing page with more than nine apps
 #
 #   clpsi-drivers.sh <tools-dir> [<scratch-dir> [port]]
 #
 # WHEN: a change that touches rust/clpsi, rust/psibase_client_plugin, an
-# app's cli-view or an app's client-plugin runs these four WHOLE before it
+# app's cli-view or an app's client-plugin runs these three WHOLE before it
 # lands (they are in no default test pattern: `ctest -L live`, or this
-# script). A change to what the terminal shows broke three of them unseen
+# script). A change to what the terminal shows broke most of them unseen
 # once, because nothing ran them.
 #
 # <tools-dir>    what a chain is booted from: rust/release/psibase,
@@ -37,7 +36,7 @@
 #                The script removes nothing, ever: what a run leaves (logs,
 #                chains, homes, the certificate authority) is the caller's to
 #                look at.
-# [port]         the first of four ports, one a chain (default 8760).
+# [port]         the first of three ports, one a chain (default 8760).
 #
 # Environment:
 #   PSIBASE_HOST   the chains' host name, a name under .localhost
@@ -52,7 +51,7 @@
 #   CLPSI_TARGET               where cargo builds clpsi and the modules
 #                              [<scratch>/target: a cold build]
 #   CLPSI_DRIVERS              the drivers to run, by name, in the order above
-#                              [wallet_test pty_test exchange_test landing_many_apps]
+#                              [wallet_test pty_test landing_many_apps]
 #   CLPSI_DRIVERS_DIR          where the drivers are [rust/clpsi/tests of this tree]
 #
 # The node is reached over https and its unix socket only. No home of a
@@ -107,7 +106,7 @@ done
 [ "$under_temp" = yes ] || { echo "$WHERE ($SCRATCH) is under no temporary directory (/tmp, /var/tmp, TMPDIR): the drivers start no vault for a home there" >&2; exit 2; }
 
 # A home's broker listens at <home>/broker/<16 digits>.sock, and a socket's path is at most 104 bytes (macOS;
-# 108 on Linux): the chains here have one-letter names (w, p, x, m: <chain>-homes/<user> are the homes), and a
+# 108 on Linux): the chains here have one-letter names (w, p, m: <chain>-homes/<user> are the homes), and a
 # scratch whose path leaves no room is refused before anything is started.
 [ ${#WORK} -le 50 ] || { echo "$WORK is ${#WORK} bytes long: at most 50, or the homes' sockets do not fit a socket path (104 bytes). $WHERE is too long a path: name a shorter one (TMPDIR, or the scratch directory)." >&2; exit 2; }
 # (wallet_test.py types the path of a file beside its chain into the terminal, where `_` is the space key.)
@@ -135,9 +134,9 @@ else
 fi
 
 DRIVERS_DIR=${CLPSI_DRIVERS_DIR:-$TREE/rust/clpsi/tests}
-DRIVERS=${CLPSI_DRIVERS:-wallet_test pty_test exchange_test landing_many_apps}
+DRIVERS=${CLPSI_DRIVERS:-wallet_test pty_test landing_many_apps}
 for name in $DRIVERS; do
-    case "$name" in wallet_test|pty_test|exchange_test|landing_many_apps) ;; *) echo "no driver called $name" >&2; exit 2;; esac
+    case "$name" in wallet_test|pty_test|landing_many_apps) ;; *) echo "no driver called $name" >&2; exit 2;; esac
     [ -f "$DRIVERS_DIR/$name.py" ] || { echo "no $name.py in $DRIVERS_DIR" >&2; exit 2; }
 done
 
@@ -180,8 +179,6 @@ CLPSI="$TARGET/rust/release/clpsi"
 
 # What every driver is given. Each has a chain, a port and homes of its own.
 export CLPSI CLPSI_NODE="$TOOLS" CLPSI_DEV="$APPS/tokens" CLPSI_ECHO="$APPS/echo" CLPSI_APPS="$APPS" CLPSI_HOST="$HOST"
-# (exchange_test.py: the Exchange package of the tool set, and the exchange's modules of this build.)
-export EXCHANGE_PSI="$TOOLS/share/psibase/packages/Exchange.psi" EXCHANGE_DEV="$APPS/exchange"
 # (wallet_test.py: the landing page's screens, as it saw them.)
 export CLPSI_LANDING_SCREENS="$WORK/logs/landing-screens.txt"
 
@@ -237,14 +234,13 @@ many_apps() {  # landing_many_apps.py: a running chain, and a scratch home with 
 }
 
 offset=0
-for name in wallet_test pty_test exchange_test landing_many_apps; do
+for name in wallet_test pty_test landing_many_apps; do
     case " $DRIVERS " in
         *" $name "*)
             case "$name" in
                 # (--tcp: also over https on the chain's port, with the certificate authority of PSIBASE_CA.)
                 wallet_test) own_chain "$name" $((PORT + offset)) w --tcp;;
                 pty_test) own_chain "$name" $((PORT + offset)) p;;
-                exchange_test) own_chain "$name" $((PORT + offset)) x;;
                 landing_many_apps) many_apps $((PORT + offset));;
             esac;;
     esac

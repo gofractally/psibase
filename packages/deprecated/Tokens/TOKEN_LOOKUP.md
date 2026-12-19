@@ -1,5 +1,7 @@
 # Native token shared-balance lookup and existing-chain migration
 
+Written in the old exchange's checkout (as `docs/exchange/TOKEN_LOOKUP.md`), which has left the tree; kept here as this service's record.
+
 This note describes the code inspected in both the exchange checkout and the
 original `~/psibase` checkout. It does not change the original dirty checkout,
 upgrade a running chain, or claim to provide a completed migration.
@@ -188,7 +190,8 @@ runtime, CPU limit and resource-billing behavior must be established first.
 unchanged IDs on repeated existing-balance lookups and top-ups, native
 revocation deleting both primary/secondary entries, unrelated-row preservation,
 and recreation with a new ID. The actual-chain run passed **1/1**, with six
-unrelated tests filtered out, in `packages/deprecated/ExchangeDemo/token-index-tests.log`.
+unrelated tests filtered out (its log, `token-index-tests.log` of the exchange's
+demo, was never kept in the tree).
 
 This verifies the implemented fresh-deployment index and lazy constructor.
 It does not establish the unimplemented existing-chain migration above.

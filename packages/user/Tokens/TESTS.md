@@ -270,8 +270,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   three groups (yours, held for you, held by you for others) and the addresses page
   leads to it, so the steps of `wallet.mjs`, `addresses.mjs`, `terms.mjs` and
   `welcome.mjs` that read what waits, what is held, fuel or the addresses page read
-  the groups now, through `ui/e2e/groups.mjs` (so does one step of
-  `Exchange/e2e/page.mjs`, and so do the balance steps of
+  the groups now, through `ui/e2e/groups.mjs` (so do the balance steps of
   `rust/clpsi/tests/wallet_test.py`; `Www/ui/e2e/home.mjs`, which had one such
   step and once the standing-permission steps s1 to s4, is removed, and those
   steps have no walk at present: a standing permission is covered by the native
