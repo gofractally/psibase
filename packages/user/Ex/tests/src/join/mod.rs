@@ -42,7 +42,11 @@ use rig::Rig;
 
 pub const ALICE: &str = "alice1";
 pub const BOB: &str = "bob2";
-pub const CAROL: &str = "carol3";
+/// (With a k: the rig's people are named for the model and the chain
+/// alike, so their account numbers must rise as their names do, and by
+/// the numbers of long account names a name in `c` is below one in `b`.
+/// `tests/src/people.rs`; the rig refuses people that do not agree.)
+pub const CAROL: &str = "karol3";
 pub const PEOPLE: [&str; 3] = [ALICE, BOB, CAROL];
 
 pub struct Rng(pub u64);

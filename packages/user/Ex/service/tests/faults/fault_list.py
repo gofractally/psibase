@@ -200,6 +200,7 @@ FAULTS_2F = [
  ('RG1v', 'the same: no vector is played under names that disagree with the numbers', [(PE, '        pool.sort_by_key(|name| number(name));\n', '')], 'stage2_m_credit_deposits'),
  ('RG2', 'rig: the pool is put in the order of its NAMES (red only under numbers that do not follow the text: this tree\'s do)', [(PE, '        pool.sort_by_key(|name| number(name));\n', '        pool.sort();\n')], 'the_people_are_handed_names'),
  ('RG3', 'join rig: a person whose name and number disagree with the people it has is taken', [(RIG, '        super::super::people::in_both_orders(&names, number)?;\n', '')], 'the_rig_takes_no_person'),
+ ('RG4', "join rig: a person is judged by the text of the account's number, not by the spelling the model knows them by (a hashed name's text is `#` and the number, which stands elsewhere among the names)", [(RIG, '        let mut names = self.people.clone();\n', '        let mut names: Vec<String> = self.b.accounts.iter().map(|a| a.to_string()).collect();\n')], 'a_person_whose_name_is_hashed'),
 ]
 
 # ---- SUB-STAGES 2c AND 2d (what is owed, interest and the rate, borrowing, payBack, the weakest index, the

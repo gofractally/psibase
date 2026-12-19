@@ -665,11 +665,20 @@ last section) 63 (`service/src/params.rs`).
   failure's words end with who is who). The look is made again before each vector, from the numbers:
   an order that disagrees plays nothing. THE JOIN RIG cannot rename: it gives the chain and the mock
   the same names and compares their events byte for byte. `Rig::person` refuses a person whose
-  name and number disagree with the people it has; its three (`alice1`, `bob2`, `carol3`) agree
+  name and number disagree with the people it has; its three (`alice1`, `bob2`, `karol3`) agree
   under the numbers of this tree, and under other numbers the join tests stop there with the words
   for naming them anew.
-  IN THIS TREE the numbers DO follow the text (`rust/psibase_names`: a name's rank in the dictionary),
-  so nothing here can show a rig that sorts the pool by NAME to be wrong on a chain. The rule is
+  SINCE THE MERGE OF 29c75c5890 (head's long account names) THE NUMBERS OF THIS TREE DO NOT FOLLOW
+  THE TEXT: by their first letter names run e a o r i n t s l d h m c u y g b p k w f v j z x q,
+  digits 1 2 0 3 9 4 7 8 5 6, and a hashed name is above every coded one. `bob2` is above `carol3`,
+  so the rig stopped every join test at its people with those words (seen at the merge), and its
+  third person is now spelled `karol3`. THE RIG JUDGES A PERSON BY THE SPELLING IT GAVE the model
+  and the chain (`Rig::people`), not by the text of the account's number: for a hashed name that
+  text is `#` and the number, which stands elsewhere among the names than the spelling the model
+  orders the person by (stage 1's test of a hashed person, `tkbznonku` beside `karol3`, is refused
+  under the number's text; fault RG4).
+  UNTIL THEN the numbers followed the text (a name's rank in the dictionary), and nothing could
+  show a rig that sorts the pool by NAME to be wrong on a chain. The rule is
   therefore also held under numbers that do not follow the text (a name read from its end), which
   both a pool handed out as it comes and a pool sorted by name fail. Nothing in 2a, 2b or 2f reads
   a table of accounts in its own order but the audits, which sum; the first rule that does is the

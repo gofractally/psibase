@@ -54,6 +54,10 @@ pub const ISSUER: &str = "mint1";
 pub struct Rig {
     pub b: Bench,
     pub mock: MockEx,
+    /// The people it made, each by the SPELLING the model and the chain
+    /// were given (an account's own text is not that for a hashed name:
+    /// it is `#` and the number).
+    pub people: Vec<String>,
     /// What the test says the plugin's NEXT transaction means, as the
     /// model's actions: the mock is given these, and the chain the bytes
     /// the plugin built. None: the mock is given what the harness unpacks
@@ -213,6 +217,7 @@ impl Rig {
             items: BTreeMap::new(),
             replies: BTreeMap::new(),
             logins: BTreeMap::new(),
+            people: Vec::new(),
         };
         // The issuer's account was made in the block that is open: it ends,
         // and the mock's first block is the chain's next.
@@ -241,10 +246,14 @@ impl Rig {
         name: &str,
         number: impl Fn(&str) -> u64,
     ) -> Result<AccountNumber, String> {
-        let mut names: Vec<String> = self.b.accounts.iter().map(|a| a.to_string()).collect();
+        // By the spelling: it is what the model orders a person by. (The
+        // text of a hashed account's number, `#...`, stands elsewhere among
+        // the names than its spelling does.)
+        let mut names = self.people.clone();
         names.push(name.to_string());
         super::super::people::in_both_orders(&names, number)?;
         let account = self.b.account(name);
+        self.people.push(name.to_string());
         self.roll();
         Ok(account)
     }
