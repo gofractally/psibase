@@ -451,17 +451,57 @@ if(NPROC)
     set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
-# The key roots' client plugin with a played host (packages/user/KeyRoots/client-plugin), run natively. It had
-# no entry: the gate ran the service's chain tests (rs-test-KeyRoots) and never the plugin's own.
-if(RUST_HOST_TRIPLE)
+# The client plugins' own tests, each with a played host, run natively (no chain), in the form of
+# Ipfs-client-tests. None of these crates had an entry, so no gate ran them: the gate ran a service's chain
+# tests (rs-test-<Package>) and never its plugin's own, and a change that broke one was seen only by a hand run.
+#   add_client_plugin_tests(<Name> <crate>...)   ->  <Name>-client-tests, crates of the workspace packages/user
+#   add_own_workspace_client_plugin_tests(<Name> <folder under packages/>)
+#                                                ->  <Name>-client-tests, a crate that is its own workspace
+# The first kind build into ONE cargo target folder (they share almost every dependency), one at a time there.
+function(add_client_plugin_tests name)
+    set(crates)
+    foreach(crate IN LISTS ARGN)
+        list(APPEND crates -p ${crate})
+    endforeach()
     add_test(
-        NAME KeyRoots-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/key-roots-tests --target ${RUST_HOST_TRIPLE} -p key-roots-client-plugin
+        NAME ${name}-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests --target ${RUST_HOST_TRIPLE} ${crates}
     )
-    set_tests_properties(KeyRoots-client-tests PROPERTIES TIMEOUT 1800)
+    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK client-plugin-tests-target)
     if(NPROC)
-        set_tests_properties(KeyRoots-client-tests PROPERTIES PROCESSORS ${NPROC})
+        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
     endif()
+endfunction()
+function(add_own_workspace_client_plugin_tests name folder)
+    add_test(
+        NAME ${name}-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/${folder}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-${name} --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800)
+    if(NPROC)
+        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
+    endif()
+endfunction()
+if(RUST_HOST_TRIPLE)
+    add_client_plugin_tests(KeyRoots key-roots-client-plugin)
+    add_client_plugin_tests(Roles roles-client-plugin)
+    add_client_plugin_tests(AppStore appstore-client-plugin)
+    add_client_plugin_tests(Chat chat-client-plugin)
+    add_client_plugin_tests(Favor favor-client-plugin)
+    add_client_plugin_tests(Forum forum-client-plugin)
+    add_client_plugin_tests(Home home-client-plugin)
+    add_client_plugin_tests(Invite invite-client-plugin)
+    add_client_plugin_tests(Mail mail-client-plugin)
+    add_client_plugin_tests(Mining mining-client-plugin)
+    add_client_plugin_tests(Nft nft-client-plugin)
+    add_client_plugin_tests(Relay relay-client-plugin)
+    add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
+    add_client_plugin_tests(UnionVote union-vote-client-plugin)
+    add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
+    add_own_workspace_client_plugin_tests(EthBridge deprecated/EthBridge/client-plugin)
+    # NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
+    # mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
+    # length the test took for too long). Their entries are added with the fix of those four tests.
 endif()
 
 # ---------------------------------------------------------------------------
