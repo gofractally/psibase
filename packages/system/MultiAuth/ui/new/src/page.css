@@ -93,7 +93,7 @@ button.icon-only { min-height: 44px; width: 44px; padding: 0; flex: none; border
 .face .account-name { font-weight: inherit; }
 .shared { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.5rem; }
 .shared h2 { margin-left: 0.3rem; }
-#invites .shared { margin: 0 0 1.5rem; }
+#invites .shared, #shared.first .shared { margin: 0 0 1.5rem; }
 .group { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0.7rem 0.8rem; }
 .group.pending, .waiting-row.pending { opacity: 0.6; }
 .group small, .waiting-row small { display: block; color: var(--muted); font-size: 0.9rem; }

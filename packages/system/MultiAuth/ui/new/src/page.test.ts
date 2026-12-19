@@ -257,6 +257,20 @@ describe("the person's shared accounts", () => {
         expect(approve()).toBeUndefined();
         expect(page.hooks.calls).toEqual(["approve 7"]);
     });
+    it("come before the form once something in them waits for the person's approval, and stay there when it is given", async () => {
+        const parts = (root: HTMLElement) => [...root.children].map((part) => part.id);
+        const quiet = await open({ groups: [{ ...TREASURY, waiting: [] }] });
+        expect(parts(quiet.root)).toEqual(["invites", "card", "shared"]);
+        const page = await open({ groups: [TREASURY] });
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+        const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
+        approve()!.click();
+        await settle();
+        expect(approve()).toBeUndefined();
+        expect(said(page.q('[data-waiting="7"]')!)).toContain("2 of 2 approved");
+        // (The row is not taken from under the press that answered it.)
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+    });
     it("says a refused approval at its row, and invites it again", async () => {
         const page = await open({ groups: [TREASURY], sendFails: () => "The network did not take it." });
         const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
@@ -292,7 +306,7 @@ describe("an invitation", () => {
         expect(page.root.querySelectorAll("#invites button.primary").length).toBe(0);
     });
     it("comes before the form: an answer asked of the person is not left under what they might make", async () => {
-        const page = await open({ groups: [TREASURY, BOOKCLUB] });
+        const page = await open({ groups: [BOOKCLUB] });
         expect([...page.root.children].map((part) => part.id)).toEqual(["invites", "card", "shared"]);
         const accept = [...page.root.querySelectorAll<HTMLElement>("[data-invite] button")].find((b) => b.textContent === "Accept")!;
         expect(accept.compareDocumentPosition(page.q("#name")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

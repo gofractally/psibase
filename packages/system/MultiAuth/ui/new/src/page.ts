@@ -140,6 +140,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const card = el("div", { id: "card" });
     const invitations = el("div", { id: "invites" });
     const list = el("div", { id: "shared" });
+    /** The list is drawn before the form: something in it waited for the person's approval. */
+    let listFirst = false;
     // An invitation waits for the person's answer: it comes first, in the window as the page opens, not under the form.
     root.replaceChildren(invitations, card, list);
 
@@ -447,6 +449,13 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** The person's shared accounts, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
     const drawShared = () => {
         if (!session.user || !groups.length) return list.replaceChildren();
+        // WHAT WAITS FOR THE PERSON'S APPROVAL COMES BEFORE THE FORM, in the window as it arrives. The list then stays
+        // there while the page is up: a row is not taken from under the press that answered it.
+        if (!listFirst && groups.some((group) => group.waiting.some((one) => one.yours))) {
+            listFirst = true;
+            list.classList.add("first");
+            root.insertBefore(list, card);
+        }
         list.replaceChildren(
             el(
                 "section",
