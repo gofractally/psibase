@@ -33,7 +33,19 @@ pub const YEAR: u64 = 31_536_000;
 /// P: one per market, copied from the service's defaults at
 /// `createMarket`, changed only by rule 21. The fields are
 /// `service-2.schema`'s, in its order (the order event 16 carries them in).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct MarginParams {
     pub creationMarginPpm: u32,
     pub maintenanceMarginPpm: u32,
@@ -146,9 +158,11 @@ impl MarginParams {
         let cushion = (p.maintenanceMarginPpm as u128).saturating_sub(PPM as u128);
         p.debtLimitPpm == 0
             || (p.speedPpm >= 1
-                && cushion * (PPM as u128).saturating_sub(p.debtLimitPpm as u128) * 10 >= p.speedPpm as u128 * 11 * PPM as u128
+                && cushion * (PPM as u128).saturating_sub(p.debtLimitPpm as u128) * 10
+                    >= p.speedPpm as u128 * 11 * PPM as u128
                 && p.rateCeilingPpm as u128 * p.accrueMax as u128 * 10 <= cushion * YEAR as u128
-                && p.least_position_floor().is_some_and(|floor| p.minPosition as u64 >= floor))
+                && p.least_position_floor()
+                    .is_some_and(|floor| p.minPosition as u64 >= floor))
     }
 
     /// What of the cushion the tie's lines (2) and (3) leave for rounding,
@@ -234,15 +248,38 @@ mod tests {
     fn the_defaults_are_accepted_and_the_tie_is_at_its_edge_where_the_text_says() {
         let d = MarginParams::DEFAULTS;
         assert!(d.valid(32));
-        let unlent = MarginParams { debtLimitPpm: 0, ..d };
+        let unlent = MarginParams {
+            debtLimitPpm: 0,
+            ..d
+        };
         // With the default margin a speed of 50,000 stands on the line; one more is refused.
-        assert!(MarginParams { speedPpm: 50_000, ..unlent }.valid(32));
-        assert!(!MarginParams { speedPpm: 50_001, ..unlent }.valid(32));
+        assert!(MarginParams {
+            speedPpm: 50_000,
+            ..unlent
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            speedPpm: 50_001,
+            ..unlent
+        }
+        .valid(32));
         // With the default speed the least maintenance margin is 1,027,500.
-        assert!(MarginParams { maintenanceMarginPpm: 1_027_500, ..unlent }.valid(32));
-        assert!(!MarginParams { maintenanceMarginPpm: 1_027_499, ..unlent }.valid(32));
+        assert!(MarginParams {
+            maintenanceMarginPpm: 1_027_500,
+            ..unlent
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            maintenanceMarginPpm: 1_027_499,
+            ..unlent
+        }
+        .valid(32));
         // `cover_levels_max` is tested against the level limit as it stands.
-        assert!(!MarginParams { coverLevelsMax: 8, ..d }.valid(7));
+        assert!(!MarginParams {
+            coverLevelsMax: 8,
+            ..d
+        }
+        .valid(7));
     }
 
     /// The tie, line by line, at the figures of `actions-2.md` rule 21.
@@ -252,28 +289,96 @@ mod tests {
         // (1) The band is on where anything can be borrowed.
         assert!(!MarginParams { speedPpm: 0, ..d }.valid(32));
         assert!(MarginParams { speedPpm: 1, ..d }.valid(32));
-        assert!(MarginParams { speedPpm: 0, debtLimitPpm: 0, ..d }.valid(32));
-        assert!(!MarginParams { speedPpm: 0, debtLimitPpm: 1, ..d }.valid(32));
+        assert!(MarginParams {
+            speedPpm: 0,
+            debtLimitPpm: 0,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            speedPpm: 0,
+            debtLimitPpm: 1,
+            ..d
+        }
+        .valid(32));
         // (2) The defaults stand ON it: 55,000 * 500,000 * 10 = 25,000 * 11 * 1,000,000.
-        assert!(!MarginParams { speedPpm: 25_001, ..d }.valid(32));
-        assert!(!MarginParams { maintenanceMarginPpm: 1_054_999, ..d }.valid(32));
-        assert!(!MarginParams { debtLimitPpm: 500_001, ..d }.valid(32));
+        assert!(!MarginParams {
+            speedPpm: 25_001,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            maintenanceMarginPpm: 1_054_999,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            debtLimitPpm: 500_001,
+            ..d
+        }
+        .valid(32));
         // (3) With a speed of 20,000 (so that (4) has slack): `accrue_max` up to 34,689.
-        let slower = MarginParams { speedPpm: 20_000, ..d };
-        assert!(MarginParams { accrueMax: 34_689, ..slower }.valid(32));
-        assert!(!MarginParams { accrueMax: 34_690, ..slower }.valid(32));
+        let slower = MarginParams {
+            speedPpm: 20_000,
+            ..d
+        };
+        assert!(MarginParams {
+            accrueMax: 34_689,
+            ..slower
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            accrueMax: 34_690,
+            ..slower
+        }
+        .valid(32));
         // (4) The slack of the defaults is 55,000 - 50,000 - 571; 37 atoms a step.
         assert_eq!(d.rounding_slack_ppm(), 4_429);
         assert_eq!(d.least_position_floor(), Some(8_355));
-        assert!(MarginParams { minPosition: 8_355, ..d }.valid(32));
-        assert!(!MarginParams { minPosition: 8_354, ..d }.valid(32));
+        assert!(MarginParams {
+            minPosition: 8_355,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            minPosition: 8_354,
+            ..d
+        }
+        .valid(32));
         // With 32 levels a step: 133 atoms.
-        assert!(MarginParams { coverLevelsMax: 32, minPosition: 30_030, ..d }.valid(32));
-        assert!(!MarginParams { coverLevelsMax: 32, minPosition: 30_029, ..d }.valid(32));
+        assert!(MarginParams {
+            coverLevelsMax: 32,
+            minPosition: 30_030,
+            ..d
+        }
+        .valid(32));
+        assert!(!MarginParams {
+            coverLevelsMax: 32,
+            minPosition: 30_029,
+            ..d
+        }
+        .valid(32));
         // Nothing can be borrowed: no least is asked.
-        assert!(MarginParams { debtLimitPpm: 0, minPosition: 0, ..d }.valid(32));
+        assert!(MarginParams {
+            debtLimitPpm: 0,
+            minPosition: 0,
+            ..d
+        }
+        .valid(32));
         // (2) and (3) at equality together leave no slack: no least is enough.
-        assert_eq!(MarginParams { accrueMax: 34_689, ..d }.least_position_floor(), None);
-        assert!(!MarginParams { accrueMax: 34_689, minPosition: u32::MAX, ..d }.valid(32));
+        assert_eq!(
+            MarginParams {
+                accrueMax: 34_689,
+                ..d
+            }
+            .least_position_floor(),
+            None
+        );
+        assert!(!MarginParams {
+            accrueMax: 34_689,
+            minPosition: u32::MAX,
+            ..d
+        }
+        .valid(32));
     }
 }

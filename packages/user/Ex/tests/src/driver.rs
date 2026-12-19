@@ -55,11 +55,16 @@ pub(super) fn num(v: &Value) -> u64 {
 }
 
 pub(super) fn arg(args: &Value, name: &str) -> u64 {
-    num(args.get(name).unwrap_or_else(|| panic!("the argument {name} is missing in {args}")))
+    num(args
+        .get(name)
+        .unwrap_or_else(|| panic!("the argument {name} is missing in {args}")))
 }
 
 pub(super) fn ratio_of(v: &Value) -> Ratio {
-    Ratio { quote: arg(v, "quote"), base: arg(v, "base") }
+    Ratio {
+        quote: arg(v, "quote"),
+        base: arg(v, "base"),
+    }
 }
 
 /// Block times: a step's block is at the vector's time plus this, or a
@@ -113,12 +118,18 @@ impl Run {
     /// as they are made, a vector as its writer chose; one the vector
     /// never made is a number the chain has no token of.
     pub(super) fn token(&self, vector_id: u64) -> u32 {
-        self.names.iter().find(|n| n.0 == vector_id).map_or(4_000_000_000 + vector_id as u32, |n| n.1)
+        self.names
+            .iter()
+            .find(|n| n.0 == vector_id)
+            .map_or(4_000_000_000 + vector_id as u32, |n| n.1)
     }
 
     /// The vector's number of a chain's token (0: the vector has none).
     pub(super) fn named(&self, chain_id: u32) -> u64 {
-        self.names.iter().find(|n| n.1 == chain_id).map_or(0, |n| n.0)
+        self.names
+            .iter()
+            .find(|n| n.1 == chain_id)
+            .map_or(0, |n| n.0)
     }
 
     fn play(&mut self, sender: AccountNumber, action: &str, args: &Value) -> Done {

@@ -46,7 +46,9 @@ fn narrow(v: W) -> Option<Uint256> {
     if v.0[4..].iter().any(|l| *l != 0) {
         None
     } else {
-        Some(Uint256 { limb: [v.0[0], v.0[1], v.0[2], v.0[3]] })
+        Some(Uint256 {
+            limb: [v.0[0], v.0[1], v.0[2], v.0[3]],
+        })
     }
 }
 
@@ -67,7 +69,10 @@ fn earned(stake: u128, acc: &Uint256, acc0: &Uint256) -> R<(u64, W)> {
     }
     let all = w(stake).mul(acc.sub(acc0));
     let whole = all.shr(QACC_BITS);
-    Ok((whole.to_u64().ok_or(OVERFLOW)?, all.sub(whole.shl(QACC_BITS))))
+    Ok((
+        whole.to_u64().ok_or(OVERFLOW)?,
+        all.sub(whole.shl(QACC_BITS)),
+    ))
 }
 
 /// One generation, with its two tokens' figures side by side (base, quote).
@@ -84,13 +89,41 @@ struct Gen {
 
 impl Gen {
     fn new(g: u32) -> Gen {
-        Gen { g, qr: 0, qs: 0, acc: [Uint256::ZERO; 2], rem: [Uint256::ZERO; 2], n: 0, due: [0; 2] }
+        Gen {
+            g,
+            qr: 0,
+            qs: 0,
+            acc: [Uint256::ZERO; 2],
+            rem: [Uint256::ZERO; 2],
+            n: 0,
+            due: [0; 2],
+        }
     }
     fn of(r: &QGenRow) -> Gen {
-        Gen { g: r.g, qr: r.qr, qs: r.qs, acc: [r.acc_base, r.acc_quote], rem: [r.rem_base, r.rem_quote], n: r.n, due: [r.due_base, r.due_quote] }
+        Gen {
+            g: r.g,
+            qr: r.qr,
+            qs: r.qs,
+            acc: [r.acc_base, r.acc_quote],
+            rem: [r.rem_base, r.rem_quote],
+            n: r.n,
+            due: [r.due_base, r.due_quote],
+        }
     }
     fn row(&self, market: u32) -> QGenRow {
-        QGenRow { market, g: self.g, qr: self.qr, qs: self.qs, acc_base: self.acc[0], acc_quote: self.acc[1], rem_base: self.rem[0], rem_quote: self.rem[1], n: self.n, due_base: self.due[0], due_quote: self.due[1] }
+        QGenRow {
+            market,
+            g: self.g,
+            qr: self.qr,
+            qs: self.qs,
+            acc_base: self.acc[0],
+            acc_quote: self.acc[1],
+            rem_base: self.rem[0],
+            rem_quote: self.rem[1],
+            n: self.n,
+            due_base: self.due[0],
+            due_quote: self.due[1],
+        }
     }
 }
 
@@ -108,10 +141,26 @@ struct Leaver {
 
 impl Leaver {
     fn new() -> Leaver {
-        Leaver { g: 0, stake: 0, acc0: [Uint256::ZERO; 2], taken: [0; 2], owed: [0; 2], shares_in: 0, burnt: 0 }
+        Leaver {
+            g: 0,
+            stake: 0,
+            acc0: [Uint256::ZERO; 2],
+            taken: [0; 2],
+            owed: [0; 2],
+            shares_in: 0,
+            burnt: 0,
+        }
     }
     fn of(r: &ExitRow) -> Leaver {
-        Leaver { g: r.g, stake: r.stake, acc0: [r.acc0_base, r.acc0_quote], taken: [r.taken_base, r.taken_quote], owed: [r.owed_base, r.owed_quote], shares_in: r.shares_in, burnt: r.burnt }
+        Leaver {
+            g: r.g,
+            stake: r.stake,
+            acc0: [r.acc0_base, r.acc0_quote],
+            taken: [r.taken_base, r.taken_quote],
+            owed: [r.owed_base, r.owed_quote],
+            shares_in: r.shares_in,
+            burnt: r.burnt,
+        }
     }
     fn row(&self, account: AccountNumber, market: u32) -> ExitRow {
         ExitRow {
@@ -132,7 +181,17 @@ impl Leaver {
 }
 
 fn no_queue(market: u32) -> QueueRow {
-    QueueRow { market, qg: 0, retired: 0, paid_at: 0, qcarry: 0, rows: 0, due_base: 0, due_quote: 0, live: Vec::new() }
+    QueueRow {
+        market,
+        qg: 0,
+        retired: 0,
+        paid_at: 0,
+        qcarry: 0,
+        rows: 0,
+        due_base: 0,
+        due_quote: 0,
+        live: Vec::new(),
+    }
 }
 
 /// THE QUEUE AS ONE ACTION HOLDS IT: every row it read, as it was stored
@@ -154,10 +213,17 @@ impl<'a, W_: World> Act<'a, W_> {
     /// The market's queue row as the action has it (a copy: [`Act::set_queue`] puts it back).
     fn queue(&mut self) -> QueueRow {
         if self.q.row.is_none() {
-            let stored = self.w.queue(self.m.id).unwrap_or_else(|| no_queue(self.m.id));
+            let stored = self
+                .w
+                .queue(self.m.id)
+                .unwrap_or_else(|| no_queue(self.m.id));
             self.q.row = Some((stored.clone(), stored));
         }
-        self.q.row.as_ref().map(|(_, now)| now.clone()).expect("just read")
+        self.q
+            .row
+            .as_ref()
+            .map(|(_, now)| now.clone())
+            .expect("just read")
     }
 
     fn set_queue(&mut self, q: QueueRow) {
@@ -211,7 +277,11 @@ impl<'a, W_: World> Act<'a, W_> {
             let stored = self.w.exit(self.sender, self.m.id);
             self.q.exit = Some((stored.clone(), stored));
         }
-        self.q.exit.as_ref().and_then(|(_, now)| now.as_ref()).map(Leaver::of)
+        self.q
+            .exit
+            .as_ref()
+            .and_then(|(_, now)| now.as_ref())
+            .map(Leaver::of)
     }
 
     fn set_leaver(&mut self, e: Option<&Leaver>) {
@@ -243,8 +313,12 @@ impl<'a, W_: World> Act<'a, W_> {
         let mut n = match net {
             Some(shares) => (shares as u128).min(waiting) as u64,
             None => {
-                let gap = self.now.saturating_sub(q.paid_at).min(self.params.exitGapCap);
-                let num = self.params.exitRatePpm as u128 * t as u128 * gap as u128 + q.qcarry as u128;
+                let gap = self
+                    .now
+                    .saturating_sub(q.paid_at)
+                    .min(self.params.exitGapCap);
+                let num =
+                    self.params.exitRatePpm as u128 * t as u128 * gap as u128 + q.qcarry as u128;
                 let den = self.params.exitDay as u128 * math::PPM;
                 let whole = num / den;
                 // What a second does not pay as a whole share is carried.
@@ -262,7 +336,9 @@ impl<'a, W_: World> Act<'a, W_> {
         // The most that leaves the reserves at their floors (what is cut waits; it is not lost).
         let part = |a: u64, k: u64| math::mul_div_floor64(a, k, t) as u64;
         let minx = math::minx(self.m.bp);
-        n = math::largest(n, |n| x - part(x, n) >= minx && y - part(y, n) >= math::MINY);
+        n = math::largest(n, |n| {
+            x - part(x, n) >= minx && y - part(y, n) >= math::MINY
+        });
         if n == 0 {
             self.set_queue(q);
             return Ok(0);
@@ -270,7 +346,10 @@ impl<'a, W_: World> Act<'a, W_> {
         // THE SPLIT: pro rata to the shares waiting; the shares that leaves
         // over (fewer than there are live generations), one each to the
         // oldest first.
-        let mut parts: Vec<u64> = gens.iter().map(|g| (n as u128 * g.qr as u128 / waiting) as u64).collect();
+        let mut parts: Vec<u64> = gens
+            .iter()
+            .map(|g| (n as u128 * g.qr as u128 / waiting) as u64)
+            .collect();
         let mut left = n - parts.iter().sum::<u64>();
         for (i, g) in gens.iter().enumerate() {
             if left > 0 && parts[i] < g.qr {
@@ -297,7 +376,10 @@ impl<'a, W_: World> Act<'a, W_> {
                 };
                 pays[t] = pay;
                 fits &= gen.due[t].checked_add(pay).is_some() && due[t].checked_add(pay).is_some();
-                let (step, rem) = w(pay).shl(QACC_BITS).add(wide(&gen.rem[t])).divrem(w(gen.qs));
+                let (step, rem) = w(pay)
+                    .shl(QACC_BITS)
+                    .add(wide(&gen.rem[t]))
+                    .divrem(w(gen.qs));
                 match (narrow(wide(&gen.acc[t]).add(step)), narrow(rem)) {
                     (Some(acc), Some(rem)) => next[t] = (acc, rem),
                     _ => fits = false,
@@ -313,7 +395,12 @@ impl<'a, W_: World> Act<'a, W_> {
                 due[t] += pays[t];
             }
             gen.qr -= k;
-            out = [out[0] + outs[0].0, out[1] + outs[0].1, out[2] + outs[1].0, out[3] + outs[1].1];
+            out = [
+                out[0] + outs[0].0,
+                out[1] + outs[0].1,
+                out[2] + outs[1].0,
+                out[3] + outs[1].1,
+            ];
             retired += k;
             let gen = gen.clone();
             self.set_generation(&gen);
@@ -378,9 +465,13 @@ impl<'a, W_: World> Act<'a, W_> {
         };
         // 2. The generation that takes joiners is the newest, while shares
         // wait in it and the request's units fit under the bound (c).
-        let takes = |gen: &Gen, shares: u64| part128(shares, gen.qs, gen.qr).is_some_and(|u| u > 0 && gen.qs.checked_add(u).is_some_and(|s| s < QS_LIMIT));
+        let takes = |gen: &Gen, shares: u64| {
+            part128(shares, gen.qs, gen.qr)
+                .is_some_and(|u| u > 0 && gen.qs.checked_add(u).is_some_and(|s| s < QS_LIMIT))
+        };
         let newest = self.generation_if(q.qg).filter(|g| g.qr > 0);
-        let stays = e.g != 0 && e.g == q.qg && newest.as_ref().is_some_and(|gen| takes(gen, shares));
+        let stays =
+            e.g != 0 && e.g == q.qg && newest.as_ref().is_some_and(|gen| takes(gen, shares));
         let mut brings = shares;
         let mut swept = None;
         if e.g != 0 && !stays {
@@ -431,8 +522,14 @@ impl<'a, W_: World> Act<'a, W_> {
         };
         // 4. (f) Its stake units, at the generation's units per waiting share.
         let mut gen = self.generation(target)?;
-        let units = if gen.qs == 0 { Some((brings as u128) << 32) } else { part128(brings, gen.qs, gen.qr) };
-        let units = units.filter(|u| *u > 0 && gen.qs.checked_add(*u).is_some()).ok_or(OVERFLOW)?;
+        let units = if gen.qs == 0 {
+            Some((brings as u128) << 32)
+        } else {
+            part128(brings, gen.qs, gen.qr)
+        };
+        let units = units
+            .filter(|u| *u > 0 && gen.qs.checked_add(*u).is_some())
+            .ok_or(OVERFLOW)?;
         if e.g != target {
             gen.n += 1;
             for t in 0..2 {
@@ -457,8 +554,20 @@ impl<'a, W_: World> Act<'a, W_> {
         self.touch(target);
         self.set_queue(q);
         // The shares go SPOT -> QUEUE.
-        let leg = Leg { w: "exit", mk: market, ..Default::default() };
-        debit_spot(self.w, sender, self.m.share_token, &queue_row(ex, market), shares, TERMS_QUEUE, &leg)
+        let leg = Leg {
+            w: "exit",
+            mk: market,
+            ..Default::default()
+        };
+        debit_spot(
+            self.w,
+            sender,
+            self.m.share_token,
+            &queue_row(ex, market),
+            shares,
+            TERMS_QUEUE,
+            &leg,
+        )
     }
 
     /// RULES 18b (`claimExit`) AND 18c (`cancelExit`), after `no exit`
@@ -485,8 +594,18 @@ impl<'a, W_: World> Act<'a, W_> {
         let goes = cancel || gen.qr == 0;
         // The retired shares that are the sender's and not yet burnt: what
         // it put in, less what still waits (rounded up) and what it burnt.
-        let waiting = if goes { 0 } else { w(e.stake).mul(w(gen.qr)).div_ceil(w(gen.qs)).to_u64().unwrap_or(u64::MAX) };
-        let mut burn = (e.shares_in - e.burnt).saturating_sub(waiting).min(q.retired);
+        let waiting = if goes {
+            0
+        } else {
+            w(e.stake)
+                .mul(w(gen.qr))
+                .div_ceil(w(gen.qs))
+                .to_u64()
+                .unwrap_or(u64::MAX)
+        };
+        let mut burn = (e.shares_in - e.burnt)
+            .saturating_sub(waiting)
+            .min(q.retired);
         if goes && q.rows == 1 {
             // The market's last EXIT row: nothing retired stays behind it.
             burn = q.retired;
@@ -535,12 +654,25 @@ impl<'a, W_: World> Act<'a, W_> {
         }
         self.set_queue(q);
         // The transfers: the payments, the shares that return, the burn.
-        let leg = Leg { w: "exit", mk: market, bq: Some((pays[0], pays[1])), ..Default::default() };
+        let leg = Leg {
+            w: "exit",
+            mk: market,
+            bq: Some((pays[0], pays[1])),
+            ..Default::default()
+        };
         pay_person(self.w, self.m.base, &pool, sender, pays[0], &leg);
         pay_person(self.w, self.m.quote, &pool, sender, pays[1], &leg);
         let queue = queue_row(ex, market);
         pay_person(self.w, self.m.share_token, &queue, sender, returned, &leg);
-        send(self.w, self.m.share_token, &queue, &Address::own(ex), burn, TERMS_OWN, &leg);
+        send(
+            self.w,
+            self.m.share_token,
+            &queue,
+            &Address::own(ex),
+            burn,
+            TERMS_OWN,
+            &leg,
+        );
         if burn > 0 {
             self.w.burn(self.m.share_token, burn);
         }
@@ -568,17 +700,26 @@ impl<'a, W_: World> Act<'a, W_> {
     pub(super) fn queue_done(&mut self) -> Option<Event> {
         let market = self.m.id;
         let held = core::mem::take(&mut self.q);
-        let exit = held.exit.filter(|(stored, now)| stored != now).map(|(stored, now)| {
-            match (&stored, &now) {
-                (_, Some(row)) => self.w.put_exit(row),
-                (Some(row), None) => self.w.del_exit(row),
-                (None, None) => {}
-            }
-            // Gone: zeros, and the generation it was in.
-            let gone = Leaver { g: stored.as_ref().map_or(0, |s| s.g), ..Leaver::new() }.row(self.sender, market);
-            Event::ExitChanged(now.unwrap_or(gone))
-        });
-        let Some((stored, now)) = held.row else { return exit };
+        let exit = held
+            .exit
+            .filter(|(stored, now)| stored != now)
+            .map(|(stored, now)| {
+                match (&stored, &now) {
+                    (_, Some(row)) => self.w.put_exit(row),
+                    (Some(row), None) => self.w.del_exit(row),
+                    (None, None) => {}
+                }
+                // Gone: zeros, and the generation it was in.
+                let gone = Leaver {
+                    g: stored.as_ref().map_or(0, |s| s.g),
+                    ..Leaver::new()
+                }
+                .row(self.sender, market);
+                Event::ExitChanged(now.unwrap_or(gone))
+            });
+        let Some((stored, now)) = held.row else {
+            return exit;
+        };
         if now != stored {
             self.w.put_queue(&now);
         }
@@ -603,7 +744,9 @@ impl<'a, W_: World> Act<'a, W_> {
         }
         touched.sort();
         for g in touched {
-            let Some((was, is)) = gens.get(&g) else { continue };
+            let Some((was, is)) = gens.get(&g) else {
+                continue;
+            };
             let figures = |row: &Option<QGenRow>, q: &QueueRow| {
                 let gen = row.as_ref().map_or(Gen::new(g), Gen::of);
                 (row.is_some(), gen.qr, gen.qs, gen.acc, q.retired, q.paid_at)
@@ -614,7 +757,16 @@ impl<'a, W_: World> Act<'a, W_> {
             }
             // (A generation that went: `QR` 0, `QS` 0 and the `acc` it had.)
             let acc = if a.0 { a.3 } else { b.3 };
-            self.w.emit(Event::QueueChanged { market, g, qr: a.1, qs: a.2, acc, retired: now.retired, paid_at: now.paid_at, open: a.1 > 0 });
+            self.w.emit(Event::QueueChanged {
+                market,
+                g,
+                qr: a.1,
+                qs: a.2,
+                acc,
+                retired: now.retired,
+                paid_at: now.paid_at,
+                open: a.1 > 0,
+            });
         }
         exit
     }
@@ -632,9 +784,21 @@ fn part128(shares: u64, qs: u128, qr: u64) -> Option<u128> {
 /// (`live-2.md` derivation 7): the shares of it still waiting, and what
 /// `claimExit` would pay now (base, quote). None: a figure does not fit.
 pub fn exit_figures(e: &ExitRow, g: &QGenRow) -> Option<(u64, [u64; 2])> {
-    let waiting = if g.qr > 0 && g.qs > 0 { part_of(e.stake, g.qr, g.qs)? } else { 0 };
-    let base = earned(e.stake, &g.acc_base, &e.acc0_base).ok()?.0.checked_sub(e.taken_base)?.checked_add(e.owed_base)?;
-    let quote = earned(e.stake, &g.acc_quote, &e.acc0_quote).ok()?.0.checked_sub(e.taken_quote)?.checked_add(e.owed_quote)?;
+    let waiting = if g.qr > 0 && g.qs > 0 {
+        part_of(e.stake, g.qr, g.qs)?
+    } else {
+        0
+    };
+    let base = earned(e.stake, &g.acc_base, &e.acc0_base)
+        .ok()?
+        .0
+        .checked_sub(e.taken_base)?
+        .checked_add(e.owed_base)?;
+    let quote = earned(e.stake, &g.acc_quote, &e.acc0_quote)
+        .ok()?
+        .0
+        .checked_sub(e.taken_quote)?
+        .checked_add(e.owed_quote)?;
     Some((waiting, [base, quote]))
 }
 

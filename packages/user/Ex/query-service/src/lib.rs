@@ -681,7 +681,14 @@ mod service {
     #[Object]
     impl Public {
         async fn config(&self) -> Config {
-            Config { grid_bits: math::GRID_BITS as i32, max_levels: config().max_levels as i32, margin_open: ex::tables::Config2Table::with_service(EX).get_index_pk().get(&()).is_some_and(|c| c.open & ex::params::part::MARGIN != 0) }
+            Config {
+                grid_bits: math::GRID_BITS as i32,
+                max_levels: config().max_levels as i32,
+                margin_open: ex::tables::Config2Table::with_service(EX)
+                    .get_index_pk()
+                    .get(&())
+                    .is_some_and(|c| c.open & ex::params::part::MARGIN != 0),
+            }
         }
 
         async fn market(&self, id: u32) -> Option<Market> {

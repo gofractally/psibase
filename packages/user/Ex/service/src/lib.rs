@@ -148,7 +148,20 @@ pub struct OrderInput {
 /// borrowed and repaid, the cover steps the action ran first, and why it
 /// ended with base left: 0 it did not, or the limit did; 1 the level limit;
 /// 2 a lend level the weakest position needs (K2); 3 the band (9b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct TakeResult {
     pub base: u64,
     pub quote: u64,
@@ -233,7 +246,18 @@ pub mod ui {
 
     /// 8: a market's clock step advanced its clock (C1, C2). `slow`: log2
     /// of the reference price, Q48.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ClockChanged {
         pub market: u32,
         pub slow: i64,
@@ -242,7 +266,18 @@ pub mod ui {
 
     /// 10, to the account only: its margin account of a market as `ex`
     /// counts it. All zero: no row.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct PositionChanged {
         pub account: AccountNumber,
         pub market: u32,
@@ -254,14 +289,36 @@ pub mod ui {
     }
 
     /// 16: a market's parameters (market 0: the defaults new markets start with).
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ParamsChanged {
         pub market: u32,
         pub params: crate::MarginParams,
     }
 
     /// 17: rule 20. `built`: the parts this build has.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct OpenChanged {
         pub open: u32,
         pub built: u32,
@@ -272,7 +329,18 @@ pub mod ui {
     /// market's `retired` and `paidAt`. `QR`: shares waiting; `QS`: stake
     /// units; `acc*`: put aside per stake unit, in 2^-160 of an atom;
     /// `open`: `QR > 0`. `QR = 0`, `QS = 0`: the generation is gone.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct QueueChanged {
         pub market: u32,
         pub generation: u32,
@@ -287,7 +355,18 @@ pub mod ui {
 
     /// 14, to the account only: its request to leave a market's pool.
     /// `stake = 0` and nothing owed: the row is gone.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ExitChanged {
         pub account: AccountNumber,
         pub market: u32,
@@ -741,7 +820,18 @@ pub mod tables {
     /// new market starts with (rule 21 with market 0). Not there: nothing
     /// is open and the defaults are `MarginParams::DEFAULTS`.
     #[table(name = "Config2Table", index = 9)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Config2Row {
         pub open: u32,
         pub borrow_since: u32,
@@ -755,7 +845,18 @@ pub mod tables {
     /// A market's parameters (P): written at `createMarket` and by rule 21.
     /// A market made before stage 2 has none until its first clock step.
     #[table(name = "ParamsTable", index = 10)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ParamsRow {
         #[primary_key]
         pub market: u32,
@@ -766,7 +867,18 @@ pub mod tables {
     /// average `slow`, log2 of the reference price in Q48. Written once
     /// per block time, by the first action that names the market.
     #[table(name = "ClockTable", index = 11)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ClockRow {
         #[primary_key]
         pub market: u32,
@@ -781,7 +893,18 @@ pub mod tables {
     /// A position that is all zero has no row. The key is the one index:
     /// one person's position of a market, and one person's positions.
     #[table(name = "PositionTable", index = 12)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct PositionRow {
         pub account: AccountNumber,
         pub market: u32,
@@ -809,7 +932,18 @@ pub mod tables {
     /// those generations by their key and no query looks for them. A
     /// market nobody ever asked to leave has no row.
     #[table(name = "QueueTable", index = 13)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct QueueRow {
         #[primary_key]
         pub market: u32,
@@ -832,7 +966,18 @@ pub mod tables {
     /// not been paid. The key is the one index: a generation, and a
     /// market's generations in the order of their numbers.
     #[table(name = "QGenTable", index = 14)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct QGenRow {
         pub market: u32,
         pub g: u32,
@@ -861,7 +1006,18 @@ pub mod tables {
     /// get back; `burnt`: those of them burnt. The key is the one index:
     /// one person's exit of a market, and one person's exits.
     #[table(name = "ExitTable", index = 15)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ExitRow {
         pub account: AccountNumber,
         pub market: u32,
@@ -889,7 +1045,9 @@ pub mod service {
     use crate::chain::OnChain;
     use crate::math;
     use crate::rules::{self, two, OrderIn, R};
-    use crate::{EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult};
+    use crate::{
+        EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+    };
     use psibase::*;
 
     fn done<T>(r: R<T>) -> T {
@@ -914,7 +1072,16 @@ pub mod service {
     }
 
     fn taken(o: rules::TakeOut) -> TakeResult {
-        TakeResult { base: o.base, quote: o.quote, fee: o.fee, levels: o.levels, borrowed: o.borrowed, repaid: o.repaid, covers: o.covers, stopped: o.stopped }
+        TakeResult {
+            base: o.base,
+            quote: o.quote,
+            fee: o.fee,
+            levels: o.levels,
+            borrowed: o.borrowed,
+            repaid: o.repaid,
+            covers: o.covers,
+            stopped: o.stopped,
+        }
     }
 
     /// Rule 0. `ex` accepts `token` if it has not, then opens the
@@ -1037,8 +1204,23 @@ pub mod service {
     /// `mode`: 0 from and into the spot row; any other (9m), from and into
     /// the sender's margin account of the market.
     #[action]
-    fn take(market: u32, mode: u8, side: u8, amount: u64, worstPrice: Ratio, atLeast: u64) -> TakeResult {
-        taken(done(rules::take(&mut OnChain::new(), market, mode, side, amount, ratio(worstPrice), atLeast)))
+    fn take(
+        market: u32,
+        mode: u8,
+        side: u8,
+        amount: u64,
+        worstPrice: Ratio,
+        atLeast: u64,
+    ) -> TakeResult {
+        taken(done(rules::take(
+            &mut OnChain::new(),
+            market,
+            mode,
+            side,
+            amount,
+            ratio(worstPrice),
+            atLeast,
+        )))
     }
 
     /// Rule 11. Only `ex` itself.
@@ -1050,20 +1232,38 @@ pub mod service {
     /// Rule 12. The sender's spot row to its margin account of the market.
     #[action]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        done(two::moves(&mut OnChain::new(), two::Move::ToMargin, market, token, amount))
+        done(two::moves(
+            &mut OnChain::new(),
+            two::Move::ToMargin,
+            market,
+            token,
+            amount,
+        ))
     }
 
     /// Rule 12. The sender's margin account of the market back to its spot row.
     #[action]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        done(two::moves(&mut OnChain::new(), two::Move::ToSpot, market, token, amount))
+        done(two::moves(
+            &mut OnChain::new(),
+            two::Move::ToSpot,
+            market,
+            token,
+            amount,
+        ))
     }
 
     /// Rule 12. The sender's margin account of the market to its own
     /// balance in the token service (which may refuse it).
     #[action]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        done(two::moves(&mut OnChain::new(), two::Move::Withdraw, market, token, amount))
+        done(two::moves(
+            &mut OnChain::new(),
+            two::Move::Withdraw,
+            market,
+            token,
+            amount,
+        ))
     }
 
     /// Rule 22. Opens the sender's margin row of the market for one of its
@@ -1103,7 +1303,12 @@ pub mod service {
     /// anybody in this build it answers `nothing owed`.
     #[action]
     fn payBack(market: u32, amount: u64, worstPrice: Ratio) -> TakeResult {
-        taken(done(two::pay_back(&mut OnChain::new(), market, amount, ratio(worstPrice))))
+        taken(done(two::pay_back(
+            &mut OnChain::new(),
+            market,
+            amount,
+            ratio(worstPrice),
+        )))
     }
 
     /// Rule 14: sub-stage 2d. The shape exists; its part is not open.

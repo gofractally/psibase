@@ -12,8 +12,14 @@ use serde_json::{json, Value};
 
 /// `setOpen(bits)` by `sender`: its refusal, and the `openChanged` it said.
 fn set_open(b: &Bench, sender: AccountNumber, bits: u32) -> (Option<String>, Vec<Value>) {
-    let trace = crate::Wrapper::push_from(&b.chain, sender).setOpen(bits).trace;
-    let said = super::events::taken2(&b.chain).into_iter().filter(|(_, index, _)| *index == crate::ui::OPEN_CHANGED).map(|(_, _, e)| e["fields"].clone()).collect();
+    let trace = crate::Wrapper::push_from(&b.chain, sender)
+        .setOpen(bits)
+        .trace;
+    let said = super::events::taken2(&b.chain)
+        .into_iter()
+        .filter(|(_, index, _)| *index == crate::ui::OPEN_CHANGED)
+        .map(|(_, _, e)| e["fields"].clone())
+        .collect();
     (refusal(&trace), said)
 }
 
@@ -22,20 +28,37 @@ fn refused(text: &str) -> (Option<String>, Vec<Value>) {
 }
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
-fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(chain: Chain) -> Result<(), Error> {
+fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(
+    chain: Chain,
+) -> Result<(), Error> {
     let (b, alice, _bob, _base, _quote) = world(chain);
     super::events::taken2(&b.chain);
     // The lowest part this build does not have, and a bit that is no part at all.
-    let lacking = (0..10).map(|i| 1u32 << i).find(|bit| part::BUILT & bit == 0).expect("a build with every part plays the vectors `open-bits-*` instead");
-    assert_eq!(part::BUILT & (part::MARGIN | part::BAND), part::MARGIN | part::BAND, "this test opens MARGIN and BAND");
+    let lacking = (0..10)
+        .map(|i| 1u32 << i)
+        .find(|bit| part::BUILT & bit == 0)
+        .expect("a build with every part plays the vectors `open-bits-*` instead");
+    assert_eq!(
+        part::BUILT & (part::MARGIN | part::BAND),
+        part::MARGIN | part::BAND,
+        "this test opens MARGIN and BAND"
+    );
 
     // `not owner` comes first, whatever the bits.
     for bits in [part::MARGIN, lacking, 0] {
-        assert_eq!(set_open(&b, alice, bits), refused("not owner"), "setOpen({bits}) by another account");
+        assert_eq!(
+            set_open(&b, alice, bits),
+            refused("not owner"),
+            "setOpen({bits}) by another account"
+        );
     }
     // `not built`: a part the build lacks, alone or beside one it has; a bit beyond the ten.
     for bits in [lacking, lacking | part::MARGIN, 1 << 10, 1 << 31] {
-        assert_eq!(set_open(&b, EX, bits), refused("not built"), "setOpen({bits})");
+        assert_eq!(
+            set_open(&b, EX, bits),
+            refused("not built"),
+            "setOpen({bits})"
+        );
     }
     assert_eq!(b.config2().open, 0, "a refused setOpen opened something");
 
@@ -46,15 +69,30 @@ fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(c
     // The same value again is accepted and says 17 again.
     assert_eq!(set_open(&b, EX, part::MARGIN), (None, vec![said]));
     // The query service's `marginOpen` is bit 1.
-    let answer = super::queries::ask(&b.chain, None, "{ public { config { marginOpen } } }").unwrap();
-    assert_eq!(answer, json!({ "public": { "config": { "marginOpen": true } } }));
+    let answer =
+        super::queries::ask(&b.chain, None, "{ public { config { marginOpen } } }").unwrap();
+    assert_eq!(
+        answer,
+        json!({ "public": { "config": { "marginOpen": true } } })
+    );
 
     let both = part::MARGIN | part::BAND;
-    assert_eq!(set_open(&b, EX, both), (None, vec![json!([both, part::BUILT, 0])]));
+    assert_eq!(
+        set_open(&b, EX, both),
+        (None, vec![json!([both, part::BUILT, 0])])
+    );
     // MARGIN and BAND are never cleared once set: `missing part`, and nothing changes.
     for bits in [0, part::MARGIN, part::BAND] {
-        assert_eq!(set_open(&b, EX, bits), refused("missing part"), "setOpen({bits}) while {both} is open");
-        assert_eq!(b.config2().open, both, "a refused setOpen({bits}) changed what is open");
+        assert_eq!(
+            set_open(&b, EX, bits),
+            refused("missing part"),
+            "setOpen({bits}) while {both} is open"
+        );
+        assert_eq!(
+            b.config2().open,
+            both,
+            "a refused setOpen({bits}) changed what is open"
+        );
     }
     // `not built` is answered before `missing part`.
     assert_eq!(set_open(&b, EX, lacking), refused("not built"));
@@ -70,13 +108,16 @@ fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(c
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn the_actions_c1_leaves_out_do_not_step_the_clock(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
-    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
     assert_eq!(set_open(&b, EX, part::MARGIN).0, None);
     let ask = b.post(bob, market, 1, 300_000, ratio(801, 8)).u64("order");
     let bid = b.post(bob, market, 0, 300_000, ratio(799, 8)).u64("order");
     b.post(bob, market, 0, 300_000, ratio(798, 8)).ok();
     // The ask is filled: there is something to claim.
-    b.take(alice, market, 0, 0, 824_414, ratio(801, 8), 824_414).ok();
+    b.take(alice, market, 0, 0, 824_414, ratio(801, 8), 824_414)
+        .ok();
     let clock = b.clock(market).expect("the market's clock");
     super::events::taken2(&b.chain);
 
@@ -87,21 +128,43 @@ fn the_actions_c1_leaves_out_do_not_step_the_clock(chain: Chain) -> Result<(), E
         ("cancel", refusal(&w(bob).cancel(bid).trace)),
         ("cancelAll", refusal(&w(bob).cancelAll(market).trace)),
         ("open", refusal(&w(bob).open(base).trace)),
-        ("openMargin", refusal(&w(bob).openMargin(market, base).trace)),
+        (
+            "openMargin",
+            refusal(&w(bob).openMargin(market, base).trace),
+        ),
         ("setMaxLevels", refusal(&w(EX).setMaxLevels(16).trace)),
     ];
     for (name, refused) in &sent {
         assert_eq!(*refused, None, "{name}");
     }
-    assert!(b.spot(bob, quote) > had && b.orders().is_empty(), "the claim and the cancels did their work");
-    assert!(b.now() > clock.time + sent.len() as u32, "every action was in a later block than the clock's");
-    assert_eq!(b.clock(market), Some(clock), "an action C1 leaves out stepped the clock");
-    let said: Vec<u8> = super::events::taken2(&b.chain).into_iter().map(|(_, index, _)| index).collect();
-    assert!(said.contains(&crate::ui::ORDER_CHANGED) && !said.contains(&crate::ui::CLOCK_CHANGED), "the events of the actions C1 leaves out: {said:?}");
+    assert!(
+        b.spot(bob, quote) > had && b.orders().is_empty(),
+        "the claim and the cancels did their work"
+    );
+    assert!(
+        b.now() > clock.time + sent.len() as u32,
+        "every action was in a later block than the clock's"
+    );
+    assert_eq!(
+        b.clock(market),
+        Some(clock),
+        "an action C1 leaves out stepped the clock"
+    );
+    let said: Vec<u8> = super::events::taken2(&b.chain)
+        .into_iter()
+        .map(|(_, index, _)| index)
+        .collect();
+    assert!(
+        said.contains(&crate::ui::ORDER_CHANGED) && !said.contains(&crate::ui::CLOCK_CHANGED),
+        "the events of the actions C1 leaves out: {said:?}"
+    );
     // Rule 22 opened the ONE row it named, and not the row of the pair's other token.
     let at = crate::rules::margin_row(EX, bob, market);
     assert!(b.escrow(base, at).exists, "openMargin(base) opened no row");
-    assert!(!b.escrow(quote, at).exists, "openMargin(base) opened the quote's margin row too");
+    assert!(
+        !b.escrow(quote, at).exists,
+        "openMargin(base) opened the quote's margin row too"
+    );
     // The next action that names the market steps it.
     let now = b.now();
     assert_eq!(refusal(&w(alice).poke(market).trace), None);
@@ -117,16 +180,40 @@ fn the_actions_c1_leaves_out_do_not_step_the_clock(chain: Chain) -> Result<(), E
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn a_margin_take_asks_nothing_of_the_spot_row(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
-    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
     assert_eq!(set_open(&b, EX, part::MARGIN).0, None);
     let w = |who: AccountNumber| crate::Wrapper::push_from(&b.chain, who);
     // All bob has of the quote goes to his margin account of the market.
     let (all, had_base) = (b.spot(bob, quote), b.spot(bob, base));
     assert_eq!(refusal(&w(bob).toMargin(market, quote, all).trace), None);
     assert_eq!(b.spot(bob, quote), 0);
-    let took = w(bob).take(market, 1, 0, 1_000_000, crate::Ratio { quote: 801, base: 8 }, 0);
-    assert_eq!(refusal(&took.trace), None, "a margin take by an account whose spot row of the token it pays is empty");
-    assert_eq!((b.spot(bob, quote), b.spot(bob, base)), (0, had_base), "a margin take reached a spot row");
-    assert_eq!(b.margin(bob, &b.market(market)), [624_414, all - 62_542_895], "what the take delivered and what it took, in the margin account");
+    let took = w(bob).take(
+        market,
+        1,
+        0,
+        1_000_000,
+        crate::Ratio {
+            quote: 801,
+            base: 8,
+        },
+        0,
+    );
+    assert_eq!(
+        refusal(&took.trace),
+        None,
+        "a margin take by an account whose spot row of the token it pays is empty"
+    );
+    assert_eq!(
+        (b.spot(bob, quote), b.spot(bob, base)),
+        (0, had_base),
+        "a margin take reached a spot row"
+    );
+    assert_eq!(
+        b.margin(bob, &b.market(market)),
+        [624_414, all - 62_542_895],
+        "what the take delivered and what it took, in the margin account"
+    );
     Ok(())
 }

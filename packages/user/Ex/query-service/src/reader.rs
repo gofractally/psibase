@@ -162,11 +162,21 @@ impl World for Reader {
     // as the action would be. A dry run steps no clock (`now` is 0) and
     // reads no position.
     fn config2(&mut self) -> Config2Row {
-        Config2Table::with_service(EX).get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: ex::MarginParams::DEFAULTS })
+        Config2Table::with_service(EX)
+            .get_index_pk()
+            .get(&())
+            .unwrap_or(Config2Row {
+                open: 0,
+                borrow_since: 0,
+                defaults: ex::MarginParams::DEFAULTS,
+            })
     }
     fn put_config2(&mut self, _: &Config2Row) {}
     fn params(&mut self, market: u32) -> Option<ex::MarginParams> {
-        ParamsTable::with_service(EX).get_index_pk().get(&market).map(|r| r.params)
+        ParamsTable::with_service(EX)
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
     }
     fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
     fn clock(&mut self, market: u32) -> Option<ClockRow> {

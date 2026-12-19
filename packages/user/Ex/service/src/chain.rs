@@ -10,13 +10,13 @@
 use crate::rules::{Event, Leg, Look, TokenInfo, World};
 use crate::tables::*;
 use crate::ui;
+use crate::MarginParams;
 use event_wire::{Audience, Kind};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::services::tokens::{
     Address, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
 };
 use psibase::services::transact::Wrapper as Transact;
-use crate::MarginParams;
 use psibase::{AccountNumber, Memo, ServiceWrapper, Table};
 use psio::pjson::Value;
 
@@ -238,16 +238,28 @@ impl World for OnChain {
     }
 
     fn config2(&mut self) -> Config2Row {
-        Config2Table::new().get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: MarginParams::DEFAULTS })
+        Config2Table::new()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or(Config2Row {
+                open: 0,
+                borrow_since: 0,
+                defaults: MarginParams::DEFAULTS,
+            })
     }
     fn put_config2(&mut self, c: &Config2Row) {
         Config2Table::new().put(c).unwrap();
     }
     fn params(&mut self, market: u32) -> Option<MarginParams> {
-        ParamsTable::new().get_index_pk().get(&market).map(|r| r.params)
+        ParamsTable::new()
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
     }
     fn put_params(&mut self, market: u32, p: &MarginParams) {
-        ParamsTable::new().put(&ParamsRow { market, params: *p }).unwrap();
+        ParamsTable::new()
+            .put(&ParamsRow { market, params: *p })
+            .unwrap();
     }
     fn clock(&mut self, market: u32) -> Option<ClockRow> {
         ClockTable::new().get_index_pk().get(&market)
@@ -285,7 +297,11 @@ impl World for OnChain {
     }
     fn newest_qgen(&mut self, market: u32) -> Option<u32> {
         // The last key of the market's range: one read from the index's end.
-        QGenTable::new().get_index_pk().range((market, 0)..=(market, u32::MAX)).next_back().map(|g| g.g)
+        QGenTable::new()
+            .get_index_pk()
+            .range((market, 0)..=(market, u32::MAX))
+            .next_back()
+            .map(|g| g.g)
     }
     fn exit(&mut self, account: AccountNumber, market: u32) -> Option<ExitRow> {
         ExitTable::new().get_index_pk().get(&(account, market))
@@ -463,22 +479,73 @@ impl World for OnChain {
                 );
             }
             Event::ClockChanged(c) => {
-                let e = ui::ClockChanged { market: c.market, slow: c.slow, time: c.time };
+                let e = ui::ClockChanged {
+                    market: c.market,
+                    slow: c.slow,
+                    time: c.time,
+                };
                 stream(&Audience::Public, ui::CLOCK_CHANGED, &psio::to_pssz(&e));
             }
             Event::PositionChanged(p) => {
-                let e = ui::PositionChanged { account: p.account, market: p.market, heldBase: p.held_base, heldQuote: p.held_quote, sharesBase: p.ds_base, sharesQuote: p.ds_quote, lendOrders: p.lend_orders };
+                let e = ui::PositionChanged {
+                    account: p.account,
+                    market: p.market,
+                    heldBase: p.held_base,
+                    heldQuote: p.held_quote,
+                    sharesBase: p.ds_base,
+                    sharesQuote: p.ds_quote,
+                    lendOrders: p.lend_orders,
+                };
                 // To the account only: a public event names no account.
-                stream(&Audience::of(&[p.account.value]), ui::POSITION_CHANGED, &psio::to_pssz(&e));
+                stream(
+                    &Audience::of(&[p.account.value]),
+                    ui::POSITION_CHANGED,
+                    &psio::to_pssz(&e),
+                );
             }
             Event::ParamsChanged(market, params) => {
-                stream(&Audience::Public, ui::PARAMS_CHANGED, &psio::to_pssz(&ui::ParamsChanged { market, params }));
+                stream(
+                    &Audience::Public,
+                    ui::PARAMS_CHANGED,
+                    &psio::to_pssz(&ui::ParamsChanged { market, params }),
+                );
             }
-            Event::OpenChanged { open, built, borrow_since } => {
-                stream(&Audience::Public, ui::OPEN_CHANGED, &psio::to_pssz(&ui::OpenChanged { open, built, borrowSince: borrow_since }));
+            Event::OpenChanged {
+                open,
+                built,
+                borrow_since,
+            } => {
+                stream(
+                    &Audience::Public,
+                    ui::OPEN_CHANGED,
+                    &psio::to_pssz(&ui::OpenChanged {
+                        open,
+                        built,
+                        borrowSince: borrow_since,
+                    }),
+                );
             }
-            Event::QueueChanged { market, g, qr, qs, acc, retired, paid_at, open } => {
-                let e = ui::QueueChanged { market, generation: g, QR: qr, QS: qs, accBase: acc[0], accQuote: acc[1], retired, paidAt: paid_at, open };
+            Event::QueueChanged {
+                market,
+                g,
+                qr,
+                qs,
+                acc,
+                retired,
+                paid_at,
+                open,
+            } => {
+                let e = ui::QueueChanged {
+                    market,
+                    generation: g,
+                    QR: qr,
+                    QS: qs,
+                    accBase: acc[0],
+                    accQuote: acc[1],
+                    retired,
+                    paidAt: paid_at,
+                    open,
+                };
                 stream(&Audience::Public, ui::QUEUE_CHANGED, &psio::to_pssz(&e));
             }
             Event::ExitChanged(x) => {
@@ -497,7 +564,11 @@ impl World for OnChain {
                     burnt: x.burnt,
                 };
                 // To the account only: a public event names no account.
-                stream(&Audience::of(&[x.account.value]), ui::EXIT_CHANGED, &psio::to_pssz(&e));
+                stream(
+                    &Audience::of(&[x.account.value]),
+                    ui::EXIT_CHANGED,
+                    &psio::to_pssz(&e),
+                );
             }
         }
     }

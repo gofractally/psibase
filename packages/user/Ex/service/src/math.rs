@@ -502,7 +502,11 @@ pub fn slow_at(x: u64, y: u64) -> i64 {
 /// C2: the average after `dt` seconds in which the pool stood at `(x, y)`:
 /// `ema(slow, lq << 16, pow_q64(decay(slow_window), dt))`.
 pub fn slow_after(slow: i64, x: u64, y: u64, slow_window: u32, dt: u32) -> i64 {
-    clock::ema(slow, lq(x, y) << 16, clock::pow_q64(clock::decay(slow_window as u64), dt as u64))
+    clock::ema(
+        slow,
+        lq(x, y) << 16,
+        clock::pow_q64(clock::decay(slow_window as u64), dt as u64),
+    )
 }
 
 /// C2, THE REFERENCE RESERVES `(base, quote)` of a pool `(x, y)` whose
@@ -515,7 +519,10 @@ pub fn ref_reserves(x: u64, y: u64, slow: i64) -> (u64, u64) {
     let lk = clock::log2_q32(x as u128 * y as u128) as i128;
     let s = (slow >> 16) as i128;
     let max = u64::MAX as u128;
-    (clock::exp2_int((lk - s) >> 1, max) as u64, clock::exp2_int((lk + s) >> 1, max) as u64)
+    (
+        clock::exp2_int((lk - s) >> 1, max) as u64,
+        clock::exp2_int((lk + s) >> 1, max) as u64,
+    )
 }
 
 /// 9b, THE BAND: one more bound on a pool leg, beside rule 9's own. The
@@ -533,7 +540,10 @@ impl Band {
 
     /// The band of a pool standing at `(x, y)` with the average `slow`.
     pub fn of(x: u64, y: u64, slow: i64, speed_ppm: u32) -> Band {
-        Band { rr: Some(ref_reserves(x, y, slow)), speed: speed_ppm }
+        Band {
+            rr: Some(ref_reserves(x, y, slow)),
+            speed: speed_ppm,
+        }
     }
 
     /// Whether it can cut a leg at all.
@@ -547,7 +557,12 @@ impl Band {
     pub fn buy_fits(&self, x: u64, y: u64, dx: u64) -> bool {
         let Some((rb, rq)) = self.rr else { return true };
         let after = y as u128 + buy_cost(x, y, dx);
-        cmp_mul(after, rb as u128 * PPM, (x - dx) as u128, rq as u128 * (PPM + self.speed as u128)) != Ordering::Greater
+        cmp_mul(
+            after,
+            rb as u128 * PPM,
+            (x - dx) as u128,
+            rq as u128 * (PPM + self.speed as u128),
+        ) != Ordering::Greater
     }
 
     /// After a SELL of `dx` the pool is not cheaper than the band's lower
@@ -556,7 +571,12 @@ impl Band {
     pub fn sell_fits(&self, x: u64, y: u64, dx: u64) -> bool {
         let Some((rb, rq)) = self.rr else { return true };
         let rest = (y - sell_proceeds(x, y, dx)) as u128;
-        cmp_mul(rest, rb as u128 * PPM, x as u128 + dx as u128, rq as u128 * PPM.saturating_sub(self.speed as u128)) != Ordering::Less
+        cmp_mul(
+            rest,
+            rb as u128 * PPM,
+            x as u128 + dx as u128,
+            rq as u128 * PPM.saturating_sub(self.speed as u128),
+        ) != Ordering::Less
     }
 
     /// The most of a buy leg of `hi` the band lets through: `dx` is the

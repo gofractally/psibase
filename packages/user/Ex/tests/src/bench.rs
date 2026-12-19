@@ -6,9 +6,9 @@
 use crate::math;
 use crate::rules::queue::wide;
 use crate::rules::{level_row, paid_row, pool_row, queue_row, spot};
-use ex_model::wide::{w, W};
 use crate::tables::*;
 use crate::{EnterResult, OrderInput, Pair, PlaceResult, Ratio, TakeResult};
+use ex_model::wide::{w, W};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::services::tokens::{
     self, Address, Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags,
@@ -159,7 +159,13 @@ impl Bench {
     pub fn issued_by(chain: Chain, issuer: &str) -> Bench {
         let issuer = acct(issuer);
         chain.new_account(issuer).unwrap();
-        Bench { chain, issuer, accounts: Vec::new(), tokens: Vec::new(), in_block: false }
+        Bench {
+            chain,
+            issuer,
+            accounts: Vec::new(),
+            tokens: Vec::new(),
+            in_block: false,
+        }
     }
 
     pub fn account(&mut self, name: &str) -> AccountNumber {
@@ -313,20 +319,28 @@ impl Bench {
 
     /// A read of a service against the block being built, with no
     /// transaction: its result, or the text it failed with.
-    pub fn read<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(&self, action: Action) -> Result<T, String> {
+    pub fn read<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+        &self,
+        action: Action,
+    ) -> Result<T, String> {
         let trace = self.chain.run_action(RunMode::RPC, false, action);
         match trace.error_text() {
             Some(e) => Err(e),
-            None => psio::from_pssz::<T>(&trace.action_traces[0].raw_retval).map_err(|e| format!("{e:?}")),
+            None => psio::from_pssz::<T>(&trace.action_traces[0].raw_retval)
+                .map_err(|e| format!("{e:?}")),
         }
     }
 
     /// The row at an address, asked as one of its parties.
     pub fn escrow(&self, token: u32, address: Address) -> tokens::Escrow {
         if self.in_block {
-            self.read(tokens::Wrapper::pack_from(address.trustee).getEscrow(token, address)).unwrap()
+            self.read(tokens::Wrapper::pack_from(address.trustee).getEscrow(token, address))
+                .unwrap()
         } else {
-            tokens::Wrapper::push_from(&self.chain, address.trustee).getEscrow(token, address).get().unwrap()
+            tokens::Wrapper::push_from(&self.chain, address.trustee)
+                .getEscrow(token, address)
+                .get()
+                .unwrap()
         }
     }
     /// What a row holds.
@@ -342,16 +356,30 @@ impl Bench {
     }
     pub fn wallet(&self, account: AccountNumber, token: u32) -> u64 {
         if self.in_block {
-            return self.read::<Quantity>(tokens::Wrapper::pack_from(account).getBalance(token, account)).map(|q| q.value).unwrap_or(0);
+            return self
+                .read::<Quantity>(tokens::Wrapper::pack_from(account).getBalance(token, account))
+                .map(|q| q.value)
+                .unwrap_or(0);
         }
-        tokens::Wrapper::push_from(&self.chain, account).getBalance(token, account).get().map(|q| q.value).unwrap_or(0)
+        tokens::Wrapper::push_from(&self.chain, account)
+            .getBalance(token, account)
+            .get()
+            .map(|q| q.value)
+            .unwrap_or(0)
     }
     /// A token as the token service has it.
     pub fn token_row(&self, token: u32) -> tokens::TokenRow {
         if self.in_block {
-            return self.read::<Option<tokens::TokenRow>>(tokens::Wrapper::pack_from(EX).getToken(token)).unwrap().expect("the token");
+            return self
+                .read::<Option<tokens::TokenRow>>(tokens::Wrapper::pack_from(EX).getToken(token))
+                .unwrap()
+                .expect("the token");
         }
-        tokens::Wrapper::push_from(&self.chain, EX).getToken(token).get().unwrap().expect("the token")
+        tokens::Wrapper::push_from(&self.chain, EX)
+            .getToken(token)
+            .get()
+            .unwrap()
+            .expect("the token")
     }
 
     fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
@@ -593,35 +621,74 @@ impl Bench {
     // Stage 2's rows.
 
     pub fn config2(&self) -> Config2Row {
-        self.chain.open::<Config2Row, Config2Table>().get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: crate::MarginParams::DEFAULTS })
+        self.chain
+            .open::<Config2Row, Config2Table>()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or(Config2Row {
+                open: 0,
+                borrow_since: 0,
+                defaults: crate::MarginParams::DEFAULTS,
+            })
     }
     pub fn params(&self, market: u32) -> Option<crate::MarginParams> {
-        self.chain.open::<ParamsRow, ParamsTable>().get_index_pk().get(&market).map(|r| r.params)
+        self.chain
+            .open::<ParamsRow, ParamsTable>()
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
     }
     pub fn clock(&self, market: u32) -> Option<ClockRow> {
-        self.chain.open::<ClockRow, ClockTable>().get_index_pk().get(&market)
+        self.chain
+            .open::<ClockRow, ClockTable>()
+            .get_index_pk()
+            .get(&market)
     }
     pub fn positions(&self) -> Vec<PositionRow> {
-        self.chain.open::<PositionRow, PositionTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<PositionRow, PositionTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     pub fn position(&self, account: AccountNumber, market: u32) -> Option<PositionRow> {
-        self.chain.open::<PositionRow, PositionTable>().get_index_pk().get(&(account, market))
+        self.chain
+            .open::<PositionRow, PositionTable>()
+            .get_index_pk()
+            .get(&(account, market))
     }
     pub fn queue(&self, market: u32) -> Option<QueueRow> {
-        self.chain.open::<QueueRow, QueueTable>().get_index_pk().get(&market)
+        self.chain
+            .open::<QueueRow, QueueTable>()
+            .get_index_pk()
+            .get(&market)
     }
     pub fn qgen(&self, market: u32, g: u32) -> Option<QGenRow> {
-        self.chain.open::<QGenRow, QGenTable>().get_index_pk().get(&(market, g))
+        self.chain
+            .open::<QGenRow, QGenTable>()
+            .get_index_pk()
+            .get(&(market, g))
     }
     /// A market's generations that have a row, oldest first.
     pub fn qgens(&self, market: u32) -> Vec<QGenRow> {
-        self.chain.open::<QGenRow, QGenTable>().get_index_pk().range((market, 0)..=(market, u32::MAX)).collect()
+        self.chain
+            .open::<QGenRow, QGenTable>()
+            .get_index_pk()
+            .range((market, 0)..=(market, u32::MAX))
+            .collect()
     }
     pub fn exits(&self) -> Vec<ExitRow> {
-        self.chain.open::<ExitRow, ExitTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<ExitRow, ExitTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     pub fn exit(&self, account: AccountNumber, market: u32) -> Option<ExitRow> {
-        self.chain.open::<ExitRow, ExitTable>().get_index_pk().get(&(account, market))
+        self.chain
+            .open::<ExitRow, ExitTable>()
+            .get_index_pk()
+            .get(&(account, market))
     }
     /// What an account's two margin rows of a market hold (base, quote).
     pub fn margin(&self, account: AccountNumber, m: &MarketRow) -> [u64; 2] {
@@ -636,7 +703,8 @@ impl Bench {
     /// shares or lend orders.
     pub fn audit2(&self) -> Vec<String> {
         let mut faults = Vec::new();
-        let markets: BTreeMap<u32, MarketRow> = self.markets().into_iter().map(|m| (m.id, m)).collect();
+        let markets: BTreeMap<u32, MarketRow> =
+            self.markets().into_iter().map(|m| (m.id, m)).collect();
         for p in self.positions() {
             let Some(m) = markets.get(&p.market) else {
                 faults.push(format!("a position of no market: {p:?}"));
@@ -644,12 +712,22 @@ impl Bench {
             };
             let has = self.margin(p.account, m);
             if has[0] < p.held_base || has[1] < p.held_quote {
-                faults.push(format!("I9 {} in market {}: the margin rows hold {has:?}, counted ({}, {})", p.account, p.market, p.held_base, p.held_quote));
+                faults.push(format!(
+                    "I9 {} in market {}: the margin rows hold {has:?}, counted ({}, {})",
+                    p.account, p.market, p.held_base, p.held_quote
+                ));
             }
             if (p.ds_base, p.ds_quote, p.lend_orders) != (0, 0, 0) {
                 faults.push(format!("a build without debt and lending has a position with debt shares or lend orders: {p:?}"));
             }
-            if (p.held_base, p.held_quote, p.ds_base, p.ds_quote, p.lend_orders) == (0, 0, 0, 0, 0) {
+            if (
+                p.held_base,
+                p.held_quote,
+                p.ds_base,
+                p.ds_quote,
+                p.lend_orders,
+            ) == (0, 0, 0, 0, 0)
+            {
                 faults.push(format!("a position that is all zero has a row: {p:?}"));
             }
         }
@@ -659,7 +737,11 @@ impl Bench {
                 for token in [m.base, m.quote] {
                     let row = self.escrow(token, at);
                     if row.exists && row.terms.0 != crate::rules::TERMS_MARGIN {
-                        faults.push(format!("D14: the margin row {} of token {token} is on terms {}", address_text(&at), row.terms.0));
+                        faults.push(format!(
+                            "D14: the margin row {} of token {token} is on terms {}",
+                            address_text(&at),
+                            row.terms.0
+                        ));
                     }
                 }
             }
@@ -671,7 +753,12 @@ impl Bench {
             let rows: Vec<&ExitRow> = exits.iter().filter(|e| e.market == m.id).collect();
             let Some(q) = self.queue(m.id) else {
                 if !gens.is_empty() || !rows.is_empty() {
-                    faults.push(format!("market {} has no queue row and has {} generations and {} exits", m.id, gens.len(), rows.len()));
+                    faults.push(format!(
+                        "market {} has no queue row and has {} generations and {} exits",
+                        m.id,
+                        gens.len(),
+                        rows.len()
+                    ));
                 }
                 continue;
             };
@@ -679,24 +766,44 @@ impl Bench {
             let waiting: u64 = gens.iter().map(|g| g.qr).sum();
             let held = self.at(m.share_token, queue_row(EX, m.id));
             if held != waiting + q.retired {
-                faults.push(format!("I5' market {}: QUEUE holds {held} shares; {waiting} wait and {} are retired", m.id, q.retired));
+                faults.push(format!(
+                    "I5' market {}: QUEUE holds {held} shares; {waiting} wait and {} are retired",
+                    m.id, q.retired
+                ));
             }
             // The stored list of live generations: those with shares waiting, oldest first.
             let live: Vec<u32> = gens.iter().filter(|g| g.qr > 0).map(|g| g.g).collect();
             if live != q.live {
-                faults.push(format!("market {}: the queue lists the live generations {:?}; shares wait in {live:?}", m.id, q.live));
+                faults.push(format!(
+                    "market {}: the queue lists the live generations {:?}; shares wait in {live:?}",
+                    m.id, q.live
+                ));
             }
             if q.rows as usize != rows.len() {
-                faults.push(format!("market {}: the queue counts {} exits, there are {}", m.id, q.rows, rows.len()));
+                faults.push(format!(
+                    "market {}: the queue counts {} exits, there are {}",
+                    m.id,
+                    q.rows,
+                    rows.len()
+                ));
             }
             // EXITDUE is the sum of what the generations' slices put aside and their rows have not been paid.
-            let due = (gens.iter().map(|g| g.due_base).sum::<u64>(), gens.iter().map(|g| g.due_quote).sum::<u64>());
+            let due = (
+                gens.iter().map(|g| g.due_base).sum::<u64>(),
+                gens.iter().map(|g| g.due_quote).sum::<u64>(),
+            );
             if due != (q.due_base, q.due_quote) {
-                faults.push(format!("market {}: EXITDUE is ({}, {}), the generations' due {due:?}", m.id, q.due_base, q.due_quote));
+                faults.push(format!(
+                    "market {}: EXITDUE is ({}, {}), the generations' due {due:?}",
+                    m.id, q.due_base, q.due_quote
+                ));
             }
             for e in &rows {
                 if !gens.iter().any(|g| g.g == e.g) {
-                    faults.push(format!("the exit of {} in market {} is of generation {}, which has no row", e.account, m.id, e.g));
+                    faults.push(format!(
+                        "the exit of {} in market {} is of generation {}, which has no row",
+                        e.account, m.id, e.g
+                    ));
                 }
             }
             for g in &gens {
@@ -706,15 +813,30 @@ impl Bench {
                     faults.push(format!("queue generation {} of market {}: {} exits with {stakes} stake units; it counts {} with {}", g.g, m.id, mine.len(), g.n, g.qs));
                 }
                 // I12: due * 2^160 = the sum over its rows of (stake * (qacc - acc0) + (owed - taken) * 2^160) + qrem.
-                for (t, (acc, rem, due)) in [(&g.acc_base, &g.rem_base, g.due_base), (&g.acc_quote, &g.rem_quote, g.due_quote)].into_iter().enumerate() {
+                for (t, (acc, rem, due)) in [
+                    (&g.acc_base, &g.rem_base, g.due_base),
+                    (&g.acc_quote, &g.rem_quote, g.due_quote),
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let (mut plus, mut minus) = (wide(rem), W::ZERO);
                     for e in &mine {
-                        let (acc0, taken, owed) = if t == 0 { (&e.acc0_base, e.taken_base, e.owed_base) } else { (&e.acc0_quote, e.taken_quote, e.owed_quote) };
+                        let (acc0, taken, owed) = if t == 0 {
+                            (&e.acc0_base, e.taken_base, e.owed_base)
+                        } else {
+                            (&e.acc0_quote, e.taken_quote, e.owed_quote)
+                        };
                         if wide(acc) < wide(acc0) {
-                            faults.push(format!("I12: the exit of {} is ahead of its generation {} of market {}", e.account, g.g, m.id));
+                            faults.push(format!(
+                                "I12: the exit of {} is ahead of its generation {} of market {}",
+                                e.account, g.g, m.id
+                            ));
                             continue;
                         }
-                        plus = plus.add(w(e.stake).mul(wide(acc).sub(wide(acc0)))).add(w(owed).shl(160));
+                        plus = plus
+                            .add(w(e.stake).mul(wide(acc).sub(wide(acc0))))
+                            .add(w(owed).shl(160));
                         minus = minus.add(w(taken).shl(160));
                     }
                     if plus != minus.add(w(due).shl(160)) {
@@ -755,11 +877,21 @@ impl Bench {
         for m in self.markets() {
             let p = self.pool(m.id);
             // What the exit queue has put aside for leavers (EXITDUE) and retired; no queue: nothing.
-            let (due, retired) = self.queue(m.id).map_or(((0, 0), 0), |q| ((q.due_base, q.due_quote), q.retired));
+            let (due, retired) = self
+                .queue(m.id)
+                .map_or(((0, 0), 0), |q| ((q.due_base, q.due_quote), q.retired));
             // I1' (replaces I1): the pool's rows are reserve plus pot plus what leavers may still claim.
-            let (has_base, has_quote) = (self.at(m.base, pool_row(EX, m.id)), self.at(m.quote, pool_row(EX, m.id)));
+            let (has_base, has_quote) = (
+                self.at(m.base, pool_row(EX, m.id)),
+                self.at(m.quote, pool_row(EX, m.id)),
+            );
             if has_base != p.x + p.fx + due.0 || has_quote != p.y + p.fy + due.1 {
-                faults.push(format!("I1' market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})", m.id, p.x + p.fx + due.0, p.y + p.fy + due.1));
+                faults.push(format!(
+                    "I1' market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
+                    m.id,
+                    p.x + p.fx + due.0,
+                    p.y + p.fy + due.1
+                ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.
             let paid = (
@@ -780,7 +912,12 @@ impl Bench {
             // I5' (replaces I5): the share token's supply is T and the shares retired and not yet burnt. I4: ISSUER holds nothing.
             let share = self.token_row(m.share_token);
             if share.issued - share.retired != p.t + retired {
-                faults.push(format!("I5' market {}: supply {}, T {} and {retired} retired", m.id, share.issued - share.retired, p.t));
+                faults.push(format!(
+                    "I5' market {}: supply {}, T {} and {retired} retired",
+                    m.id,
+                    share.issued - share.retired,
+                    p.t
+                ));
             }
             let own = self.wallet(EX, m.share_token);
             if own != 0 {

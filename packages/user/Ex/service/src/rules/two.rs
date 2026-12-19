@@ -75,7 +75,11 @@ pub fn moves<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
     }
     let mut p = act.count();
     let (ex, sender) = (act.ex, act.sender);
-    let leg = Leg { w: "move", mk: market, ..Default::default() };
+    let leg = Leg {
+        w: "move",
+        mk: market,
+        ..Default::default()
+    };
     match which {
         Move::ToMargin => {
             need(act.w, token, amount)?;
@@ -89,7 +93,11 @@ pub fn moves<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
             }
             // (After it a position that owes must be inside its line, M3:
             // 2c. No position of this build owes.)
-            let (to, terms) = if which == Move::ToSpot { (spot(ex, sender), TERMS_SPOT) } else { (Address::own(sender), TERMS_OWN) };
+            let (to, terms) = if which == Move::ToSpot {
+                (spot(ex, sender), TERMS_SPOT)
+            } else {
+                (Address::own(sender), TERMS_OWN)
+            };
             // The token service may refuse a person's own balance: the
             // action then fails with its text.
             debit_margin(act.w, sender, market, token, &to, amount, terms, &leg)?;
@@ -132,7 +140,11 @@ pub fn set_open<W: World>(w: &mut W, bits: u32) -> R<()> {
     }
     c.open = bits;
     w.put_config2(&c);
-    w.emit(Event::OpenChanged { open: c.open, built: part::BUILT, borrow_since: c.borrow_since });
+    w.emit(Event::OpenChanged {
+        open: c.open,
+        built: part::BUILT,
+        borrow_since: c.borrow_since,
+    });
     Ok(())
 }
 

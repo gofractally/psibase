@@ -451,19 +451,37 @@ impl Rig {
         );
         self.b.chain.finish_block();
         let emitted = self.b.chain.take_events();
-        let ours: Vec<&EmittedEvent> = emitted.iter().filter(|e| e.service == EX && e.kind == 0).collect();
+        let ours: Vec<&EmittedEvent> = emitted
+            .iter()
+            .filter(|e| e.service == EX && e.kind == 0)
+            .collect();
         // THE EVENTS, BYTE FOR BYTE: audience and body as the node holds them. The mock is stage 1's and says
         // stage 1's events (0 to 6). What stage 2 adds (a market's parameters and its clock: 16 and 8, at
         // `createMarket` and whenever a clock advances, whatever part is open) is not the mock's to say and is
         // left out of THIS comparison; the plugin is still sent every event below, as it is on a chain. (An
         // event that cannot be read stays in the comparison.)
-        let stage1 = |e: &&EmittedEvent| event_wire::unpack(&e.event).and_then(|(_, body)| event_wire::unpack_body(body)).map_or(true, |(_, index, _)| index <= crate::ui::CONFIG_CHANGED);
+        let stage1 = |e: &&EmittedEvent| {
+            event_wire::unpack(&e.event)
+                .and_then(|(_, body)| event_wire::unpack_body(body))
+                .map_or(true, |(_, index, _)| index <= crate::ui::CONFIG_CHANGED)
+        };
         let compared: Vec<&EmittedEvent> = ours.iter().copied().filter(stage1).collect();
-        let said = &self.mock.blocks.last().expect("the mock's open block").events;
+        let said = &self
+            .mock
+            .blocks
+            .last()
+            .expect("the mock's open block")
+            .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        if packed.len() != compared.len() || packed.iter().zip(&compared).any(|(p, e)| *p != e.event) {
+        if packed.len() != compared.len()
+            || packed.iter().zip(&compared).any(|(p, e)| *p != e.event)
+        {
             let theirs: Vec<String> = compared.iter().map(|e| hex(&e.event)).collect();
-            let mine: Vec<String> = said.iter().zip(&packed).map(|(e, p)| format!("{e:?} = {}", hex(p))).collect();
+            let mine: Vec<String> = said
+                .iter()
+                .zip(&packed)
+                .map(|(e, p)| format!("{e:?} = {}", hex(p)))
+                .collect();
             panic!("block {block}: the chain's events are not the model's.\nthe chain: {theirs:#?}\nthe model: {mine:#?}");
         }
         assert!(
@@ -489,7 +507,12 @@ impl Rig {
             })
             .collect();
         if !self.subs.is_empty() {
-            self.heard.extend(bodies.iter().filter_map(|body| event_wire::unpack_body(body)).map(|(_, index, _)| index));
+            self.heard.extend(
+                bodies
+                    .iter()
+                    .filter_map(|body| event_wire::unpack_body(body))
+                    .map(|(_, index, _)| index),
+            );
         }
         for id in self.subs.keys() {
             broker::reply(

@@ -282,43 +282,84 @@ fn a_stage_1_picture_passes_over_the_events_stage_2_adds(chain: Chain) -> Result
     let _views: Vec<Query> = QUERIES.iter().map(|text| w.rig.open(text, "{}")).collect();
     // A block after the load is heard (the picture is caught up); she is a member of the pool.
     w.rig.act(BOB, &take(1, 0, 4_000, 1_000, 1)).unwrap();
-    w.rig.act(ALICE, &model::Action::EnterPool { market: 1, base: 50_000, quote: 100_000, at_least: 0 }).unwrap();
+    w.rig
+        .act(
+            ALICE,
+            &model::Action::EnterPool {
+                market: 1,
+                base: 50_000,
+                quote: 100_000,
+                at_least: 0,
+            },
+        )
+        .unwrap();
     w.rig.heard.clear();
     // Stage 2's own actions, on the chain alone (the mock is stage 1's and is told nothing), a block each.
     fn sent(rig: &mut Rig, what: &str, trace: TransactionTrace) {
         assert_eq!(refusal(&trace), None, "{what}");
         rig.roll_after(60);
     }
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, EX).setOpen(crate::params::part::MARGIN | crate::params::part::QUEUE).trace;
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, EX)
+        .setOpen(crate::params::part::MARGIN | crate::params::part::QUEUE)
+        .trace;
     sent(&mut w.rig, "setOpen", trace);
-    let stand = crate::MarginParams { slowWindow: 1234, ..crate::MarginParams::DEFAULTS };
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, EX).setParams(1, stand).trace;
+    let stand = crate::MarginParams {
+        slowWindow: 1234,
+        ..crate::MarginParams::DEFAULTS
+    };
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, EX)
+        .setParams(1, stand)
+        .trace;
     sent(&mut w.rig, "setParams", trace);
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(BOB)).poke(1).trace;
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(BOB))
+        .poke(1)
+        .trace;
     sent(&mut w.rig, "poke", trace);
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE)).credit(1).trace;
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE))
+        .credit(1)
+        .trace;
     sent(&mut w.rig, "credit", trace);
     // She asks to leave the pool and takes the request back in the same block (a later block's clock step
     // would retire some of her shares, which stage 1's mock cannot follow): 12 and 14, twice each.
     let share = w.rig.b.market(1).share_token;
     let shares = w.rig.b.spot(acct(ALICE), share);
     assert!(shares > 1, "she is a pool member");
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE)).exitPool(1, shares / 2, crate::Pair { base: 0, quote: 0 }).trace;
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE))
+        .exitPool(1, shares / 2, crate::Pair { base: 0, quote: 0 })
+        .trace;
     assert_eq!(refusal(&trace), None, "exitPool");
-    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE)).cancelExit(1).trace;
+    let trace = crate::Wrapper::push_from(&w.rig.b.chain, acct(ALICE))
+        .cancelExit(1)
+        .trace;
     sent(&mut w.rig, "cancelExit", trace);
-    assert_eq!(w.rig.b.spot(acct(ALICE), share), shares, "her shares came back");
+    assert_eq!(
+        w.rig.b.spot(acct(ALICE), share),
+        shares,
+        "her shares came back"
+    );
     let mut heard = w.rig.heard.clone();
     heard.sort();
     heard.dedup();
-    let stage2 = [crate::ui::CLOCK_CHANGED, crate::ui::POSITION_CHANGED, crate::ui::QUEUE_CHANGED, crate::ui::EXIT_CHANGED, crate::ui::PARAMS_CHANGED, crate::ui::OPEN_CHANGED];
-    assert_eq!(heard, stage2, "what the page's subscription was sent of stage 2");
+    let stage2 = [
+        crate::ui::CLOCK_CHANGED,
+        crate::ui::POSITION_CHANGED,
+        crate::ui::QUEUE_CHANGED,
+        crate::ui::EXIT_CHANGED,
+        crate::ui::PARAMS_CHANGED,
+        crate::ui::OPEN_CHANGED,
+    ];
+    assert_eq!(
+        heard, stage2,
+        "what the page's subscription was sent of stage 2"
+    );
     // Stage 1 goes on: a trade, and the picture is still a fresh read's.
     w.rig.act(BOB, &take(1, 0, 3_000, 1_000, 1)).unwrap();
     let mut held = ex_client_plugin::held();
     held.roll(w.rig.mock.time);
     if let Err(why) = played::agrees(&held, &fresh(&mut w.rig)) {
-        panic!("after stage 2's events the plugin holds something a fresh read does not give: {why}");
+        panic!(
+            "after stage 2's events the plugin holds something a fresh read does not give: {why}"
+        );
     }
     w.rig.b.sound();
     Ok(())

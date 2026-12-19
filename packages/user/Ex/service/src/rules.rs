@@ -76,7 +76,12 @@ pub fn spot(ex: AccountNumber, a: AccountNumber) -> Address {
 }
 /// MARGIN(a, M): a person's margin account of a market, a row per token of the pair.
 pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
-    Address { trustee: ex, beneficiary: a, kind: Kind(KIND_MARGIN), tag: Tag(market as u64) }
+    Address {
+        trustee: ex,
+        beneficiary: a,
+        kind: Kind(KIND_MARGIN),
+        tag: Tag(market as u64),
+    }
 }
 pub fn pool_row(ex: AccountNumber, market: u32) -> Address {
     Address {
@@ -105,7 +110,12 @@ pub fn paid_row(ex: AccountNumber, market: u32) -> Address {
 /// QUEUE(M): the shares waiting to leave a market's pool, and those a
 /// slice retired that are not yet burnt.
 pub fn queue_row(ex: AccountNumber, market: u32) -> Address {
-    Address { trustee: ex, beneficiary: ex, kind: Kind(KIND_QUEUE), tag: Tag(market as u64) }
+    Address {
+        trustee: ex,
+        beneficiary: ex,
+        kind: Kind(KIND_QUEUE),
+        tag: Tag(market as u64),
+    }
 }
 
 /// What a row of the token service holds, as `ex` reads it.
@@ -189,10 +199,23 @@ pub enum Event {
     /// 16: a market's parameters (market 0: the defaults).
     ParamsChanged(u32, MarginParams),
     /// 17.
-    OpenChanged { open: u32, built: u32, borrow_since: u32 },
+    OpenChanged {
+        open: u32,
+        built: u32,
+        borrow_since: u32,
+    },
     /// 12: a generation of a market's exit queue as the action left it
     /// (`acc`: base, quote), with the market's `retired` and `paid_at`.
-    QueueChanged { market: u32, g: u32, qr: u64, qs: u128, acc: [psio::pssz::Uint256; 2], retired: u64, paid_at: u32, open: bool },
+    QueueChanged {
+        market: u32,
+        g: u32,
+        qr: u64,
+        qs: u128,
+        acc: [psio::pssz::Uint256; 2],
+        retired: u64,
+        paid_at: u32,
+        open: bool,
+    },
     /// 14, to the account only: its request to leave (all zero but the
     /// generation: gone).
     ExitChanged(ExitRow),
@@ -350,7 +373,16 @@ fn debit_spot<W: World>(
 /// is `owner`. No other function of this build names a margin row as
 /// `from`. (The text's other case, a cover step of that position, is 2d:
 /// it is added HERE and nowhere else.)
-fn debit_margin<W: World>(w: &mut W, owner: AccountNumber, market: u32, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
+fn debit_margin<W: World>(
+    w: &mut W,
+    owner: AccountNumber,
+    market: u32,
+    token: u32,
+    to: &Address,
+    amount: u64,
+    terms: u8,
+    leg: &Leg,
+) -> R<()> {
     if w.sender() != owner {
         return Err("fault: margin");
     }
@@ -512,7 +544,11 @@ pub fn create_market<W: World>(
     // `createMarket` is its clock step of this block: the average starts
     // at the pool's price (C2). Events 16 and 8 after 0.
     let params = w.config2().defaults;
-    let clock = ClockRow { market: id, time: now, slow: math::slow_at(p.x, p.y) };
+    let clock = ClockRow {
+        market: id,
+        time: now,
+        slow: math::slow_at(p.x, p.y),
+    };
     w.put_params(id, &params);
     w.put_clock(&clock);
     w.emit(Event::ParamsChanged(id, params));
@@ -571,10 +607,22 @@ pub struct Position {
 
 impl Position {
     fn of(row: Option<PositionRow>) -> Position {
-        row.map_or(Position::default(), |r| Position { held: [r.held_base, r.held_quote], ds: [r.ds_base, r.ds_quote], lend_orders: r.lend_orders })
+        row.map_or(Position::default(), |r| Position {
+            held: [r.held_base, r.held_quote],
+            ds: [r.ds_base, r.ds_quote],
+            lend_orders: r.lend_orders,
+        })
     }
     fn row(&self, account: AccountNumber, market: u32) -> PositionRow {
-        PositionRow { account, market, held_base: self.held[0], held_quote: self.held[1], ds_base: self.ds[0], ds_quote: self.ds[1], lend_orders: self.lend_orders }
+        PositionRow {
+            account,
+            market,
+            held_base: self.held[0],
+            held_quote: self.held[1],
+            ds_base: self.ds[0],
+            ds_quote: self.ds[1],
+            lend_orders: self.lend_orders,
+        }
     }
 }
 
@@ -722,7 +770,11 @@ impl<'a, W: World> Act<'a, W> {
             dry: false,
             open: 0,
             params: MarginParams::DEFAULTS,
-            clock: ClockRow { market, time: 0, slow: 0 },
+            clock: ClockRow {
+                market,
+                time: 0,
+                slow: 0,
+            },
             stepped: false,
             params_said: false,
             margin: false,
@@ -766,11 +818,21 @@ impl<'a, W: World> Act<'a, W> {
                 // block found it: what the last action of an earlier
                 // block left.
                 let dt = now - c.time;
-                self.clock = ClockRow { market: id, time: now, slow: math::slow_after(c.slow, x, y, self.params.slowWindow, dt) };
+                self.clock = ClockRow {
+                    market: id,
+                    time: now,
+                    slow: math::slow_after(c.slow, x, y, self.params.slowWindow, dt),
+                };
             }
             // A market made before stage 2: its clock starts here, at the
             // pool's price, as a new market's does at `createMarket`.
-            None => self.clock = ClockRow { market: id, time: now, slow: math::slow_at(x, y) },
+            None => {
+                self.clock = ClockRow {
+                    market: id,
+                    time: now,
+                    slow: math::slow_at(x, y),
+                }
+            }
         }
         // (For each token C4 then C3: 2c. C6: 2e.)
         self.w.put_clock(&self.clock);
@@ -828,7 +890,16 @@ impl<'a, W: World> Act<'a, W> {
     /// in margin mode from the margin account of this market (S2).
     fn debit(&mut self, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
         if self.margin {
-            debit_margin(self.w, self.sender, self.m.id, token, to, amount, terms, leg)
+            debit_margin(
+                self.w,
+                self.sender,
+                self.m.id,
+                token,
+                to,
+                amount,
+                terms,
+                leg,
+            )
         } else {
             debit_spot(self.w, self.sender, token, to, amount, terms, leg)
         }
@@ -1112,7 +1183,8 @@ impl<'a, W: World> Act<'a, W> {
                 }
             }
             if now != stored || self.said {
-                self.w.emit(Event::PositionChanged(now.row(account, market)));
+                self.w
+                    .emit(Event::PositionChanged(now.row(account, market)));
             }
         }
         if let Some(e) = exit_said {
@@ -1228,7 +1300,11 @@ impl<'a, W: World> Act<'a, W> {
             // bounded by it: orders the pool cannot reach are still filled.
             let band = self.band();
             l.band_cut = false;
-            let pool_within = if buy { math::pool_cheaper_than_limit(x, y, limit) } else { math::pool_better_than_limit(x, y, limit) };
+            let pool_within = if buy {
+                math::pool_cheaper_than_limit(x, y, limit)
+            } else {
+                math::pool_better_than_limit(x, y, limit)
+            };
             if level.is_none() && !pool_within {
                 break;
             }
@@ -1388,7 +1464,16 @@ impl<'a, W: World> Act<'a, W> {
         // (In margin mode the sender's pocket is its margin account: 9m.)
         for (rank, out) in &l.fills {
             let from = self.level(book, *rank);
-            self.deliver(gets, &from, *out, &Leg { w: "fill", p: Some(Price::from_rank(*rank)), ..leg });
+            self.deliver(
+                gets,
+                &from,
+                *out,
+                &Leg {
+                    w: "fill",
+                    p: Some(Price::from_rank(*rank)),
+                    ..leg
+                },
+            );
         }
         let pay = Leg { w: "pay", ..leg };
         let (paid, pool) = (self.paid_at(), self.pool_at());
@@ -1396,8 +1481,21 @@ impl<'a, W: World> Act<'a, W> {
         if l.level_pay != 0 {
             self.paid_touched = true;
         }
-        let (to_pool, from_pool) = if buy { (add(l.pool_quote, l.fee)?, l.pool_base) } else { (add(l.pool_base, l.fee)?, l.pool_quote) };
-        self.debit(pays, &pool, to_pool, TERMS_POOL, &Leg { f: Some(l.fee), ..pay })?;
+        let (to_pool, from_pool) = if buy {
+            (add(l.pool_quote, l.fee)?, l.pool_base)
+        } else {
+            (add(l.pool_base, l.fee)?, l.pool_quote)
+        };
+        self.debit(
+            pays,
+            &pool,
+            to_pool,
+            TERMS_POOL,
+            &Leg {
+                f: Some(l.fee),
+                ..pay
+            },
+        )?;
         self.deliver(gets, &pool, from_pool, &Leg { w: "fill", ..leg });
         Ok(())
     }
@@ -1465,7 +1563,16 @@ impl<'a, W: World> Act<'a, W> {
             self.settle_legs(buy, &l, 0)?;
         }
         self.traded(side, &l);
-        Ok(TakeOut { base: l.base, quote: l.quote, fee: l.fee, levels: l.levels, borrowed: 0, repaid: 0, covers: 0, stopped: self.stopped(&l) })
+        Ok(TakeOut {
+            base: l.base,
+            quote: l.quote,
+            fee: l.fee,
+            levels: l.levels,
+            borrowed: 0,
+            repaid: 0,
+            covers: 0,
+            stopped: self.stopped(&l),
+        })
     }
 
     /// The checks of a resting order of `base` at `price` (TS 6 with A2,
@@ -1847,7 +1954,9 @@ impl<'a, W: World> Act<'a, W> {
                                 && math::cmp_mul(a - s, ry - dy, b + dy, rx + s) != Ordering::Less
                         };
                         let hi = u64::MAX - x;
-                        let dx = math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx) && band.sell_fits(x, y, dx));
+                        let dx = math::largest(hi, |dx| {
+                            math::sell_fits(x, y, dx, bound) && even(dx) && band.sell_fits(x, y, dx)
+                        });
                         let stopped = dx < hi && !even(dx + 1);
                         let dy = math::sell_proceeds(x, y, dx);
                         let made = dx > 0 && dy > 0;
@@ -1884,7 +1993,9 @@ impl<'a, W: World> Act<'a, W> {
                                     != Ordering::Less
                         };
                         let hi = x.saturating_sub(minx);
-                        let dx = math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx) && band.buy_fits(x, y, dx));
+                        let dx = math::largest(hi, |dx| {
+                            math::buy_fits(x, y, dx, bound) && even(dx) && band.buy_fits(x, y, dx)
+                        });
                         let stopped = dx < hi && !even(dx + 1);
                         if dx > 0 {
                             let dy = amount(math::buy_cost(x, y, dx))?;
@@ -2115,7 +2226,14 @@ impl<'a, W: World> Act<'a, W> {
             }
         }
         self.w.mint(self.m.share_token, sh);
-        pay_person(self.w, self.m.share_token, &Address::own(self.ex), self.sender, sh, &leg);
+        pay_person(
+            self.w,
+            self.m.share_token,
+            &Address::own(self.ex),
+            self.sender,
+            sh,
+            &leg,
+        );
         // 4n: NEW MONEY NETS FIRST. After the minting, one more slice of
         // the exit queue, of at most the shares minted and without the
         // rate: those waiting are paid for at once, at the pool's figures
@@ -2231,7 +2349,12 @@ pub fn in_proportion<W: World>(w: &mut W, market: u32, token: u32, amount: u64) 
 /// Rule 5; behind the bit QUEUE, rule 18 in its place: the shares join
 /// the exit queue and nothing is paid yet (`at_least` is not read; the
 /// answer is then (0, 0)).
-pub fn exit_pool<W: World>(w: &mut W, market: u32, shares: u64, at_least: (u64, u64)) -> R<(u64, u64)> {
+pub fn exit_pool<W: World>(
+    w: &mut W,
+    market: u32,
+    shares: u64,
+    at_least: (u64, u64),
+) -> R<(u64, u64)> {
     let mut act = Act::new(w, market)?;
     let mine = spot(act.ex, act.sender);
     if shares == 0 || act.w.look(act.m.share_token, &mine).amount < shares {
@@ -2306,7 +2429,15 @@ fn take_args(side: u8, amount: u64, worst: Ratio) -> R<()> {
 }
 
 /// Rule 9. `no market`; C1; then by mode.
-pub fn take<W: World>(w: &mut W, market: u32, mode: u8, side: u8, amount: u64, worst: Ratio, at_least: u64) -> R<TakeOut> {
+pub fn take<W: World>(
+    w: &mut W,
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: Ratio,
+    at_least: u64,
+) -> R<TakeOut> {
     let mut act = Act::new(w, market)?;
     if mode != 0 && act.open & part::MARGIN != 0 {
         // 9m. Any mode but 0 is margin mode.
@@ -2452,11 +2583,24 @@ mod tests {
     #[test]
     fn a_margin_row_is_debited_only_in_its_owners_action() {
         let (alice, bob) = (account("alice"), account("bob"));
-        let mut w = Sender { sender: alice, sent: Vec::new() };
+        let mut w = Sender {
+            sender: alice,
+            sent: Vec::new(),
+        };
         let to = pool_row(account("ex"), 1);
-        assert_eq!(debit_margin(&mut w, bob, 1, 7, &to, 5, TERMS_POOL, &Leg::default()), Err("fault: margin"));
-        assert!(w.sent.is_empty(), "funds left another account's margin row: {:?}", w.sent);
-        assert_eq!(debit_margin(&mut w, alice, 1, 7, &to, 5, TERMS_POOL, &Leg::default()), Ok(()));
+        assert_eq!(
+            debit_margin(&mut w, bob, 1, 7, &to, 5, TERMS_POOL, &Leg::default()),
+            Err("fault: margin")
+        );
+        assert!(
+            w.sent.is_empty(),
+            "funds left another account's margin row: {:?}",
+            w.sent
+        );
+        assert_eq!(
+            debit_margin(&mut w, alice, 1, 7, &to, 5, TERMS_POOL, &Leg::default()),
+            Ok(())
+        );
         assert_eq!(w.sent, vec![(margin_row(account("ex"), alice, 1), to, 5)]);
     }
 }
