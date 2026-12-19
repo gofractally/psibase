@@ -6,7 +6,7 @@ use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
 use crate::page::{Connection, Page};
 use crate::store::Write;
-use crate::Result;
+use crate::{AccountNumber, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// What a plugin asks its own service: opaque to the host and to the
@@ -383,6 +383,52 @@ crate::interface! {
         /// What `from`'s answer says. Use [`key_answer_open`].
         fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
     }
+}
+
+// ---------------------------------------------------------------------
+// Accounts: numbers and their spellings (gofractally/psibase#2608)
+//
+// An account is a NUMBER. A name whose code does not fit the number is
+// HASHED: the number's own text is then `#...`, which does not read back,
+// and the spelling is kept only in the Accounts row. A plugin holds and
+// compares numbers, and asks for text only to word something.
+//
+// WAITING FOR THE HOST BRANCH: these two calls are declared here as the
+// Supervisor's owner agreed them, and no host of this tree answers them
+// yet (a host without them answers "no such method", and the call fails
+// with that: there is no second way to a spelling in this crate). Until
+// that branch lands they are answered only by the played host of a native
+// test (`rt::testing::store_account`, `rt::testing::answer_accounts`).
+
+/// The most numbers one [`account_names`] names.
+pub const MAX_ACCOUNT_NAMES: usize = 64;
+
+crate::interface! {
+    /// The host's account calls: the same address as [`Api`] (`host`).
+    pub trait Accounts = "host" {
+        /// The spelling of each number, in order: at most
+        /// [`MAX_ACCOUNT_NAMES`] a call. An account with no stored
+        /// spelling comes back as its `#` text. Use [`account_names`].
+        fn account_names(numbers: Vec<AccountNumber>) -> Vec<String>;
+        /// The account stored under EXACTLY this spelling; none: no row
+        /// is. Use [`account_of`].
+        fn account_of(spelling: String) -> Option<AccountNumber>;
+    }
+}
+
+/// The spellings of accounts, to WORD something with: at most
+/// [`MAX_ACCOUNT_NAMES`] numbers a call, answered in order; an account
+/// with no stored spelling comes back as its `#` text. Never to compare:
+/// accounts are compared by number.
+pub fn account_names(numbers: Vec<AccountNumber>) -> Call<Vec<String>> {
+    accounts::Proxy(Remote::new(HOST)).account_names(numbers)
+}
+
+/// The account a person TYPED: `Some` only when a row is stored under
+/// exactly that spelling (a spelling whose hash is another account's
+/// number is not that account).
+pub fn account_of(spelling: &str) -> Call<Option<AccountNumber>> {
+    accounts::Proxy(Remote::new(HOST)).account_of(spelling.to_string())
 }
 
 /// What an answer to an ask says ([`key_answer_open`]).

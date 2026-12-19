@@ -136,6 +136,15 @@ pub fn user() -> String {
     RT.with(|rt| rt.borrow().user.clone())
 }
 
+/// The signed-in account's NUMBER; 0 for nobody. No call: it is the number
+/// of the name the broker signed the module in with (a spelling's number
+/// is computed from the spelling; it is the other way that needs the
+/// Accounts row). What a plugin compares an account with to know whether
+/// it is the user's.
+pub fn user_number() -> crate::AccountNumber {
+    crate::AccountNumber::new(crate::account_number::account_number_from_str(&user()))
+}
+
 /// The service this wasm was fetched from: the module's own name.
 pub fn service() -> String {
     RT.with(|rt| rt.borrow().service.clone())
@@ -642,6 +651,9 @@ pub mod testing {
         pub(super) static OUTBOX: RefCell<VecDeque<Envelope>> = RefCell::new(VecDeque::new());
         pub(super) static LOG: RefCell<Vec<String>> = RefCell::new(Vec::new());
         pub(super) static NOW: Cell<u64> = const { Cell::new(1_000) };
+        /// The played host's Accounts rows: number -> stored spelling.
+        static ACCOUNTS: RefCell<std::collections::BTreeMap<u64, String>> =
+            const { RefCell::new(std::collections::BTreeMap::new()) };
     }
 
     /// A module as new: no tasks, no waits, nothing sent, nobody signed in.
@@ -651,7 +663,91 @@ pub mod testing {
         OUTBOX.with(|o| o.borrow_mut().clear());
         LOG.with(|l| l.borrow_mut().clear());
         NOW.with(|n| n.set(1_000));
+        ACCOUNTS.with(|a| a.borrow_mut().clear());
         crate::table::reset_transient();
+    }
+
+    /// THE PLAYED HOST'S ACCOUNTS. An account is stored under `spelling`:
+    /// its number is the spelling's, as the chain's coder numbers it.
+    /// Returns the number.
+    pub fn store_account(spelling: &str) -> crate::AccountNumber {
+        let number =
+            crate::AccountNumber::new(crate::account_number::account_number_from_str(spelling));
+        store_account_as(number, spelling);
+        number
+    }
+
+    /// The row of `number` says `spelling`, whatever the coder would
+    /// number that spelling: for a test of what a plugin does with the
+    /// host's answer and not with its own arithmetic.
+    pub fn store_account_as(number: crate::AccountNumber, spelling: &str) {
+        ACCOUNTS.with(|a| a.borrow_mut().insert(number.value, spelling.to_string()));
+    }
+
+    /// Answers every `account_names` and `account_of` the module has sent
+    /// and not been answered, from the stored accounts, as the host is to
+    /// answer them: a spelling for each number in order (the stored one;
+    /// the number's own text where none is stored, which is `#...` for a
+    /// hashed number), more than 64 numbers refused; the number stored
+    /// under exactly a spelling, or none. What the module sends because of
+    /// an answer is answered too. Those messages are taken out of what
+    /// [`sent`] gives; returns how many were answered.
+    pub fn answer_accounts(dispatcher: Dispatcher) -> usize {
+        use crate::host::accounts::args;
+        let mut answered = 0;
+        loop {
+            let asked: Vec<Envelope> = OUTBOX.with(|o| {
+                let mut o = o.borrow_mut();
+                let (asked, rest): (Vec<Envelope>, Vec<Envelope>) = o.drain(..).partition(|e| {
+                    e.to == crate::envelope::HOST
+                        && e.in_reply_to.is_none()
+                        && (e.method == "account_names" || e.method == "account_of")
+                });
+                *o = rest.into();
+                asked
+            });
+            if asked.is_empty() {
+                return answered;
+            }
+            for envelope in asked {
+                answered += 1;
+                let (method, body) = if envelope.method == "account_names" {
+                    let numbers = psio::from_pssz::<args::account_names>(&envelope.body)
+                        .expect("account_names takes numbers")
+                        .numbers;
+                    if numbers.len() > crate::host::MAX_ACCOUNT_NAMES {
+                        (
+                            ERROR,
+                            psio::to_pssz(&format!(
+                                "at most {} accounts a call",
+                                crate::host::MAX_ACCOUNT_NAMES
+                            )),
+                        )
+                    } else {
+                        let spellings: Vec<String> = ACCOUNTS.with(|a| {
+                            let a = a.borrow();
+                            numbers
+                                .iter()
+                                .map(|n| a.get(&n.value).cloned().unwrap_or_else(|| n.text()))
+                                .collect()
+                        });
+                        (OK, psio::to_pssz(&spellings))
+                    }
+                } else {
+                    let spelling = psio::from_pssz::<args::account_of>(&envelope.body)
+                        .expect("account_of takes a spelling")
+                        .spelling;
+                    let number: Option<crate::AccountNumber> = ACCOUNTS.with(|a| {
+                        a.borrow()
+                            .iter()
+                            .find(|(_, stored)| **stored == spelling)
+                            .map(|(number, _)| crate::AccountNumber::new(*number))
+                    });
+                    (OK, psio::to_pssz(&number))
+                };
+                reply(dispatcher, envelope.request, method, body);
+            }
+        }
     }
 
     pub fn set_now(ms: u64) {

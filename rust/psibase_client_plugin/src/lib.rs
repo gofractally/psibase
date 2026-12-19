@@ -36,6 +36,12 @@
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
+// The chain's coder of account names (`psibase_names`), compiled in by
+// path as the vault compiles it: this crate takes no dependency for it.
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/account_number.rs"]
+mod account_number;
+mod accounts;
 pub mod apps;
 pub mod call;
 pub mod card;
@@ -46,6 +52,9 @@ pub mod live;
 mod macros;
 pub mod message;
 pub mod message_calls;
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/name_encoder.rs"]
+mod name_encoder;
 pub mod page;
 pub mod rt;
 pub mod stamp;
@@ -53,6 +62,7 @@ pub mod store;
 pub mod table;
 pub mod term;
 
+pub use accounts::AccountNumber;
 pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
 
