@@ -227,6 +227,97 @@ fn what_is_open_is_of_the_time_the_asker_says_and_time_passing_reads_nothing() {
     assert_eq!(host.reads.len(), reads + 2);
 }
 
+// WHAT NOBODY BOUGHT ROLLS OVER. THE FAULTS THIS CATCHES: an open pool said with its own bonds alone
+// where earlier closings sold none of that term (or with another term's carry, or one closing short or
+// over); the room for a payment counted from one closing's bonds; the event that ends a carry not folded,
+// or folded by a read; a day's psi not carried.
+#[test]
+fn what_nobody_bought_is_for_sale_in_the_pool_that_is_open() {
+    let mut host = two_pools();
+    // The pool of 1 moon sold at closing 0 (so closing 1 has its own alone); 3 moons never sold; 6 moons
+    // has no row (a chain started before psi kept them: nothing is carried). Nobody paid btc in on the
+    // days 103 and 104.
+    host.node.carry = [(0, 103), (1, 1), (3, 0)].into();
+    let query = Prepared::new("query($now: UInt64!) { open(at: $now) { closing pools { term paid bonds carried } today { day psi carried } } }");
+    let sells = |open: &serde_json::Value, term: u8| {
+        let pool = open["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pool| pool["term"] == json!(term))
+            .unwrap()
+            .clone();
+        (pool["bonds"].clone(), pool["carried"].clone())
+    };
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    let open = query.data(&host.shown(page))["open"].clone();
+    assert_eq!(open["closing"], json!(1));
+    assert_eq!(sells(&open, 1), (json!(FOR_SALE), json!(0)));
+    assert_eq!(sells(&open, 3), (json!(2 * FOR_SALE), json!(FOR_SALE)));
+    assert_eq!(sells(&open, 6), (json!(FOR_SALE), json!(0)));
+    assert_eq!(
+        open["today"],
+        json!({ "day": 105, "psi": 3 * BTC_RATE, "carried": 2 * BTC_RATE })
+    );
+    // The room for a payment is of all the pool sells: one closing's bonds and one more unit fit.
+    assert_eq!(
+        quoted(&mut host, 3, FOR_SALE + 1)["room"],
+        json!(2 * FOR_SALE)
+    );
+    assert_eq!(quoted(&mut host, 3, FOR_SALE + 1)["fits"], json!(true));
+    assert_eq!(quoted(&mut host, 3, 2 * FOR_SALE + 1)["fits"], json!(false));
+
+    // Closing 2, asked before anything is paid in: 1 moon's has closing 1's too, 3 moons' all three.
+    let next = host.open_with(&query, r#"{"now": 11001}"#);
+    let open = query.data(&host.shown(next))["open"].clone();
+    assert_eq!(sells(&open, 1), (json!(2 * FOR_SALE), json!(FOR_SALE)));
+    assert_eq!(sells(&open, 3), (json!(3 * FOR_SALE), json!(2 * FOR_SALE)));
+    let reads = host.reads.len();
+
+    // Somebody pays into 3 moons at closing 1, and btc on day 105: the events say what each sold and
+    // that nothing is carried past it. The open answers follow, and nothing is read.
+    host.next_block(vec![
+        PsiUi::Pool {
+            closing: 1,
+            term: 3,
+            paid: 5 * UNIT,
+            bonds: 2 * FOR_SALE,
+        },
+        PsiUi::Carry { term: 3, since: 2 },
+        PsiUi::Day {
+            day: 105,
+            btc: 7,
+            psi: 3 * BTC_RATE,
+        },
+        PsiUi::Carry {
+            term: 0,
+            since: 106,
+        },
+    ]);
+    let open = query.data(&host.shown(page))["open"].clone();
+    assert_eq!(sells(&open, 3), (json!(2 * FOR_SALE), json!(FOR_SALE)));
+    assert_eq!(open["today"]["psi"], json!(3 * BTC_RATE));
+    // Closing 2's pool of 3 moons has its own alone now; 1 moon's is as it was.
+    let open = query.data(&host.shown(next))["open"].clone();
+    assert_eq!(sells(&open, 3), (json!(FOR_SALE), json!(0)));
+    assert_eq!(sells(&open, 1), (json!(2 * FOR_SALE), json!(FOR_SALE)));
+    // Day 110 has what the days 106 to 110 sell: nobody paid in since 105.
+    assert_eq!(
+        open["today"],
+        json!({ "day": 110, "psi": 5 * BTC_RATE, "carried": 4 * BTC_RATE })
+    );
+    assert_eq!(host.reads.len(), reads);
+    // The same event again changes nothing.
+    host.next_block(vec![PsiUi::Carry { term: 3, since: 2 }]);
+    assert!(host.items(next).is_empty());
+    // A term's row heard BY ITSELF is said too (the pool it sold in is of a closing that no open
+    // answer may hold): closing 2's pool of 1 moon has its own alone from then on.
+    host.next_block(vec![PsiUi::Carry { term: 1, since: 2 }]);
+    let open = query.data(&host.shown(next))["open"].clone();
+    assert_eq!(sells(&open, 1), (json!(FOR_SALE), json!(0)));
+    assert_eq!(host.reads.len(), reads);
+}
+
 #[test]
 fn a_pool_and_a_day_say_their_price_as_they_stand() {
     let mut host = two_pools();
@@ -1792,4 +1883,46 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         ),
         (&json!(4), &json!(1_900 * UNIT), &json!(4 * FOR_SALE))
     );
+
+    // WHAT NOBODY BOUGHT ROLLED OVER: at the same time on another chain, the pool of 3 moons has not
+    // sold since closing 1 and the pool of 6 moons never; nobody paid btc in on the days 121 and 122.
+    // And alice accepted psi before: the wallet says so when she presses Accept.
+    let mut host = Host::start();
+    host.clock(12_350);
+    host.node.carry = [(0, 121), (1, 3), (3, 1), (6, 0)].into();
+    host.node.pools.insert((3, 1), (250 * UNIT, FOR_SALE));
+    host.wallet.accepted_before = true;
+    let (p, m) = (host.open_with(&public, now), host.open(&mine));
+    let (data, _) = said(&mut host, &public, p, "public.rolled.answer");
+    let pools = &data["open"]["pools"];
+    assert_eq!(
+        (
+            &pools[0]["bonds"],
+            &pools[0]["carried"],
+            &pools[1]["bonds"],
+            &pools[1]["carried"],
+            &pools[2]["bonds"],
+            &pools[2]["carried"]
+        ),
+        (
+            &json!(FOR_SALE),
+            &json!(0),
+            &json!(3 * FOR_SALE),
+            &json!(2 * FOR_SALE),
+            &json!(4 * FOR_SALE),
+            &json!(3 * FOR_SALE)
+        )
+    );
+    assert_eq!(
+        (
+            &data["open"]["today"]["psi"],
+            &data["open"]["today"]["carried"]
+        ),
+        (&json!(3 * BTC_RATE), &json!(2 * BTC_RATE))
+    );
+    let (data, _) = said(&mut host, &mine, m, "mine.new.answer");
+    assert_eq!(data["me"]["accepted"], json!(false));
+    assert_eq!(host.does("accept", &()), Ok(String::new()));
+    let (data, _) = said(&mut host, &mine, m, "mine.accepted.answer");
+    assert_eq!(data["me"]["accepted"], json!(true));
 }

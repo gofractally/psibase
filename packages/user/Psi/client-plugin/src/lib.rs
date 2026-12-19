@@ -303,6 +303,48 @@ impl ApiHandler for Psi {
         )
         .await
     }
+
+    async fn accept(&self) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let token = started().await?.token;
+        // THE WALLET'S TO ASK AND TO ADD: the person's own `tokens.accept`,
+        // into a transaction this plugin opened and submits. Where the
+        // wallet needs the person first, its failure is passed on as it is.
+        let tx = host::open_transaction().await?;
+        match wallet_plugin()
+            .accept_into(tx.handle(), token, "/".to_string())
+            .await
+        {
+            Ok(said) if said == tokens::accepting::ADDED => {
+                let change = picture::begin(Change::Other);
+                match tx.submit().await {
+                    Ok(applied) => {
+                        picture::accepted_by(&user);
+                        picture::confirm(change, applied.block.clone());
+                        Ok(applied.id)
+                    }
+                    Err(error) => {
+                        picture::drop_change(change);
+                        Err(error)
+                    }
+                }
+            }
+            Ok(said) if said == tokens::accepting::HELD => {
+                tx.drop().await?;
+                picture::accepted_by(&user);
+                Ok(String::new())
+            }
+            Ok(_) => {
+                tx.drop().await?;
+                Err(Error::of(kind::DECLINED, "declined"))
+            }
+            Err(error) => {
+                tx.drop().await?;
+                Err(error)
+            }
+        }
+    }
 }
 
 /// One answer of a live query: the query run over what is held, after

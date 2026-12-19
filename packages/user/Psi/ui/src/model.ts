@@ -134,8 +134,23 @@ export const termShown = (pools: PastPool[], terms: number[], picked: number | n
 export type BidState = "open" | "closed" | "matured";
 export const bidState = (bid: Pick<Bid, "closesAt" | "maturesAt">, now: number): BidState => (now <= Number(bid.closesAt) ? "open" : now >= Number(bid.maturesAt) ? "matured" : "closed");
 
-/** How much of the closing's period has passed, 0 to 1: what the moon beside the countdown is drawn from. */
-export const phase = (open: Open, config: Config, now: number): number => Math.min(1, Math.max(0, 1 - (Number(open.closesAt) - now) / config.period));
+/** The mean length of the moon's month, in seconds: what a moon is on a network that keeps the real calendar. */
+export const MOON = 2551443;
+/** A full moon: 2026-12-24 01:28 UTC, the closing the real calendar counts from. */
+export const FULL_MOON = 1798075680;
+/**
+ * THE MOON AS IT IS IN THE SKY at `now`: 0 at a full moon, 0.5 at a new one,
+ * up to 1 at the next full one. Of the clock alone, so it says the same
+ * however often the page is opened, and moves as the real moon does. On a
+ * network that keeps the real calendar a closing is at 0: the moon is full.
+ * (Not of the network's own period: where a "moon" is ten minutes, as on a
+ * test network, a picture drawn from it would run through every phase in
+ * those ten minutes.)
+ */
+export const moonPhase = (now: number): number => {
+    const turns = (now - FULL_MOON) / MOON;
+    return turns - Math.floor(turns);
+};
 
 /** The reserves as a share of what is owed on bonds, in tenths of a percent; undefined: nothing is owed. */
 export const cover = (totals: Totals): number | undefined => (totals.owed > 0n ? Number((totals.reserves * 1000n) / totals.owed) : undefined);
@@ -176,7 +191,8 @@ export type Ask =
     | { do: "redeem_bonds"; maturity: number; amount: bigint }
     | { do: "claim_day"; day: number }
     | { do: "pay_line"; id: number }
-    | { do: "take_out"; token: number; amount: bigint };
+    | { do: "take_out"; token: number; amount: bigint }
+    | { do: "accept" };
 
 /** What the page says once the chain has taken it. */
 export const DONE: Record<Ask["do"], string> = {
@@ -188,6 +204,7 @@ export const DONE: Record<Ask["do"], string> = {
     claim_day: "The day's psi is yours, held at psi.",
     pay_line: "The line was paid what it was due.",
     take_out: "Moved to your balance.",
+    accept: "psi is accepted.",
 };
 
 export const NOT_FOLLOWED = "Not updating by itself right now. It refreshes when you open this page or do something.";
@@ -196,3 +213,4 @@ export const SIGN_IN = "Sign in to pay in and to see what is yours.";
 /** The plugin's word for a field that is said to a signed-in person only. */
 export const NOT_SIGNED_IN = "not-signed-in";
 export const SIGN_IN_SUPPLY = "Sign in to see where every psi is.";
+export const SIGN_IN_ACCEPT = "Sign in to accept psi.";

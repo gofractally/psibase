@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { dueQuery } from "./generated/due.pql";
 import { publicQuery } from "./generated/public.pql";
-import { NOT_FOLLOWED, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY } from "./model";
+import { NOT_FOLLOWED, NOT_STARTED, SIGN_IN, SIGN_IN_ACCEPT, SIGN_IN_SUPPLY } from "./model";
 import { mount } from "./page";
 import { fixture, hex, stub } from "./testing";
 
@@ -86,14 +86,16 @@ describe("Auctions", () => {
         expect(text(".hero-figure")).toEqual(["in 10m 50s"]);
         expect(rows("table.markets")).toEqual([
             // (The yield is the plugin's figure, written as a percentage: on the played calendar a moon is 1,000 seconds.)
-            ["1 moonmatures 1970-01-01 03:53 UTC", "250.0000of 1,000.0000", "0.2500", "1,000,000.00%", "nothing", "Pay in"],
-            ["3 moonsmatures 1970-01-01 04:26 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
-            ["6 moonsmatures 1970-01-01 05:16 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
-            ["12 moonsmatures 1970-01-01 06:56 UTC", "400.0000of 1,000.0000", "0.4000", "1,000,000.00%", "100.0000≈ 250.0000 bonds", "Pay in"],
-            ["24 moonsmatures 1970-01-01 10:16 UTC", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
-            ["60 moonsmatures 1970-01-01 20:16 UTC", "999.9000of 1,000.0000", "0.9999", "5.40%", "nothing", "Pay in"],
-            ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000full", "1.0000", "0.00%", "nothing", "Full"],
+            ["1 moonmatures 1970-01-01 03:53 UTC", "1,000.0000", "250.0000of 1,000.0000", "0.2500", "1,000,000.00%", "nothing", "Pay in"],
+            ["3 moonsmatures 1970-01-01 04:26 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["6 moonsmatures 1970-01-01 05:16 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["12 moonsmatures 1970-01-01 06:56 UTC", "1,000.0000", "400.0000of 1,000.0000", "0.4000", "1,000,000.00%", "100.0000≈ 250.0000 bonds", "Pay in"],
+            ["24 moonsmatures 1970-01-01 10:16 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
+            ["60 moonsmatures 1970-01-01 20:16 UTC", "1,000.0000", "999.9000of 1,000.0000", "0.9999", "5.40%", "nothing", "Pay in"],
+            ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000", "1,000.0000full", "1.0000", "0.00%", "nothing", "Full"],
         ]);
+        // (Nothing rolled over into any of them.)
+        expect(document.querySelector(".rolled")).toBeNull();
         expect(button("Full").disabled).toBe(true);
         expect(text(".pool .fact")).toEqual(["Closesin 50s1970-01-01 03:26 UTC", "For sale700.0000 psi", "In the pool0.00004000 btc", "Price now0.00000005 btca psi"]);
         expect(text(".pool .yours")).toEqual(["Yours: 0.00001000 btc ≈ 175.0000 psi"]);
@@ -102,6 +104,39 @@ describe("Auctions", () => {
         expect([...document.querySelectorAll(".chart path.bar")].filter((bar) => bar.getAttribute("d")).length).toBe(3);
         expect(text("#who")).toEqual(["@alice"]);
         expect(text("#standing")).toEqual([""]);
+    });
+
+    // THE FAULTS THIS CATCHES: what a pool has for sale said as one closing's where earlier closings sold none of
+    // its term; what rolled over not said, or said where nothing did; the pool's room measured against one
+    // closing's bonds; the day's psi said without what rolled over.
+    it("says what each pool has for sale with what rolled over into it", async () => {
+        page = await open();
+        page.say("public", "public.rolled");
+        const shown = rows("table.markets").map((row) => row.slice(0, 3));
+        expect(shown).toEqual([
+            ["1 moonmatures 1970-01-01 03:53 UTC", "1,000.0000", "250.0000of 1,000.0000"],
+            ["3 moonsmatures 1970-01-01 04:26 UTC", "3,000.00002,000.0000 rolled over", "0.0000of 3,000.0000"],
+            ["6 moonsmatures 1970-01-01 05:16 UTC", "4,000.00003,000.0000 rolled over", "0.0000of 4,000.0000"],
+            ["12 moonsmatures 1970-01-01 06:56 UTC", "1,000.0000", "0.0000of 1,000.0000"],
+            ["24 moonsmatures 1970-01-01 10:16 UTC", "1,000.0000", "0.0000of 1,000.0000"],
+            ["60 moonsmatures 1970-01-01 20:16 UTC", "1,000.0000", "0.0000of 1,000.0000"],
+            ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000", "0.0000of 1,000.0000"],
+        ]);
+        expect(text(".pool .fact")[1]).toBe("For sale2,100.0000 psi1,400.0000 rolled over");
+    });
+
+    // THE FAULTS THIS CATCHES: the moon drawn from the network's own period (it would differ with every closing
+    // and every opening of the page, and race on a test network); a test network's calendar taken for the moon's.
+    it("draws the moon of the clock alone, and says where the closings are not the moon's", async () => {
+        page = await open();
+        page.answered();
+        const moon = () => document.querySelector(".moon .moon-dark")!.getAttribute("d");
+        const first = moon();
+        // The closing after is asked about and answered while the clock stands: the moon is the same.
+        page.say("public", "public.later");
+        expect(text(".eyebrow")[0]).toContain("closing 4");
+        expect(moon()).toBe(first);
+        expect(text("#test-calendar")).toEqual(["Test calendar: a closing every 16.67 minutes."]);
     });
 
     // THE FAULTS THIS CATCHES: a payment sent with another amount or term than the button said; something that
@@ -124,7 +159,7 @@ describe("Auctions", () => {
         expect([...document.querySelectorAll("button.primary")].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
         page.say("public", "public.paid", { pending: true });
         page.say("mine", "mine.paid", { pending: true });
-        expect(rows("table.markets")[0].slice(1, 5)).toEqual(["275.0000of 1,000.0000", "0.2750", "1,000,000.00%", "25.0000≈ 90.9090 bonds"]);
+        expect(rows("table.markets")[0].slice(2, 6)).toEqual(["275.0000of 1,000.0000", "0.2750", "1,000,000.00%", "25.0000≈ 90.9090 bonds"]);
         expect(text("#pending")).toEqual(["Sent. Not yet confirmed by the chain."]);
         await settled();
         expect(text("#said")).toEqual(["Paid in."]);
@@ -725,7 +760,9 @@ describe("History, Supply, Budget and the write-up", () => {
         page.answered();
         expect(text(".guide-nav a")).toEqual(["About PSI", "The bond pools", "Bonds and redeeming them", "The daily btc pool", "Where every psi is", "Reserves", "The budget", "Held at psi"]);
         expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("On this network a moon is 16.67 minutes: a closing comes that often.");
-        expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("the pool's 1,000.0000 bonds are divided");
+        expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("Every closing puts 1,000.0000 bonds up for sale in each term.");
+        expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("they are for sale in the next pool of the same term, with that closing's own 1,000.0000");
+        expect(document.querySelector('#how-about a[href="#terms"]')).not.toBeNull();
         expect(tidy(document.getElementById("how-btc")!.textContent)).toContain("psi sells 700.0000 psi for btc every day");
         await page.go("#budget");
         expect(document.querySelector("h1 .info-tip a")!.getAttribute("href")).toBe("#how/budget");
@@ -735,6 +772,64 @@ describe("History, Supply, Budget and the write-up", () => {
         expect(document.getElementById("how-supply")).toBeNull();
         await page.go("#how/supply");
         expect(tidy(document.getElementById("how-supply")!.textContent)).toContain("psi paid in as fuel. Nothing public says how much that is, so it is counted as liquid.");
+    });
+});
+
+describe("Terms", () => {
+    // THE FAULTS THIS CATCHES: the terms shown as their Markdown's marks, or parsed as markup; a heading or a
+    // point lost; the terms waiting on psi's answer; a bond's own name left as a blank to fill.
+    it("draws the issuer's two documents from their files, whatever psi has answered", async () => {
+        page = await open("#terms");
+        expect(text("#view h1")).toEqual(["Terms"]);
+        expect(document.title).toBe("Terms · psi");
+        expect(text("#view article h2")).toEqual(["PSI Token Terms", "PSI Bond Terms"]);
+        expect(text("#terms-psi h3")).toEqual(["1. About PSI", "2. The issuer", "3. How PSI is sold and paid out", "4. Accepting these terms"]);
+        expect(text("#terms-psi h4")).toContain("3.1 Bond pools");
+        expect(text("#terms-psi h2 + ul li")).toEqual(["Token: psi", "Issuer: the account psi, which runs the psi service", "Use: fuel, the charge for what an account's transactions use of the network's resources"]);
+        expect(text("#terms-psi li strong")).toContain("A payment cannot be taken back.");
+        expect(text("#terms-psi li")).toContain("A pool nobody paid into sells nothing. The bonds it had for sale are added to the next pool of the same term.");
+        expect(tidy(document.getElementById("terms-psi")!.textContent)).toContain("or any performance bond posted.");
+        expect(text("#terms-bond h2 + ul li")[0]).toBe("Token: bYYMMDD, one token for each day on which bonds mature");
+        const all = tidy(document.getElementById("view")!.textContent);
+        for (const mark of ["**", "#", "{name}", "{date}", "- "]) expect(all).not.toContain(mark);
+        expect(document.querySelector('#tabs a[href="#terms"]')!.getAttribute("aria-current")).toBe("page");
+    });
+
+    // THE FAULTS THIS CATCHES: psi said to be accepted before the plugin says so; the press offered to nobody, or
+    // still offered once it is; accepting built here and not asked of the plugin; the plugin's refusal not said.
+    it("accepts psi at the foot of the terms, by the plugin, and says so when the plugin does", async () => {
+        page = await open("#terms", "");
+        expect(text("#terms-accept .notice")).toEqual([SIGN_IN_ACCEPT]);
+        expect(document.querySelector("#terms-accept button.primary")).toBeNull();
+        page.signIn("alice");
+        page.say("mine", "mine.new");
+        expect(document.getElementById("accepted")).toBeNull();
+        page.answer = async () => {
+            throw new Error("needs-user: tokens tokens-18: hold psi in your balance?");
+        };
+        button("Accept psi as @alice").click();
+        await settled();
+        expect(page.calls).toEqual([{ method: "accept", args: {} }]);
+        expect(text("#said")).toEqual(["hold psi in your balance?"]);
+        expect(document.getElementById("accepted")).toBeNull();
+        page.answer = async () => "";
+        button("Accept psi as @alice").click();
+        await settled();
+        expect(text("#said")).toEqual(["psi is accepted."]);
+        // It is the plugin's to say that she has: until it does the press stands.
+        expect(document.getElementById("accepted")).toBeNull();
+        page.say("mine", "mine.accepted");
+        expect(text("#accepted")).toEqual(["✓ Accepted @alice has accepted psi."]);
+        expect(document.querySelector("#terms-accept button.primary")).toBeNull();
+    });
+
+    // THE FAULT THIS CATCHES: the terms a payment accepts linked somewhere that is not this page's own terms.
+    it("is where a payment's caution leads", async () => {
+        page = await open();
+        page.answered();
+        button("Pay in", document.querySelector("table.markets tbody tr")!).click();
+        expect(document.querySelector(".panel .caution a")!.getAttribute("href")).toBe("#terms");
+        expect(document.querySelector('#foot a[href="#terms"]')).not.toBeNull();
     });
 });
 
@@ -778,9 +873,12 @@ describe("the places of the page", () => {
         page = await open();
         page.answered();
         for (const held of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) expect(took(tab("history"), held)).toBe(false);
-        expect(took(document.querySelector('#foot a[href="/token/psi/terms"]')!)).toBe(false);
         expect(window.location.hash).toBe("");
         expect(document.querySelector("table.markets")).not.toBeNull();
+        // (The token's own terms page is another page: the browser's to open.)
+        await page.go("#terms");
+        expect(took(document.querySelector('#view a[href="/token/psi/terms"]')!)).toBe(false);
+        expect(window.location.hash).toBe("#terms");
     });
 
     // THE FAULT THIS CATCHES: the place the dock names (Back, a link from another app) not gone to, or gone to by

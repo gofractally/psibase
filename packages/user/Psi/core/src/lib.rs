@@ -14,6 +14,12 @@
 //!   one psi from its maturity on: the closing that many moons later.
 //! - THE DAILY BTC POOL. Each day a fixed amount of psi is sold for the
 //!   btc paid into that day's pool, divided as the btc was.
+//! - WHAT NOBODY BOUGHT ROLLS OVER (the owner, 2026-12-19: "if there are
+//!   no bids, the amount for sale rolls over into the next pool period").
+//!   A pool that took no payment sold nothing: what it had for sale is
+//!   for sale in the next pool of its kind (the same term at the next
+//!   closing; the next day's btc pool), with that pool's own, and so on
+//!   until a pool takes a payment ([`rolled`]).
 //! - THE BUDGET. Lines, each an address and a rate a day, paid for the
 //!   time that has passed whenever anybody asks.
 //! - Whatever psi the service pays out (a redemption, a day's psi, a
@@ -52,6 +58,10 @@ pub const HELD_TERMS: u8 = 3;
 
 /// The most budget lines.
 pub const MAX_LINES: u8 = 16;
+
+/// The number the day's btc pool has where a pool is named by its term
+/// (what rolled over is kept by term): no term is 0 moons.
+pub const DAY_POOL: u8 = 0;
 /// The shortest calendar a chain is started with: a closing a minute.
 pub const MIN_PERIOD: u32 = 60;
 
@@ -127,6 +137,20 @@ pub const fn share(part: u64, whole: u64, of: u64) -> u64 {
         return 0;
     }
     (part as u128 * of as u128 / whole as u128) as u64
+}
+
+/// WHAT A POOL HAS FOR SALE WITH WHAT ROLLED OVER INTO IT: `each` (what
+/// one pool of its kind sells) for every pool from `since` to `at`, both
+/// included. `since` is the first pool of that kind whose amount is not
+/// sold yet: the one after the last that took a payment. A pool before
+/// `since` has its own alone. It does not pass what 64 bits hold.
+pub const fn rolled(each: u64, since: u32, at: u32) -> u64 {
+    let pools = if at < since {
+        1
+    } else {
+        (at - since) as u64 + 1
+    };
+    each.saturating_mul(pools)
 }
 
 /// What a line of `rate` a day is due for `elapsed` seconds, rounded down.
@@ -311,6 +335,15 @@ pub mod ui {
             sold: u64,
             redeemed: u64,
         },
+        /// FROM WHICH POOL ON A KIND OF POOL HAS ITS AMOUNT STILL FOR
+        /// SALE: `since` is the first closing (for [`DAY_POOL`](crate::DAY_POOL):
+        /// the first day) whose pool of `term` has not sold, so the pool
+        /// at a closing `c` not before it sells what `c - since + 1`
+        /// pools sell (`rolled`). Said when the service starts, and at a
+        /// pool's first payment (`since` is then the one after it).
+        /// Public: it is what the open pools have for sale.
+        #[bit(9)]
+        Carry { term: u8, since: u32 },
     }
 }
 
@@ -369,6 +402,21 @@ mod tests {
         assert_eq!(share(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
         assert_eq!(due(70_000 * UNIT, 43_200, DAY), 35_000 * UNIT);
         assert_eq!(due(u64::MAX, u32::MAX, 1), u64::MAX);
+    }
+
+    // THE FAULTS THIS CATCHES: a pool that sold given the pools before it again; an empty pool's amount
+    // lost, or counted one pool short or over; a number past 64 bits.
+    #[test]
+    fn what_nobody_bought_is_for_sale_in_the_next_pool() {
+        // The first pool not yet sold has its own alone.
+        assert_eq!(rolled(1_000, 5, 5), 1_000);
+        // Two pools went by with no payment: the third sells all three.
+        assert_eq!(rolled(1_000, 5, 7), 3_000);
+        // A pool before the first unsold one (it sold, or a later one took its amount): its own.
+        assert_eq!(rolled(1_000, 5, 4), 1_000);
+        assert_eq!(rolled(1_000, 0, u32::MAX), 1_000 * (1u64 << 32));
+        assert_eq!(rolled(u64::MAX, 0, 1), u64::MAX);
+        assert!(!is_term(DAY_POOL));
     }
 
     #[test]

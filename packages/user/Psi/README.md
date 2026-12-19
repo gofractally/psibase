@@ -17,7 +17,7 @@ its two views: the page and the terminal view.
 | `ui/` | `@psibase/psi-ui` | `psi`'s site: the page, shown in Home |
 | `site-settings/` | `_csp` | the site's content policy |
 | `listing/` | `profile.json` and `appstore/` | `psi`'s site: what the store shows |
-| `terms/` | `psi.txt`, `bond.txt` | the issuer's own text on the terms page of psi and of each bond (`/token/<name>/terms`), given by the query service |
+| `terms/` | `psi.md`, `bond.md` | the issuer's own text, in Markdown: psi's terms and a bond's. The page's Terms section draws them; the query service says them plainly on the terms page of psi and of each bond (`/token/<name>/terms`) |
 | `mock/` | the design mock, on sample figures | in no package. The reference for the parts of the design not built yet: see "Not here yet" |
 
 The package carries its site (kept in Files, served by the query service):
@@ -33,7 +33,7 @@ pay into it. psi moves only what is there.
 
 | Action | Who | What |
 |---|---|---|
-| `start(token, anchor, period, day, forSale, btcRate)` | psi, once | The token, the calendar (closing 0 at `anchor`, one every `period` seconds; a day is `day` seconds), the bonds each pool sells, the psi a day sells for btc |
+| `start(token, anchor, period, day, forSale, btcRate)` | psi, once | The token, the calendar (closing 0 at `anchor`, one every `period` seconds; a day is `day` seconds), the bonds each closing puts up for sale in each term, the psi each day puts up for sale for btc |
 | `setBtc(token)` | psi, once | Which token is btc |
 | `count()` | anybody | What was paid into psi's own balance is added to the reserves |
 | `bid(term, amount)` | anybody | Pays psi into the pool of `term` (1, 3, 6, 12, 24, 60 or 120 moons) at the coming closing. Not taken back. A pool takes one psi a bond at most |
@@ -47,6 +47,21 @@ pay into it. psi moves only what is there.
 
 A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
 
+**What nobody bought rolls over** (the owner, 2026-12-19: "in the pools, if
+there are no bids, the amount forsale rolls over into the next pool
+period"). A pool nobody paid into sells nothing, and what it had for sale
+is for sale in the next pool of the same term, with that closing's own. So
+a pool sells `forSale` times the closings since its term last sold. One row
+a term says since which closing that is (`CarryTable`; term 0 is the day's
+btc pool, by day); a pool's first payment settles what it sells (`Pool.bonds`)
+and moves the row to the closing after. The row is written by `start`,
+`setBtc` and that first payment, each with the event `Carry`. Two things
+here are this package's reading and not the owner's words: the day's btc
+pool rolls over the same way (`btcRate` times the days since a day last
+took btc), and neither has a limit, so a term nobody buys for a year sells
+a year's bonds at once. On a chain started before the table was there a
+term has no row and carries nothing until its next payment.
+
 **What falls due.** Beside each pool the service keeps one row for each
 closing at which bonds mature: how many were sold that mature then (of
 every pool whose term ends there, counted at the pool's first payment, as
@@ -56,13 +71,14 @@ it: on a chain that already had pools they are owed (`Totals`) and at no
 closing, so a view says them as matured.
 
 **UI events** (`core/src/lib.rs`, `PsiUi`): `Config`, `Totals`, `Pool`,
-`Day`, `Line`, `Bond`, `Maturing` are public; `Bid` and `BtcBid` go to the
+`Day`, `Line`, `Bond`, `Maturing`, `Carry` are public; `Bid` and `BtcBid` go to the
 payer alone. Each says whole values, so one heard twice changes nothing.
 
 **Queries** (`psi+1`): `config`, `totals`, `pools(from, to)` (at most 12
 closings), `days(from, to)` (31), `lines`, `bonds(maturities)` (64),
 `allBonds(after)` (every bond that has a token, 64 a page),
 `maturing(from, to)` (what falls due at each of at most 128 closings),
+`carry` (since when each term, and the day's pool, has not sold),
 and, for the account itself, signed in, `bids(account, …)` and
 `btcBids(account, …)` (64 rows a page).
 
@@ -87,7 +103,22 @@ told, so no view does the calendar's arithmetic.
 
 Intents, each one transaction: `bid`, `bid_btc` (the person's own transfer
 into what they hold at psi, asked of the wallet, then the service's action),
-`claim`, `redeem`, `redeem_bonds`, `claim_day`, `pay_line`, `take_out`.
+`claim`, `redeem`, `redeem_bonds`, `claim_day`, `pay_line`, `take_out`,
+`accept`.
+
+`accept` is the person accepting psi: their own `tokens.accept`, which the
+wallet's plugin is asked to add (`accept_into`) and asks the person about
+once for a token, in its own page. Where the wallet says the person had
+accepted psi before, nothing is sent. `me.accepted` is true from then on,
+while the plugin runs. False is "not known", not "has not": the wallet says
+which tokens a person accepted only to an app the person gave that read,
+and psi asks for none.
+
+What a pool has for sale is `Pool.bonds`, and `Pool.carried` of it rolled
+over from closings at which its term sold none (`Day.psi` and `Day.carried`
+for the day's btc pool). The plugin holds the service's `carry` rows with
+what psi runs by and follows the event `Carry`, so a pool nobody has paid
+into yet says what it will sell with no read.
 
 Every method is for psi's own view.
 
@@ -136,7 +167,8 @@ is not counted into it, as it is not into `totals`.
 ## The terminal view
 
 `clpsi open psi`: one screen. The bond pools of the closing that is open
-and the day's btc pool, each with what was paid in, its price (a bond
+and the day's btc pool, each with what it has for sale (a line says so when
+some of it rolled over), what was paid in, its price (a bond
 pool's yield a year beside it) and the person's own part; what is the person's own (psi and btc held at psi, bond
 tokens, payments not yet taken); the budget's lines with what each is due;
 psi's totals, what falls due on the bonds (what has matured and waits, the
@@ -163,11 +195,20 @@ to the front, and the payment is sent when it is approved.
 ## The page
 
 `ui/`: plain TypeScript, no framework. It is shown in Home's frame (opened
-at its own address it hands the tab to Home). Five sections and a write-up:
+at its own address it hands the tab to Home). Six sections and a write-up:
 
 - **Auctions.** The closing that is open, counted down; its seven pools
-  with what was paid in, the price, the yield a year, the person's part and
+  with what each has for sale (and how much of that rolled over), what was
+  paid in, the price, the yield a year, the person's part and
   "Pay in"; today's btc pool; the btc taken in on each of the last 30 days.
+  The moon beside the countdown is the moon as it is in the sky, of the
+  page's clock alone (`moonPhase`: full on 2026-12-24 01:28 UTC and every
+  2,551,443 seconds after). On a network that keeps the real calendar a
+  closing is at the full moon. Where a "moon" is another length (a test
+  network's ten minutes) the page says "Test calendar: a closing every …"
+  under the countdown, and the moon is still the sky's. (Before, it was
+  drawn from the network's own period, so on a test network it ran through
+  every phase in ten minutes and looked different at every opening.)
 - **Yours.** Bond tokens, payments not yet taken and what is held at psi,
   each with the press the clock allows.
 - **History.** What a bond of one term cost at each of the last 12
@@ -188,6 +229,13 @@ at its own address it hands the tab to Home). Five sections and a write-up:
   plugin's `maturing`, asked of the time the page's pools are of, while the
   section is shown); what was paid out, from reserves and newly issued.
 - **Budget.** The lines, what each is due now, "Pay it".
+- **Terms.** The issuer's two documents, drawn from `terms/psi.md` and
+  `terms/bond.md` (`ui/src/markdown.ts`: headings, paragraphs, points and
+  bold, every word set as text), there whatever psi has answered. At their
+  foot, "Accept psi as @account": the plugin's `accept`. The Wallet asks
+  the person once, in its own page; "✓ Accepted" is shown when the
+  plugin's `me.accepted` says so. A payment's caution ("Paying in accepts
+  the terms") and the foot's link lead here.
 - **How psi works** (the foot's link, and the "i" beside a heading). The
   write-up, with this network's own figures. Its text is proposed: the
   issuer has not read it yet.
@@ -243,13 +291,26 @@ from the pool. Those steps want the Wallet's `heldBy` current (PR 2658 at
 
 - On the page, of the mock's design: the yield by term as a curve (each
   pool's yield a year is said as a figure; History's chart is of prices,
-  which mean something on a network of any calendar). Accepting psi is
-  not a part of the app's own page: it is done at the foot of psi's terms
-  page (`/token/psi/terms`,
-  the Tokens package's page with psi's text, which the page links to
-  where a payment is made and from the write-up). A part of a holding
+  which mean something on a network of any calendar). A part of a holding
   cannot be taken out on the page (the whole of it is; the terminal view
   takes an amount).
+- Of accepting psi: the page does not know that a person accepted psi
+  before until they press Accept (the wallet then says so and nobody is
+  asked), and forgets it when the plugin starts again. The pools are not
+  closed to somebody who has not accepted. The terminal view has no Terms
+  and no key for it. The Wallet asks its own question on top of psi's
+  page; psi's terms page being the only place psi can be accepted is the
+  owner's word and not built (it is the token's settings and the Tokens
+  package's, not this one's). The token's own terms page
+  (`/token/psi/terms`) still has its own Accept, and shows this text as
+  plain paragraphs: that page takes no markup.
+- Asked for by the owner on 2026-12-19 and waiting on the Tokens client
+  plugin (gofractally/psibase#2744): psi asking the Wallet once, after
+  which what psi holds for a person moves to their balance without a
+  question (so a redeemed bond or a day's psi ends in the person's own
+  balance in one press); and the person's own psi on psi's page (balance,
+  history, a dashboard), which the Tokens plugin is to say to the token's
+  issuer.
 - Of the supply's ring: psi locked in fuel as a part of its own (no public
   figure says how much the billing service holds: it is in "liquid"), and
   psi's part of a psi/btc market (there is none yet). And the ring for
@@ -356,10 +417,14 @@ echo '[{"sender":"psi","service":"sites","method":"remove","data":{"path":"/toke
 ```
 
 The terms pages do not need it: the query service gives the page psi's own
-text from `terms/` (`query-service/src/terms.rs`). Of that text, the four
-paragraphs of About PSI are the issuer's own summary; the two before them,
-and the bond's text, were written with this package from what the service
-does, and the issuer has not read them yet.
+text from `terms/` (`query-service/src/terms.rs`, said plainly: a heading
+is a paragraph of its own, a point a line with a bullet). The two files
+keep to four forms of Markdown, which is all either reader knows: `#`,
+`##` and `###` headings, a paragraph on one line, `- ` points and
+`**bold**`. Of that text, section 1 of `psi.md`, About PSI, is the
+issuer's own summary (its four paragraphs, each under a heading added
+here); the rest of `psi.md` and all of `bond.md` were written with this
+package from what the service does, and the issuer has not read them yet.
 
 A stored table takes a new field only at its end, and only optional
 (`LineTable.carried`): the chain refuses any other change of a row.

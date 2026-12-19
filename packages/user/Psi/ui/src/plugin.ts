@@ -26,6 +26,8 @@ export type Methods = {
     pay_line: { args: { id: number }; result: string };
     /** Moves what is held at psi to the person's own balance. */
     take_out: { args: { token: number; amount: Units }; result: string };
+    /** Accepts psi: the person's own action, which the Wallet asks about once and adds. "" where it was accepted before. */
+    accept: { args: Record<string, never>; result: string };
 };
 
 /** What the page uses of the plugin's handle (a test plays exactly this). */

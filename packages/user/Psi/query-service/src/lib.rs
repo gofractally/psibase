@@ -4,7 +4,8 @@
 //! `POST /pql`, `GET /pql-schema`). No query text is parsed here.
 //!
 //! PUBLIC: what the service runs by, its totals, the pools, the days, the
-//! budget lines and the bonds' tokens. A pool's total is its price.
+//! budget lines, the bonds' tokens, what falls due and what rolled over.
+//! A pool's total is its price.
 //! AN ACCOUNT'S OWN: what it paid into pools and days and has not yet
 //! taken (`bids`, `btcBids`), answered to that account signed in to this
 //! app and to nobody else.
@@ -146,6 +147,17 @@ mod service {
         maturity: u32,
         sold: u64,
         redeemed: u64,
+    }
+
+    /// From which pool on a kind of pool has its amount still for sale:
+    /// `since` is the first closing whose pool of `term` has not sold
+    /// (for term 0, the day's btc pool: the first such day). The pool at
+    /// a closing `c` not before it sells what `c - since + 1` pools sell.
+    #[derive(psio::GraphqlObject)]
+    struct Carry {
+        /// The term in moons; 0: the day's btc pool.
+        term: u8,
+        since: u32,
     }
 
     /// A page of the bonds that have a token, by maturity. `more`: there
@@ -473,6 +485,26 @@ mod service {
                     redeemed: m.redeemed,
                 })
                 .collect())
+        }
+
+        /// WHAT ROLLED OVER, by kind of pool: one row for each term, and
+        /// one (term 0) for the day's btc pool; at most 8. A pool that
+        /// has taken no payment yet sells what one pool sells
+        /// (`config.forSale`, `config.btcRate`) for each closing (day)
+        /// from `since` to its own. A kind with no row carries nothing:
+        /// the service was started before it kept these, and that kind
+        /// has taken no payment since. Changed by `start`, `setBtc`, and
+        /// a pool's or a day's first payment (event `Carry`).
+        fn carry(&self) -> Vec<Carry> {
+            tables::CarryTable::with_service(PSI)
+                .get_index_pk()
+                .iter()
+                .take(psi_core::TERMS.len() + 1)
+                .map(|row| Carry {
+                    term: row.term,
+                    since: row.since,
+                })
+                .collect()
         }
     }
 

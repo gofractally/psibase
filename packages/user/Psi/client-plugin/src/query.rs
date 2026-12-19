@@ -86,12 +86,7 @@ impl Root {
 
     /// What is held of the pools of the closings `from` to `to`, with
     /// the person's own unconfirmed payments: (closing, term) -> (paid, bonds).
-    fn pools_held(
-        &self,
-        config: &picture::Config,
-        from: u32,
-        to: u32,
-    ) -> BTreeMap<(u32, u8), (u64, u64)> {
+    fn pools_held(&self, from: u32, to: u32) -> BTreeMap<(u32, u8), (u64, u64)> {
         let mut rows = picture::pools(from, to);
         for change in picture::unconfirmed() {
             if let Change::Bid {
@@ -102,7 +97,7 @@ impl Root {
             {
                 if (from..=to).contains(&closing) {
                     rows.entry((closing, term))
-                        .or_insert((0, config.for_sale))
+                        .or_insert((0, picture::for_sale(closing, term)))
                         .0 += amount;
                     self.pending.set(true);
                 }
@@ -112,12 +107,12 @@ impl Root {
     }
 
     /// The same of the days `from` to `to`: day -> (btc, psi).
-    fn days_held(&self, config: &picture::Config, from: u32, to: u32) -> BTreeMap<u32, (u64, u64)> {
+    fn days_held(&self, from: u32, to: u32) -> BTreeMap<u32, (u64, u64)> {
         let mut rows = picture::days(from, to);
         for change in picture::unconfirmed() {
             if let Change::BtcBid { day, amount } = change {
                 if (from..=to).contains(&day) {
-                    rows.entry(day).or_insert((0, config.btc_rate)).0 += amount;
+                    rows.entry(day).or_insert((0, picture::day_psi(day))).0 += amount;
                     self.pending.set(true);
                 }
             }
@@ -141,6 +136,7 @@ fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64)
         closes_at,
         matures_at,
         yearly: yearly(price, whole, matures_at.saturating_sub(closes_at)),
+        carried: bonds.saturating_sub(config.for_sale),
     }
 }
 
@@ -176,6 +172,7 @@ fn day_pool(config: &picture::Config, day: u32, btc: u64, psi: u64) -> Day {
         psi,
         price: share(btc, psi, one(config.precision)),
         ends_at: (u64::from(day) + 1) * u64::from(config.day),
+        carried: psi.saturating_sub(config.btc_rate),
     }
 }
 
@@ -245,7 +242,7 @@ impl Root {
             return Ok(Vec::new());
         };
         Ok(self
-            .pools_held(&config, from, to)
+            .pools_held(from, to)
             .into_iter()
             .map(|((closing, term), (paid, bonds))| pool(&config, closing, term, paid, bonds))
             .collect())
@@ -264,7 +261,7 @@ impl Root {
             return Ok(Vec::new());
         };
         Ok(self
-            .days_held(&config, from, to)
+            .days_held(from, to)
             .into_iter()
             .map(|(day, (btc, psi))| day_pool(&config, day, btc, psi))
             .collect())
@@ -273,6 +270,9 @@ impl Root {
     /// What is open at the time `at`: the closing a payment made then is
     /// for, with its pool of each term, and the btc pool of the day that
     /// time is in. Null: psi has not been started.
+    ///
+    /// A pool nobody has paid into yet is said with what it sells as it
+    /// stands: its own and what rolled over into it (`Pool.carried`).
     ///
     /// The answer is of that time whenever it is given, and it changes
     /// as those pools are paid into. Nothing is read because time passes:
@@ -290,24 +290,24 @@ impl Root {
         let closing = calendar.closing_at(at);
         let day = calendar.day_at(at);
         self.note(Part::Closing(closing));
-        let held = self.pools_held(&config, closing, closing);
+        let held = self.pools_held(closing, closing);
         let pools = psi_core::TERMS
             .iter()
             .map(|&term| {
                 let (paid, bonds) = held
                     .get(&(closing, term))
                     .copied()
-                    .unwrap_or((0, config.for_sale));
+                    .unwrap_or_else(|| (0, picture::for_sale(closing, term)));
                 pool(&config, closing, term, paid, bonds)
             })
             .collect();
         let today = (config.btc != 0).then(|| {
             self.note(Part::Day(day));
             let (btc, psi) = self
-                .days_held(&config, day, day)
+                .days_held(day, day)
                 .get(&day)
                 .copied()
-                .unwrap_or((0, config.btc_rate));
+                .unwrap_or_else(|| (0, picture::day_psi(day)));
             day_pool(&config, day, btc, psi)
         });
         Some(Open {
@@ -383,7 +383,7 @@ impl Root {
                         let (pool_paid, pool_bonds) = picture::pools(closing, closing)
                             .get(&(closing, term))
                             .copied()
-                            .unwrap_or((0, config.map_or(0, |c| c.for_sale)));
+                            .unwrap_or_else(|| (0, picture::for_sale(closing, term)));
                         BidRow {
                             paid: 0,
                             pool_paid,
@@ -398,7 +398,7 @@ impl Root {
                         let (day_btc, day_psi) = picture::days(day, day)
                             .get(&day)
                             .copied()
-                            .unwrap_or((0, config.map_or(0, |c| c.btc_rate)));
+                            .unwrap_or_else(|| (0, picture::day_psi(day)));
                         BtcBidRow {
                             paid: 0,
                             day_btc,
@@ -474,6 +474,7 @@ impl Root {
                     .collect()
             }),
             held_failed,
+            accepted: picture::accepted(),
             bonds,
             more_bonds,
         })
@@ -505,10 +506,10 @@ impl Root {
             .closing_at(u32::try_from(at).unwrap_or(u32::MAX));
         self.note(Part::Closing(closing));
         let (paid, bonds) = self
-            .pools_held(&config, closing, closing)
+            .pools_held(closing, closing)
             .get(&(closing, term))
             .copied()
-            .unwrap_or((0, config.for_sale));
+            .unwrap_or_else(|| (0, picture::for_sale(closing, term)));
         let room = bonds.saturating_sub(paid);
         let fits = amount > 0 && amount <= room;
         let after = fits.then(|| pool(&config, closing, term, paid + amount, bonds));
@@ -545,10 +546,10 @@ impl Root {
             .day_at(u32::try_from(at).unwrap_or(u32::MAX));
         self.note(Part::Day(day));
         let (btc, psi) = self
-            .days_held(&config, day, day)
+            .days_held(day, day)
             .get(&day)
             .copied()
-            .unwrap_or((0, config.btc_rate));
+            .unwrap_or_else(|| (0, picture::day_psi(day)));
         // (Nothing, or more than a day's pool can count: no payment.)
         let all = btc.checked_add(amount).filter(|_| amount > 0);
         Some(BtcQuote {

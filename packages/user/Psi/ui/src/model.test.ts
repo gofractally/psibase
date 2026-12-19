@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PublicData } from "./generated/public.pql";
 import { WAITING } from "./live";
-import { DUE_EVERY, type Maturing, type Model, type PastPool, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, phase, priceLine, start, termShown } from "./model";
+import { DUE_EVERY, type Maturing, type Model, type PastPool, askAgain, bidState, FULL_MOON, MOON, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, start, termShown } from "./model";
 
 const pub = (lines = 1): PublicData =>
     ({
@@ -65,15 +65,26 @@ describe("what the clock allows", () => {
         expect(closingsShown({ ...open, closing: 0 })).toBeUndefined();
     });
 
-    it("says how far the reserves cover what is owed, and how far the period has run", () => {
+    it("says how far the reserves cover what is owed", () => {
         const totals = (reserves: bigint, owed: bigint) => ({ reserves, owed }) as PublicData["totals"];
         expect(cover(totals(900n, 4900n))).toBe(183);
         expect(cover(totals(5900n, 4900n))).toBe(1204);
         expect(cover(totals(5n, 0n))).toBeUndefined();
-        const config = pub().config!;
-        expect(phase(pub().open!, config, 12000)).toBe(0);
-        expect(phase(pub().open!, config, 12500)).toBe(0.5);
-        expect(phase(pub().open!, config, 13500)).toBe(1);
+    });
+
+    // THE FAULTS THIS CATCHES: the moon drawn from the network's own period (on a test network it would run
+    // through every phase in minutes, and differ at every opening of the page); a phase that is not the sky's.
+    it("says the moon's phase as it is in the sky, of the clock alone", () => {
+        // Full on 2026-12-24 01:28 UTC and a month of the moon's later; new halfway between.
+        expect(moonPhase(FULL_MOON)).toBe(0);
+        expect(moonPhase(FULL_MOON + MOON)).toBe(0);
+        expect(moonPhase(FULL_MOON + MOON / 2)).toBeCloseTo(0.5, 9);
+        // Before the first of them too: a quarter of a month before a full moon the moon is waxing.
+        expect(moonPhase(FULL_MOON - MOON / 4)).toBeCloseTo(0.75, 9);
+        // 2026-12-19 12:00 UTC, four and a half days before that full moon: waxing gibbous.
+        expect(moonPhase(Date.UTC(2026, 11, 19, 12) / 1000)).toBeCloseTo(0.846, 3);
+        // A minute later it has all but not moved.
+        expect(moonPhase(Date.UTC(2026, 11, 19, 12, 1) / 1000) - moonPhase(Date.UTC(2026, 11, 19, 12) / 1000)).toBeLessThan(0.0001);
     });
 });
 

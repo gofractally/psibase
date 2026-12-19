@@ -129,6 +129,38 @@ fn a_bid_is_the_persons_transfer_and_the_bid_in_one_transaction() {
     assert_eq!(host.reads.len(), reads);
 }
 
+// THE FAULT THIS CATCHES: a person's own first payment into a pool that what nobody bought rolled into,
+// shown before the chain has said it (and after, from the answer alone) as if the pool sold one
+// closing's bonds: their bonds would read a third of what the chain gives them.
+#[test]
+fn a_first_payment_into_a_pool_that_rolled_over_shows_all_the_pool_sells() {
+    let mut host = Host::start();
+    // The pool of 6 moons has not sold since closing 0, and the clock is a second past closing 1: closing
+    // 2 is open, and its pool of 6 moons sells three closings' bonds.
+    host.node.carry = [(6, 0)].into();
+    host.clock(ANCHOR + PERIOD + 1);
+    let query = Prepared::new(
+        "{ pools(from: 2, to: 2) { term paid bonds carried } me { bids { closing term paid bonds } } }",
+    );
+    let page = host.open(&query);
+    assert_eq!(query.data(&host.shown(page))["pools"], json!([]));
+    host.hold_transactions = true;
+    let sent = host.intent("bid", &(6u8, 30 * UNIT));
+    let shows = json!({
+        "pools": [{ "term": 6, "paid": 30 * UNIT, "bonds": 3 * FOR_SALE, "carried": 2 * FOR_SALE }],
+        "me": { "bids": [{ "closing": 2, "term": 6, "paid": 30 * UNIT, "bonds": 3 * FOR_SALE }] },
+    });
+    let item = host.shown(page);
+    assert!(item.pending);
+    assert_eq!(query.data(&item), shows);
+    // The chain applied it: the same, confirmed, before any event came.
+    host.applied();
+    assert!(host.reply(sent).is_some());
+    let item = host.shown(page);
+    assert!(!item.pending);
+    assert_eq!(query.data(&item), shows);
+}
+
 #[test]
 fn what_a_payment_would_buy_counts_what_the_person_sent_and_the_chain_has_not_said() {
     let (mut host, _, _) = with_a_pool();
@@ -399,6 +431,101 @@ fn what_is_held_at_psi_is_taken_out_by_the_persons_own_transfer() {
     assert_eq!(steps(&host, 0), vec![("tokens", "transfer".to_string())]);
 }
 
+// THE FAULTS THIS CATCHES: psi's plugin building the acceptance itself (the
+// action is the wallet's to add); an acceptance submitted where the wallet
+// added nothing, or not submitted where it did; "accepted" said before the
+// wallet said so, after a decline, or to the next person who signs in.
+#[test]
+fn psi_is_accepted_by_the_persons_own_action_which_the_wallet_adds() {
+    const MINE: &str = "{ me { account accepted } }";
+    let mut host = Host::start();
+    let query = Prepared::new(MINE);
+    let page = host.open(&query);
+    assert_eq!(
+        query.data(&host.shown(page)),
+        json!({ "me": { "account": "alice", "accepted": false } })
+    );
+
+    // Declined in the wallet, or the wallet needs the person first: nothing is sent and nothing is said.
+    host.wallet.decision = Decision::Decline;
+    assert_eq!(
+        host.does("accept", &()),
+        Err("declined: declined".to_string())
+    );
+    host.wallet.decision = Decision::NeedsUser;
+    assert_eq!(
+        host.does("accept", &()),
+        Err("needs-user: tokens tokens-18: hold psi in your balance?".to_string())
+    );
+    host.wallet.decision = Decision::Refuse("you rejected psi".into());
+    assert_eq!(
+        host.does("accept", &()),
+        Err("you rejected psi".to_string())
+    );
+    assert_eq!(
+        (host.submitted.len(), host.dropped, host.open_transactions()),
+        (0, 3, 0)
+    );
+    assert!(host.items(page).is_empty());
+
+    // Approved: the wallet's own action is the whole transaction, of psi's token.
+    host.wallet.decision = Decision::Approve;
+    assert_eq!(host.does("accept", &()), Ok("cd".repeat(32)));
+    assert_eq!(steps(&host, 0), vec![("tokens", "accept".to_string())]);
+    assert_eq!(host.submitted[0][0].data, psio::to_pssz(&(PSI,)));
+    assert_eq!(
+        host.wallet
+            .acceptances
+            .iter()
+            .map(|a| (a.token, a.back.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(PSI, "/"); 4]
+    );
+    assert_eq!(
+        host.items(page).last().map(|item| query.data(item)),
+        Some(json!({ "me": { "account": "alice", "accepted": true } }))
+    );
+
+    // Somebody who accepted psi before: the wallet says so, nothing is sent, and it is said.
+    let mut host = Host::start();
+    host.wallet.accepted_before = true;
+    let page = host.open(&query);
+    host.shown(page);
+    assert_eq!(host.does("accept", &()), Ok(String::new()));
+    assert_eq!(
+        (host.submitted.len(), host.dropped, host.open_transactions()),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        host.items(page).last().map(|item| query.data(item)),
+        Some(json!({ "me": { "account": "alice", "accepted": true } }))
+    );
+    // It is that person's alone: the next one who signs in is not known to have.
+    host.sign_in("bob");
+    let page = host.open(&query);
+    assert_eq!(
+        query.data(&host.shown(page)),
+        json!({ "me": { "account": "bob", "accepted": false } })
+    );
+
+    // And where the chain's answer to alice's acceptance comes after bob signed in, it is not said of bob.
+    let mut host = Host::start();
+    host.hold_transactions = true;
+    host.intent("accept", &());
+    assert_eq!(steps(&host, 0), vec![("tokens", "accept".to_string())]);
+    host.sign_in("bob");
+    let page = host.open(&query);
+    host.shown(page);
+    host.applied();
+    let said = host.items(page);
+    assert!(
+        said.iter()
+            .all(|item| query.data(item)["me"]["accepted"] == json!(false)),
+        "{:?}",
+        said.iter().map(|item| query.data(item)).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn an_intent_is_for_psis_own_view_signed_in_and_says_no_before_anything_is_sent() {
     let mut host = Host::start();
@@ -415,6 +542,7 @@ fn an_intent_is_for_psis_own_view_signed_in_and_says_no_before_anything_is_sent(
             ("bid_btc", psio::to_pssz(&(1u64,))),
             ("take_out", psio::to_pssz(&(PSI, 1u64))),
             ("pay_line", psio::to_pssz(&(0u8,))),
+            ("accept", psio::to_pssz(&())),
         ] {
             assert_eq!(
                 host.call_on(origin, from, method, body),
@@ -450,6 +578,7 @@ fn an_intent_is_for_psis_own_view_signed_in_and_says_no_before_anything_is_sent(
         ("bid", bid()),
         ("claim", psio::to_pssz(&(0u32, 12u8))),
         ("pay_line", psio::to_pssz(&(0u8,))),
+        ("accept", psio::to_pssz(&())),
     ] {
         assert_eq!(
             nobody.view(method, body),

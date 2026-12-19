@@ -10,7 +10,7 @@ use crate::refusal::*;
 use crate::tables::*;
 use crate::Wrapper;
 use psi_core::ui::PsiUi;
-use psi_core::{Calendar, HELD, PERIOD, UNIT};
+use psi_core::{Calendar, DAY_POOL, HELD, PERIOD, TERMS, UNIT};
 use psibase::services::token_types::{Precision, TokenName};
 use psibase::services::tokens::{self, Address, Proxies, Terms, TokenSettings, TransferFlags};
 use psibase::*;
@@ -344,7 +344,10 @@ fn psi_is_started_once_and_by_psi_alone(chain: psibase::Chain) -> Result<(), psi
         precision: 4,
         btc_precision: 0,
     };
-    assert_eq!(t.said(), vec![(None, config)]);
+    // Every term's bonds are for sale from the coming closing on.
+    let mut said = vec![(None, config)];
+    said.extend(TERMS.map(|term| (None, PsiUi::Carry { term, since: 0 })));
+    assert_eq!(t.said(), said);
     assert_eq!(
         err0(
             t.psi(PSI)
@@ -370,8 +373,28 @@ fn psi_is_started_once_and_by_psi_alone(chain: psibase::Chain) -> Result<(), psi
         precision: 4,
         btc_precision: 8,
     };
-    assert_eq!(t.said(), vec![(None, config)]);
+    // The day's psi is for sale from today on.
+    let today = c.day_at(t.now() as u32 - 1);
+    assert_eq!(
+        t.said(),
+        vec![
+            (None, config),
+            (
+                None,
+                PsiUi::Carry {
+                    term: DAY_POOL,
+                    since: today
+                }
+            )
+        ]
+    );
     assert_eq!(err0(t.psi(PSI).setBtc(t.btc)), BTC_SET);
+    let mut carry: Vec<Value> = vec![json!({ "term": DAY_POOL, "since": today })];
+    carry.extend(TERMS.map(|term| json!({ "term": term, "since": 0 })));
+    assert_eq!(
+        t.query("query { carry { term since } }")["carry"],
+        json!(carry)
+    );
     assert_eq!(
         t.query("query { config { token btc anchor period day forSale btcRate precision btcPrecision } }")
             ["config"],
@@ -418,6 +441,7 @@ fn a_payment_goes_into_the_pool_of_the_coming_closing_and_stays(
                     paid: 100 * UNIT
                 }
             ),
+            (None, PsiUi::Carry { term: 12, since: 1 }),
             (
                 None,
                 PsiUi::Maturing {
@@ -463,7 +487,7 @@ fn a_payment_goes_into_the_pool_of_the_coming_closing_and_stays(
     assert!(!t
         .said()
         .iter()
-        .any(|(_, event)| matches!(event, PsiUi::Maturing { .. })));
+        .any(|(_, event)| matches!(event, PsiUi::Maturing { .. } | PsiUi::Carry { .. })));
     assert_eq!(t.maturing(12, 12), vec![(12, FOR_SALE, 0)]);
     assert_eq!(
         (t.bid(alice, 0, 12), t.bid(bob, 0, 12)),
@@ -725,6 +749,13 @@ fn a_days_psi_is_divided_as_the_btc_was_paid(chain: psibase::Chain) -> Result<()
             ),
             (
                 None,
+                PsiUi::Carry {
+                    term: DAY_POOL,
+                    since: today + 1
+                }
+            ),
+            (
+                None,
                 PsiUi::Totals {
                     reserves: 0,
                     sold: 0,
@@ -740,6 +771,10 @@ fn a_days_psi_is_divided_as_the_btc_was_paid(chain: psibase::Chain) -> Result<()
         ]
     );
     t.psi(bob).bidBtc(1_000).get()?;
+    assert!(!t
+        .said()
+        .iter()
+        .any(|(_, event)| matches!(event, PsiUi::Carry { .. })));
     assert_eq!((t.held(t.btc, alice), t.balance(t.btc, PSI)), (0, 4_000));
     assert_eq!(err0(t.psi(alice).claimDay(today)), STILL_OPEN);
     assert_eq!(err0(t.psi(carol).claimDay(today)), NOTHING_THERE);
@@ -1009,6 +1044,173 @@ fn what_is_paid_into_psis_balance_is_counted_into_the_reserves(
     Ok(())
 }
 
+/// WHAT NOBODY BOUGHT ROLLS OVER (the owner, 2026-12-19): a pool that took
+/// no payment sold nothing, and what it had for sale is for sale in the
+/// next pool of its term, with that pool's own; a day nobody paid btc in
+/// likewise. The pool that takes a payment sells all of it, and the one
+/// after starts with its own alone.
+///
+/// THE FAULTS THIS CATCHES: an empty pool's bonds lost; what rolled over
+/// counted one closing short or over, or given to another term's pool, or
+/// sold twice (still carried after the pool that sold it); the room, what
+/// is sold and what falls due not counted from what the pool really sells.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn what_a_pool_did_not_sell_is_for_sale_in_the_next(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = started(&chain)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    t.deposit(t.token, alice, 9_000 * UNIT);
+    t.deposit(t.token, bob, 9_000 * UNIT);
+    // Closing 0: the pool of 1 moon sells; the pool of 3 moons takes nothing.
+    t.psi(alice).bid(1, 10 * UNIT).get()?;
+    assert_eq!(t.pool(0, 1).unwrap().bonds, FOR_SALE);
+    // Closing 1 goes by with no payment into either.
+    // Closing 2: the pool of 1 moon sells its own and closing 1's; the pool of 3 moons all three.
+    t.at(t.cal.time_of(1) + 1);
+    t.said();
+    t.psi(alice).bid(3, 30 * UNIT).get()?;
+    assert_eq!(
+        t.said()[..4],
+        [
+            (
+                None,
+                PsiUi::Pool {
+                    closing: 2,
+                    term: 3,
+                    paid: 30 * UNIT,
+                    bonds: 3 * FOR_SALE
+                }
+            ),
+            (
+                Some(vec![alice]),
+                PsiUi::Bid {
+                    account: alice,
+                    closing: 2,
+                    term: 3,
+                    paid: 30 * UNIT
+                }
+            ),
+            (None, PsiUi::Carry { term: 3, since: 3 }),
+            (
+                None,
+                PsiUi::Maturing {
+                    maturity: 5,
+                    sold: 3 * FOR_SALE,
+                    redeemed: 0
+                }
+            ),
+        ]
+    );
+    t.psi(bob).bid(1, 20 * UNIT).get()?;
+    assert_eq!(
+        (t.pool(2, 3).unwrap().bonds, t.pool(2, 1).unwrap().bonds),
+        (3 * FOR_SALE, 2 * FOR_SALE)
+    );
+    // All of it is sold, and all of it falls due at that pool's maturity.
+    assert_eq!(t.totals().sold, FOR_SALE + 3 * FOR_SALE + 2 * FOR_SALE);
+    assert_eq!(
+        t.maturing(0, 9),
+        vec![(1, FOR_SALE, 0), (3, 2 * FOR_SALE, 0), (5, 3 * FOR_SALE, 0)]
+    );
+    // The pool takes one psi for each bond it sells: the room is of all three closings' bonds.
+    assert_eq!(
+        err0(t.psi(bob).bid(3, 3 * FOR_SALE - 30 * UNIT + 1)),
+        NO_ROOM
+    );
+    t.psi(bob).bid(3, 3 * FOR_SALE - 30 * UNIT).get()?;
+    // A later payment into a pool that sold changes nothing of what is carried.
+    assert_eq!(
+        t.query("query { carry { term since } }")["carry"],
+        json!([
+            { "term": DAY_POOL, "since": t.cal.day_at(t.cal.anchor - DAY) },
+            { "term": 1, "since": 3 },
+            { "term": 3, "since": 3 },
+            { "term": 6, "since": 0 },
+            { "term": 12, "since": 0 },
+            { "term": 24, "since": 0 },
+            { "term": 60, "since": 0 },
+            { "term": 120, "since": 0 },
+        ])
+    );
+    // Whoever paid has their share of all the pool sold: alice 30 of 3,000 paid, of 3,000 bonds.
+    t.at(t.cal.time_of(2) + 1);
+    t.psi(alice).claim(2, 3).get()?;
+    let bond = t
+        .chain
+        .open::<_, BondTable>()
+        .get_index_pk()
+        .get(&5)
+        .unwrap()
+        .token;
+    assert_eq!(t.held(bond, alice), 30 * UNIT);
+    // Closing 3: each of the two has its own alone again.
+    t.psi(alice).bid(1, UNIT).get()?;
+    t.psi(alice).bid(3, UNIT).get()?;
+    assert_eq!(
+        (t.pool(3, 1).unwrap().bonds, t.pool(3, 3).unwrap().bonds),
+        (FOR_SALE, FOR_SALE)
+    );
+    // A term nobody ever paid into carries from the first closing: 6 moons at closing 3 sells four.
+    t.psi(alice).bid(6, UNIT).get()?;
+    assert_eq!(t.pool(3, 6).unwrap().bonds, 4 * FOR_SALE);
+
+    // THE DAY'S POOL LIKEWISE: two days nobody paid btc in, and the third sells the psi of all three.
+    t.deposit(t.btc, alice, 400);
+    t.deposit(t.btc, bob, 101);
+    let day = t.cal.day_at(t.now() as u32);
+    let since = t.cal.day_at(t.cal.anchor - DAY);
+    let days = u64::from(day - since) + 1;
+    assert!(days > 2);
+    t.said();
+    t.psi(alice).bidBtc(300).get()?;
+    assert_eq!(
+        t.said()[..3],
+        [
+            (
+                None,
+                PsiUi::Day {
+                    day,
+                    btc: 300,
+                    psi: days * BTC_RATE
+                }
+            ),
+            (
+                Some(vec![alice]),
+                PsiUi::BtcBid {
+                    account: alice,
+                    day,
+                    paid: 300
+                }
+            ),
+            (
+                None,
+                PsiUi::Carry {
+                    term: DAY_POOL,
+                    since: day + 1
+                }
+            ),
+        ]
+    );
+    t.psi(bob).bidBtc(100).get()?;
+    // The next day sells a day's psi alone; alice has three quarters of all that rolled into the day before.
+    t.at((u64::from(day) + 1) * u64::from(DAY));
+    t.psi(bob).bidBtc(1).get()?;
+    assert_eq!(
+        t.chain
+            .open::<_, DayTable>()
+            .get_index_pk()
+            .get(&(day + 1))
+            .unwrap()
+            .psi,
+        BTC_RATE
+    );
+    let before = t.held(t.token, alice);
+    t.psi(alice).claimDay(day).get()?;
+    assert_eq!(t.held(t.token, alice) - before, days * BTC_RATE / 4 * 3);
+    Ok(())
+}
+
 /// A reader of the queries that then hears only the events.
 #[derive(Debug, Default, PartialEq)]
 struct Seen {
@@ -1019,11 +1221,12 @@ struct Seen {
     lines: Vec<Value>,
     bonds: Vec<Value>,
     maturing: Vec<Value>,
+    carry: Vec<Value>,
     bids: Vec<Value>,
     btc_bids: Vec<Value>,
 }
 
-const PUBLIC: &str = "config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } pools(from: 0, to: 11) { closing term paid bonds } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
+const PUBLIC: &str = "config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } pools(from: 0, to: 11) { closing term paid bonds } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted } carry { term since }";
 
 impl Seen {
     fn read(t: &T, user: AccountNumber, first_day: u32) -> Seen {
@@ -1052,6 +1255,7 @@ impl Seen {
             lines: list(&public["lines"]),
             bonds: list(&public["allBonds"]["rows"]),
             maturing: list(&public["maturing"]),
+            carry: list(&public["carry"]),
             bids: list(&mine["data"]["bids"]["rows"]),
             btc_bids: list(&mine["data"]["btcBids"]["rows"]),
         }
@@ -1200,6 +1404,12 @@ impl Seen {
                 json!({ "maturity": maturity, "sold": sold, "redeemed": redeemed }),
                 true,
             ),
+            PsiUi::Carry { term, since } => put(
+                &mut self.carry,
+                &["term"],
+                json!({ "term": term, "since": since }),
+                true,
+            ),
         }
     }
 }
@@ -1267,11 +1477,23 @@ fn a_reader_who_applies_the_events_holds_what_the_queries_answer(
     });
     step("another's claim", &|| t.psi(bob).claim(0, 1).get().unwrap());
     step("claim", &|| t.psi(alice).claim(0, 1).get().unwrap());
+    // Two days on which nobody paid btc in: the third sells the psi of all three.
+    t.at(t.cal.time_of(0) + 1 + 2 * DAY as u64);
+    step(
+        "bidBtc into a day that what nobody bought rolled into",
+        &|| t.psi(bob).bidBtc(50).get().unwrap(),
+    );
     t.at(t.cal.time_of(3));
     step("redeemBonds", &|| {
         t.psi(alice).redeemBonds(1, 100 * UNIT).get().unwrap()
     });
     step("redeem", &|| t.psi(alice).redeem(0, 3).get().unwrap());
+    // (A second after closing 3: closing 4 is open.) The pools of 6 moons took nothing at the
+    // closings 0 to 3: the one at 4 sells all five.
+    step(
+        "bid into a pool that what nobody bought rolled into",
+        &|| t.psi(bob).bid(6, 40 * UNIT).get().unwrap(),
+    );
     step("setLine again", &|| {
         t.psi(PSI).setLine(2, Address::own(alice), 0).get().unwrap()
     });
@@ -1295,14 +1517,26 @@ fn a_reader_who_applies_the_events_holds_what_the_queries_answer(
             && !held.lines.is_empty()
             && !held.bonds.is_empty()
     );
-    // What falls due: the two closings bonds were sold for, and of each what was redeemed.
+    // What falls due: the closings bonds were sold for, and of each what was redeemed.
     assert_eq!(
         held.maturing,
         vec![
             json!({ "maturity": 1, "sold": FOR_SALE, "redeemed": 100 * UNIT }),
             json!({ "maturity": 3, "sold": FOR_SALE, "redeemed": FOR_SALE }),
+            json!({ "maturity": 10, "sold": 5 * FOR_SALE, "redeemed": 0 }),
         ]
     );
+    // What rolled over was in the scenario, of a pool and of a day.
+    assert!(held
+        .pools
+        .contains(&json!({ "closing": 4, "term": 6, "paid": 40 * UNIT, "bonds": 5 * FOR_SALE })));
+    assert!(held
+        .days
+        .contains(&json!({ "day": first_day + 3, "btc": 50, "psi": 3 * BTC_RATE })));
+    assert!(held.carry.contains(&json!({ "term": 6, "since": 5 })));
+    assert!(held
+        .carry
+        .contains(&json!({ "term": DAY_POOL, "since": first_day + 4 })));
     assert!(held.bids.is_empty() && held.btc_bids.is_empty());
     assert_ne!(held.totals["mintedRedeem"], json!(0));
 
@@ -1353,16 +1587,33 @@ fn the_terms_pages_say_what_psi_says_of_psi_and_of_a_bond(
         String::from_utf8(reply.body.into()).unwrap()
     };
 
+    // The text is the package's Markdown said plainly: a heading is a
+    // paragraph of its own, the points are lines with a bullet, and no mark
+    // of the Markdown is left in what a person reads.
+    let unmarked = |shown: &str| {
+        for mark in ["**", "<p>#", "<br>#", "<p>- ", "<br>- "] {
+            assert!(!shown.contains(mark), "{mark}: {shown}");
+        }
+        assert!(!shown.contains("longer than this page shows"), "{shown}");
+    };
     let of_psi = page("/token/psi/terms");
     for words in [
-        "which runs the psi service",
-        "out of its reserves first",
+        "<p>PSI Token Terms</p>",
+        "<p>• Token: psi<br>• Issuer: the account psi, which runs the psi service<br>",
+        "<p>1. About PSI</p>",
         "Every blockchain requires a token for internal accounting",
         "performance bond posted",
+        "<p>3.1 Bond pools</p>",
+        "<br>• A payment cannot be taken back.<br>",
+        "The bonds it had for sale are added to the next pool of the same term.",
+        "Its PSI is added to the next day&#39;s pool.",
+        "out of the issuer&#39;s reserves first",
+        "<p>4. Accepting these terms</p>",
     ] {
         assert!(of_psi.contains(words), "{words}: {of_psi}");
     }
-    assert!(!of_psi.contains("is a bond of psi"), "{of_psi}");
+    assert!(!of_psi.contains("PSI Bond Terms"), "{of_psi}");
+    unmarked(&of_psi);
 
     // By its name and by its number: the same page.
     for path in [
@@ -1371,12 +1622,15 @@ fn the_terms_pages_say_what_psi_says_of_psi_and_of_a_bond(
     ] {
         let of_bond = page(&path);
         for words in [
-            format!("{name} is a bond of psi"),
-            format!("{date} (UTC)"),
-            "paid one psi for each bond".to_string(),
+            "<p>PSI Bond Terms</p>".to_string(),
+            format!("<p>• Token: {name}<br>"),
+            format!("<br>• Matures: {date} (UTC)<br>"),
+            "<p>2. Redemption</p>".to_string(),
+            "is paid one PSI for each bond".to_string(),
         ] {
             assert!(of_bond.contains(&words), "{path} {words}: {of_bond}");
         }
+        unmarked(&of_bond);
         assert!(!of_bond.contains("Every blockchain requires"), "{of_bond}");
         assert!(
             !of_bond.contains("{name}") && !of_bond.contains("{date}"),

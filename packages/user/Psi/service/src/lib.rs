@@ -6,6 +6,9 @@
 //! - `bid`: pays psi into the pool of a term at the coming closing. A
 //!   pool sells a fixed number of bonds for whatever was paid into it; it
 //!   takes at most one psi a bond; nothing paid in is taken back.
+//! - A pool nobody paid into sold nothing, and what it had for sale is
+//!   for sale in the next pool of its kind: a term's bonds at the next
+//!   closing, a day's psi the next day, with that pool's own (`Carry`).
 //! - After the closing a payer's share of the bonds is theirs. It stays
 //!   on this service's books (the payment's row) until they `claim` it as
 //!   tokens of the bond (`bYYMMDD`, issued by this account), or, from the
@@ -294,6 +297,33 @@ pub mod tables {
         pub sold: u64,
         pub redeemed: u64,
     }
+
+    /// WHAT ROLLED OVER, by kind of pool: `since` is the first closing
+    /// whose pool of `term` has not sold (for term 0, the day's btc pool:
+    /// the first such day). The pool at a closing not before it sells
+    /// what that many pools sell, itself included (`psi_core::rolled`).
+    /// Written when the service starts (`setBtc` for the day's), and at a
+    /// pool's first payment, which sells all of it. (No row: the service
+    /// was started before it kept this table, and nothing is carried
+    /// until that kind of pool next takes a payment.)
+    #[table(name = "CarryTable", index = 9)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Carry {
+        #[primary_key]
+        pub term: u8,
+        pub since: u32,
+    }
 }
 
 /// The most a budget line is paid a day: with it, what is due over any
@@ -329,7 +359,8 @@ pub mod service {
     use crate::tables::*;
     use psi_core::ui::PsiUi;
     use psi_core::{
-        bond_name, due, is_term, share, Calendar, HELD, HELD_TERMS, MAX_LINES, MIN_PERIOD,
+        bond_name, due, is_term, rolled, share, Calendar, DAY_POOL, HELD, HELD_TERMS, MAX_LINES,
+        MIN_PERIOD, TERMS,
     };
     use psibase::services::token_types::{Precision, Quantity, TokenName};
     use psibase::services::tokens::{
@@ -397,6 +428,24 @@ pub mod service {
             redeemed: row.redeemed,
         }
         .emit_public();
+    }
+
+    /// What the pool of `term` at `at` (a closing; for [`DAY_POOL`] a
+    /// day) has for sale where it has taken no payment yet: `each`, and
+    /// what rolled over into it from the pools before that sold nothing.
+    fn for_sale(term: u8, at: u32, each: u64) -> u64 {
+        let since = CarryTable::read()
+            .get_index_pk()
+            .get(&term)
+            .map_or(at, |row| row.since);
+        rolled(each, since, at)
+    }
+
+    /// From `since` on the pools of `term` have their amount still for
+    /// sale: stored and said to everybody.
+    fn put_carry(term: u8, since: u32) {
+        CarryTable::new().put(&Carry { term, since }).unwrap();
+        PsiUi::Carry { term, since }.emit_public();
     }
 
     /// The totals, stored and said to everybody.
@@ -561,7 +610,9 @@ pub mod service {
     ///
     /// After: this account takes payments of psi into its balance (what
     /// is paid there is added to the reserves by `count`), and offers the
-    /// row an account holds at it. Emits `Config` (public).
+    /// row an account holds at it. Every term's bonds are for sale from
+    /// the coming closing on. Emits `Config`, then `Carry` for each term
+    /// (public).
     ///
     /// Refused: "psi has been started"; "only psi itself may do this";
     /// "no such token"; "psi is not that token's issuer"; "not a
@@ -589,11 +640,16 @@ pub mod service {
         };
         table.put(&c).unwrap();
         said_config(&c);
+        let first = calendar(&c).closing_at(now());
+        for term in TERMS {
+            put_carry(term, first);
+        }
     }
 
     /// SAYS WHICH TOKEN IS BTC, once: the daily pool takes it from then
     /// on. Only this account. This account accepts the token and offers
-    /// the row an account holds at it. Emits `Config` (public).
+    /// the row an account holds at it. The day's psi is for sale from
+    /// today on. Emits `Config`, then `Carry` (public).
     ///
     /// Refused: "psi has not been started"; "only psi itself may do
     /// this"; "btc has been set"; "no such token" (also psi's own).
@@ -611,6 +667,7 @@ pub mod service {
         c.btc = token;
         ConfigTable::new().put(&c).unwrap();
         said_config(&c);
+        put_carry(DAY_POOL, calendar(&c).day_at(now()));
     }
 
     /// ADDS TO THE RESERVES what was paid into this account's balance of
@@ -634,10 +691,16 @@ pub mod service {
     /// - `amount`: in psi's smallest unit; more than 0, and no more than
     ///   the pool has room for (a pool takes one psi a bond at most).
     ///
+    /// THE POOL SELLS what one pool sells (`forSale`) and what rolled
+    /// over into it: the same again for each closing before it at which
+    /// this term's pool took no payment, back to the last that did. Its
+    /// first payment fixes that number and sells all of it.
+    ///
     /// After: the psi is in the reserves; the pool and the sender's
     /// payment in it are `amount` higher. Emits `Pool` (public), `Bid`
-    /// (to the sender), `Maturing` (public) where it was the pool's first
-    /// payment (its bonds are sold from then), `Totals` (public).
+    /// (to the sender), and where it was the pool's first payment
+    /// `Carry` and `Maturing` (public: nothing is carried past this
+    /// closing, and its bonds are sold from then); `Totals` (public).
     ///
     /// Refused: "psi has not been started"; "no such term"; "amount must
     /// be more than zero"; "the pool has no room for that"; and the token
@@ -651,12 +714,15 @@ pub mod service {
         require(amount > 0, BAD_AMOUNT);
         let closing = calendar(&c).closing_at(now());
         let pools = PoolTable::new();
-        let mut pool = pools.get_index_pk().get(&(closing, term)).unwrap_or(Pool {
-            closing,
-            term,
-            paid: 0,
-            bonds: c.for_sale,
-        });
+        let mut pool = pools
+            .get_index_pk()
+            .get(&(closing, term))
+            .unwrap_or_else(|| Pool {
+                closing,
+                term,
+                paid: 0,
+                bonds: for_sale(term, closing, c.for_sale),
+            });
         require(amount <= pool.bonds - pool.paid, NO_ROOM);
         let maturity = some(closing.checked_add(term as u32), TOO_LARGE);
         mv(c.token, held(sender), own(), amount, "bond pool");
@@ -696,6 +762,8 @@ pub mod service {
         }
         .emit(&[sender]);
         if first {
+            // All that rolled over is sold with it: the next closing's pool has its own alone.
+            put_carry(term, some(closing.checked_add(1), TOO_LARGE));
             add_maturing(maturity, pool.bonds, 0);
         }
         put_totals(&t);
@@ -794,7 +862,13 @@ pub mod service {
     /// PAYS `amount` OF BTC INTO TODAY'S POOL, out of what the sender
     /// holds at psi. It is not taken back.
     ///
-    /// Emits `Day` (public), `BtcBid` (to the sender), `Totals` (public).
+    /// THE DAY SELLS a day's psi (`btcRate`) and what rolled over into
+    /// it: the same again for each day before it on which nobody paid
+    /// in, back to the last on which somebody did. Its first payment
+    /// fixes that amount.
+    ///
+    /// Emits `Day` (public), `BtcBid` (to the sender), `Carry` (public)
+    /// where it was the day's first payment, `Totals` (public).
     ///
     /// Refused: "there is no btc pool yet"; "amount must be more than
     /// zero"; the token service's words where the sender does not hold
@@ -807,12 +881,13 @@ pub mod service {
         require(amount > 0, BAD_AMOUNT);
         let today = calendar(&c).day_at(now());
         let days = DayTable::new();
-        let mut day = days.get_index_pk().get(&today).unwrap_or(Day {
+        let mut day = days.get_index_pk().get(&today).unwrap_or_else(|| Day {
             day: today,
             btc: 0,
-            psi: c.btc_rate,
+            psi: for_sale(DAY_POOL, today, c.btc_rate),
         });
         mv(c.btc, held(sender), own(), amount, "btc pool");
+        let first = day.btc == 0;
         day.btc = plus(day.btc, amount);
         let mut t = totals();
         t.btc = plus(t.btc, amount);
@@ -837,6 +912,9 @@ pub mod service {
             paid: bid.paid,
         }
         .emit(&[sender]);
+        if first {
+            put_carry(DAY_POOL, some(today.checked_add(1), TOO_LARGE));
+        }
         put_totals(&t);
     }
 

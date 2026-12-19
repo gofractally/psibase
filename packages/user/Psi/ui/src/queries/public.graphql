@@ -33,6 +33,7 @@ query ($now: UInt64!) {
             term
             paid
             bonds
+            carried
             price
             yearly
             maturesAt
@@ -42,6 +43,7 @@ query ($now: UInt64!) {
             day
             btc
             psi
+            carried
             price
             endsAt
         }

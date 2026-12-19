@@ -6,22 +6,21 @@
 // and says so where something designed is not built yet. PROPOSED TEXT: it
 // was written with the app, from the owner's decisions, and the owner has
 // not read it. The issuer's own summary, About PSI, is not repeated here: it
-// is on psi's terms page, which the first part links to.
+// is in psi's terms (the Terms section), which the first part links to.
 //
 // A part's body is a list of blocks: a string is a paragraph; { head } a
 // heading inside the part; { list } points; { formula } a rule set apart;
 // { link, to } a link by itself.
 import { amount, lengthOf } from "./format";
-import type { Config } from "./model";
+import { type Config, MOON } from "./model";
 
 export type Block = string | { head: string } | { list: string[] } | { formula: string } | { link: string; to: string };
 export type Part = { id: string; title: string; body: Block[] };
 
-/** Where psi's terms are: the issuer's own words, About PSI among them. */
+/** The token's own terms page, on psi's site: its settings on the chain, with the issuer's text. */
 export const TERMS = "/token/psi/terms";
-
-/** The mean length of the moon's month, in seconds: what a moon is on a network that keeps the real calendar. */
-const MOON = 2551443;
+/** Where psi's terms are on this page: the issuer's own words, About PSI among them. */
+export const TERMS_HERE = "#terms";
 
 export const guide = (config: Config | undefined): Part[] => {
     const bonds = config ? amount(config.forSale, config.precision) : "a fixed number of";
@@ -32,7 +31,7 @@ export const guide = (config: Config | undefined): Part[] => {
         {
             id: "about",
             title: "About PSI",
-            body: ["psi is the network's token. What it is for, how it is given out and what its issuer promises and does not promise are in its terms, with the issuer's own summary, About PSI.", { link: "The terms of psi", to: TERMS }],
+            body: ["psi is the network's token. What it is for, how it is given out and what its issuer promises and does not promise are in its terms, with the issuer's own summary, About PSI.", { link: "The terms of psi", to: TERMS_HERE }],
         },
         {
             id: "auctions",
@@ -41,10 +40,10 @@ export const guide = (config: Config | undefined): Part[] => {
                 "psi sells bonds. A bond is a promise of one psi on a stated day, its maturity. Whoever buys a bond pays less than one psi for it today, and the difference is what they earn for waiting.",
                 { head: "The calendar" },
                 moon,
-                "At every closing seven pools close, one for each term: bonds that mature 1, 3, 6, 12, 24, 60 and 120 moons later. Each pool sells the same number of bonds at every closing.",
+                `At every closing seven pools close, one for each term: bonds that mature 1, 3, 6, 12, 24, 60 and 120 moons later. Every closing puts ${bonds} bonds up for sale in each term.`,
                 { head: "The pool" },
                 "There are no bids and no order book. Until the closing, anyone can pay psi into a term's pool, as often as they like.",
-                `At the closing the pool's ${bonds} bonds are divided among those who paid in, in proportion to what each paid:`,
+                "At the closing the pool's bonds are divided among those who paid in, in proportion to what each paid:",
                 { formula: "your bonds = bonds for sale × (what you paid ÷ all that was paid)" },
                 "So the price of a bond is all that was paid divided by the bonds for sale, and everyone in a pool pays that same price, whenever they paid.",
                 "The price shown before the closing is what it would be if the pool closed at that moment. Every later payment raises it, so the bonds a payment buys can only shrink until the closing.",
@@ -59,7 +58,8 @@ export const guide = (config: Config | undefined): Part[] => {
                         "A pool takes no more than one psi for each bond it sells. At that it is full, and a payment that would pass it is refused. A bond is redeemed for exactly one psi, so nobody should pay more than one psi for it.",
                     ],
                 },
-                "A pool nobody paid into sells nothing.",
+                { head: "What nobody bought" },
+                `A pool nobody paid into sells nothing, and its bonds are not lost: they are for sale in the next pool of the same term, with that closing's own ${bonds}. So a term nobody has bought for three closings sells three closings' bonds at the fourth, to whoever pays in then. The table says what each pool has for sale and how much of it rolled over. The first payment into a pool settles what it sells; the closing after starts again from its own.`,
                 { head: "Where the psi goes" },
                 "The psi paid into a pool goes to psi's reserves. See Reserves.",
             ],
@@ -84,6 +84,7 @@ export const guide = (config: Config | undefined): Part[] => {
                 `${day} During it, anyone can pay btc into the day's pool. When the day ends, the day's psi is divided among those who paid in, in proportion to what each paid, as a bond pool is:`,
                 { formula: "your psi = the day's psi × (btc you paid ÷ all btc paid that day)" },
                 "The pool has no upper limit. A payment cannot be taken back. A pool fills through its day, so the price shown early in the day is far below the price it ends at.",
+                "A day nobody paid btc in sells nothing. Its psi is for sale the next day, with that day's own.",
                 { head: "Coming by btc" },
                 "Move bitcoin in at the Bitcoin app; then in the Wallet accept btc and take it from the bridge's holding into your balance.",
                 { head: "Not built yet" },

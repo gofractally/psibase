@@ -56,6 +56,9 @@ pub struct Node {
     pub bonds: BTreeMap<u32, u32>,
     /// maturity -> (sold, redeemed) of the bonds that mature then.
     pub maturing: BTreeMap<u32, (u64, u64)>,
+    /// What rolled over: term (0: the day's btc pool) -> the first
+    /// closing (day) whose pool of that kind has not sold.
+    pub carry: BTreeMap<u8, u32>,
     /// account -> (closing, term) -> paid.
     pub bids: BTreeMap<String, BTreeMap<(u32, u8), u64>>,
     /// account -> day -> paid.
@@ -114,6 +117,12 @@ pub struct Wallet {
     lives: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
     /// The decimal places of each token.
     pub places: BTreeMap<u32, u8>,
+    /// What it answers an acceptance asked of it (`accept_into`): one of
+    /// `tokens_client_api::accepting`, as `decision` says for a payment;
+    /// `held` where the person accepted the token before.
+    pub accepted_before: bool,
+    /// Every acceptance asked: (tx, token, back).
+    pub acceptances: Vec<tokens::api::args::accept_into>,
 }
 
 mod wallet_schema {
@@ -324,6 +333,13 @@ impl Host {
         host
     }
 
+    /// Somebody else signs in at this app: the same module, another person.
+    pub fn sign_in(&mut self, user: &str) {
+        self.user = user.to_string();
+        broker::login(plugin, user, "psi", "c0ffee");
+        self.serve();
+    }
+
     fn stamp(&self) -> Option<Stamp> {
         Some(Stamp {
             number: self.node.block,
@@ -359,6 +375,12 @@ impl Host {
                 ),
             );
             data.insert("lines".into(), json!(node.lines));
+            let carry: Vec<Value> = node
+                .carry
+                .iter()
+                .map(|(term, since)| json!({ "term": term, "since": since }))
+                .collect();
+            data.insert("carry".into(), json!(carry));
         }
         for (alias, from, to) in ranges(query, "pools") {
             assert!(
@@ -624,6 +646,36 @@ impl Host {
                     Decision::Refuse(why) => (ERROR, psio::to_pssz(why)),
                 };
                 self.wallet.payments.push(a);
+                reply
+            }
+            "accept_into" => {
+                let a: w::accept_into = psio::from_pssz(&envelope.body).unwrap();
+                use tokens::accepting::{ADDED, DECLINED, HELD};
+                let reply = match &self.wallet.decision {
+                    _ if self.wallet.accepted_before => (OK, psio::to_pssz(&HELD.to_string())),
+                    Decision::Approve => {
+                        // The wallet adds ITS OWN action to the transaction the caller opened.
+                        self.txs
+                            .get_mut(&a.tx)
+                            .expect("an open transaction")
+                            .push(Step {
+                                service: "tokens",
+                                method: "accept".into(),
+                                data: psio::to_pssz(&(a.token,)),
+                            });
+                        (OK, psio::to_pssz(&ADDED.to_string()))
+                    }
+                    Decision::Decline => (OK, psio::to_pssz(&DECLINED.to_string())),
+                    Decision::NeedsUser => (
+                        ERROR,
+                        psio::to_pssz(&psibase_client_plugin::failure(
+                            "needs-user",
+                            "tokens tokens-18: hold psi in your balance?",
+                        )),
+                    ),
+                    Decision::Refuse(why) => (ERROR, psio::to_pssz(why)),
+                };
+                self.wallet.acceptances.push(a);
                 reply
             }
             other => panic!("psi's plugin asked the wallet's plugin for {other}"),

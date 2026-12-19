@@ -5,8 +5,8 @@
 //! anywhere else, and nothing repairs it.
 //!
 //! IT IS HELD IN PARTS ([`Part`]), each read whole and each kept current
-//! by the service's events: what psi runs by with its totals and budget
-//! lines; the pools of one closing; one day's btc pool; one maturity's
+//! by the service's events: what psi runs by with its totals, its budget
+//! lines and what rolled over; the pools of one closing; one day's btc pool; one maturity's
 //! bond token; what falls due at a span of closings; the person's own
 //! payments. A query selects parts; a part
 //! that is not held is read from the node, once, and from then on the
@@ -61,7 +61,8 @@ pub const DUE_SPAN: u32 = 128;
 /// A part of the picture: read whole, and kept current by its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
-    /// What psi runs by, its totals and its budget lines.
+    /// What psi runs by, its totals, its budget lines, and from which
+    /// pool on each kind of pool has its amount still for sale.
     Head,
     /// The pools of a closing.
     Closing(u32),
@@ -243,6 +244,10 @@ struct State {
     config: Option<Config>,
     totals: Totals,
     lines: BTreeMap<u8, live::Line>,
+    /// WHAT ROLLED OVER, of `Part::Head`: term (0: the day's btc pool) ->
+    /// the first closing (day) whose pool of that kind has not sold. A
+    /// kind that is not among them carries nothing.
+    carry: BTreeMap<u8, u32>,
     /// (closing, term) -> (paid, bonds).
     pools: BTreeMap<(u32, u8), (u64, u64)>,
     /// day -> (btc, psi).
@@ -258,6 +263,8 @@ struct State {
     mine: Mine,
     /// Why the person's own could not be read, in the service's words.
     mine_failed: Option<String>,
+    /// The wallet said the person has accepted psi (`accepted_by`).
+    accepted: bool,
     said: Said,
     wallet: Wallet,
     issued: Issued,
@@ -315,6 +322,24 @@ pub fn start_again_for_tests() {
 
 // ------------------------------------------------------ what is held, read
 
+/// The wallet said `user` has accepted psi. It is kept while the picture
+/// is still that person's (the answer may come after somebody else signed in).
+pub fn accepted_by(user: &str) {
+    let news = with(|s| {
+        let news = s.user == user && !s.accepted;
+        s.accepted |= news;
+        news
+    });
+    if news {
+        announce();
+    }
+}
+
+/// Whether the person is known to have accepted psi.
+pub fn accepted() -> bool {
+    with(|s| s.accepted)
+}
+
 /// The person the picture is for. Another person's payments and holdings
 /// are other rows: nothing held of one is the next one's.
 pub fn user_is(user: &str) {
@@ -326,6 +351,7 @@ pub fn user_is(user: &str) {
         s.meta.remove(&Part::Mine);
         s.mine = Mine::default();
         s.mine_failed = None;
+        s.accepted = false;
         s.unconfirmed.clear();
         s.wallet = Wallet::default();
         // (The wallet says a token's totals to a signed-in person: who asks matters.)
@@ -349,6 +375,20 @@ pub fn totals() -> Totals {
 
 pub fn lines() -> Vec<live::Line> {
     with(|s| s.lines.values().cloned().collect())
+}
+
+/// WHAT THE POOL OF `term` AT `closing` SELLS WHILE IT HAS TAKEN NO
+/// PAYMENT: what one pool sells, and what rolled over into it from the
+/// closings before at which that term's pool sold nothing (as the service
+/// counts it at the pool's first payment). Of `Part::Head`.
+pub fn for_sale(closing: u32, term: u8) -> u64 {
+    with(|s| s.for_sale(closing, term))
+}
+
+/// The same of the day's btc pool: the psi `day` sells while nobody has
+/// paid in.
+pub fn day_psi(day: u32) -> u64 {
+    with(|s| s.day_psi(day))
 }
 
 /// The pools held of the closings `from` to `to`: (closing, term) -> (paid, bonds).
@@ -514,6 +554,18 @@ pub fn confirm(id: u64, block: Option<Stamp>) {
 }
 
 impl State {
+    fn for_sale(&self, closing: u32, term: u8) -> u64 {
+        let each = self.config.map_or(0, |c| c.for_sale);
+        let since = self.carry.get(&term).copied().unwrap_or(closing);
+        psi_core::rolled(each, since, closing)
+    }
+
+    fn day_psi(&self, day: u32) -> u64 {
+        let each = self.config.map_or(0, |c| c.btc_rate);
+        let since = self.carry.get(&psi_core::DAY_POOL).copied().unwrap_or(day);
+        psi_core::rolled(each, since, day)
+    }
+
     /// Whether what is held of `part` lacks what was applied in `block`:
     /// it is held, and not as of that block or later.
     fn lacks(&self, part: Part, block: u32) -> bool {
@@ -546,7 +598,7 @@ impl State {
             } => {
                 let closing_part = Part::Closing(closing);
                 if self.lacks(closing_part, block) {
-                    let for_sale = self.config.map_or(0, |c| c.for_sale);
+                    let for_sale = self.for_sale(closing, term);
                     self.pools.entry((closing, term)).or_insert((0, for_sale)).0 += amount;
                     self.touch(closing_part, block);
                 }
@@ -581,8 +633,8 @@ impl State {
             Change::BtcBid { day, amount } => {
                 let day_part = Part::Day(day);
                 if self.lacks(day_part, block) {
-                    let rate = self.config.map_or(0, |c| c.btc_rate);
-                    self.days.entry(day).or_insert((0, rate)).0 += amount;
+                    let psi = self.day_psi(day);
+                    self.days.entry(day).or_insert((0, psi)).0 += amount;
                     self.touch(day_part, block);
                 }
                 if self.mine_held() && self.lacks(Part::Mine, block) {
@@ -1008,6 +1060,14 @@ impl State {
                 self.took(part, block);
                 true
             }
+            PsiUi::Carry { term, since } => {
+                if !self.open_to(Part::Head, block) || self.carry.insert(term, since) == Some(since)
+                {
+                    return false;
+                }
+                self.took(Part::Head, block);
+                true
+            }
         }
     }
 }
@@ -1030,7 +1090,7 @@ async fn read_selected() -> Result<()> {
 
 // ------------------------------------------------------- reading the node
 
-const HEAD: &str = " config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
+const HEAD: &str = " config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted } carry { term since }";
 
 /// The runs of consecutive numbers in `numbers` (sorted), each at most `most` long.
 fn runs(numbers: &[u32], most: u32) -> Vec<(u32, u32)> {
@@ -1250,6 +1310,10 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
                     };
                     (line.id, line)
                 })
+                .collect();
+            s.carry = rows(&data["carry"])
+                .iter()
+                .map(|c| (n(&c["term"]) as u8, n(&c["since"]) as u32))
                 .collect();
         }
         for (i, (from, to)) in plan.closings.iter().enumerate() {

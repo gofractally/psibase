@@ -38,6 +38,9 @@ pub const DUE_EVERY: u64 = 15;
 pub struct Pool {
     pub term: u8,
     pub paid: u64,
+    /// The bonds it sells, and how many of them rolled over into it.
+    pub bonds: u64,
+    pub carried: u64,
     pub price: u64,
     /// What a bond earns a year at that price, in hundredths of a percent.
     pub yearly: Option<u64>,
@@ -49,7 +52,9 @@ pub struct Pool {
 pub struct Today {
     pub day: u32,
     pub btc: u64,
+    /// The psi it sells, and how much of it rolled over into it.
     pub psi: u64,
+    pub carried: u64,
     pub price: u64,
     pub ends_at: u64,
 }
@@ -621,6 +626,8 @@ impl Model {
                             .map(|p| Pool {
                                 term: p.term,
                                 paid: p.paid,
+                                bonds: p.bonds,
+                                carried: p.carried,
                                 price: p.price,
                                 yearly: p.yearly,
                                 matures_at: p.matures_at,
@@ -630,6 +637,7 @@ impl Model {
                             day: t.day,
                             btc: t.btc,
                             psi: t.psi,
+                            carried: t.carried,
                             price: t.price,
                             ends_at: t.ends_at,
                         }),
@@ -1180,8 +1188,8 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
         rows.push(row(
             Kind::Dim,
             format!(
-                "   {:<10}{:>20}{:>12}{:>17}{:>20}",
-                "term", "psi paid in", "price", "a year", "yours"
+                "   {:<10}{:>18}{:>20}{:>12}{:>17}{:>20}",
+                "term", "bonds for sale", "psi paid in", "price", "a year", "yours"
             ),
         ));
         for pool in &open.pools {
@@ -1190,8 +1198,9 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 &mut rows,
                 Target::Pool(pool.term),
                 vec![plain(format!(
-                    "{:<10}{:>20}{:>12}{:>17}{:>20}",
+                    "{:<10}{:>18}{:>20}{:>12}{:>17}{:>20}",
                     moons(pool.term),
+                    psi(pool.bonds),
                     psi(pool.paid),
                     match pool.price {
                         0 => "-".to_string(),
@@ -1204,6 +1213,26 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     mine.map(psi).unwrap_or_default()
                 ))],
             );
+        }
+        // (A pool nobody paid into sold nothing: what it had for sale is in the next one of its term.)
+        let carried = open.pools.iter().filter(|pool| pool.carried > 0).count();
+        if carried > 0 {
+            rows.push(row(
+                Kind::Dim,
+                format!(
+                    "   {} more than {} for sale: what earlier closings did not sell rolled over",
+                    match carried {
+                        1 => "1 pool has".to_string(),
+                        n => format!("{n} pools have"),
+                    },
+                    psi(open
+                        .pools
+                        .iter()
+                        .map(|pool| pool.bonds - pool.carried)
+                        .min()
+                        .unwrap_or(0)),
+                ),
+            ));
         }
         if let Some(today) = &open.today {
             let mine = model
@@ -1221,7 +1250,15 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     left(now, today.ends_at)
                 ),
             ));
-            let mut text = format!("{} psi for {} btc paid in", psi(today.psi), btc(today.btc));
+            let mut text = format!(
+                "{} psi{} for {} btc paid in",
+                psi(today.psi),
+                match today.carried {
+                    0 => String::new(),
+                    carried => format!(" ({} rolled over)", psi(carried)),
+                },
+                btc(today.btc)
+            );
             if today.price != 0 {
                 text.push_str(&format!("   {} btc a psi", btc(today.price)));
             }

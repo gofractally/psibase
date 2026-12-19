@@ -46,7 +46,7 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect([totals.reserves, totals.owed, totals.minted]).toEqual([9000000n, 49000000n, 50000n]);
         expect(open && [open.closing, open.closesAt, open.day, open.pools.length, open.today?.endsAt]).toEqual([3, 13000n, 123, 7, 12400n]);
         // (A moon is 1,000 seconds on the played calendar: a quarter of a psi for a psi a moon later is more a year than the plugin says.)
-        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, price: 2500n, yearly: 100000000n, maturesAt: 14000n });
+        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, carried: 0n, price: 2500n, yearly: 100000000n, maturesAt: 14000n });
         expect(open?.pools.map((pool) => pool.yearly)).toEqual([100000000n, null, null, 100000000n, null, 540n, 0n]);
         expect(lines.map((line) => [line.id, line.beneficiary, line.rate])).toEqual([
             [0, "producers", 700000n],

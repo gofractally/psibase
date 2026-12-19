@@ -831,6 +831,59 @@ button.chip.on {
 .prose p {
     margin: 10px 0;
 }
+/* One of the issuer's documents: its title, numbered sections, their parts. */
+.doc {
+    scroll-margin-top: 16px;
+    padding: 8px 0 20px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+    line-height: 1.55;
+}
+.doc h2 {
+    font-size: 22px;
+    margin: 12px 0 8px;
+}
+.doc h3 {
+    font-size: 16px;
+    margin: 24px 0 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+.doc h4 {
+    font-size: 14px;
+    margin: 16px 0 4px;
+}
+.doc ul {
+    padding-left: 20px;
+    margin: 8px 0;
+}
+.doc li {
+    margin: 5px 0;
+}
+/* The facts under a document's title: no bullets, one to a line. */
+.doc h2 + ul {
+    list-style: none;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+.accept {
+    max-width: 72ch;
+    padding: 12px 16px;
+    scroll-margin-top: 16px;
+}
+.accept h2 {
+    margin-top: 4px;
+}
+.accept .status {
+    margin-left: 0;
+    margin-right: 6px;
+}
+/* What rolled over into a pool, under what it has for sale. */
+.rtable .sub.rolled {
+    color: var(--ink);
+}
 
 /* ---- In Home's frame (the dock). The dock's bar is the only bar: it says
    which app this is and who is signed in. So there is no strip across the

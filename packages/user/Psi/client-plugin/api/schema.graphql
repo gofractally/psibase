@@ -28,6 +28,9 @@ type Query {
   for, with its pool of each term, and the btc pool of the day that
   time is in. Null: psi has not been started.
 
+  A pool nobody has paid into yet is said with what it sells as it
+  stands: its own and what rolled over into it (`Pool.carried`).
+
   The answer is of that time whenever it is given, and it changes
   as those pools are paid into. Nothing is read because time passes:
   a view asks again with a later time once its clock has passed
@@ -128,9 +131,15 @@ type Config {
   period: Int!
   "The seconds of a day: day `n` is from `n * day`."
   day: Int!
-  "The bonds each pool sells."
+  """
+  The bonds each pool sells of its own. (What a pool before it did
+  not sell comes on top: `Pool.bonds` says all of it.)
+  """
   forSale: UInt64!
-  "The psi each day's btc pool sells."
+  """
+  The psi each day's btc pool sells of its own. (`Day.psi` says all
+  of it, with what rolled over.)
+  """
   btcRate: UInt64!
   "The decimal places of psi and of every bond."
   precision: Int!
@@ -171,7 +180,7 @@ type Totals {
 
 """
 The pool of one term at one closing: `bonds` are sold for `paid`. From
-the service, but the two times.
+the service, but the two times, the price, the yield and `carried`.
 """
 type Pool {
   closing: Int!
@@ -182,7 +191,11 @@ type Pool {
   not yet confirmed, where there is one.
   """
   paid: UInt64!
-  "The bonds the pool sells."
+  """
+  The bonds the pool sells: its own (`config.forSale`) and what
+  rolled over into it (`carried`). A pool that takes no payment
+  sells nothing, and these are for sale at the next closing.
+  """
   bonds: UInt64!
   """
   What one bond costs as the pool stands, in the smallest unit of
@@ -202,6 +215,13 @@ type Pool {
   (a million percent): more is said as that. Derived.
   """
   yearly: UInt64
+  """
+  Of `bonds`, what rolled over into this pool: the bonds of the
+  closings before it at which this term's pool took no payment,
+  back to the last that did. 0: none. Derived: `bonds` less
+  `config.forSale`.
+  """
+  carried: UInt64!
 }
 
 "A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`."
@@ -212,7 +232,11 @@ type Day {
   there is one.
   """
   btc: UInt64!
-  "The psi the day sells."
+  """
+  The psi the day sells: its own (`config.btcRate`) and what rolled
+  over into it (`carried`). A day nobody pays into sells nothing,
+  and this is for sale the next day.
+  """
   psi: UInt64!
   """
   What one psi costs as the day stands, in the smallest unit of
@@ -222,6 +246,12 @@ type Day {
   price: UInt64!
   "When the day is over, in seconds since 1970. Derived."
   endsAt: UInt64!
+  """
+  Of `psi`, what rolled over into this day: the psi of the days
+  before it on which nobody paid in, back to the last on which
+  somebody did. 0: none. Derived: `psi` less `config.btcRate`.
+  """
+  carried: UInt64!
 }
 
 """
@@ -332,6 +362,14 @@ type Mine {
   first 64 by maturity): one after those is not among `bonds`.
   """
   moreBonds: Boolean!
+  """
+  THE PERSON IS KNOWN TO HAVE ACCEPTED PSI: the wallet said so when
+  it was asked (the plugin's `accept`), since this plugin started.
+  False is "not known", never "has not": the wallet says which
+  tokens a person accepted only to an app the person gave that read,
+  and psi asks for none.
+  """
+  accepted: Boolean!
 }
 
 """

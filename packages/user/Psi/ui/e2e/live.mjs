@@ -210,6 +210,16 @@ await view.evaluate(() => {
     new MutationObserver(note).observe(document.querySelector("main"), { subtree: true, childList: true, attributes: true, characterData: true });
     note();
 });
+// (The moon beside the countdown: how wide its dark part's inner edge is drawn, and what the clock's own moon would be.
+// The sky's phase, 0 at a full moon: of the clock alone. A full moon was at 2026-12-24 01:28 UTC; a month of the moon's
+// is 2,551,443 s.)
+const moonOf = () => view.evaluate(() => {
+    const d = document.querySelector(".moon .moon-dark")?.getAttribute("d") ?? "";
+    const turns = (Date.now() / 1000 - 1798075680) / 2551443, f = turns - Math.floor(turns);
+    return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: document.getElementById("test-calendar")?.textContent ?? "" };
+});
+const moonFirst = await moonOf();
+const forSalePage = words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
 const pageShows = () => view.evaluate(() => ({ mark: window.__probeMark, log: window.__probeLog, now: window.__probeLog.at(-1), standing: document.getElementById("standing").textContent, closes: Number(document.querySelector(".hero [data-left]")?.dataset.left ?? 0), closing: document.querySelector(".hero .eyebrow")?.firstChild?.textContent ?? "" }));
 const shot = async (name) => { if (shots) await picture(path.join(shots, `${name}-${VW}.png`)); };
 await shot("auctions");
@@ -219,14 +229,14 @@ say(`4. THE PAGE in Home (${added}; ${byItself ? "Home then opened psi by itself
 // (How much wider than the window the page is, or a table than the box it is moved along in: neither is wanted.)
 const wide = () => view.evaluate(() => ({ over: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[...document.querySelectorAll(".scroll")].map((box) => box.scrollWidth - box.clientWidth)), width: document.documentElement.clientWidth }));
 // (A section, gone to as a person does: its tab, or the foot's link; then waited for until it is drawn and nothing in it is still "…".)
-const HAS = { history: "h1:has-text('History')", supply: "h1:has-text('Supply')", budget: "h1:has-text('Budget')", how: "#how-auctions", yours: "h1:has-text('Yours')", auctions: ".markets" };
+const HAS = { history: "h1:has-text('History')", supply: "h1:has-text('Supply')", budget: "h1:has-text('Budget')", terms: "#terms-psi", how: "#how-auctions", yours: "h1:has-text('Yours')", auctions: ".markets" };
 const go = async (id) => {
     if (id === "how") await view.locator('#foot a[href="#how"]').click(); else await view.locator(`#tabs a[href="#${id}"]`).click();
     await until(`the section ${id}`, async () => (await view.locator(`#view ${HAS[id]}`).count()) > 0 && !(await view.locator("#view .empty").filter({ hasText: /^…$/ }).count()), 20000);
 };
 const sections = async (label) => {
     const out = [];
-    for (const id of ["history", "supply", "budget", "how", "yours", "auctions"]) {
+    for (const id of ["history", "supply", "budget", "terms", "how", "yours", "auctions"]) {
         await go(id);
         const w = await wide();
         const notice = words(await view.locator("#view .notice").allInnerTexts().then((a) => a.join(" / ")));
@@ -299,6 +309,43 @@ const fallsDueOf = (dump) => words(dump).match(/Falls due: (.*?)(?= Liquid | Whe
 const comingOf = (line) => /to come in all ([\d,.]+)/.exec(line)?.[1] ?? "0.0000";
 const dueLine = fallsDueOf(termA.out.split("----\n")[0]);
 const dueTerm = { matured: /matured ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000", next: /next \S+ \S+ UTC ([\d,.]+)/.exec(dueLine)?.[1] ?? "", coming: /to come in all ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000" };
+// (What the terminal view says the first pool has for sale: the first figure of its row.)
+const moonRowA = termA.out.split("----\n")[0].split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
+const forSaleTerm = words(moonRowA).split("moon ")[1]?.split(" ")[0] ?? "?";
+say(`4b. the first pool has for sale: the page "${forSalePage}", the terminal view "${forSaleTerm}"; the moon: drawn ${moonFirst.rx} (the sky's ${moonFirst.sky.toFixed(2)}, phase ${moonFirst.phase.toFixed(3)}, ${moonFirst.waxing ? "waxing" : "waning"}); "${moonFirst.note}"`);
+
+// 5b. Terms: the two documents, and psi accepted at their foot
+await go("terms");
+const termsShown = await view.evaluate(() => ({ titles: [...document.querySelectorAll("#view article h2")].map((h) => h.textContent.trim()), parts: document.querySelectorAll("#view article h3").length, marks: /\*\*|^#|\{name\}|\{date\}/m.test(document.getElementById("view").innerText), accepted: !!document.getElementById("accepted") }));
+await shot("terms");
+const acceptButton = view.locator("#terms-accept button.primary");
+const accepting = { pressed: false, asked: "", said: "" };
+if (await acceptButton.count()) {
+    await acceptButton.scrollIntoViewIfNeeded();
+    accepting.words = words(await acceptButton.innerText());
+    await acceptButton.click();
+    accepting.pressed = true;
+    // (The Wallet asks once for a token, in its own page; where the account accepted psi before, nobody is asked.)
+    const end = await until("the Wallet's question, or the page's word", async () => {
+        const f = home.frames().find((x) => x.parentFrame() === home.mainFrame() && hostOf(x) === `tokens.${root}` && x.url().includes("/approve.html"));
+        if (f && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) return { f };
+        const said = await view.evaluate(() => (document.getElementById("said").hidden ? "" : document.getElementById("said").textContent));
+        return said ? { said } : undefined;
+    }, 60000);
+    if (end.f) {
+        accepting.asked = `${words(await end.f.locator("#asker").innerText())} ${words(await end.f.locator("#asks").innerText())}`;
+        await shot("accept-asked");
+        await end.f.locator("#approve").click();
+    }
+    accepting.said = await until("the page's word on the acceptance", async () => view.evaluate(() => (document.getElementById("said").hidden ? "" : document.getElementById("said").textContent)), 90000);
+    await until('"Accepted" at the foot of the terms', async () => (await view.locator("#accepted").count()) > 0, 30000).catch(() => {});
+}
+const acceptedShown = words(await view.locator("#accepted").innerText().catch(() => ""));
+await shot("terms-accepted");
+say(`5b. Terms: ${termsShown.titles.join(" / ")} (${termsShown.parts} numbered parts; marks of the source left: ${termsShown.marks ? "YES" : "none"}); ${accepting.pressed ? `"${accepting.words}" pressed; ${accepting.asked ? `the Wallet asked: "${accepting.asked.slice(0, 160)}"` : "the Wallet asked nothing"}; the page said "${accepting.said}"` : termsShown.accepted ? "already shown as accepted" : "NO press offered"}; at the foot: "${acceptedShown}"`);
+await uncovered("after psi was accepted");
+await go("auctions");
+
 say(`5. sections: ${first.map((s) => `${s.id} "${s.head}" (${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px${s.notice ? `; says: ${s.notice}` : ""})`).join("; ")}`);
 say(`   reserves: the page "${reservesPage}", the terminal view "${reservesTerm}"`);
 say(`   history: ${priced.none ? `no chart ("${priced.none}")` : `the chart is about ${priced.term}: ${priced.points} points, the table has that term sold at ${priced.sold} of ${priced.closings} closings; its newest place (${priced.at}) says "${priced.says}", the table's newest row "${priced.newest}"`}`);
@@ -372,7 +419,10 @@ const saidB = /Paid in\./.test(bid.out);
 // (The first dump: the amount typed, and under it what the plugin says it would buy. The last: after "Paid in.".)
 const toldB = words(bid.out.split("----\n")[0].split("\n").find((l) => l.includes("As the pool stands")) ?? "");
 const quotedB = toldB.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
-const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[1] ?? "?";
+// (The pool's row in the terminal: what it has for sale, what was paid in, the price.)
+const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[2] ?? "?";
+// (The moon again, minutes and maybe a closing later, the page never loaded again.)
+const moonLater = await moonOf();
 const seenB = await until("the open page to show the terminal's payment", async () => { const s = await pageShows(); return s.log.some((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS) ? s : undefined; }, 150000, 100);
 const atB = seenB.log.find((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS).at;
 await shot("paid-twice");
@@ -566,7 +616,11 @@ if (process.env.WALK_LATER === "1") {
 
 const checks = [
     ["4 the page is in Home's frame, drawn for the account, its own top bar hidden", inDock.dock === "1" && inDock.chrome.every((d) => d === "none")],
+    [`4 the moon drawn is the sky's, and stays it across the walk (drawn ${moonFirst.rx} then ${moonLater.rx}; the sky's ${moonFirst.sky.toFixed(2)} then ${moonLater.sky.toFixed(2)})`, Math.abs(moonFirst.rx - moonFirst.sky) < 0.05 && Math.abs(moonLater.rx - moonLater.sky) < 0.05 && Math.abs(moonLater.rx - moonFirst.rx) < 0.1],
+    [`4 what the first pool has for sale is the terminal view's (${forSalePage} / ${forSaleTerm})`, !!forSalePage && forSalePage === forSaleTerm],
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
+    [`5 Terms shows the issuer's two documents with their parts, none of the source's marks (${termsShown.titles.join(" / ")})`, termsShown.titles.join("|") === "PSI Token Terms|PSI Bond Terms" && termsShown.parts >= 9 && !termsShown.marks],
+    [`5 psi is accepted at the foot of the terms, and the page says so by the plugin's word ("${accepting.said || "no press"}"; "${acceptedShown}")`, (accepting.pressed ? accepting.said === "psi is accepted." : termsShown.accepted) && acceptedShown === `✓ Accepted @${NAME} has accepted psi.`],
     ["5 nothing is wider than the window", first.every((s) => s.over <= 0)],
     [`5 the page's reserves are the terminal view's (${reservesPage} / ${reservesTerm})`, reservesPage.startsWith(`${reservesTerm} `)],
     [`5 History's chart has a point for each closing at which its term sold, and its newest place says the table's figure (${priced.none ? `none: ${priced.none}` : `${priced.term}: ${priced.points} / ${priced.sold}; "${priced.says}" / "${priced.newest}"`})`, priced.none ? /^(Nobody paid|No closing)/.test(priced.none) : priced.points > 0 && priced.points === priced.sold && (priced.newest === "–" ? priced.says.startsWith("–") : priced.says === `${priced.newest} psi a bond of ${priced.term}`)],

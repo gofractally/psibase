@@ -55,9 +55,11 @@ pub struct Config {
     pub period: u32,
     /// The seconds of a day: day `n` is from `n * day`.
     pub day: u32,
-    /// The bonds each pool sells.
+    /// The bonds each pool sells of its own. (What a pool before it did
+    /// not sell comes on top: `Pool.bonds` says all of it.)
     pub for_sale: u64,
-    /// The psi each day's btc pool sells.
+    /// The psi each day's btc pool sells of its own. (`Day.psi` says all
+    /// of it, with what rolled over.)
     pub btc_rate: u64,
     /// The decimal places of psi and of every bond.
     pub precision: u8,
@@ -98,7 +100,7 @@ pub struct Totals {
 }
 
 /// The pool of one term at one closing: `bonds` are sold for `paid`. From
-/// the service, but the two times.
+/// the service, but the two times, the price, the yield and `carried`.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
@@ -109,7 +111,9 @@ pub struct Pool {
     /// The psi paid in. With the person's own payment that the chain has
     /// not yet confirmed, where there is one.
     pub paid: u64,
-    /// The bonds the pool sells.
+    /// The bonds the pool sells: its own (`config.forSale`) and what
+    /// rolled over into it (`carried`). A pool that takes no payment
+    /// sells nothing, and these are for sale at the next closing.
     pub bonds: u64,
     /// What one bond costs as the pool stands, in the smallest unit of
     /// psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
@@ -125,6 +129,11 @@ pub struct Pool {
     /// nothing was paid in; 0 where the pool is full. At most 100000000
     /// (a million percent): more is said as that. Derived.
     pub yearly: Option<u64>,
+    /// Of `bonds`, what rolled over into this pool: the bonds of the
+    /// closings before it at which this term's pool took no payment,
+    /// back to the last that did. 0: none. Derived: `bonds` less
+    /// `config.forSale`.
+    pub carried: u64,
 }
 
 /// What a payment into an open pool would come to as the pool stands.
@@ -259,7 +268,9 @@ pub struct Day {
     /// The btc paid in. With the person's own unconfirmed payment, where
     /// there is one.
     pub btc: u64,
-    /// The psi the day sells.
+    /// The psi the day sells: its own (`config.btcRate`) and what rolled
+    /// over into it (`carried`). A day nobody pays into sells nothing,
+    /// and this is for sale the next day.
     pub psi: u64,
     /// What one psi costs as the day stands, in the smallest unit of
     /// btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
@@ -267,6 +278,10 @@ pub struct Day {
     pub price: u64,
     /// When the day is over, in seconds since 1970. Derived.
     pub ends_at: u64,
+    /// Of `psi`, what rolled over into this day: the psi of the days
+    /// before it on which nobody paid in, back to the last on which
+    /// somebody did. 0: none. Derived: `psi` less `config.btcRate`.
+    pub carried: u64,
 }
 
 /// A budget line as the service says it: its address is due `carried`
@@ -423,4 +438,10 @@ pub struct Mine {
     /// Psi has made tokens for more bonds than are looked at here (the
     /// first 64 by maturity): one after those is not among `bonds`.
     pub more_bonds: bool,
+    /// THE PERSON IS KNOWN TO HAVE ACCEPTED PSI: the wallet said so when
+    /// it was asked (the plugin's `accept`), since this plugin started.
+    /// False is "not known", never "has not": the wallet says which
+    /// tokens a person accepted only to an app the person gave that read,
+    /// and psi asks for none.
+    pub accepted: bool,
 }

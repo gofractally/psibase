@@ -21,7 +21,7 @@
 // the part of the write-up (guide.ts, the place #how) that says the rest.
 import { type Column, type Position, columnChart, lineChart, ringChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, axisShort, dayIn, dayOf, left, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
+import { amount, axisShort, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
@@ -31,9 +31,12 @@ import { poolsQuery } from "./generated/pools.pql";
 import { publicQuery } from "./generated/public.pql";
 import { quoteQuery } from "./generated/quote.pql";
 import { supplyQuery } from "./generated/supply.pql";
-import { type Block, TERMS, guide } from "./guide";
+import bondTerms from "../../terms/bond.md?raw";
+import psiTerms from "../../terms/psi.md?raw";
+import { type Block, TERMS, TERMS_HERE, guide } from "./guide";
+import { markdown } from "./markdown";
 import { WAITING, watch } from "./live";
-import { type Ask, type Asked, type Config, type PastPool, DONE, DUE_SHOWN, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, phase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
+import { type Ask, type Asked, type Config, type PastPool, DONE, DUE_SHOWN, MOON, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_ACCEPT, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -58,6 +61,7 @@ export const SECTIONS = [
     ["history", "History"],
     ["supply", "Supply"],
     ["budget", "Budget"],
+    ["terms", "Terms"],
 ] as const;
 type SectionId = (typeof SECTIONS)[number][0] | "how";
 /** A place that had another name before. */
@@ -70,6 +74,7 @@ const TAB_ICON: Record<(typeof SECTIONS)[number][0], string> = {
     history: "M4 5v14h16M7 15l4-4 3 3 5-6",
     supply: "M11 5a8 8 0 1 0 8 8h-8zM14 3v7h7a7 7 0 0 0-7-7z",
     budget: "M4 6h16v12H4zM4 10h16M8 14h3M15 14h1",
+    terms: "M6 3h9l3 3v15H6zM9 9h6M9 12h6M9 15h4",
 };
 
 /** The plugin's refusal, as a person can be told it. */
@@ -80,7 +85,7 @@ const wordsOf = (error: unknown): string => {
     return at < 0 ? message : message.slice(at + 2);
 };
 
-/** The moon beside the countdown: full at a closing, dark halfway to the next. */
+/** The moon beside the countdown, as it is in the sky: `fraction` 0 or 1 full, 0.5 new (model.ts, `moonPhase`). */
 const moonIcon = (fraction: number) => {
     const r = 15;
     const root = svg("svg", { viewBox: "-18 -18 36 36", class: "moon", "aria-hidden": "true" });
@@ -166,6 +171,8 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                 return plugin.call("pay_line", { id: ask.id });
             case "take_out":
                 return plugin.call("take_out", { token: ask.token, amount: u64(ask.amount) });
+            case "accept":
+                return plugin.call("accept", {});
         }
     };
     /** One thing at a time: while it is on its way nothing else can be pressed. What it changed is drawn when the plugin answers, not here. */
@@ -262,7 +269,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             h("label", { for: "pay-amount" }, label),
             h("div", { class: "panel-line" }, input, button, h("button", { class: "quiet", onclick: () => ((ui.paying = null), (ui.typed = ""), draw()) }, "Close")),
             note,
-            h("p", { class: "caution" }, "A payment cannot be taken back. ", h("a", { href: TERMS, target: "_blank", rel: "noopener" }, "Paying in accepts the terms"), "."),
+            h("p", { class: "caution" }, "A payment cannot be taken back. ", h("a", { href: TERMS_HERE }, "Paying in accepts the terms"), "."),
         );
     };
     const openPanel = (what: number | "btc") => {
@@ -314,13 +321,15 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const hero = h(
             "section",
             { class: "hero" },
-            moonIcon(phase(open, cfg, m.now)),
+            moonIcon(moonPhase(m.now)),
             h(
                 "div",
                 {},
                 h("p", { class: "eyebrow" }, `Bond pools close · closing ${open.closing}`, info("At every closing seven pools close, one for each term. A bond pays one psi on the day it matures.", "auctions")),
                 h("p", { class: "hero-figure" }, countdown(m.now, open.closesAt)),
                 h("p", { class: "muted" }, `${when(open.closesAt)} UTC`),
+                // (Where a "moon" is not the moon's month, the closings do not follow the moon in the picture.)
+                cfg.period !== MOON && h("p", { class: "muted small", id: "test-calendar" }, `Test calendar: a closing every ${lengthOf(cfg.period)}.`),
             ),
         );
         const row = (pool: (typeof open.pools)[number]) => {
@@ -333,6 +342,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                     "tr",
                     { class: paying ? "open" : "" },
                     h("th", { scope: "row" }, h("strong", {}, moons(pool.term)), h("span", { class: "sub" }, `matures ${maturesOn(pool.maturesAt)}`)),
+                    cell("For sale", psi(pool.bonds), pool.carried > 0n && h("span", { class: "sub rolled" }, `${psi(pool.carried)} rolled over`)),
                     cell(
                         "In the pool",
                         psi(pool.paid),
@@ -345,14 +355,14 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                     h("td", { class: "do" }, h("button", { class: "primary", disabled: !m.user || full || ui.busy, "aria-expanded": String(paying), onclick: () => openPanel(pool.term) }, full ? "Full" : "Pay in")),
                 ),
             ];
-            if (paying) rows.push(h("tr", { class: "panel-row" }, h("td", { colspan: 6 }, payPanel(`psi into the ${moons(pool.term)} pool`, "psi", cfg.precision, (units) => ({ do: "bid", term: pool.term, amount: units })))));
+            if (paying) rows.push(h("tr", { class: "panel-row" }, h("td", { colspan: 7 }, payPanel(`psi into the ${moons(pool.term)} pool`, "psi", cfg.precision, (units) => ({ do: "bid", term: pool.term, amount: units })))));
             return rows;
         };
         const out: Child[] = [
             hero,
             !m.user && h("p", { class: "notice" }, SIGN_IN),
-            head("h2", "This closing's pools", `Pay psi into a term's pool before the closing. Then the pool's ${psi(cfg.forSale)} bonds are divided by what each paid, so everyone in a pool pays the same price. A pool is full at one psi a bond. The yield is what a bond earns a year at the price as it stands.`, "auctions"),
-            h("table", { class: "rtable markets" }, heads(["Term", "In the pool, psi", "Price, psi a bond", "Yield a year", "Yours, psi", ""]), h("tbody", {}, open.pools.map(row))),
+            head("h2", "This closing's pools", `Pay psi into a term's pool before the closing. Then the pool's bonds are divided by what each paid, so everyone in a pool pays the same price. A pool is full at one psi a bond. Every closing adds ${psi(cfg.forSale)} bonds to each term; what nobody bought rolls over into the next pool.`, "auctions"),
+            h("table", { class: "rtable markets" }, heads(["Term", "For sale, bonds", "In the pool, psi", "Price, psi a bond", "Yield a year", "Yours, psi", ""]), h("tbody", {}, open.pools.map(row))),
         ];
         const today = open.today;
         if (today) {
@@ -360,7 +370,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             const bid = mine?.btcBids.find((b) => b.day === today.day);
             const fact = (label: string, value: Child, note?: string) => h("div", { class: "fact" }, h("p", { class: "tile-label" }, label), h("p", { class: "fact-value" }, value), note && h("p", { class: "muted small" }, note));
             out.push(
-                head("h2", "Today's btc pool", `Every day ${psi(today.psi)} psi is sold for btc. When the day ends it is divided among those who paid btc in, by what each paid.`, "btc", { id: "btc-pool" }),
+                head("h2", "Today's btc pool", `Every day ${psi(cfg.btcRate)} psi is put up for sale for btc. When the day ends, the pool's psi is divided among those who paid btc in, by what each paid. A day nobody paid in rolls over into the next.`, "btc", { id: "btc-pool" }),
                 h(
                     "div",
                     { class: `card pool${paying ? " open" : ""}` },
@@ -368,7 +378,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                         "div",
                         { class: "facts-row" },
                         fact("Closes", countdown(m.now, today.endsAt), `${when(today.endsAt)} UTC`),
-                        fact("For sale", `${psi(today.psi)} psi`),
+                        fact("For sale", `${psi(today.psi)} psi`, today.carried > 0n ? `${psi(today.carried)} rolled over` : undefined),
                         fact("In the pool", `${btc(today.btc)} btc`),
                         fact("Price now", today.btc > 0n ? `${btc(today.price)} btc` : none("none yet"), "a psi"),
                     ),
@@ -574,7 +584,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const terms = Array.from(cfg.terms);
         const out: Child[] = [h("h1", {}, "History")];
 
-        out.push(head("h2", "Bond prices, closing by closing", "What one bond of each term cost at each of the last 12 closings, in psi, and what it earns a year at that price. A pool nobody paid into sold nothing.", "auctions"));
+        out.push(head("h2", "Bond prices, closing by closing", "What one bond of each term cost at each of the last 12 closings, in psi, and what it earns a year at that price. A pool nobody paid into sold nothing: its bonds went into the next pool of its term.", "auctions"));
         const past = m.pools.data?.pools;
         const range = closingsShown(open);
         if (!range) out.push(h("p", { class: "empty" }, "No closing yet."));
@@ -856,7 +866,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
 
     // ------------------------------------------------------------------ How psi works: the write-up the "i"s link to
     const block = (b: Block): Child =>
-        typeof b === "string" ? b !== "" && h("p", {}, b) : "head" in b ? h("h3", {}, b.head) : "list" in b ? h("ul", {}, b.list.map((x) => h("li", {}, x))) : "formula" in b ? h("p", { class: "formula" }, b.formula) : h("p", {}, h("a", { href: b.to, target: "_blank", rel: "noopener" }, b.link));
+        typeof b === "string" ? b !== "" && h("p", {}, b) : "head" in b ? h("h3", {}, b.head) : "list" in b ? h("ul", {}, b.list.map((x) => h("li", {}, x))) : "formula" in b ? h("p", { class: "formula" }, b.formula) : h("p", {}, b.to.startsWith("#") ? h("a", { href: b.to }, b.link) : h("a", { href: b.to, target: "_blank", rel: "noopener" }, b.link));
     const how = (): Child[] => {
         const parts = guide(m.pub.data?.config ?? undefined);
         return [
@@ -866,13 +876,37 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         ];
     };
 
+    // ------------------------------------------------------------------ Terms: the issuer's two texts, and accepting psi at their foot
+    /** A bond's terms as they are for every bond: its own name and day are on its own page. */
+    const anyBond = bondTerms.replace("{name}", "bYYMMDD, one token for each day on which bonds mature").replace("{date}", "the day its name says");
+    const terms = (): Child[] => {
+        const accepted = me()?.accepted === true;
+        return [
+            h("h1", {}, "Terms"),
+            h("nav", { class: "guide-nav", "aria-label": "Parts" }, h("a", { href: "#terms/psi" }, "PSI Token Terms"), h("a", { href: "#terms/bond" }, "PSI Bond Terms"), h("a", { href: "#terms/accept" }, "Accept psi")),
+            h("article", { class: "prose doc", id: "terms-psi" }, markdown(psiTerms)),
+            h("article", { class: "prose doc", id: "terms-bond" }, markdown(anyBond)),
+            h(
+                "section",
+                { class: "card accept", id: "terms-accept" },
+                head("h2", "Accept psi", "Accepting is your own action on the chain: it lets psi be paid into your balance. The Wallet asks you once."),
+                !m.user
+                    ? h("p", { class: "notice" }, SIGN_IN_ACCEPT)
+                    : accepted
+                      ? h("p", { id: "accepted" }, h("span", { class: "status good" }, h("span", { class: "tick-mark", "aria-hidden": "true" }, "✓"), " Accepted"), " ", account(m.user), " has accepted psi.")
+                      : [h("p", {}, "Accepting agrees to the terms above."), h("p", {}, press(["Accept psi as ", account(m.user)], { do: "accept" }))],
+            ),
+            h("p", { class: "muted small" }, "The token's settings on the chain, with this text: ", h("a", { href: TERMS, target: "_blank", rel: "noopener" }, "psi's own terms page"), "."),
+        ];
+    };
+
     // ------------------------------------------------------------------ the frame around the sections
     const tabIcon = (id: (typeof SECTIONS)[number][0]) => {
         const root = svg("svg", { viewBox: "0 0 24 24", class: "tab-icon", "aria-hidden": "true" });
         root.append(svg("path", { d: TAB_ICON[id] }));
         return root;
     };
-    const SECTION: Record<SectionId, () => Child[]> = { auctions, yours, history: pastSection, supply, budget, how };
+    const SECTION: Record<SectionId, () => Child[]> = { auctions, yours, history: pastSection, supply, budget, terms, how };
 
     /** What stands in place of a section while psi's own answer is not there. */
     const waiting = (): Child[] | undefined => {
@@ -901,7 +935,8 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         $("standing").replaceChildren(
             ...[answered && !m.pub.followed && h("p", { class: "notice" }, NOT_FOLLOWED), (m.pub.pending || m.mine.pending) && h("p", { class: "muted small", id: "pending" }, "Sent. Not yet confirmed by the chain.")].filter((x): x is HTMLParagraphElement => !!x),
         );
-        const body = now === "how" ? how() : (waiting() ?? SECTION[now]());
+        // (The write-up and the terms are words: they are there whatever psi's own answer is.)
+        const body = now === "how" ? how() : now === "terms" ? terms() : (waiting() ?? SECTION[now]());
         const nodes: (Node | string)[] = [];
         const flat = (children: Child[]) => {
             for (const child of children) {
@@ -922,7 +957,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     /** A section starts at its top, wherever the one before was scrolled to; a part of the write-up starts at that part. */
     const settle = () => {
         const { id, part } = place();
-        const at = id === "how" && part ? doc.getElementById(`how-${part}`) : null;
+        const at = (id === "how" || id === "terms") && part ? doc.getElementById(`${id}-${part}`) : null;
         if (at) at.scrollIntoView();
         else win.scrollTo(0, 0);
     };

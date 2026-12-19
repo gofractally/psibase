@@ -2,6 +2,14 @@
 //! (`/token/<name>/terms`, drawn by `tokens_terms`): psi's own, and a
 //! bond's.
 //!
+//! THE TEXTS ARE THE PACKAGE'S `terms/psi.md` AND `terms/bond.md`. They
+//! are written in four forms of Markdown and no other: a heading (`#`,
+//! `##`, `###`), a paragraph on one line, a point (`- `) and `**bold**`.
+//! The terms page shows an issuer's text as plain paragraphs ("nothing in
+//! it is markup"), so it is given [`plain`] here; psi's own page draws the
+//! same two files with their forms (`ui/src/markdown.ts`, its Terms
+//! section).
+//!
 //! The page takes that text from a file of the issuer's site in `sites`
 //! (`/token/terms.txt`, `/token/<number>/terms.txt`). psi's site is kept in
 //! Files, and what psi says of its tokens belongs to this package and
@@ -14,16 +22,46 @@ use psibase::services::tokens::TokenRow;
 use psibase::AccountNumber;
 use tokens_terms::{Chain, Name, TEXT_PATH};
 
-/// What psi says of psi. Its first two paragraphs are what the service
-/// does; the rest is the issuer's own summary, About PSI.
-pub const PSI_TEXT: &str = include_str!("../../terms/psi.txt");
-/// What psi says of a bond, with `{name}` and `{date}` to fill in.
-pub const BOND_TEXT: &str = include_str!("../../terms/bond.txt");
+/// What psi says of psi, as Markdown. Its section 1 is the issuer's own
+/// summary, About PSI; the rest is what the service does.
+pub const PSI_MD: &str = include_str!("../../terms/psi.md");
+/// What psi says of a bond, as Markdown, with `{name}` and `{date}` to fill in.
+pub const BOND_MD: &str = include_str!("../../terms/bond.md");
+
+/// A terms file as the plain text the terms page shows
+/// (`tokens_terms::paragraphs`: a blank line ends a paragraph, a line
+/// break stays one). A heading is a paragraph of its own, a point a line
+/// that starts with a bullet, bold its words alone.
+pub fn plain(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    for line in markdown.lines() {
+        let line = line.trim_end();
+        if let Some(heading) = line.strip_prefix('#') {
+            out.push_str(heading.trim_start_matches('#').trim_start());
+        } else if let Some(point) = line.strip_prefix("- ") {
+            out.push_str("• ");
+            out.push_str(point);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.replace("**", "")
+}
+
+/// What psi says of psi.
+pub fn psi_text() -> String {
+    plain(PSI_MD)
+}
 
 /// What psi says of the bond named `name`; None: not a bond's name.
 pub fn bond_text(name: &str) -> Option<String> {
     let date = psi_core::bond_date(name)?;
-    Some(BOND_TEXT.replace("{name}", name).replace("{date}", &date))
+    Some(
+        plain(BOND_MD)
+            .replace("{name}", name)
+            .replace("{date}", &date),
+    )
 }
 
 /// The chain as `tokens_terms` asks it, with psi's own text for psi's
@@ -48,7 +86,7 @@ impl<C: Chain> Chain for Issuer<C> {
             return self.0.site_text(site, path);
         }
         if path == TEXT_PATH {
-            return Some(PSI_TEXT.to_string());
+            return Some(psi_text());
         }
         // One token's own text (`tokens_terms::text_path`): a bond has
         // one, by its name. Every other token of psi's has psi's text.

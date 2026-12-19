@@ -15,6 +15,9 @@
 //! wallet said it (`needs-user`, naming the wallet's request), and the
 //! view asks again when the person has decided.
 //!
+//! ACCEPTING PSI (`accept`) is the person's own action too, and the
+//! wallet's to ask about: the wallet adds it, or says it was done before.
+//!
 //! Every method is for psi's own view and nobody else.
 
 use psibase_client_plugin::interface;
@@ -81,5 +84,11 @@ interface! {
         /// into their own balance: the person's own transfer, asked of
         /// the wallet. The transaction's id.
         fn take_out(token: u32, amount: u64) -> String;
+        /// THE PERSON ACCEPTS PSI, at the foot of its terms: their own
+        /// `tokens.accept` of the token, asked of the wallet (its
+        /// `accept_into`), which asks the person once for a token. The
+        /// transaction's id; empty where the person had accepted psi
+        /// already, and nothing was sent. `me.accepted` says so from then on.
+        fn accept() -> String;
     }
 }
