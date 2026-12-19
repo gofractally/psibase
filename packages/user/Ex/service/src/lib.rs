@@ -426,6 +426,17 @@ pub mod service {
         EnterResult { shares: o.shares, sold: pair(o.sold), bought: pair(o.bought), fee: o.fee, paidIn: pair(o.paid_in), returned: pair(o.returned), levels: o.levels }
     }
 
+    /// Rule 4b, A READ. What of the market's other token goes with
+    /// `amount` of `token` (its base or its quote) in the pool's own
+    /// proportion: the least amount with which `amount` is not in excess,
+    /// `ceil(amount * other row / token row)` on the pool's rows, fee pot
+    /// included. `enterPool` with the two, in the market's order, converts
+    /// nothing. No row is written; no transfer and no event is sent.
+    #[action]
+    fn inProportion(market: u32, token: u32, amount: u64) -> u64 {
+        done(rules::in_proportion(&mut OnChain::new(), market, token, amount))
+    }
+
     /// Rule 5. Sells `shares` of the pool, paid at once.
     #[action]
     fn exitPool(market: u32, shares: u64, atLeast: Pair) {

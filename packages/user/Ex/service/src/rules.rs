@@ -24,6 +24,7 @@ pub const TOO_SMALL: &str = "order too small";
 pub const CROSS: &str = "would cross";
 pub const NOTHING: &str = "nothing done";
 pub const NO_MARKET: &str = "no market";
+pub const NOT_ITS_TOKEN: &str = "not this market's token";
 pub const MARGIN: &str = "margin not open";
 
 /// The kinds of `ex`'s rows in the token service, and their terms.
@@ -1129,7 +1130,7 @@ impl<'a, W: World> Act<'a, W> {
         let mut last_level: Option<Price> = None;
         let mut deliveries: Vec<(u32, u64)> = Vec::new();
         let (mut levels, mut passed) = (0u32, 0u32);
-        let rows = |p: &PoolRow| (p.x as u128 + p.fx as u128, p.y as u128 + p.fy as u128);
+        let rows = pool_totals;
         let (rx, ry) = rows(&self.p);
         let selling = match math::cmp_mul(a, ry, b, rx) {
             Ordering::Greater => Some(true),
@@ -1429,6 +1430,44 @@ pub fn enter_pool<W: World>(w: &mut W, market: u32, base: u64, quote: u64, at_le
     let out = act.enter(base, quote, at_least)?;
     act.done()?;
     Ok(out)
+}
+
+/// THE POOL'S PROPORTION is that of its ROWS: reserve plus fee pot of each
+/// token, `(RX, RY)` (rule 4, TS A1). The one measure of rule 4's
+/// conversion and of rule 4b.
+pub fn pool_totals(p: &PoolRow) -> (u128, u128) {
+    (p.x as u128 + p.fx as u128, p.y as u128 + p.fy as u128)
+}
+
+/// Rule 4b on the two rows it is answered from: the LEAST amount of the
+/// market's other token with which `amount` of `token` is not in excess by
+/// rule 4's own first test, `amount * R_other <= answer * R_token`:
+/// `ceil(amount * R_other / R_token)`. Entered together the two make no
+/// conversion leg: they are in proportion, or the other token is over by
+/// less than one atom, and rule 4 converts whole atoms and never past the
+/// proportion.
+pub fn proportion(m: &MarketRow, p: &PoolRow, token: u32, amount: u64) -> R<u64> {
+    let (rx, ry) = pool_totals(p);
+    let (of_token, of_other) = if token == m.base {
+        (rx, ry)
+    } else if token == m.quote {
+        (ry, rx)
+    } else {
+        return Err(NOT_ITS_TOKEN);
+    };
+    if amount == 0 {
+        return Err("zero amount");
+    }
+    math::mul_div_ceil(amount as u128, of_other, of_token).and_then(math::narrow).ok_or(OVERFLOW)
+}
+
+/// Rule 4b, A READ: the market's row and its pool's row, each by its key,
+/// and nothing else. No row is written, no transfer and no event sent,
+/// nothing is handed to the index; the sender and the time are not asked.
+pub fn in_proportion<W: World>(w: &mut W, market: u32, token: u32, amount: u64) -> R<u64> {
+    let m = w.market(market).ok_or(NO_MARKET)?;
+    let p = w.pool(market).ok_or(NO_MARKET)?;
+    proportion(&m, &p, token, amount)
 }
 
 /// Rule 5.

@@ -135,6 +135,19 @@ pub fn mul_div(a: u128, b: u128, d: u128) -> Option<u128> {
     }
 }
 
+/// `ceil(a * b / d)` over the whole 256-bit product; nothing when it does
+/// not fit 128 bits (or `d` is 0).
+pub fn mul_div_ceil(a: u128, b: u128, d: u128) -> Option<u128> {
+    let (hi, lo) = mul_wide(a, b);
+    let q = div_wide(hi, lo, d)?;
+    // Exact when the quotient times the divisor is the product again.
+    if mul_wide(q, d) == (hi, lo) {
+        Some(q)
+    } else {
+        q.checked_add(1)
+    }
+}
+
 /// `ceil(a * b / d)` of three amounts.
 pub fn mul_div_ceil64(a: u64, b: u64, d: u64) -> u128 {
     let p = a as u128 * b as u128;
@@ -490,6 +503,35 @@ mod tests {
         assert_eq!(px_of_grid(Price { m: M_MAX, x: X_MAX }), px(1023 << 22, 42));
         // A pool at a grid price says that price.
         assert_eq!(px_of_pool(8, 801), px_of_grid(Price { m: 801, x: -3 }));
+    }
+
+    /// `ceil(a * b / d)` where the product needs more than 128 bits, by
+    /// hand: exact divisions stay, anything over goes up by one, and a
+    /// quotient beyond 128 bits is nothing.
+    #[test]
+    fn a_wide_product_divided_and_rounded_up() {
+        assert_eq!(mul_div_ceil(6, 7, 3), Some(14));
+        assert_eq!(mul_div_ceil(6, 7, 4), Some(11));
+        assert_eq!(mul_div_ceil(1, 1, u128::MAX), Some(1));
+        assert_eq!(mul_div_ceil(0, 5, 9), Some(0));
+        // (2^127 * 6) / 4 = 3 * 2^126, exact, though the product is 2^129.6.
+        assert_eq!(mul_div_ceil(1 << 127, 6, 4), Some(3 << 126));
+        // 2^127 * 6 / 5 = 204169420152563078078024764459060926873.6.
+        assert_eq!(mul_div_ceil(1 << 127, 6, 5), Some(204_169_420_152_563_078_078_024_764_459_060_926_874));
+        // (2^64 - 1)^2 by itself, exact; by 2^64 it is 2^64 - 2 and 1 over.
+        let m = u64::MAX as u128;
+        assert_eq!(mul_div_ceil(m, m, m), Some(m));
+        assert_eq!(mul_div_ceil(m, m, m + 1), Some(m));
+        // Beyond 128 bits; and no division by nothing.
+        assert_eq!(mul_div_ceil(u128::MAX, 2, 1), None);
+        assert_eq!(mul_div_ceil(u128::MAX, u128::MAX, u128::MAX - 1), None);
+        assert_eq!(mul_div_ceil(5, 5, 0), None);
+        // The quotient 2^128 - 1, exact; and with something over, where one
+        // more does not fit: (2^128 - 2) * (2^127 + 1) is (2^128 - 1) * 2^127
+        // and 2^127 - 2.
+        assert_eq!(mul_div_ceil(u128::MAX, 3, 3), Some(u128::MAX));
+        assert_eq!(mul_div_ceil(u128::MAX - 1, 4, 4), Some(u128::MAX - 1));
+        assert_eq!(mul_div_ceil(u128::MAX - 1, (1 << 127) + 1, 1 << 127), None);
     }
 
     #[test]

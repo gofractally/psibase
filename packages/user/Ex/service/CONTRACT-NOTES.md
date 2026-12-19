@@ -436,6 +436,37 @@ in 8kb circular buffer in a single row in the DB".
   thread by another service is refused ("not ex"). The second is not tested: it needs another
   service that emits.
 
+## Rule 4b: the read `inProportion` (2026-12-19)
+
+The rule, why its number and its one new text (`not this market's token`) are this tree's, and
+why "the least amount that makes no leg" is not the rule: `model/CONTRACT-NOTES.md`, "Rule 4b".
+What the service adds to that:
+
+- `rules::in_proportion` asks its world for the market's row and for its pool's row, each by
+  its primary key, in that order, and for nothing else: not the sender, not the time, not the
+  token service, not the book. `rules::proportion` is the arithmetic on the two rows:
+  `math::mul_div_ceil` (the product in 256 bits, the quotient rounded up, none when it passes a
+  u128) and `math::narrow`. The refusals in their order: `no market`, `not this market's
+  token`, `zero amount`, `overflow`.
+- ONE MEASURE: `rules::pool_totals` (reserve plus fee pot of each token) is what rule 4's
+  conversion tests the entrant's proportion against and what the read divides by. A read that
+  measured anything else would answer an amount that rule 4 converts.
+- The answer is from `ex`'s OWN figures, which I1 holds equal to the token service's pool row.
+  The chain tests take "least" from the token service's rows by their own arithmetic.
+- No dry run of it in the query service, and neither the client plugin, the page nor the
+  terminal view names it: they name what a person does, and a person types both amounts.
+- Tests (`tests/src/proportion.rs`): a world that writes down what it is asked (the two reads,
+  no write, no transfer, no event, for every answer and refusal); the service against the model
+  over 1,500 pools of any size; the real `enterPool` on a chain over three markets of very
+  different atoms; and an account WITH A SERVICE'S CODE that opens, pays in, asks and enters in
+  one transaction. The four `proportion-` vectors are played by the driver, which also holds
+  that the chain's picture after an accepted read is the one before it.
+- WHAT THAT LAST TEST IS NOT: the account is the sender of a pushed transaction, not code that
+  calls `ex` from an action of its own. A pushed transaction's arguments are fixed before it
+  runs, so the second amount is the answer of a read made just before, and the read inside the
+  transaction is held to answer the same. Code calling from inside its own action needs a test
+  service: a crate, a lock file entry and a build step outside what this package has.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

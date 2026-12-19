@@ -257,6 +257,27 @@ impl Bench {
         self.done(r.trace, result)
     }
 
+    /// Rule 4b, the read: its answer, and like any action what `ex` sent
+    /// and said in it (nothing).
+    pub fn in_proportion(&mut self, sender: AccountNumber, market: u32, token: u32, amount: u64) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).inProportion(market, token, amount);
+        let result = r.get().map(|other| json!(other)).unwrap_or(Value::Null);
+        self.done(r.trace, result)
+    }
+
+    /// ONE transaction of several actions: the transfers `ex` sent and the
+    /// events it emitted over all of them, and what each action returned,
+    /// packed, in the actions' order.
+    pub fn push_all(&mut self, actions: Vec<Action>) -> (Done, Vec<Vec<u8>>) {
+        let mut trx = Transaction { tapos: Default::default(), actions, claims: vec![] };
+        self.chain.fill_tapos(&mut trx, 2);
+        let trace = self.chain.push(&SignedTransaction { transaction: psio::pssz::Nested::new(&trx).unwrap(), proofs: Default::default(), subjectiveData: None });
+        let returned = trace.action_traces.last().filter(|root| !root.raw_retval.is_empty()).map(|root| psio::from_pssz::<Vec<Vec<u8>>>(&root.raw_retval).expect("the actions' results")).unwrap_or_default();
+        // A push by hand starts no block after it, and events are read of finished blocks.
+        self.chain.start_block();
+        (self.done(trace, Value::Null), returned)
+    }
+
     pub fn exit_pool(&mut self, sender: AccountNumber, market: u32, shares: u64, at_least: Pair) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).exitPool(market, shares, at_least);
         self.done(r.trace, Value::Null)

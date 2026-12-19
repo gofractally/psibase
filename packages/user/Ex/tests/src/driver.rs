@@ -70,7 +70,7 @@ const SHIFT: u32 = 1_000_000_000;
 pub(super) const TEXTS: &[&str] = &[
     "no market", "no token", "no order", "not owner", "same token", "token not listable", "bad fee", "market exists", "token frozen", "pool too small",
     "margin not open", "bad side", "bad kind", "bad price", "zero amount", "order too small", "would cross", "insufficient funds", "insufficient shares",
-    "too few shares", "too little", "filled too little", "nothing done", "overflow", "bad number", "fault: paid", "fault: due",
+    "too few shares", "too little", "filled too little", "nothing done", "overflow", "bad number", "fault: paid", "fault: due", "not this market's token",
 ];
 
 struct Run {
@@ -106,6 +106,7 @@ impl Run {
                 b.create_market(sender, base, quote, arg(args, "baseAmount"), arg(args, "quoteAmount"), arg(args, "feePpm") as u32)
             }
             "enterPool" => b.enter_pool(sender, arg(args, "market") as u32, arg(args, "base"), arg(args, "quote"), arg(args, "atLeast")),
+            "inProportion" => b.in_proportion(sender, arg(args, "market") as u32, tk("token"), arg(args, "amount")),
             "exitPool" => b.exit_pool(sender, arg(args, "market") as u32, arg(args, "shares"), Pair { base: arg(&args["atLeast"], "base"), quote: arg(&args["atLeast"], "quote") }),
             "placeLimit" => {
                 let o = args.get("order").unwrap_or(args);
@@ -245,7 +246,8 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
         clock = time;
         // What a refused step must leave as it was (read only where the
         // vector expects a refusal: any other refusal fails the vector).
-        let before = expect["refused"].is_string().then(|| run.b.picture());
+        // Rule 4b is a read: answered or refused, it leaves everything.
+        let before = (expect["refused"].is_string() || action == "inProportion").then(|| run.b.picture());
         let block_time = (SHIFT + time as u32).max(run.b.now() + 1);
         run.b.chain.start_block_at(BlockTime::from_ticks(block_time));
         let block = run.b.block();
@@ -265,6 +267,9 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             (Some(want), None) => return Err(at(&format!("succeeded, expected the refusal `{want}`"))),
             (None, Some(got)) => return Err(at(&format!("refused `{got}`, expected to succeed"))),
             (None, None) => {}
+        }
+        if action == "inProportion" && Some(run.b.picture()) != before {
+            return Err(at("a read changed something"));
         }
         if action == "createMarket" {
             // The market's share token: the vector's number of it is in
