@@ -1451,6 +1451,36 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT (the person's): the app at `appOrigin`, another
+    // app than the calling page's, is logged out as `hostSignOut` logs the calling page's out (the same plugin
+    // call: the account's token for the app retired at the node, the app's host told to drop its session cookie,
+    // the record of who the app is entered as removed), IF THE KEY STORE SAYS IT IS ENTERED AS `account`, AND
+    // ONLY THEN. An app the key store has entered as another account is that account's: it is not touched, and
+    // the caller is told whose it is. Nothing is taken up first (`seedFromVault`): a sign-in this frame's store
+    // never heard of has no token here to retire. `appOrigin` and `account` are the caller's to establish (the
+    // origin of an app of this network, made by this frame; the account that is leaving, by the key store's own
+    // word or the sign-in pages' record): neither is ever a page's word. A failure of any part rejects.
+    /** Logs the app at `appOrigin` out if the key store has it entered as `account`. Answers who it was entered as; nobody: undefined. */
+    hostSignOutAs(appOrigin: string, account: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(appOrigin);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                const was = typeof user === "string" && user ? user : undefined;
+                if (was === account) this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.

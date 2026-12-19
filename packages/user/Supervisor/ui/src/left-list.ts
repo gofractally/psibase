@@ -99,3 +99,62 @@ export const takeSignedOut = (): string[] => {
     if (accounts.length) writeOut([]);
     return accounts;
 };
+
+// WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for
+// an app (sign-in/main.ts `start`). Each app that was left is left in the record. Each account that signed out of
+// the dock stays listed, marked as signed out; AND EVERY APP THE RECORD SAYS IS ENTERED AS IT IS LEFT TOO: the
+// dock's sign-out is the person's (host/sign-out.ts), and the frame that did it, kept apart from this record, could
+// not know which apps those are. An app entered as another account is not touched. Answers the apps whose sessions
+// the page then ends (its key store's part and the host's cookie), each once: those noted, then those found so.
+export type TakeUpDoors = {
+    /** The apps the sign-in pages' record says are entered as `account` (sign-in/device.ts `appsEnteredAs`). */
+    entered(account: string): string[];
+    /** The record says the visitor left `app` (sign-in/device.ts `rememberChoice`). */
+    leave(app: string): void;
+    /** The record marks `account` as signed out (sign-in/device.ts `markSignedOut`). */
+    mark(account: string): void;
+};
+
+export const takeUpLeft = (doors: TakeUpDoors): string[] => {
+    const apps = takeLeft();
+    for (const app of apps) doors.leave(app);
+    for (const account of takeSignedOut()) {
+        for (const app of doors.entered(account)) {
+            if (!APP.test(app)) continue;
+            doors.leave(app);
+            if (!apps.includes(app)) apps.push(app);
+        }
+        doors.mark(account);
+    }
+    return apps;
+};
+
+// AND THEN, once the page's plugins can be called, THE SESSION OF EACH IS ENDED FROM THE PAGE'S SIDE (`endLeft`):
+// the page's key store's part where it can be called at all (a page with no session of its own calls no plugin),
+// and the app's host told to drop its session cookie WHATEVER THE KEY STORE KNEW: the session of an app the dock's
+// sign-out left for this page, or could not end itself, may be one this page's key store never heard of. Each is
+// tried, whatever came of the one before. ONE WHOSE HOST KEPT ITS SESSION IS NOTED AGAIN, and so is tried by the
+// next sign-in page: it is not dropped from the list with a line in the console. (The record says it was left all
+// the same: nothing enters it by itself in the meantime.)
+export type EndLeftDoors = {
+    /** The page's key store's part for `app` (sign-in/device.ts `logoutFor`). Not given: the plugins cannot be called here. */
+    logout?: (app: string) => Promise<unknown>;
+    /** The app's host is told to drop its session cookie (host/sign-out.ts `dropHostSession`). Rejects if it kept it. */
+    drop(app: string): Promise<void>;
+};
+
+/** Ends the session of each of `apps`. Answers those whose host kept its session, which are noted again. */
+export const endLeft = async (apps: string[], doors: EndLeftDoors): Promise<string[]> => {
+    const standing: string[] = [];
+    for (const app of apps) {
+        if (doors.logout) await doors.logout(app).catch((e) => console.warn(e));
+        try {
+            await doors.drop(app);
+        } catch (e) {
+            console.warn(`sign-in: the session at the app ${app} was not ended:`, e);
+            standing.push(app);
+        }
+    }
+    for (const app of standing) noteLeft(app);
+    return standing;
+};

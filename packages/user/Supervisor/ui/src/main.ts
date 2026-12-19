@@ -139,9 +139,10 @@ callHandlers.push({
                     // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done.
                     seal: (op, account, app, name, data) => vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
+                    // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
                     signOut: async (origin) => {
-                        const [{ browserDoors, endSession, notes, signOutOf, vaultLeft }, { noteLeft, noteSignedOut }, { forgetArrival }] = await Promise.all([import("./host/sign-out"), import("./left-list"), import("./arrived-list")]);
-                        return signOutOf(origin, browserDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => vaultLeft(app, (request) => vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival));
+                        const [{ browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft }, { noteLeft, noteSignedOut }, { forgetArrival }] = await Promise.all([import("./host/sign-out"), import("./left-list"), import("./arrived-list")]);
+                        return signOutOf(origin, browserDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => endSessionAs(app, account, supervisor as Supervisor), (app, account) => vaultLeft(app, (request) => vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival));
                     },
                 },
                 chainIdPromise,
