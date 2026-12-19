@@ -316,6 +316,7 @@ fn psi_is_started_once_and_by_psi_alone(chain: psibase::Chain) -> Result<(), psi
         for_sale: FOR_SALE,
         btc_rate: BTC_RATE,
         precision: 4,
+        btc_precision: 0,
     };
     assert_eq!(t.said(), vec![(None, config)]);
     assert_eq!(
@@ -341,13 +342,14 @@ fn psi_is_started_once_and_by_psi_alone(chain: psibase::Chain) -> Result<(), psi
         for_sale: FOR_SALE,
         btc_rate: BTC_RATE,
         precision: 4,
+        btc_precision: 8,
     };
     assert_eq!(t.said(), vec![(None, config)]);
     assert_eq!(err0(t.psi(PSI).setBtc(t.btc)), BTC_SET);
     assert_eq!(
-        t.query("query { config { token btc anchor period day forSale btcRate precision } }")
-            ["config"]["precision"],
-        json!(4)
+        t.query("query { config { token btc anchor period day forSale btcRate precision btcPrecision } }")
+            ["config"],
+        json!({ "token": t.token, "btc": t.btc, "anchor": c.anchor, "period": c.period, "day": c.day, "forSale": FOR_SALE, "btcRate": BTC_RATE, "precision": 4, "btcPrecision": 8 })
     );
     Ok(())
 }
@@ -944,7 +946,7 @@ struct Seen {
     btc_bids: Vec<Value>,
 }
 
-const PUBLIC: &str = "config { token btc anchor period day forSale btcRate precision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } pools(from: 0, to: 11) { closing term paid bonds } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
+const PUBLIC: &str = "config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } pools(from: 0, to: 11) { closing term paid bonds } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
 
 impl Seen {
     fn read(t: &T, user: AccountNumber, first_day: u32) -> Seen {
@@ -993,8 +995,9 @@ impl Seen {
                 for_sale,
                 btc_rate,
                 precision,
+                btc_precision,
             } => {
-                self.config = json!({ "token": token, "btc": btc, "anchor": anchor, "period": period, "day": day, "forSale": for_sale, "btcRate": btc_rate, "precision": precision })
+                self.config = json!({ "token": token, "btc": btc, "anchor": anchor, "period": period, "day": day, "forSale": for_sale, "btcRate": btc_rate, "precision": precision, "btcPrecision": btc_precision })
             }
             PsiUi::Totals {
                 reserves,

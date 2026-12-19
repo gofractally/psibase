@@ -381,6 +381,12 @@ pub mod service {
             for_sale: c.for_sale,
             btc_rate: c.btc_rate,
             precision: c.precision,
+            // (Not stored here: a token's places never change, and the
+            // token service has them. Said only by `start` and `setBtc`.)
+            btc_precision: match c.btc {
+                0 => 0,
+                btc => Tokens::call().getToken(btc).map_or(0, |row| row.precision),
+            },
         }
         .emit_public();
     }

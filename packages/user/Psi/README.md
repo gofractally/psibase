@@ -62,6 +62,14 @@ matures, a bond's name, what is owed, a payer's bonds in a pool, the psi of
 a day's payment. `me` is the person's own: their payments, and what they
 hold at psi, which it asks of the wallet's plugin, live.
 
+The plugin reads no clock for a query and reads nothing because time
+passed. Where an answer is of a time, the asker says the time it means:
+`open(at)` is the closing a payment made at `at` is for, with its seven
+pools (a pool nobody paid into among them), and that day's btc pool;
+`Line.due(at)` is what a budget line is due then. A view asks again with a
+later time when its own clock has passed the `closesAt` or `endsAt` it was
+told, so no view does the calendar's arithmetic.
+
 Intents, each one transaction: `bid`, `bid_btc` (the person's own transfer
 into what they hold at psi, asked of the wallet, then the service's action),
 `claim`, `redeem`, `redeem_bonds`, `claim_day`, `pay_line`, `take_out`.

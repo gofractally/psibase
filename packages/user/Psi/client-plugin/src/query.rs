@@ -9,10 +9,46 @@
 //! The person's own unconfirmed changes are laid over what is held, and
 //! the answer then says so ([`Root::pending`]).
 
-use crate::api::live::{self, Bid, Bond, BtcBid, Config, Day, Held, Line, Mine, Pool, Totals};
+use crate::api::live::{
+    self, Bid, Bond, BtcBid, Config, Day, Held, Line, Mine, Open, Pool, Totals,
+};
 use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads};
 use psi_core::share;
+use psio::GraphqlObject;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+/// A budget line: its address is due `carried` and `rate` a day from
+/// `since`, of which `paidSince` is paid. From the service, but `due`.
+#[derive(Debug, Clone, GraphqlObject)]
+#[graphql(name = "Line", complex)]
+pub struct LineAt {
+    #[graphql(flatten)]
+    line: Line,
+    /// The seconds of a day, as psi runs; 0: psi's calendar is not held.
+    #[graphql(skip)]
+    day: u32,
+}
+
+#[psio::graphql_object(complex)]
+impl LineAt {
+    /// What the line is due and not paid at the time `at`: what
+    /// `payLine` would pay it then. Derived: `carried` and `rate` for the
+    /// time from `since` to `at`, less `paidSince`.
+    ///
+    /// - `at`: The time meant, in seconds since 1970, by the asker's clock.
+    fn due(&self, at: u64) -> u64 {
+        let line = &self.line;
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        let earned = match self.day {
+            0 => 0,
+            day => psi_core::due(line.rate, at.saturating_sub(line.since), day),
+        };
+        earned
+            .saturating_add(line.carried)
+            .saturating_sub(line.paid_since)
+    }
+}
 
 pub struct Root {
     /// The signed-in account; empty: nobody.
@@ -43,6 +79,68 @@ impl Root {
         self.note(Part::Head);
         picture::config()
     }
+
+    /// What is held of the pools of the closings `from` to `to`, with
+    /// the person's own unconfirmed payments: (closing, term) -> (paid, bonds).
+    fn pools_held(
+        &self,
+        config: &picture::Config,
+        from: u32,
+        to: u32,
+    ) -> BTreeMap<(u32, u8), (u64, u64)> {
+        let mut rows = picture::pools(from, to);
+        for change in picture::unconfirmed() {
+            if let Change::Bid {
+                closing,
+                term,
+                amount,
+            } = change
+            {
+                if (from..=to).contains(&closing) {
+                    rows.entry((closing, term))
+                        .or_insert((0, config.for_sale))
+                        .0 += amount;
+                    self.pending.set(true);
+                }
+            }
+        }
+        rows
+    }
+
+    /// The same of the days `from` to `to`: day -> (btc, psi).
+    fn days_held(&self, config: &picture::Config, from: u32, to: u32) -> BTreeMap<u32, (u64, u64)> {
+        let mut rows = picture::days(from, to);
+        for change in picture::unconfirmed() {
+            if let Change::BtcBid { day, amount } = change {
+                if (from..=to).contains(&day) {
+                    rows.entry(day).or_insert((0, config.btc_rate)).0 += amount;
+                    self.pending.set(true);
+                }
+            }
+        }
+        rows
+    }
+}
+
+fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64) -> Pool {
+    let calendar = config.calendar();
+    Pool {
+        closing,
+        term,
+        paid,
+        bonds,
+        closes_at: calendar.time_of(closing),
+        matures_at: calendar.time_of(closing + u32::from(term)),
+    }
+}
+
+fn day_pool(config: &picture::Config, day: u32, btc: u64, psi: u64) -> Day {
+    Day {
+        day,
+        btc,
+        psi,
+        ends_at: (u64::from(day) + 1) * u64::from(config.day),
+    }
 }
 
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
@@ -63,6 +161,7 @@ impl Root {
             for_sale: c.for_sale,
             btc_rate: c.btc_rate,
             precision: c.precision,
+            btc_precision: c.btc_precision,
             terms: psi_core::TERMS.to_vec(),
         })
     }
@@ -104,33 +203,10 @@ impl Root {
         let Some(config) = self.config_held() else {
             return Ok(Vec::new());
         };
-        let calendar = config.calendar();
-        let mut rows = picture::pools(from, to);
-        for change in picture::unconfirmed() {
-            if let Change::Bid {
-                closing,
-                term,
-                amount,
-            } = change
-            {
-                if (from..=to).contains(&closing) {
-                    rows.entry((closing, term))
-                        .or_insert((0, config.for_sale))
-                        .0 += amount;
-                    self.pending.set(true);
-                }
-            }
-        }
-        Ok(rows
+        Ok(self
+            .pools_held(&config, from, to)
             .into_iter()
-            .map(|((closing, term), (paid, bonds))| Pool {
-                closing,
-                term,
-                paid,
-                bonds,
-                closes_at: calendar.time_of(closing),
-                matures_at: calendar.time_of(closing + u32::from(term)),
-            })
+            .map(|((closing, term), (paid, bonds))| pool(&config, closing, term, paid, bonds))
             .collect())
     }
 
@@ -146,30 +222,69 @@ impl Root {
         let Some(config) = self.config_held() else {
             return Ok(Vec::new());
         };
-        let mut rows = picture::days(from, to);
-        for change in picture::unconfirmed() {
-            if let Change::BtcBid { day, amount } = change {
-                if (from..=to).contains(&day) {
-                    rows.entry(day).or_insert((0, config.btc_rate)).0 += amount;
-                    self.pending.set(true);
-                }
-            }
-        }
-        Ok(rows
+        Ok(self
+            .days_held(&config, from, to)
             .into_iter()
-            .map(|(day, (btc, psi))| Day {
-                day,
-                btc,
-                psi,
-                ends_at: (u64::from(day) + 1) * u64::from(config.day),
-            })
+            .map(|(day, (btc, psi))| day_pool(&config, day, btc, psi))
             .collect())
     }
 
+    /// What is open at the time `at`: the closing a payment made then is
+    /// for, with its pool of each term, and the btc pool of the day that
+    /// time is in. Null: psi has not been started.
+    ///
+    /// The answer is of that time whenever it is given, and it changes
+    /// as those pools are paid into. Nothing is read because time passes:
+    /// a view asks again with a later time once its clock has passed
+    /// `closesAt` or the day's `endsAt`.
+    ///
+    /// - `at`: The time meant, in seconds since 1970, by the asker's clock.
+    fn open(&self, at: u64) -> Option<Open> {
+        let config = self.config_held()?;
+        if config.period == 0 || config.day == 0 {
+            return None;
+        }
+        let calendar = config.calendar();
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        let closing = calendar.closing_at(at);
+        let day = calendar.day_at(at);
+        self.note(Part::Closing(closing));
+        let held = self.pools_held(&config, closing, closing);
+        let pools = psi_core::TERMS
+            .iter()
+            .map(|&term| {
+                let (paid, bonds) = held
+                    .get(&(closing, term))
+                    .copied()
+                    .unwrap_or((0, config.for_sale));
+                pool(&config, closing, term, paid, bonds)
+            })
+            .collect();
+        let today = (config.btc != 0).then(|| {
+            self.note(Part::Day(day));
+            let (btc, psi) = self
+                .days_held(&config, day, day)
+                .get(&day)
+                .copied()
+                .unwrap_or((0, config.btc_rate));
+            day_pool(&config, day, btc, psi)
+        });
+        Some(Open {
+            closing,
+            closes_at: calendar.time_of(closing),
+            pools,
+            day,
+            today,
+        })
+    }
+
     /// The budget lines, by number: at most 16.
-    fn lines(&self) -> Vec<Line> {
-        self.note(Part::Head);
+    fn lines(&self) -> Vec<LineAt> {
+        let day = self.config_held().map_or(0, |c| c.day);
         picture::lines()
+            .into_iter()
+            .map(|line| LineAt { line, day })
+            .collect()
     }
 
     /// The tokens of the bonds that mature at these closings: one entry

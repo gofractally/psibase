@@ -235,6 +235,9 @@ pub mod ui {
             btc_rate: u64,
             /// The decimal places of psi and of every bond.
             precision: u8,
+            /// The decimal places of btc, as its token has them (they
+            /// never change); 0 while `btc` is 0.
+            btc_precision: u8,
         },
         /// THE SERVICE'S TOTALS, whole, after an action changed any of
         /// them. Public. The members are those of the query's `Totals`.

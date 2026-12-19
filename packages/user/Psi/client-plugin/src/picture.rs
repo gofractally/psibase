@@ -96,6 +96,7 @@ pub struct Config {
     pub for_sale: u64,
     pub btc_rate: u64,
     pub precision: u8,
+    pub btc_precision: u8,
 }
 
 impl Config {
@@ -670,6 +671,7 @@ impl State {
                 for_sale,
                 btc_rate,
                 precision,
+                btc_precision,
             } => {
                 let config = Some(Config {
                     token,
@@ -680,6 +682,7 @@ impl State {
                     for_sale,
                     btc_rate,
                     precision,
+                    btc_precision,
                 });
                 if !self.open_to(Part::Head, block) || self.config == config {
                     return false;
@@ -932,7 +935,7 @@ async fn read_selected() -> Result<()> {
 
 // ------------------------------------------------------- reading the node
 
-const HEAD: &str = " config { token btc anchor period day forSale btcRate precision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
+const HEAD: &str = " config { token btc anchor period day forSale btcRate precision btcPrecision } totals { reserves sold redeemed paidLines paidBtc mintedLines mintedRedeem mintedBtc btc } lines { id trustee beneficiary kind tag rate since carried paidSince paid minted }";
 
 /// The runs of consecutive numbers in `numbers` (sorted), each at most `most` long.
 fn runs(numbers: &[u32], most: u32) -> Vec<(u32, u32)> {
@@ -1099,6 +1102,7 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
                 for_sale: n(&c["forSale"]),
                 btc_rate: n(&c["btcRate"]),
                 precision: n(&c["precision"]) as u8,
+                btc_precision: n(&c["btcPrecision"]) as u8,
             });
             let t = &data["totals"];
             s.totals = Totals {

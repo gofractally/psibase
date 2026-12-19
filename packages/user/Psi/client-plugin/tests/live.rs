@@ -42,13 +42,13 @@ fn two_pools() -> Host {
 #[test]
 fn what_a_query_selects_is_read_once_and_then_answered_from_memory() {
     let mut host = two_pools();
-    let all = Prepared::new("{ config { token btc precision terms forSale btcRate } totals { reserves owed minted } pools(from: 0, to: 1) { closing term paid bonds closesAt maturesAt } }");
+    let all = Prepared::new("{ config { token btc precision btcPrecision terms forSale btcRate } totals { reserves owed minted } pools(from: 0, to: 1) { closing term paid bonds closesAt maturesAt } }");
     let page = host.open(&all);
     let item = host.shown(page);
     assert_eq!(
         all.data(&item),
         json!({
-            "config": { "token": PSI, "btc": BTC, "precision": 4, "terms": [1, 3, 6, 12, 24, 60, 120], "forSale": FOR_SALE, "btcRate": BTC_RATE },
+            "config": { "token": PSI, "btc": BTC, "precision": 4, "btcPrecision": 8, "terms": [1, 3, 6, 12, 24, 60, 120], "forSale": FOR_SALE, "btcRate": BTC_RATE },
             // Derived: what is owed is what was sold less what was redeemed; what was issued, the three together.
             "totals": { "reserves": 300 * UNIT, "owed": 2 * FOR_SALE - 100 * UNIT, "minted": 12 },
             "pools": [
@@ -124,6 +124,174 @@ fn a_line_read_from_the_node_is_held_whole_and_follows_its_event() {
         query.data(&host.shown(page))["lines"],
         json!([{ "id": 1, "trustee": "psi", "beneficiary": "carol", "kind": 16, "tag": 0, "rate": 70 * UNIT, "since": 9_000, "carried": 3 * UNIT, "paidSince": 4 * UNIT, "paid": 8 * UNIT, "minted": 2 * UNIT }])
     );
+    assert_eq!(host.reads.len(), reads);
+}
+
+const OPEN: &str = "query($now: UInt64!) { open(at: $now) { closing closesAt pools { closing term paid bonds closesAt maturesAt } day today { day btc psi endsAt } } }";
+
+/// The seven pools of `closing`, with what was paid into the terms named.
+fn seven(closing: u32, paid: &[(u8, u64)]) -> serde_json::Value {
+    json!(psi_core::TERMS
+        .iter()
+        .map(|&term| json!({
+            "closing": closing,
+            "term": term,
+            "paid": paid.iter().find(|p| p.0 == term).map_or(0, |p| p.1),
+            "bonds": FOR_SALE,
+            "closesAt": ANCHOR + closing * PERIOD,
+            "maturesAt": ANCHOR + (closing + u32::from(term)) * PERIOD,
+        }))
+        .collect::<Vec<_>>())
+}
+
+#[test]
+fn what_is_open_is_of_the_time_the_asker_says_and_time_passing_reads_nothing() {
+    let mut host = two_pools();
+    host.node.days.insert(105, (3 * UNIT, BTC_RATE));
+    let query = Prepared::new(OPEN);
+
+    // Half way to closing 1, in day 105: closing 1 with its seven pools (one was paid into, the others
+    // sell the same for nothing yet), and that day's btc pool.
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    assert_eq!(
+        query.data(&host.shown(page)),
+        json!({ "open": {
+            "closing": 1, "closesAt": ANCHOR + PERIOD,
+            "pools": seven(1, &[(1, 50 * UNIT)]),
+            "day": 105, "today": { "day": 105, "btc": 3 * UNIT, "psi": BTC_RATE, "endsAt": 10_600 },
+        } })
+    );
+    // What it took of the node: what psi runs by, then that closing and that day.
+    let reads = host.reads.len();
+    assert_eq!(reads, 2, "{:?}", host.reads);
+    assert!(
+        host.reads[1].contains("pools(from: 1, to: 1)")
+            && host.reads[1].contains("days(from: 105, to: 105)"),
+        "{}",
+        host.reads[1]
+    );
+
+    // A later time in the same closing and the same day is answered from what is held.
+    let later = host.open_with(&query, r#"{"now": 10599}"#);
+    assert_eq!(
+        query.data(&host.shown(later))["open"]["today"]["btc"],
+        json!(3 * UNIT)
+    );
+    assert_eq!(host.reads.len(), reads);
+    // The very second of a closing is still that closing's; the next second is the next closing's.
+    let last = host.open_with(&query, r#"{"now": 11000}"#);
+    assert_eq!(query.data(&host.shown(last))["open"]["closing"], json!(1));
+    // (Day 110 is one it does not hold: that is read, and nothing else.)
+    assert_eq!(host.reads.len(), reads + 1);
+    assert!(
+        host.reads[reads].contains("days(from: 110, to: 110)")
+            && !host.reads[reads].contains("pools("),
+        "{}",
+        host.reads[reads]
+    );
+    let next = host.open_with(&query, r#"{"now": 11001}"#);
+    let open = query.data(&host.shown(next))["open"].clone();
+    // Nobody has paid into closing 2 or day 110: seven pools and a day that took nothing.
+    assert_eq!(
+        (&open["closing"], &open["pools"], &open["today"]),
+        (
+            &json!(2),
+            &seven(2, &[]),
+            &json!({ "day": 110, "btc": 0, "psi": BTC_RATE, "endsAt": 11_100 })
+        )
+    );
+    assert_eq!(host.reads.len(), reads + 2);
+
+    // The answers given are of their times still: blocks pass, the clock passes the closing, and
+    // nothing is read and nothing is said again.
+    host.next_block(vec![]);
+    host.clock(ANCHOR + 5 * PERIOD);
+    host.next_block(vec![]);
+    assert!(host.items(page).is_empty() && host.items(next).is_empty());
+    assert_eq!((host.reads.len(), host.pauses), (reads + 2, 0));
+
+    // A payment into the open closing shows in the query that has it, from the event alone.
+    host.next_block(vec![PsiUi::Pool {
+        closing: 2,
+        term: 6,
+        paid: 9 * UNIT,
+        bonds: FOR_SALE,
+    }]);
+    assert_eq!(
+        query.data(&host.shown(next))["open"]["pools"],
+        seven(2, &[(6, 9 * UNIT)])
+    );
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), reads + 2);
+}
+
+#[test]
+fn nothing_is_open_before_psi_is_started_and_no_btc_pool_before_there_is_btc() {
+    let mut host = Host::start();
+    host.node.started = false;
+    let query = Prepared::new(OPEN);
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    assert_eq!(query.data(&host.shown(page)), json!({ "open": null }));
+
+    let mut host = Host::start();
+    host.node.btc = 0;
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    let open = query.data(&host.shown(page))["open"].clone();
+    assert_eq!(
+        (&open["closing"], &open["today"]),
+        (&json!(1), &json!(null))
+    );
+    // No day was asked of the node.
+    assert!(
+        host.reads.iter().all(|read| !read.contains("days(")),
+        "{:?}",
+        host.reads
+    );
+}
+
+#[test]
+fn what_a_line_is_due_is_of_the_time_the_asker_says() {
+    let mut host = two_pools();
+    // 70 psi a day (a day is 100 seconds here) from 9,000; it carried 3 psi and was paid 1 of them.
+    host.node.lines = vec![
+        json!({ "id": 1, "trustee": "psi", "beneficiary": "carol", "kind": 16, "tag": 0, "rate": 70 * UNIT, "since": 9_000, "carried": 3 * UNIT, "paidSince": UNIT, "paid": 5 * UNIT, "minted": 2 * UNIT }),
+        // An ended line that was paid all it carried.
+        json!({ "id": 2, "trustee": "psi", "beneficiary": "dave", "kind": 16, "tag": 0, "rate": 0, "since": 9_000, "carried": 4 * UNIT, "paidSince": 4 * UNIT, "paid": 4 * UNIT, "minted": 0 }),
+    ];
+    let query = Prepared::new(
+        "query($now: UInt64!) { lines { id rate due(at: $now) before: due(at: 8000) } }",
+    );
+    // 150 seconds on: a day and a half of its rate, with what it carried, less what it was paid.
+    let page = host.open_with(&query, r#"{"now": 9150}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["lines"],
+        json!([
+            { "id": 1, "rate": 70 * UNIT, "due": 105 * UNIT + 2 * UNIT, "before": 2 * UNIT },
+            { "id": 2, "rate": 0, "due": 0, "before": 0 },
+        ])
+    );
+    let reads = host.reads.len();
+    // A later time is answered from what is held.
+    let later = host.open_with(&query, r#"{"now": 9151}"#);
+    assert_eq!(
+        query.data(&host.shown(later))["lines"][0]["due"],
+        json!(107 * UNIT + 7 * UNIT / 10)
+    );
+    assert_eq!(host.reads.len(), reads);
+
+    // The line is paid what it was due at 9,151: its event says so, and it is due nothing at that time.
+    let to = psibase::services::tokens::Address::held(account("psi"), account("carol"), 16u8);
+    host.next_block(vec![PsiUi::Line {
+        id: 1,
+        to,
+        rate: 70 * UNIT,
+        since: 9_000,
+        carried: 3 * UNIT,
+        paid_since: 108 * UNIT + 7 * UNIT / 10,
+        paid: 112 * UNIT + 7 * UNIT / 10,
+        minted: 2 * UNIT,
+    }]);
+    assert_eq!(query.data(&host.shown(later))["lines"][0]["due"], json!(0));
     assert_eq!(host.reads.len(), reads);
 }
 

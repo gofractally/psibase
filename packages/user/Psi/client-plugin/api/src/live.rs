@@ -12,9 +12,12 @@
 //! out by the plugin from what the service says), or THE WALLET (asked of
 //! the tokens app's plugin, live).
 //!
-//! NO FIELD DEPENDS ON THE TIME. Which closing or day is "now" is not
-//! here: a closing's and a day's own times are, and the view sets them
-//! against its clock.
+//! NO FIELD DEPENDS ON WHEN IT IS ASKED. The plugin reads no clock for a
+//! query, and reads nothing because time passed. Where an answer is of a
+//! time (which closing is open, what a budget line is due) the asker says
+//! the time it means (`open(at)`, `Line.due(at)`), and the answer is of
+//! that time whenever it is given: a view asks again with a later time
+//! when its own clock has passed what it was told (`closesAt`, `endsAt`).
 //!
 //! All amounts are whole numbers of the token's smallest unit.
 
@@ -58,6 +61,8 @@ pub struct Config {
     pub btc_rate: u64,
     /// The decimal places of psi and of every bond.
     pub precision: u8,
+    /// The decimal places of btc; 0 while there is no btc pool.
+    pub btc_precision: u8,
     /// The terms sold at each closing, in moons. Derived (fixed).
     pub terms: Vec<u8>,
 }
@@ -127,8 +132,9 @@ pub struct Day {
     pub ends_at: u64,
 }
 
-/// A budget line: its address is due `carried` and `rate` a day from
-/// `since`, of which `paid_since` is paid. From the service.
+/// A budget line as the service says it: its address is due `carried`
+/// and `rate` a day from `since`, of which `paid_since` is paid. (A query
+/// selects from the plugin's `Line`: these members and `due(at)`.)
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
@@ -153,6 +159,26 @@ pub struct Line {
     pub paid: u64,
     /// The part of that newly issued.
     pub minted: u64,
+}
+
+/// What is open at a time: the closing a payment made then is for, and
+/// the day that time is in. Derived, but what its pools took in.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Open {
+    /// The closing a payment made at that time is for.
+    pub closing: u32,
+    /// When it closes, in seconds since 1970.
+    pub closes_at: u64,
+    /// Its pools: one for each term, in the order of `config.terms`. A
+    /// pool nobody has paid into is among them, with `paid` 0.
+    pub pools: Vec<Pool>,
+    /// The day that time is in.
+    pub day: u32,
+    /// That day's btc pool, with `btc` 0 where nobody has paid in; null
+    /// while there is no btc pool (`config.btc` is 0).
+    pub today: Option<Day>,
 }
 
 /// The token of the bond that matures at a closing. `token` from the

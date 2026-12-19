@@ -61,6 +61,11 @@ mod service {
         btc_rate: u64,
         /// The decimal places of psi and of every bond.
         precision: u8,
+        /// The decimal places of btc; 0 while there is no btc pool. Read
+        /// from the token service's record of the token, where they never
+        /// change: no event is needed for them beyond `Config`, which says
+        /// them when `btc` is set.
+        btc_precision: u8,
     }
 
     /// The service's totals, in the smallest unit of psi (`btc`: of btc).
@@ -204,6 +209,12 @@ mod service {
                 for_sale: c.for_sale,
                 btc_rate: c.btc_rate,
                 precision: c.precision,
+                btc_precision: match c.btc {
+                    0 => 0,
+                    btc => psibase::services::tokens::Wrapper::call()
+                        .getToken(btc)
+                        .map_or(0, |row| row.precision),
+                },
             })
         }
 

@@ -23,6 +23,20 @@ type Query {
   that took a payment. At most 31 days; more is this field's failure.
   """
   days(from: Int!, to: Int!): [Day!]
+  """
+  What is open at the time `at`: the closing a payment made then is
+  for, with its pool of each term, and the btc pool of the day that
+  time is in. Null: psi has not been started.
+
+  The answer is of that time whenever it is given, and it changes
+  as those pools are paid into. Nothing is read because time passes:
+  a view asks again with a later time once its clock has passed
+  `closesAt` or the day's `endsAt`.
+  """
+  open(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): Open
   "The budget lines, by number: at most 16."
   lines: [Line!]!
   """
@@ -57,6 +71,8 @@ type Config {
   btcRate: UInt64!
   "The decimal places of psi and of every bond."
   precision: Int!
+  "The decimal places of btc; 0 while there is no btc pool."
+  btcPrecision: Int!
   "The terms sold at each closing, in moons. Derived (fixed)."
   terms: [Int!]!
 }
@@ -126,8 +142,31 @@ type Day {
 }
 
 """
+What is open at a time: the closing a payment made then is for, and
+the day that time is in. Derived, but what its pools took in.
+"""
+type Open {
+  "The closing a payment made at that time is for."
+  closing: Int!
+  "When it closes, in seconds since 1970."
+  closesAt: UInt64!
+  """
+  Its pools: one for each term, in the order of `config.terms`. A
+  pool nobody has paid into is among them, with `paid` 0.
+  """
+  pools: [Pool!]!
+  "The day that time is in."
+  day: Int!
+  """
+  That day's btc pool, with `btc` 0 where nobody has paid in; null
+  while there is no btc pool (`config.btc` is 0).
+  """
+  today: Day
+}
+
+"""
 A budget line: its address is due `carried` and `rate` a day from
-`since`, of which `paid_since` is paid. From the service.
+`since`, of which `paidSince` is paid. From the service, but `due`.
 """
 type Line {
   id: Int!
@@ -150,6 +189,15 @@ type Line {
   paid: UInt64!
   "The part of that newly issued."
   minted: UInt64!
+  """
+  What the line is due and not paid at the time `at`: what
+  `payLine` would pay it then. Derived: `carried` and `rate` for the
+  time from `since` to `at`, less `paidSince`.
+  """
+  due(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): UInt64!
 }
 
 """

@@ -295,7 +295,7 @@ impl Host {
             data.insert(
                 "config".into(),
                 match node.started {
-                    true => json!({ "token": PSI, "btc": node.btc, "anchor": ANCHOR, "period": PERIOD, "day": DAY, "forSale": FOR_SALE, "btcRate": BTC_RATE, "precision": 4 }),
+                    true => json!({ "token": PSI, "btc": node.btc, "anchor": ANCHOR, "period": PERIOD, "day": DAY, "forSale": FOR_SALE, "btcRate": BTC_RATE, "precision": 4, "btcPrecision": if node.btc == 0 { 0 } else { 8 } }),
                     false => Value::Null,
                 },
             );
@@ -872,7 +872,23 @@ impl Host {
 
     /// Psi's own view opens a live query. Its number: see `items`, `withdraw`.
     pub fn open(&mut self, query: &Prepared) -> u64 {
-        self.send("psi", VIEW, "live", psio::to_pssz(&(query.request("{}"),)))
+        self.open_with(query, "{}")
+    }
+
+    /// The host's clock now says `time`, in seconds since 1970.
+    pub fn clock(&mut self, time: u32) {
+        broker::set_now(u64::from(time) * 1000);
+        self.serve();
+    }
+
+    /// The same, with these values of the query's parameters (JSON).
+    pub fn open_with(&mut self, query: &Prepared, values: &str) -> u64 {
+        self.open_request(query.request(values))
+    }
+
+    /// The same, of a request as a view built it.
+    pub fn open_request(&mut self, request: Vec<u8>) -> u64 {
+        self.send("psi", VIEW, "live", psio::to_pssz(&(request,)))
     }
 
     /// The items the live query `request` was answered with since last asked.
