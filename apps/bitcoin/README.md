@@ -247,12 +247,13 @@ What else was chosen (each is small to change):
   the relay's newest block and the confirmations needed are the relay's
   (`btcrelay`, `relay`). Their word is the figure shown.
 
-  WHAT THE PAGE DOES is one of three intents: `deposit_address`,
-  `withdraw`, `cancel`. The plugin sends the service's own action
-  (`newAddress`, `withdraw`, `cancel`) and the host signs; what changed
-  comes back as the service's events, here and on every other device of
-  the account. The page fetches nothing of the chain and builds no
-  transaction.
+  WHAT THE PAGE DOES is one of six intents: `deposit_address`,
+  `withdraw`, `cancel`, and the three that bring a proof (`prove_deposit`,
+  `prove_payout`, `bring_headers`; above). The plugin sends the service's
+  own actions (`newAddress`, `withdraw`, `cancel`, `relayHeaders`,
+  `deposit`, `complete`) and the host signs; what changed comes back as
+  the service's events, here and on every other device of the account.
+  The page fetches nothing of the chain and builds no transaction.
 - **Bitcoin**, for the wallet: public Esplora servers, fetched by the page
   (named in the content policy). As before; see the end.
 
@@ -370,8 +371,9 @@ held for the owner, and the service fee to what is held for the treasury.
   is refused, and the Bridge screen says "The bridge could not be read".
   Reloading the page does not help; closing every tab of the network
   does, and that is what the page says now. Seen on the dev chain on
-  2026-12-19, after two deploys in an hour. The host's to mend (start an
-  app's plugin anew when its file changed); nothing an app can do.
+  2026-12-19, after two deploys in an hour. The host's to mend
+  (gofractally/psibase#2705: the chain already says a site's change as a
+  UI event, and the host is to follow it); nothing an app can do.
 - **The Move-in screen does not say the proof's share.** Who proves a
   deposit is paid the proof's share of the deposit fee; a person whose
   page proves their own deposit is charged less than the fee the screen
