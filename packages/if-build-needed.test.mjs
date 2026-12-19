@@ -3,9 +3,10 @@
 //   node --test packages/if-build-needed.test.mjs
 //
 // The script and build.shared.mjs are copied into a tree of their own (the
-// script finds the tree from its own place), with two pages: one that takes
-// PSIO's TypeScript by its path in the tree, as a page's
-// pql-prepared.vite.ts does, and one that does not. A page's "build" writes
+// script finds the tree from its own place), with three pages: one that
+// takes PSIO's TypeScript by its path in the tree, as a page's
+// pql-prepared.vite.ts does; one that depends on the workspace `psio` (the
+// run time the build writes); and one with neither. A page's "build" writes
 // its dist and adds a line to a record outside the page, so a test reads
 // how often the page was built. No build of the repository is needed.
 import assert from 'node:assert/strict';
@@ -34,8 +35,9 @@ const write = (root, file, text) => {
 };
 
 // A tree of its own for one test: the two scripts, what every yarn page
-// shares, PSIO's TypeScript (unless `psio` is false) and the two pages.
-function made({ psio = true } = {}) {
+// shares, PSIO's TypeScript (unless `psio` is false), the run time the
+// build writes from it (unless `runtime` is false) and the three pages.
+function made({ psio = true, runtime = true } = {}) {
     const root = fs.mkdtempSync(path.join(tree, 't-'));
     fs.mkdirSync(path.join(root, 'packages'));
     for (const script of ['if-build-needed.mjs', 'build.shared.mjs']) {
@@ -60,14 +62,22 @@ function made({ psio = true } = {}) {
         'packages/user/Taker/ui/pql-prepared.vite.ts',
         'import { loadSchema, prepareArtifact } from "../../../../external/psio/js/src/index";\nexport { loadSchema, prepareArtifact };\n',
     );
+    if (runtime) {
+        write(root, 'packages/psio-pql-runtime/dist/pql-runtime.js', 'export const runtime = 1;\n');
+        write(root, 'packages/psio-pql-runtime/dist/pql-errors.js', 'export const errors = 1;\n');
+    }
+    // The page that takes PSIO as the workspace dependency `psio` (the run time alone), and names no path of it.
+    write(root, 'packages/user/Runtime/ui/package.json', '{ "dependencies": { "psio": "workspace:*" } }\n');
+    write(root, 'packages/user/Runtime/ui/src/main.ts', 'import { runtime } from "psio/pql-runtime";\nexport const page = runtime;\n');
     // The page that has nothing of PSIO's.
     write(root, 'packages/user/Plain/ui/package.json', '{}\n');
     write(root, 'packages/user/Plain/ui/src/main.ts', 'export const page = "plain";\n');
     return root;
 }
 
-// Runs the script for `page` as its package.json does; answers how often the page has been built so far.
-function run(root, page, { ownSources = false, depfile } = {}) {
+// Runs the script for `page` as its package.json does; answers how often the page has been built so far
+// (with `refused`, what the script said when it ended in an error).
+function run(root, page, { ownSources = false, depfile, refused = false } = {}) {
     const dir = path.join(root, 'packages/user', page, 'ui');
     const record = path.join(root, `built-${page}`);
     const build = `node -e "const fs=require('fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${record}"`;
@@ -84,6 +94,10 @@ function run(root, page, { ownSources = false, depfile } = {}) {
         [path.join(root, 'packages/if-build-needed.mjs'), ...(ownSources ? ['--own-sources'] : []), build],
         { cwd: dir, env, encoding: 'utf-8' },
     );
+    if (refused) {
+        assert.notEqual(done.status, 0, `the script built ${page}:\n${done.stdout}`);
+        return done.stdout + done.stderr;
+    }
     assert.equal(done.status, 0, `the script failed for ${page}:\n${done.stdout}\n${done.stderr}`);
     return fs.existsSync(record) ? fs.readFileSync(record, 'utf-8').split('\n').filter(Boolean).length : 0;
 }
@@ -114,6 +128,40 @@ test('a page with nothing of PSIO\'s is not built again when the pin moves', () 
     assert.equal(run(root, 'Plain'), 1, 'a page that takes nothing of PSIO was built again for its pin');
 });
 
+test('a page that depends on the workspace `psio` is built again when the pin moves, before and after the run time is written again', () => {
+    const root = made();
+    assert.equal(run(root, 'Runtime'), 1);
+    assert.equal(run(root, 'Runtime'), 1, 'nothing changed, and the page was built again');
+    // The pin moves; the build has not written the run time again yet.
+    write(root, 'external/psio/js/src/pql/prepared.ts', 'export const prepared = 2;\n');
+    assert.equal(run(root, 'Runtime'), 2, 'the pin moved and the page was not built again');
+    assert.equal(run(root, 'Runtime'), 2);
+    // The build writes the run time from the new pin: each of its two files is a source of the page.
+    write(root, 'packages/psio-pql-runtime/dist/pql-errors.js', 'export const errors = 2;\n');
+    assert.equal(run(root, 'Runtime'), 3, 'pql-errors.js was written again and the page kept its bundle');
+    write(root, 'packages/psio-pql-runtime/dist/pql-runtime.js', 'export const runtime = 2;\n');
+    assert.equal(run(root, 'Runtime'), 4, 'pql-runtime.js was written again and the page kept its bundle');
+    assert.equal(run(root, 'Runtime'), 4);
+});
+
+test('a page that does not depend on `psio` is not built again when the run time is written again', () => {
+    const root = made();
+    assert.equal(run(root, 'Plain'), 1);
+    assert.equal(run(root, 'Taker'), 1);
+    write(root, 'packages/psio-pql-runtime/dist/pql-runtime.js', 'export const runtime = 2;\n');
+    assert.equal(run(root, 'Plain'), 1);
+    assert.equal(run(root, 'Taker'), 1, 'a page that takes PSIO by path, and not the run time, was built again for the run time');
+});
+
+test('a page that depends on `psio` is refused while the run time has not been built, and built where only external/psio is not there', () => {
+    const noRuntime = made({ runtime: false });
+    assert.match(run(noRuntime, 'Runtime', { refused: true }), /Source directory does not exist: .*psio-pql-runtime\/dist\/pql-runtime\.js/);
+    assert.equal(fs.existsSync(path.join(noRuntime, 'built-Runtime')), false, 'the page was built with no run time to bundle');
+    const noPsio = made({ psio: false });
+    assert.equal(run(noPsio, 'Runtime'), 1);
+    assert.equal(run(noPsio, 'Runtime'), 1);
+});
+
 test('a page built from its own directory alone (--own-sources) follows the same rule', () => {
     const root = made();
     assert.equal(run(root, 'Taker', { ownSources: true }), 1);
@@ -136,7 +184,14 @@ test('the list written for the build system has PSIO\'s files for the page that 
     for (const input of [psio, path.join(psio, 'index.ts'), path.join(psio, 'pql'), path.join(psio, 'pql/prepared.ts')]) {
         assert.ok(taker.includes(` ${input} `) || taker.includes(` ${input}\n`), `${input} is not on the page's list:\n${taker}`);
     }
-    assert.ok(!listed('Plain').includes('external/psio'), 'PSIO\'s files are on the list of a page that takes none of them');
+    const plain = listed('Plain');
+    assert.ok(!plain.includes('external/psio'), 'PSIO\'s files are on the list of a page that takes none of them');
+    assert.ok(!plain.includes('psio-pql-runtime'), 'the run time is on the list of a page that does not depend on it');
+    const dependent = listed('Runtime');
+    const dist = path.join(root, 'packages/psio-pql-runtime/dist');
+    for (const input of [psio, path.join(psio, 'pql/prepared.ts'), path.join(dist, 'pql-runtime.js'), path.join(dist, 'pql-errors.js')]) {
+        assert.ok(dependent.includes(` ${input} `) || dependent.includes(` ${input}\n`), `${input} is not on the dependent page's list:\n${dependent}`);
+    }
 });
 
 test('a page that names the path where external/psio is not there is built, and then left alone', () => {

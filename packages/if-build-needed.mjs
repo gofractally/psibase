@@ -6,7 +6,8 @@
 // its `dist` an output; so are, unless --own-sources is given (a page that
 // uses none of them), the libraries and settings every yarn page shares.
 // PSIO's TypeScript (external/psio/js/src) is a source of every page that
-// names that path in one of its sources.
+// names that path in one of its sources, and of every yarn page that
+// depends on the workspace `psio`.
 //
 // The decision is by content (build.shared.mjs), so it holds for every
 // build directory of one source tree and across a checkout that only
@@ -54,6 +55,10 @@ if (needSrcDistPair) {
     });
 }
 
+// PSIO's TypeScript, in the pinned checkout of external/psio.
+const psioSources = path.resolve(rootDir, 'external/psio/js/src');
+let psioListed = false;
+
 if (!ownSourcesOnly) {
     // Add common-lib source directory if this isn't the common-lib project itself
     if (!projectDir.includes('common-lib')) {
@@ -91,10 +96,17 @@ if (!ownSourcesOnly) {
     // depends on the workspace `psio`, the run time its generated modules
     // import: the page is built from those two files too. They are written
     // by the build (the target psio_js), from the pinned external/psio.
+    // PSIO's TypeScript, which they are made from, is a source of such a
+    // page as well: a move of the pin starts the page's step by itself,
+    // and not only once the run time has been written again.
     const dependencies = JSON.parse(fs.readFileSync(path.resolve(projectDir, 'package.json'), 'utf-8')).dependencies ?? {};
     if (dependencies.psio) {
         for (const file of ['pql-runtime.js', 'pql-errors.js']) {
             buildDirs.push({ source: path.resolve(scriptDir, 'psio-pql-runtime/dist', file) });
+        }
+        if (fs.existsSync(psioSources)) {
+            buildDirs.push({ source: psioSources });
+            psioListed = true;
         }
     }
 }
@@ -107,9 +119,7 @@ if (!ownSourcesOnly) {
 // built from the pin before. Which pages: the ones that have that path in a
 // source, so no list of them is kept. (A page that only mentions the path
 // is built once more than it needed when the pin moves.)
-const implied = [
-    { mark: 'external/psio/js', source: path.resolve(rootDir, 'external/psio/js/src') },
-];
+const implied = psioListed ? [] : [{ mark: 'external/psio/js', source: psioSources }];
 
 const { skip, inputs, record } = checkBuild(projectDir, buildDirs, implied);
 
