@@ -215,6 +215,12 @@ if(DEFINED IS_WASM)
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.
     add_usr_cargo_psibase_test(Exchange)
+    # Four services whose chain tests had no entry (found by a count of the
+    # crates with tests and no ctest entry; they pass under the tester).
+    add_usr_cargo_psibase_test(Contacts)
+    add_usr_cargo_psibase_test(Forum)
+    add_usr_cargo_psibase_test(SingleProd)
+    add_usr_cargo_psibase_test(Teams)
 
     add_cargo_psibase_test_build(system)
     add_cargo_psibase_test_build(user
