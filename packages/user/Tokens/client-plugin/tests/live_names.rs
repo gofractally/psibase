@@ -249,11 +249,18 @@ fn a_tokens_rows_name_a_hashed_keeper_by_its_spelling_and_an_unknown_one_by_its_
 /// for them, and refuses whatever else it asks; what the page is then
 /// answered, and how many times the lists were read of the node.
 fn groups_answered(page: u64, groups: &Prepared, lists: &str) -> (Value, usize) {
-    let mut read = 0;
+    let (said, read, _) = groups_read(page, groups, lists);
+    (said, read)
+}
+
+/// The same, with how many OTHER reads of the node were made (what the
+/// sender of a payment that waits wrote) and refused.
+fn groups_read(page: u64, groups: &Prepared, lists: &str) -> (Value, usize, usize) {
+    let (mut read, mut other) = (0, 0);
     loop {
         let asked = queries();
         if asked.is_empty() {
-            return (groups.read(&last(page).answer), read);
+            return (groups.read(&last(page).answer), read, other);
         }
         for (request, text) in asked {
             if text.contains("mine(user:") {
@@ -264,6 +271,7 @@ fn groups_answered(page: u64, groups: &Prepared, lists: &str) -> (Value, usize) 
                     token_answer(&format!(r#"{lists},"headBlock":40"#)),
                 );
             } else {
+                other += 1;
                 reply(
                     request,
                     ERROR,
@@ -272,6 +280,108 @@ fn groups_answered(page: u64, groups: &Prepared, lists: &str) -> (Value, usize) 
             }
         }
     }
+}
+
+/// A TOKEN'S PAGE OPENED FIRST: nothing before it had the host asked for
+/// the hashed keeper's spelling. The fault this catches: the token's
+/// rows read of the node TWICE to be worded once (the read made again
+/// after the host answered, where what was read is to be worded again):
+/// two requests of the node for each list, and for what the sender of a
+/// waiting payment wrote, on every first sight of an account.
+#[test]
+fn a_tokens_rows_are_read_of_the_node_once_where_they_are_the_first_to_name_a_hashed_account() {
+    let subscription = start_as("alice");
+    register(HASHED);
+    // (The wallet's own tables know alice's balance only: the keeper and
+    // the sender are first met in the token's rows.)
+    wallet_answered(
+        subscription,
+        &[row("alice", "alice", 0, 0, 3, Some(PSI))],
+        &[],
+    );
+    assert_eq!(names_asked(), 0);
+    let rows = lists(
+        &[
+            row("alice", "alice", 0, 0, 3, None),
+            row(HASHED, "alice", 16, 0, 0x03, None),
+            row(HASHED, "alice", 1, 5, 0x43, None),
+        ],
+        &[],
+    );
+    let groups = Prepared::new(GROUPS);
+    let page = open(7, groups.request(r#"{"token":1,"rows":0}"#));
+    let (said, read, other) = groups_read(page, &groups, &rows);
+    assert_eq!(said["errors"], Value::Null, "{said}");
+    let parties: Vec<&Value> = said["data"]["groups"]["heldForYou"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["party"])
+        .collect();
+    assert_eq!(parties, vec![HASHED, HASHED], "{said}");
+    assert_eq!(
+        (read, other),
+        (1, 1),
+        "the token's lists, and what the sender of the waiting payment wrote, are each read of the node once"
+    );
+    assert_eq!(names_asked(), 1, "the host is asked for the names once");
+}
+
+/// THE HOST FAILS `account_names` while a live read is being named. WHAT
+/// THE CODE DOES: the reads of that round are their fields' FAILURE, in
+/// the host's words (the field is null and the reason is among the
+/// answer's errors), and the watcher is told that answer. They are not
+/// answered with `#` texts in place of the spellings: an account the
+/// host HAS a spelling for would then be shown by its number with
+/// nothing to say that it is a fault and not the account's name, and a
+/// view could not tell that answer from a good one. A failed read is not
+/// held: it is made again with the next update (as every read that
+/// fails: `live::evaluate`), and its answer is told once the host
+/// answers again.
+///
+/// The faults this catches: the failure swallowed (nothing told the
+/// watcher, or the `#` text told as if it were the name); the query
+/// ended for good by it; the failure held, so that the names are never
+/// asked for again.
+#[test]
+fn a_host_that_fails_the_names_is_the_fields_failure_in_its_words_and_is_asked_again() {
+    let subscription = start_as("alice");
+    register(HASHED);
+    wallet_answered(
+        subscription,
+        &[row("alice", "alice", 0, 0, 3, Some(PSI))],
+        &[],
+    );
+    let history = Prepared::new(HISTORY);
+    let entries = history_members(&[(9_000_000_000_000_000_002, HASHED, "alice", HASHED)]);
+
+    names_fail(Some("the directory of accounts is away"));
+    let page = open(7, history.request(NEWEST));
+    assert_eq!(history_answered(&entries), 1);
+    let told = items(page);
+    let said = history.read(&told.last().expect("the watcher is told").answer);
+    assert_eq!(said["data"]["history"], Value::Null, "{said}");
+    assert_eq!(said["data"]["user"], "alice", "{said}");
+    assert_eq!(
+        said["errors"][0]["message"], "the directory of accounts is away",
+        "{said}"
+    );
+    assert_eq!(ended(page), None, "the query stays open");
+    assert_eq!(names_asked(), 1);
+
+    // The host answers again. With the next update (a block with nothing
+    // of the user's) the read is made again, and named.
+    names_fail(None);
+    block(subscription, 41, vec![]);
+    assert_eq!(history_answered(&entries), 1);
+    let said = history.read(&last(page).answer);
+    assert_eq!(said["errors"], Value::Null, "{said}");
+    assert_eq!(
+        each(&said["data"]["history"], "fromHolder"),
+        vec![json!(HASHED)],
+        "{said}"
+    );
+    assert_eq!(names_asked(), 2);
 }
 
 /// A page of history as the node answers it: each entry's number and its

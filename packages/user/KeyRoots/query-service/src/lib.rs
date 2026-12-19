@@ -126,8 +126,27 @@ mod service {
         pub key: String,
     }
 
-    /// The most rows `myAppKeys` answers.
+    /// The most rows `myAppKeys` answers, and the most app keys
+    /// `myPublishedKeys` does.
     pub const MAX_OWN_KEYS: usize = 256;
+
+    /// One of the asking account's own published key rows, as its panel
+    /// lists it: `kind` 1 or 2, its key for `app`; `kind` 3, its own row
+    /// (its first-contact key), and `kind` 4, its key roots, both with no
+    /// app (`app` is empty). The numbers are `key-roots-core`'s.
+    #[derive(psio::GraphqlObject)]
+    pub struct OwnRow {
+        pub app: String,
+        pub kind: u32,
+    }
+
+    /// What `myPublishedKeys` answers.
+    #[derive(psio::GraphqlObject)]
+    pub struct OwnRows {
+        pub rows: Vec<OwnRow>,
+        /// The account has more app keys than the 256 that are listed.
+        pub more: bool,
+    }
 
     struct Query {
         user: Option<AccountNumber>,
@@ -306,6 +325,56 @@ mod service {
                     key: psio::hex::to_hex_lower(&row.key),
                 })
                 .collect())
+        }
+
+        /// EVERY PUBLISHED KEY ROW OF THE ASKING ACCOUNT, without the
+        /// keys: its own row if it has one (kind 3), its roots if it has
+        /// set any (kind 4), then its key for each app (kind 1 or 2) in
+        /// the order of the apps' numbers, at most 256 of them. `more`:
+        /// it has more app keys than that. Nobody is told another
+        /// account's list.
+        ///
+        /// What it reads: the account's row of `Account` and of `Roots`
+        /// by their primary key (the account), and one range of
+        /// `AppKey`'s primary key (the account, then the app), ONE ROW
+        /// PAST what is listed, so that `more` is known and not guessed:
+        /// at most 259 rows.
+        fn myPublishedKeys(&self) -> Answer<OwnRows> {
+            let Some(user) = self.user else {
+                return Err(SIGN_IN.to_string());
+            };
+            let mut rows = Vec::new();
+            if AccountTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&user)
+                .is_some()
+            {
+                rows.push(OwnRow {
+                    app: String::new(),
+                    kind: key_roots::KIND_ACCOUNT as u32,
+                });
+            }
+            if RootsTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&user)
+                .is_some()
+            {
+                rows.push(OwnRow {
+                    app: String::new(),
+                    kind: key_roots::KIND_ROOTS as u32,
+                });
+            }
+            let index = AppKeyTable::with_service(KEY_ROOTS).get_index_pk();
+            let mut keys =
+                index.range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX)));
+            rows.extend(keys.by_ref().take(MAX_OWN_KEYS).map(|row| OwnRow {
+                app: row.app.to_string(),
+                kind: row.kind as u32,
+            }));
+            Ok(OwnRows {
+                rows,
+                more: keys.next().is_some(),
+            })
         }
 
         /// The pair an account had at `version`: the one it has now, or

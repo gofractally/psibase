@@ -530,7 +530,7 @@ await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to
     const note = (f) => f === page.mainFrame() && been.push(f.url());
     page.on("framenavigated", note);
     // Entering an app as ${A} is a login, which ${A}'s key signs.
-    await continueAs("exchange", A);
+    await continueAs("profiles", A);
     await page.waitForURL((u) => u.origin === VAULT && u.pathname === "/passkey.html", { timeout: T });
     const asked = new URL(page.url()).searchParams;
     check(asked.get("do") === "vault" && asked.get("account") === A, `the vault's page was opened as ${page.url()}`);
@@ -542,12 +542,12 @@ await step(`with ${A}'s vault locked, a transaction as ${A} sends the visitor to
     await page.click("#act");
     await page.waitForURL((u) => u.origin === SUPERVISOR && u.searchParams.get("step") === "account", { timeout: T });
     check(once(), `unlocking asked for the passkey ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
-    check((await sessionSub(`exchange.${root}`)) === undefined, "the app was entered while the vault was locked");
+    check((await sessionSub(`profiles.${root}`)) === undefined, "the app was entered while the vault was locked");
     await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
-    await page.waitForURL((u) => u.host === `exchange.${root}` && u.pathname === "/", { timeout: T });
+    await page.waitForURL((u) => u.host === `profiles.${root}` && u.pathname === "/", { timeout: T });
     await page.waitForLoadState("load");
     page.off("framenavigated", note);
-    check((await sessionSub(`exchange.${root}`)) === A, `the app's session is ${await sessionSub(`exchange.${root}`)}`);
+    check((await sessionSub(`profiles.${root}`)) === A, `the app's session is ${await sessionSub(`profiles.${root}`)}`);
     check(prompts() === 1, `the passkey was asked for ${prompts()} times in all`);
     // Back at the demo app, for what follows.
     await page.goto(`${DEMO}/`);

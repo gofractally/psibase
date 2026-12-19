@@ -1885,39 +1885,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "exchange"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "event-wire",
- "exchange-core",
- "exchange-pkg",
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "ti-hostile",
- "tokens",
-]
-
-[[package]]
-name = "exchange-core"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "psio",
-]
-
-[[package]]
-name = "exchange-pkg"
-version = "0.29.0"
-dependencies = [
- "exchange",
- "r-exchange",
-]
-
-[[package]]
 name = "fast_chemail"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3174,6 +3141,7 @@ dependencies = [
 name = "key-roots"
 version = "0.29.0"
 dependencies = [
+ "key-roots-core",
  "key-roots-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3200,10 +3168,25 @@ dependencies = [
 name = "key-roots-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
+ "key-roots",
  "key-roots-client-api",
+ "key-roots-core",
+ "psibase",
  "psibase_client_plugin",
  "psio",
+ "serde",
  "serde_json",
+]
+
+[[package]]
+name = "key-roots-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
 ]
 
 [[package]]
@@ -4775,20 +4758,6 @@ dependencies = [
  "psibase_service",
  "psio",
  "r-tokens",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-exchange"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "exchange",
- "exchange-core",
- "psibase",
- "psibase_service",
- "psio",
  "serde",
  "serde_json",
 ]

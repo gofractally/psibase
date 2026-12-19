@@ -441,7 +441,7 @@ let reading = 0;
 // keeps that answer and not the request, and the request's live query is
 // answered `no-request` then: drawn, the request is gone, and "This request is not known here"
 // took the place of "You allowed this" a moment after the press (seen in a
-// browser: Exchange e2e/grant.mjs, G4). What the user decided stays on the
+// browser). What the user decided stays on the
 // page until the wallet is another account's.
 let decidedHere = false;
 /**

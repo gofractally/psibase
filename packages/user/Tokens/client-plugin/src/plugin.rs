@@ -2901,8 +2901,14 @@ impl ApiHandler for Tokens {
         fuel: Option<api::FuelSaid>,
         rows: u32,
     ) -> Result<api::Groups> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // READ ONCE, WORDED AGAIN. What is read of the node (the token's
+        // two lists, what the senders of waiting payments wrote, whether
+        // the token is accepted) is read here, once; the rows are then
+        // worded from it (`names::worded_now`: where they name a hashed
+        // account the host was not asked about, the host is asked for all
+        // of them together and THE SAME ROWS are worded again). The node
+        // is not read a second time to word what it already answered.
+        {
             own_view_only()?;
             signed_in()?;
             let (user, me) = (host::user(), state::me()?);
@@ -2992,21 +2998,24 @@ impl ApiHandler for Tokens {
                 }
                 false => None,
             };
-            let mut groups = show::groups(show::GroupFacts {
-                me: &user,
-                token: &info,
-                lines: &group_lines,
-                accepted,
-                refused,
-                fuel: fuel.as_ref(),
-                kept,
-                more_mine: after_mine.is_some(),
-                more_held: after_held.is_some(),
-            });
+            // (Its accounts by their spellings.)
+            let mut groups = crate::names::worded_now(|| {
+                show::groups(show::GroupFacts {
+                    me: &user,
+                    token: &info,
+                    lines: &group_lines,
+                    accepted,
+                    refused,
+                    fuel: fuel.as_ref(),
+                    kept: kept.clone(),
+                    more_mine: after_mine.is_some(),
+                    more_held: after_held.is_some(),
+                })
+            })
+            .await?;
             groups.block = block;
             Ok(groups)
-        })
-        .await
+        }
     }
 
     async fn figures(
