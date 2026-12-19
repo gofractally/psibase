@@ -2080,38 +2080,243 @@ fn a_slice_keeps_what_is_lent_within_the_debt_limit() {
     }
 }
 
-/// 7L's `pool is lent out` (a lender's interest is paid out of the POOL row, and the row
-/// can be short of it). Under the rules of run 5's 22:30 decisions no vector reaches it: a
-/// slice keeps what is lent within the debt limit (C) and interest is not charged past what
-/// the weakest can pay (B). With the three rules planted off (the slice down to what is
-/// lent, the interest in full, no cover after it) `lend-earn-pool-short` is the case it was:
-/// thirty days of interest are owed to dave's order and the row holds little more than the
-/// pot. (Planted, `InterestPoolUnchecked`: not asked, and the transfer fails in Tokens.)
+/// 7L's `pool is lent out`, REACHED BY PLAY (19 Dec, a finding on the coordinator's decision
+/// on the three from the service, 3): the vector `lend-earn-pool-lent-out`. A lender's
+/// interest is paid in tokens out of the POOL row, while the interest the borrowers were
+/// charged is not there before they repay. I1': the row holds `R + F + OWED + EXITDUE - SD`
+/// of a token, so it holds all it owes its lenders and its leavers exactly while
+/// `SD <= R + F`. A borrow and a slice keep `SD` within the debt limit of `R`; interest does
+/// not: C4's bound asks only that the weakest can be covered in full, and W's levels count
+/// in that. Dave's two lend bids are twelve times the pool that alice's exit left, C4's
+/// split gives them most of each thirty days' interest, and after the third clock step `SD`
+/// is 3,493,328,679 beside `R + F` of 3,049,741,866: the row is 443,586,813 short of what
+/// it owes. It pays the first claim (order 2: 843,675,964); the `claim` for order 1, its
+/// `cancel` and `cancelAll` are refused, and so the claim is after bob repaid 400,000,000;
+/// after 50,000,000 more it is paid. (Planted, `InterestPoolUnchecked`: not asked, and the
+/// transfer fails in Tokens.)
 #[test]
 fn the_pool_row_short_of_interest() {
-    let before = Faults::one(Fault::SliceIgnoresDebtLimit)
-        .with(Fault::InterestBoundOff)
-        .with(Fault::ClockNoCover);
-    let v = file("lend-earn-pool-short");
-    let step = &v["steps"][11];
+    let v = file("lend-earn-pool-lent-out");
+    let step = &v["steps"][17];
     assert_eq!(
         (step["sender"].as_str(), step["action"].as_str()),
         (Some("dave"), Some("claim"))
     );
+    assert_eq!(step["expect"]["refused"].as_str(), Some("pool is lent out"));
     let claim = vector::action("claim", &step["args"]).unwrap();
     let time = step["time"].as_u64().unwrap() as u32;
-    // Under the rules the claim is paid (the vector).
-    assert!(step["expect"]["refused"].is_null());
-    let short = at("lend-earn-pool-short", 11, before);
+    let row = |m: &Model| m.ledger.balance(&ex_model::Address::pool(1), 2);
+    let short = at("lend-earn-pool-lent-out", 17, Faults::NONE);
+    let (mk, d) = (&short.markets[&1], &short.s2.markets[&1].debt[1]);
+    assert_eq!(
+        (mk.y, mk.fy, d.sd),
+        (2_487_289_201, 562_452_665, 3_493_328_679)
+    );
+    // (Order 2's interest has been paid: 1,687,351,929 were owed before it.)
+    assert_eq!(d.owed, 843_675_965);
+    // I1', and what the row lacks.
+    assert_eq!(
+        row(&short),
+        mk.y + mk.fy + d.owed + d.exit_due - d.sd - d.lost
+    );
+    assert_eq!(d.sd - mk.y - mk.fy, 443_586_813);
+    // The market keeps rule 21's tie, so "no default" (I16) is asserted after every step of
+    // the vector: every position can be covered in full at this state too.
+    assert!(ex_model::check2::tied(&short));
+    // What step 21 pays him: the order's interest, an atom of rounding under `OWED`.
+    let due = 843_675_964;
+    assert_eq!(
+        v["steps"][21]["expect"]["transfers"][0]["amount"].as_str(),
+        Some("843675964")
+    );
+    assert!(row(&short) < due && row(&short) + 400_000_000 < due);
+    assert!(row(&short) + 450_000_000 >= due);
     assert_eq!(
         short.step(time, "dave", &claim).unwrap_err(),
         "pool is lent out"
     );
+    // The two repayments of the vector, either side of what the row lacks.
+    for (n, paid) in [(19, false), (21, true)] {
+        let m = at("lend-earn-pool-lent-out", n, Faults::NONE);
+        assert_eq!(m.step(time, "dave", &claim).is_ok(), paid, "step {n}");
+    }
+    // His `cancel` and `cancelAll` pay the order's interest first: refused alike.
+    for n in [15, 16] {
+        assert_eq!(
+            v["steps"][n]["expect"]["refused"].as_str(),
+            Some("pool is lent out"),
+            "step {n}"
+        );
+    }
     let mut unasked = short.clone();
-    unasked.faults = before.with(Fault::InterestPoolUnchecked);
+    unasked.faults = Faults::one(Fault::InterestPoolUnchecked);
     let told = unasked.step(time, "dave", &claim).map(|_| ());
     println!("not asked: {told:?}");
     assert!(told.is_err() && told != Err("pool is lent out".to_string()));
+}
+
+/// 18b's `pool is lent out`, REACHED BY PLAY (19 Dec, the same finding): the vector
+/// `exit-claim-pool-lent-out`, the same market with alice's exit paid by the queue and NOT
+/// claimed. The row holds her 97,513,951,263 quote beside what it owes dave, and it pays
+/// whoever asks first: dave's two claims of 843,675,757 are paid, and the row is then
+/// 443,586,398 short of what the slices put aside for her: her `claimExit` is refused, and
+/// after bob repaid 400,000,000; after 50,000,000 more it is paid. (Planted,
+/// `ExitPoolUnchecked`: not asked, and the transfer fails in Tokens.)
+#[test]
+fn the_pool_row_short_of_a_leaver() {
+    let v = file("exit-claim-pool-lent-out");
+    let step = &v["steps"][15];
+    assert_eq!(
+        (step["sender"].as_str(), step["action"].as_str()),
+        (Some("alice"), Some("claimExit"))
+    );
+    assert_eq!(step["expect"]["refused"].as_str(), Some("pool is lent out"));
+    let claim = vector::action("claimExit", &step["args"]).unwrap();
+    let time = step["time"].as_u64().unwrap() as u32;
+    let row = |m: &Model| m.ledger.balance(&ex_model::Address::pool(1), 2);
+    // Before dave's claim the row holds both; after it, less than her due.
+    let both = at("exit-claim-pool-lent-out", 13, Faults::NONE);
+    let d = &both.s2.markets[&1].debt[1];
+    assert!(row(&both) >= d.exit_due && row(&both) < d.exit_due + d.owed);
+    let short = at("exit-claim-pool-lent-out", 15, Faults::NONE);
+    let (mk, d) = (&short.markets[&1], &short.s2.markets[&1].debt[1]);
+    assert_eq!(d.owed, 2);
+    assert_eq!(d.sd - mk.y - mk.fy - d.owed, 443_586_398);
+    assert_eq!(d.exit_due - row(&short), 443_586_398);
+    assert_eq!(
+        short.step(time, "alice", &claim).unwrap_err(),
+        "pool is lent out"
+    );
+    for (n, paid) in [(17, false), (19, true)] {
+        let m = at("exit-claim-pool-lent-out", n, Faults::NONE);
+        assert_eq!(m.step(time, "alice", &claim).is_ok(), paid, "step {n}");
+    }
+    let mut unasked = short.clone();
+    unasked.faults = Faults::one(Fault::ExitPoolUnchecked);
+    let told = unasked.step(time, "alice", &claim).map(|_| ());
+    println!("not asked: {told:?}");
+    assert!(told.is_err() && told != Err("pool is lent out".to_string()));
+}
+
+/// RULE 7b, what `cancelAll` reads (19 Dec, the coordinator's decision on the three from the
+/// service, 1): the vector `lend-leave-bound`. STEP 141: dave has 65 orders in the market,
+/// the first 64 lend bids that bob's position needs each, the 65th an ordinary bid.
+/// `cancelAll` examines 64 and answers cancelled 0, more true; order 66 rests on. (Planted,
+/// `CancelAllReadsOn`: it reads on, takes order 66 and answers 1, false; the step's check
+/// names the order and its number among the sender's.) STEP 145: erin's first 64 are
+/// ordinary and her lend order is the 65th: no clock step (the market's clock stays an hour
+/// behind), 32 cancelled, more true. STEP 146: the lend order is among the 33 that are
+/// left: the clock step is made here.
+#[test]
+fn cancel_all_reads_no_further_than_its_bound() {
+    let v = file("lend-leave-bound");
+    let play = |n: usize, who: &str, faults: Faults| {
+        let step = &v["steps"][n];
+        assert_eq!(
+            (step["sender"].as_str(), step["action"].as_str()),
+            (Some(who), Some("cancelAll"))
+        );
+        let mut m = at("lend-leave-bound", n, Faults::NONE);
+        m.faults = faults;
+        let act = vector::action("cancelAll", &step["args"]).unwrap();
+        let (next, o) = m
+            .step(step["time"].as_u64().unwrap() as u32, who, &act)
+            .expect("cancelAll");
+        let Answer::CancelAll(said) = o.result else {
+            panic!("{:?}", o.result)
+        };
+        (next, (said.cancelled, said.more))
+    };
+    let before = at("lend-leave-bound", 141, Faults::NONE);
+    let daves = before.orders.values().filter(|o| o.owner == "dave").count();
+    assert_eq!(daves, 65);
+    assert!((2..=65).all(|id| !before.free_order(id)) && before.free_order(66));
+    let (m, said) = play(141, "dave", Faults::NONE);
+    assert_eq!(said, (0, true));
+    assert!(m.orders.contains_key(&66));
+    let (past, said) = play(141, "dave", Faults::one(Fault::CancelAllReadsOn));
+    assert_eq!(said, (1, false));
+    assert!(!past.orders.contains_key(&66));
+    match vector::write(&v, Faults::one(Fault::CancelAllReadsOn)) {
+        Err(vector::Trouble::Invariant(141, t)) => assert!(
+            t.starts_with("7b: cancelAll took order 66, number 65 of the sender's in the market"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // Erin: the clock step is decided within the 64.
+    let clock = |m: &Model| m.s2.markets[&1].time;
+    let before = at("lend-leave-bound", 145, Faults::NONE);
+    let (m, said) = play(145, "erin", Faults::NONE);
+    assert_eq!(said, (32, true));
+    assert_eq!(clock(&m), clock(&before));
+    let (past, _) = play(145, "erin", Faults::one(Fault::CancelAllReadsOn));
+    assert_eq!(clock(&past), clock(&before) + 3_600);
+    let (m, said) = play(146, "erin", Faults::NONE);
+    assert_eq!(said, (32, true));
+    assert_eq!(clock(&m), clock(&before) + 3_600);
+    assert_eq!(play(147, "erin", Faults::NONE).1, (1, false));
+}
+
+/// K2a SPEAKS OF LENDABLE SHARES (19 Dec, the coordinator's decision on the three from the
+/// service, 2: the words, `SL > 0`, are the rule; the model read the generation's lend
+/// row): the vector `payback-lend-level-ended`. Alice's lend bid at 99 (order 2,
+/// 1,980,000,000 quote) has stopped being lendable (rule 16b) and rests on in its open
+/// generation, whose lend row stays with `SL = 0`: nobody's `B` counts it. STEP 26, thirty
+/// days on: bob, carol and dave are outside their lines, the action's one cover step is
+/// made, somebody is still outside, and bob's `payBack` sells 4,350,782 base: 4,105,162 to
+/// the pool, down to the level's price, and the rest to the level, which pays 24,316,380
+/// quote; all he owes is repaid, `stopped` 0. (Planted, `K2aByRow`, the reading before: the
+/// sale ENDS at the level, `stopped` 2, the level is not touched and bob still owes.)
+#[test]
+fn a_sale_takes_a_level_no_longer_lendable() {
+    let v = file("payback-lend-level-ended");
+    let n = 26;
+    let step = &v["steps"][n];
+    assert_eq!(
+        (step["sender"].as_str(), step["action"].as_str()),
+        (Some("bob"), Some("payBack"))
+    );
+    let act = vector::action("payBack", &step["args"]).unwrap();
+    let time = step["time"].as_u64().unwrap() as u32;
+    let before = at("payback-lend-level-ended", n, Faults::NONE);
+    let rows: Vec<_> = before.s2.lend.iter().collect();
+    assert_eq!(rows.len(), 1);
+    let ((key, g), lg) = (*rows[0].0, rows[0].1);
+    assert_eq!(lg.sl, 0);
+    let level = |m: &Model| {
+        let gen = &m.levels[&key].gens[&g];
+        (gen.open, gen.r)
+    };
+    assert_eq!(level(&before), (true, 1_980_000_000));
+    assert_eq!(before.s2.lend_orders[&2].sl, 0);
+    let owes = |m: &Model| {
+        m.s2.positions
+            .get(&("bob".to_string(), 1))
+            .map_or(0, |p| p.ds[1])
+    };
+    let outside = |m: &Model| {
+        m.s2.weakest(1, 1, None)
+            .is_some_and(|(_, p)| !m.inside_position(1, p))
+    };
+    let play = |faults: Faults| {
+        let mut m = before.clone();
+        m.faults = faults;
+        let (next, o) = m.step(time, "bob", &act).expect("bob's payBack");
+        let take = o.more.take.expect("a sale's result");
+        (next, o.more.covers.len(), take.repaid, take.stopped)
+    };
+    let (m, covers, repaid, stopped) = play(Faults::NONE);
+    assert_eq!((covers, repaid, stopped), (1, 432_394_171, 0));
+    assert_eq!(level(&m), (true, 1_955_683_620));
+    assert_eq!(owes(&m), 0);
+    // Somebody is outside after the action's one cover step: K2a's condition stood.
+    assert!(outside(&m));
+    let (held, covers, repaid, stopped) = play(Faults::one(Fault::K2aByRow));
+    println!("by the row: repaid {repaid}, stopped {stopped}");
+    assert_eq!((covers, stopped), (1, 2));
+    assert_eq!(level(&held), (true, 1_980_000_000));
+    assert!(owes(&held) > 0 && repaid < 432_394_171);
 }
 
 /// K1b by typed figures (run 5; the coordinator's 21:00 decision, point 6, and his 19 Dec

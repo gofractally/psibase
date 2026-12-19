@@ -419,7 +419,7 @@ fn book() -> Vec<(String, Value)> {
             .step("bob", cancel(1))
             .done(),
     ];
-    let mut many = vec("cancel-all", &["7b"], "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers 32; again: 2; again: `nothing done`. Another account's orders are not touched.").usual().step("carol", post(1, BUY, 100, p(700)));
+    let mut many = vec("cancel-all", &["7b"], "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers cancelled 32, more true (19 Dec: the answer says whether more of the sender's orders of the market remain beyond the last one it judged); again: 2, more false; again: `nothing done`. Another account's orders are not touched.").usual().step("carol", post(1, BUY, 100, p(700)));
     for i in 0..34 {
         many = many.step("bob", post(1, BUY, 100, p(700 + i)));
     }

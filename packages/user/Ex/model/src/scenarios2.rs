@@ -2990,7 +2990,7 @@ fn lenders() -> Vec<(String, Value)> {
     );
     out.push(
         long(
-            s2("lend-earn-pool-short", &["7L", "8", "18s", "C4", "I1'", "I8"], "What run 5's 22:30 decisions made of the case that showed 7L's `pool is lent out` (the refusal is kept; no vector reaches it now, see the coverage tool's list of texts not reached). A market whose queue may pay a whole pool in ten minutes and whose rate is 500% a year, charged for up to 30 days at once (`exitRatePpm` 1,000,000, `exitDay` 600, the three rate figures 5,000,000, `accrueMax` 2,592,000, both margins 5,110,000 so that rule 21's tie holds). Dave lends a bid at 99; bob borrows 1.2% of the pool's quote. Alice, the only member, asks to leave with 999 of every 1,000 of her shares. UNTIL 22:30 the slice paid the pool out down to what is lent (18b's floor), thirty days of interest then carried the debt past the reserve, bob could not be covered in full and the POOL row could not pay dave's interest. NOW (C) the slice takes the reserve no further than leaves what is lent within the debt limit (half the reserve): alice is paid 975,127,108 of her 999,000,000 shares and the rest waits, earning. Thirty days on carol's `poke` charges the interest (B: in full, bob can still be covered in full after it) and K1 follows it in the same step (A): bob's deposit repays, two cover steps sell collateral into dave's bid and the pool, carol is paid the reward. Dave's `claim` is paid out of a row that holds it. \"No default\" holds after every step (the runner asks it).", LENDS)
+            s2("lend-earn-pool-short", &["7L", "8", "18s", "C4", "I1'", "I8"], "What run 5's 22:30 decisions made of the case that showed 7L's `pool is lent out` (the refusal is kept; THIS vector no longer reaches it; since 19 Dec `lend-earn-pool-lent-out` does, by play). A market whose queue may pay a whole pool in ten minutes and whose rate is 500% a year, charged for up to 30 days at once (`exitRatePpm` 1,000,000, `exitDay` 600, the three rate figures 5,000,000, `accrueMax` 2,592,000, both margins 5,110,000 so that rule 21's tie holds). Dave lends a bid at 99; bob borrows 1.2% of the pool's quote. Alice, the only member, asks to leave with 999 of every 1,000 of her shares. UNTIL 22:30 the slice paid the pool out down to what is lent (18b's floor), thirty days of interest then carried the debt past the reserve, bob could not be covered in full and the POOL row could not pay dave's interest. NOW (C) the slice takes the reserve no further than leaves what is lent within the debt limit (half the reserve): alice is paid 975,127,108 of her 999,000,000 shares and the rest waits, earning. Thirty days on carol's `poke` charges the interest (B: in full, bob can still be covered in full after it) and K1 follows it in the same step (A): bob's deposit repays, two cover steps sell collateral into dave's bid and the pool, carol is paid the reward. Dave's `claim` is paid out of a row that holds it. \"No default\" holds after every step (the runner asks it).", LENDS)
             .defaults(&[
                 ("exitRatePpm", 1_000_000),
                 ("exitDay", 600),
@@ -3019,6 +3019,75 @@ fn lenders() -> Vec<(String, Value)> {
         .step("dave", claim(1))
         .done(),
     );
+    // 19 Dec, a finding on the coordinator's decision on the three from the service, 3: BOTH
+    // refusals `pool is lent out` are reached by play, where a lend level many times the
+    // pool takes most of the interest.
+    for (name, rules, note, first) in [
+        ("lend-earn-pool-lent-out", ["7L", "C4", "I1'", "18b"], "7L's `pool is lent out`, REACHED BY PLAY (19 Dec, a finding on the coordinator's decision on the three from the service, 3). A lender's interest is paid in tokens out of the POOL row; what the borrowers were charged is not in the row before they repay. I1': the row holds R + F + OWED + EXITDUE - SD of a token, so it holds all it owes its lenders and its leavers exactly while SD <= R + F. A borrow and a slice keep SD within the debt limit of R; interest does not: C4's bound asks that the weakest can be covered in full, and W's levels count in that. The market of `lend-earn-pool-short` (the queue may pay a whole pool in ten minutes; 500% a year, thirty days a clock step; a cushion of 4.11) with dave's lending a hundred times larger, in two lend bids at 99 (orders 1 and 2, 150,000,000 base each: 29,700,000,000 quote). Bob borrows 1,243,525,905 quote; alice exits 999,000,000 of the 1,000,000,000 shares, the queue pays her down to the debt limit (rule C: the pool keeps 2,487,289,201 quote) and she claims hers. Dave's level is twelve times the pool and C4's split gives it most of the interest: three thirty-day clock steps carry SD to 3,493,328,679 beside R + F = 2,487,289,201 + 562,452,665; OWED is 1,687,351,929 and the row is 443,586,813 short of it. Nobody is outside a line (bob's collateral is ample and he counts dave's level): no cover is made. THE ROW PAYS WHOEVER ASKS FIRST: dave's `claim` for order 2 is paid 843,675,964. His `cancel` of order 1 (free: order 2 alone carries bob) and his `cancelAll` pay the order's interest first and are `pool is lent out`, as is his `claim` for it (planted, not asked: the transfer fails in Tokens): a lender cannot take his order out while the row is short of its interest. Bob repays 400,000,000 with a deposit: the claim is still refused. 50,000,000 more: it is paid 843,675,964. Nothing is lost; the interest waits for repayments.", true),
+        ("exit-claim-pool-lent-out", ["18b", "C4", "I1'", "7L"], "18b's `pool is lent out`, REACHED BY PLAY (19 Dec, the same finding as `lend-earn-pool-lent-out`, whose note has the reasoning): the same market, but alice does NOT claim what the queue paid her: 975,139,072 base and 97,513,951,263 quote stay in the POOL row as EXITDUE. After the three thirty-day clock steps the row holds 443,586,400 less than OWED + EXITDUE, and it pays whoever asks first: dave's two claims are paid 843,675,757 each, and alice's `claimExit` is then `pool is lent out` (planted, not asked: the transfer fails in Tokens): a lender's interest was paid out of what the slices put aside for a leaver. Bob repays 400,000,000 with a deposit: still refused. 50,000,000 more: she is paid.", false),
+    ] {
+        let mut v = long(
+            s2(name, &rules, note, LENDS)
+                .defaults(&[
+                    ("exitRatePpm", 1_000_000),
+                    ("exitDay", 600),
+                    ("rateFloorPpm", 5_000_000),
+                    ("rateInitialPpm", 5_000_000),
+                    ("rateCeilingPpm", 5_000_000),
+                    ("accrueMax", 2_592_000),
+                    ("maintenanceMarginPpm", 5_110_000),
+                    ("creationMarginPpm", 5_110_000),
+                ])
+                .usual()
+                .step("dave", lend(1, BUY, 150_000_000, p(792)))
+                .step("dave", lend(1, BUY, 150_000_000, p(792))),
+            "bob",
+            300_000_000,
+            20_000_000,
+        )
+        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+        .step("alice", exit(1, 999_000_000, (0, 0)))
+        .wait(600)
+        .step("carol", poke(1));
+        if first {
+            v = v.step("alice", claim_exit(1));
+        }
+        for _ in 0..3 {
+            v = v.wait(2_592_000).step("carol", poke(1));
+        }
+        let asks = if first {
+            // (The row pays the first claim. An order's `cancel` and `cancelAll` pay its
+            // interest first: refused as its claim.)
+            v = v
+                .same()
+                .step("dave", claim(2))
+                .same()
+                .step("dave", cancel(1))
+                .same()
+                .step("dave", cancel_all(1));
+            ("dave", claim(1))
+        } else {
+            v = v
+                .same()
+                .step("dave", claim(1))
+                .same()
+                .step("dave", claim(2));
+            ("alice", claim_exit(1))
+        };
+        out.push(
+            v.same()
+                .step(asks.0, asks.1.clone())
+                .same()
+                .step("bob", to_margin(1, 2, 400_000_000))
+                .same()
+                .step(asks.0, asks.1.clone())
+                .same()
+                .step("bob", to_margin(1, 2, 50_000_000))
+                .same()
+                .step(asks.0, asks.1)
+                .done(),
+        );
+    }
     // A position that stands on a lend level: carol owes 9% of the pool's
     // quote, so the pool alone holds little; bob takes his collateral back
     // to `slack` atoms inside his line, which counts dave's bid at 99.
@@ -3043,7 +3112,7 @@ fn lenders() -> Vec<(String, Value)> {
         })
     };
     out.push(
-        needed(s2("lend-leave-free", &["L2", "7L", "7", "M3", "W", "I11"], "L2 and 7L: when a lend order may leave, and what it is paid. Dave lends a bid at 99 and one at 80. Carol owes 9% of the pool's quote; bob's position is at its line and stands on the bid at 99 (it does not reach the one at 80). Dave's `cancel` of the bid at 99 is `notice needed`: the weakest position would be outside its line without it (planted: accepted). `cancelAll` cancels his free order, the bid at 80, and SKIPS the locked one: it answers 1 (planted: 2). An hour passes and the level earns. Bob repays with a deposit; the weakest is now carol, who is inside her line without the bid: dave's `cancel` is accepted and pays what remains of the order as stage 1 and its interest POOL -> SPOT (planted: no interest); nothing is charged. (L2's other cases: nothing owed, in `role-one-at-a-time`; a closed generation, in `lend-earn-settle`; a notice that has ended, in `notice-thins`.)", LENDS), 0)
+        needed(s2("lend-leave-free", &["L2", "7L", "7", "M3", "W", "I11"], "L2 and 7L: when a lend order may leave, and what it is paid. Dave lends a bid at 99 and one at 80. Carol owes 9% of the pool's quote; bob's position is at its line and stands on the bid at 99 (it does not reach the one at 80). Dave's `cancel` of the bid at 99 is `notice needed`: the weakest position would be outside its line without it (planted: accepted). `cancelAll` cancels his free order, the bid at 80, and SKIPS the locked one: it answers cancelled 1, more false (planted: 2). An hour passes and the level earns. Bob repays with a deposit; the weakest is now carol, who is inside her line without the bid: dave's `cancel` is accepted and pays what remains of the order as stage 1 and its interest POOL -> SPOT (planted: no interest); nothing is charged. (L2's other cases: nothing owed, in `role-one-at-a-time`; a closed generation, in `lend-earn-settle`; a notice that has ended, in `notice-thins`.)", LENDS), 0)
         .step("dave", cancel(2))
         .step("dave", cancel_all(1))
         .wait(3_600)
@@ -3079,6 +3148,49 @@ fn lenders() -> Vec<(String, Value)> {
             .same()
             .step("dave", cancel(2))
             .done()
+    });
+    // 19 Dec, the coordinator's decision on the three from the service, 1: `cancelAll` examines
+    // the first 64 of the sender's orders of the market and says whether more remain.
+    out.push({
+        let mut v = s2("lend-leave-bound", &["7b", "L2", "7L", "7", "M3", "W"], "RULE 7b, WHAT `cancelAll` READS (19 Dec, the coordinator's decision on the three from the service, 1): it examines the first 64 of the sender's orders of the market in the order of their ids (twice the 32 it may cancel; the index is owner, market, order id, and one row more is read to answer `more`), cancels of them what may leave, at most 32, and answers `{ cancelled, more }`: `more` is true when an order of the sender's in the market lies beyond the last one it judged. Dave lends 64 bids at 99 (orders 2 to 65, 1,100,000 base each; a lend order is no smaller than a thousandth of the pool's reserve) and rests an ordinary bid at 80 after them (order 66); erin rests 64 ordinary bids at 75 (orders 67 to 130) and lends an ask at 112.5 after them (order 131). Carol owes 9% of the pool's quote and bob's position is at its line: it counts the level at 99, and without any ONE of dave's 64 it is outside, so each is `notice needed` (L2). Dave's `cancelAll` examines the 64, none may leave, and order 66, which may, is beyond them: it is NOT cancelled and the answer is cancelled 0, more true (planted, reads on past the 64: it takes order 66 and answers 1, false; the step's check names the order and its number, 65). His `cancel` of order 66 by its id cancels it; his next `cancelAll` has nothing beyond the 64 and is `nothing done`. Bob repays with a deposit and an hour passes. THE PLAIN CASE: erin's `cancelAll` examines her first 64, the ordinary bids; her lend order is beyond them, so the action makes NO clock step (no `clockChanged`; planted: it makes one) and cancels 32: cancelled 32, more true. Again: 33 orders are hers, the lend order among them: this action makes the clock step (the hour's interest is charged here) and K1, cancels the other 32 bids, and the lend order is left at the limit: 32, more true. Again: the lend order, free (nothing is owed of base), leaves: 1, more false.", LENDS)
+            .usual()
+            .step("alice", post(1, SELL, 100_000_000, p(801)));
+        for _ in 0..64 {
+            v = v.step("dave", lend(1, BUY, 1_100_000, p(792)));
+        }
+        v = v
+            .step("dave", post(1, BUY, 1_000_000, p(640)))
+            .fund("erin", 1, 1_000_000_000_000)
+            .fund("erin", 2, 1_000_000_000_000);
+        for _ in 0..64 {
+            v = v.step("erin", post(1, BUY, 1_000_000, p(600)));
+        }
+        v = v.step("erin", lend(1, SELL, 2_000_000, p(900)));
+        long(
+            long(v, "carol", 500_000_000, 90_000_000),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .same()
+        .step("dave", cancel_all(1))
+        .same()
+        .step("dave", cancel(66))
+        .same()
+        .step("dave", cancel_all(1))
+        .same()
+        .step("bob", to_margin(1, 2, 600_000_000))
+        .wait(3_600)
+        .step("erin", cancel_all(1))
+        .same()
+        .step("erin", cancel_all(1))
+        .same()
+        .step("erin", cancel_all(1))
+        .done()
     });
     // Run 5, the coordinator's 21:50 decision, C: NO THINNING. (`notice-thins`, the vector of
     // the thinning commitment, is retired with the rule; commit 4954408f82 has it.)
@@ -3403,6 +3515,57 @@ fn run5_clock() -> Vec<(String, Value)> {
         .step("dave", pay_back(1, 0, ANY_BUY))
         .done(),
     );
+    // 19 Dec, the coordinator's decision on the three from the service, 2: K2a speaks of a
+    // generation's lendable shares (`SL > 0`), not of its lend row.
+    out.push({
+        let mut v = long(
+            long(
+                long(
+                    s2("payback-lend-level-ended", &["K2", "15", "16b", "K1", "W"], "K2a SPEAKS OF LENDABLE SHARES (19 Dec, the coordinator's decision on the three from the service, 2: the contract's words, a level `whose open generation has SL > 0`, are the rule; the model had read the generation's lend row). A market with one cover step an action, a fixed rate of 100% a year and clock steps of up to thirty days. Bob, carol and dave are long at their lines and count alice's lend bid at 99 (order 2, 20,000,000 base, 1,980,000,000 quote). She gives notice. A day and a second later it has ended, and her `endNotice` is pressed six times: each press makes one cover step (K1's while somebody is outside, then those the leaving causes: 99,948, 99,958, 99,968, 130,850, 130,891 and 130,913 base sold), five are accepted with nothing moved (event 18), and with the sixth the order STOPS BEING LENDABLE (16b): it rests on as an ordinary order in its open generation, whose lend row stays with SL 0, counted in nobody's B. A seventh press is `no notice`. Thirty days later the three are outside their lines. Bob's `payBack` of all he owes: the action's one cover step is made (864,539 base sold for 86,367,460 quote), somebody is still outside, and his sale sells 4,105,162 base to the pool, down to the level's price, and 245,620 to the level, which pays 24,316,380 quote: 432,394,171 repaid, `stopped` 0. Nobody stands on that level: taking from it lowers no position's B, which is all K2a is for. (Planted, K2a by the lend row, the reading before: the sale ENDS at the level, `stopped` 2, 408,077,866 repaid, and bob still owes.) His next `payBack` is `nothing owed`.", LENDS)
+                        .defaults(&[
+                            ("rateFloorPpm", 1_000_000),
+                            ("rateInitialPpm", 1_000_000),
+                            ("rateCeilingPpm", 1_000_000),
+                            ("accrueMax", 2_592_000),
+                            ("maintenanceMarginPpm", 1_830_000),
+                            ("creationMarginPpm", 1_830_000),
+                            ("coversPerAction", 1),
+                        ])
+                        .usual()
+                        .step("alice", post(1, SELL, 100_000_000, p(801)))
+                        .step("alice", lend(1, BUY, 20_000_000, p(792))),
+                    "bob",
+                    10_000_000,
+                    5_000_000,
+                ),
+                "carol",
+                10_000_000,
+                5_000_000,
+            ),
+            "dave",
+            10_000_000,
+            5_000_000,
+        );
+        for who in ["bob", "carol", "dave"] {
+            v = v.same().then(|v| {
+                let n = v.most(who, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(who, to_spot(1, 1, n))]
+            });
+        }
+        v = v
+            .same()
+            .step("alice", give_notice(2))
+            .wait(86_401)
+            .step("alice", end_notice(2));
+        for _ in 0..6 {
+            v = v.same().step("alice", end_notice(2));
+        }
+        v.wait(2_592_000)
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .same()
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .done()
+    });
     // K1a for what is taken out of a margin row or a lend order (G and E of 22:30).
     out.push(
         long(

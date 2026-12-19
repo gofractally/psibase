@@ -1460,10 +1460,26 @@ impl Run {
     pub(crate) fn k2_ends2(&mut self, key: LevelKey, g: u32, q: u64, sale: bool) -> bool {
         let earlier = self.f().has(Fault::LegsPastBacklog);
         let trial = self.x2.trial;
+        // WHICH GENERATION K2a AND K2 SPEAK OF (19 Dec, the coordinator's decision on the three
+        // from the service, 2: the words are the rule): one whose `SL > 0`, lendable shares
+        // that a position may count in its `B`. A generation that keeps its lend row with
+        // `SL = 0` (every order of kind LEND in it has stopped being lendable, rule 16b) is
+        // counted in nobody's `B`: a leg that takes from it lowers nothing, and neither K2a
+        // nor K2 ends it. PLANTED (K2aByRow): the row alone decides, the reading before.
+        let by_row = self.f().has(Fault::K2aByRow);
+        let lendable = self
+            .m
+            .s2
+            .lend
+            .get(&(key, g))
+            .is_some_and(|lg| by_row || lg.sl > 0);
         let Some(k) = &mut self.x2.k2 else {
             return false;
         };
-        if k.backlog && self.m.s2.lend.contains_key(&(key, g)) {
+        if !lendable {
+            return false;
+        }
+        if k.backlog {
             assert!(
                 sale || trial || earlier,
                 "K2a's condition would end a trade's leg: the weakest position was outside when the legs began, and K1a did not end them"

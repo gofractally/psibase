@@ -4564,6 +4564,136 @@ base of penalty). "Everything is covered first" decides it; it is the same for
 `enterInProportion` and for every entry whose amounts were not exact.
 
 
+### 19 Dec: three from the service: what `cancelAll` reads, K2a by lendable shares, `pool is lent out` reached by play
+
+The stage 2 service's builder met three things that are the model's to settle; the coordinator's
+words are in actions-2.md at 7L (`COORDINATOR 2026-12-19, THREE FROM THE SERVICE`), with the dated
+lines of what was built at 7L, K2a, 18b, the texts and section 6. One commit.
+
+**1. `cancelAll` examines the sender's first 64 orders of the market, and its answer says whether more remain.**
+
+Before: it collected ALL the sender's orders of the market (a number only the sender's own history
+limits), passed over lend orders that are not free without counting them, and let any order of
+kind LEND anywhere among them decide the clock step. Now (`Run::cancel_all`,
+`math::CANCEL_ALL_EXAMINED` = `2 * CANCEL_ALL_MAX` = 64): the first 64 by id, read from the index
+(owner, market, order id), and one entry more to answer `more`; each is judged in that order as
+before; it stops when 32 are cancelled. The clock step and K1 are made when an order of kind LEND
+is AMONG THE 64 (`lenders_clock2` takes the ids examined; no kept figure, no new row).
+
+THE ANSWER'S SHAPE CHANGED, and the action is stage 1's: `Answer::Number(count)` became
+`Answer::CancelAll(CancelAllResult { cancelled: u32, more: bool })`, printed `{ "cancelled": n,
+"more": bool }`. `more`: an order of the sender's in the market lies beyond the last one this
+action judged (beyond the 64, or beyond the order at which the 32 were reached); orders judged and
+left are not `more`. Weighed and not taken: the count with a convention (under stage 2 a count
+below 32 no longer means "no more", and no value of a count says "none of these, but more
+behind"); an event (also a declared shape, read by pages, where the caller of the action is who
+must know); a third field for the orders left (the caller sees them by event 18 and by its own
+orders). `nothing done` is said only when nothing was cancelled, nothing stayed with event 18 and
+`more` is false: a call that cancels nothing while orders lie beyond the 64 is accepted with `{ 0,
+true }`, because a refusal carries no answer (not decided by the words; the other shape is the
+refusal).
+
+Why 64 and not another number: twice the cancel limit, as proposed; nothing found against it. An
+order of kind LEND is at least `min_lend_ppm` of the reserve when placed, so a front of 64 that
+cannot leave is many small lend orders by the lender's own choice, and the orders behind it stay
+reachable by `cancel(order)`. Per examined LEND order the cost is L2's one index read and one
+walk; the covers a leaving causes are within the action's `covers_per_action` however many are
+examined; event 18 is at most one per examined order (64 where it had no bound).
+
+The vector `lend-leave-bound` (148 steps): dave has 64 lend bids at 99 of 1,100,000 base (orders 2
+to 65) and an ordinary bid at 80 (order 66); bob's position, at its line to the atom, needs each
+of the 64. Step 141, dave's `cancelAll`: `{ 0, true }`, nothing sent; 142, `cancel(66)`:
+cancelled; 143, `cancelAll`: `nothing done`. Erin has 64 ordinary bids (67 to 130) and a lend ask
+(131); an hour passes. Step 145: `{ 32, true }` and NO clock step (no `clockChanged`); 146: `{ 32,
+true }` with the clock step; 147: `{ 1, false }`. THE STEP CHECK (`check::cancelled_all`, after
+every accepted `cancelAll` of every vector and stream): the orders gone are as many as the answer
+says, at most 32, all among the sender's first 64 before the action, and `more` is as the orders
+before say. Planted `CancelAllReadsOn` (all the sender's orders, as before): at step 141 it takes
+order 66 and the check says `7b: cancelAll took order 66, number 65 of the sender's in the market:
+it examines the first 64 and reads no further`; at 145 it makes the clock step. Typed:
+`cancel_all_reads_no_further_than_its_bound` (tests/hand2.rs).
+
+Pins that moved: the answer of `cancelAll`, 18 answers in 8 files (stage 1: `cancel-all` 32 ->
+`{32, true}`, 2 -> `{2, false}`; `adv-time-crowd` 8 answers; `paid-long-mixed` 3;
+`timeless-a-second-apart` and `timeless-ten-years-apart` 1 each; stage 2: `lend-leave-free`,
+`timeless-2-a-second-apart`, `timeless-2-five-years-apart` 1 each), and the notes of `cancel-all`
+and `lend-leave-free`. No transfer, event, row or other answer of any vector moved. One typed
+figure of the crate's tests followed: tests/adversarial.rs,
+`a_crowd_of_old_orders_costs_others_nothing`, read the eight answers of `adv-time-crowd` as 2 and
+reads `{2, false}` (the suite was red there on the first run of this change, and on nothing else).
+
+**2. K2a: the words are the rule (`SL > 0`); the model follows.**
+
+The contract: "the action's own legs take from no level of that side whose open generation has `SL
+> 0`". The model (`k2_ends2`) asked whether the generation has a lend ROW, which it keeps while an
+order of kind LEND rests in it, lendable or not. K2a is for one thing: a repayment's sale must not
+take away lendable shares that a position outside its line may be counted on. Only `SL` counts in
+a `B`; a generation whose row has `SL = 0` (rule 16b took every LEND-kind order in it out of the
+count; they rest on as ordinary orders) is in nobody's `B`. Ending the sale there protects nobody
+and leaves a debt standing that the sale would have repaid. So the words stand and `k2_ends2`
+reads `SL > 0`, for K2a and for K2's first sentence (a generation with `SL = 0` has no counted
+size; with somebody outside, K2's own test would otherwise have ended the leg on "not inside with
+`B` lowered by 0").
+
+The difference is reached by play: `payback-lend-level-ended` (28 steps; one cover step an action,
+100% a year, clock steps of thirty days). Three longs at their lines count alice's lend bid at 99
+(order 2, 1,980,000,000 quote); she gives notice; a day and a second later six presses of
+`endNotice` make six covers and the sixth takes the order out of the count (`SL` 0, the order and
+its row stay). Thirty days later all three are outside. Step 26, bob's `payBack`: the one cover
+step (864,539 base for 86,367,460 quote), somebody still outside, and the sale: 4,105,162 base to
+the pool and 245,620 to the level for 24,316,380 quote; 432,394,171 repaid, `stopped` 0. Planted
+`K2aByRow` (the reading before): `stopped` 2, 408,077,866 repaid, the level untouched, bob still
+owes. Typed: `a_sale_takes_a_level_no_longer_lendable`. No vector that existed moved.
+
+For the notes, the coordinator's sentence on K1a's hold, read against `held2`: it holds. A
+lendable order in an open generation is kept by L2 (`notice needed`: the weakest is not inside
+with or without it) and, once its notice has ended, by rule C's test of the covers its leaving
+causes; `held2` reads the kind and the open generation and not `sl`, so K1a's own test decides
+alone only for a LEND-kind order that is no longer lendable. Not decided by the words: by the
+reason K2a now follows, that hold protects nobody either; K1a's words say "an order of kind LEND
+resting in an open generation" and the model keeps to them.
+
+**3. `pool is lent out`: BOTH places are reached by play. A finding; the refusal stays.**
+
+Run 5's note said no vector reaches 7L's refusal under the rules and listed the text as
+unreachable; that was wrong. A lender's interest is paid in tokens out of the POOL row, and the
+interest the borrowers were charged is not in the row until they repay. By I1' the row holds `R +
+F + OWED + EXITDUE - SD`, so it holds everything it owes its lenders and leavers exactly while `SD
+<= R + F`. A borrow and a slice keep `SD` within the debt limit of `R`; interest does not: C4's
+bound asks that the weakest can be covered in full, and W's levels count in that test (the note
+had taken it to ask the reference reserve alone to exceed the debt). Where lend orders several
+times the pool stand behind the debt, C4's split gives their level most of the interest, which is
+`OWED`, and `SD` passes `R + F`.
+
+`lend-earn-pool-lent-out` (22 steps; the market of `lend-earn-pool-short`, dave's lending a
+hundred times larger: two lend bids at 99 of 150,000,000 base). Alice's exit leaves a pool of
+2,487,289,201 quote with `SD` at the debt limit; three clock steps of thirty days at 500% a year
+carry `SD` to 3,493,328,679 beside `R + F` = 3,049,741,866; `OWED` is 1,687,351,929 and the row is
+443,586,813 short of it. Nobody is outside a line. The row pays whoever asks first: step 14, the
+`claim` for order 2, is paid 843,675,964; steps 15 to 17, `cancel` of order 1 (free), `cancelAll`
+and the `claim` for order 1, are `pool is lent out`; after bob repaid 400,000,000 the claim is
+still refused, after 50,000,000 more it is paid. `exit-claim-pool-lent-out` (20 steps): the same,
+but alice leaves her 97,513,951,263 quote in the row as `EXITDUE`; dave's two claims are paid
+843,675,757 each out of it, and her `claimExit` is `pool is lent out` (443,586,398 short) until
+bob has repaid 450,000,000. Nothing is lost in either and I16 holds after every step; what is owed
+waits for repayments. Planted: `InterestPoolUnchecked` (now in the family `lend-earn`) and
+`ExitPoolUnchecked` (family `exit-claim`): the action is not refused and its transfer fails in
+Tokens (`insufficient funds`). Typed: `the_pool_row_short_of_interest`, rewritten on the vector
+(it reached the state by planting three rules off), and `the_pool_row_short_of_a_leaver`.
+`UNREACHABLE2` is empty and `REFUSALS2` has the text for `claim`, `cancel`, `cancelAll` and
+`claimExit`.
+
+Not decided (the rule stands as it was; none of the other shapes is built or measured): whether
+the state should be closed at its source (it takes two tests: no interest charged past `SD + j <=
+R + F`, and a trade's pool leg ending before it takes `R` of the token it pays out under `SD -
+F`), and whether a lender's interest may be paid out of what slices put aside for a leaver (7L's
+test could read the row less `EXITDUE`). A lender who is free to leave cannot `cancel` while the
+row is short of his order's interest (A2b's point (5) of 18 Dec, now seen by play).
+
+Gates at this commit: `ex-vec check` 225 vectors, 0 failed; `ex-vec coverage` 0 not covered;
+`ex-vec faults` the whole table, 0 still passing; the whole suite through the logger; the three
+long runs for the Linux machine are the same three commands.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -4668,6 +4798,37 @@ place. Each line names where the contract states it; the contract's dated line d
      while its own cover moves the rows: send `cover` first, then read and enter.
    - The model's planted faults are at 251 of 256 (`EnterPoolNoCovers`, family `cover-before`;
      `CheckEntryRefusedQuiet`, planted in the step check).
+
+13. **`cancelAll` answers `CancelAllResult { cancelled: u32, more: bool }` and reads the sender's
+    first 64 orders of the market** (19 Dec; actions-2.md at 7L, service-2.schema's line of that
+    date). A DECLARED SHAPE OF A STAGE 1 ACTION: it answered the count.
+    - Service: read at most 65 entries of the index (owner, market, order id): judge the first 64
+      in order, cancel what may leave, stop at 32; the 65th only says whether one is there. `more`
+      = an order lies beyond the last one judged. Make the clock step and K1 only when an order of
+      kind LEND is among the 64. `nothing done` only when nothing was cancelled, nothing stayed
+      with event 18 and `more` is false; `{ 0, true }` is an accepted action. With stage 2 closed
+      the same code answers `{ count, a 33rd order is there }`.
+    - Page and plugin: `more` with `cancelled > 0`: send it again; `more` with `cancelled = 0`:
+      the first 64 cannot leave now, offer `cancel` of single orders. The result is an object in
+      the vectors (`"result": { "cancelled": 32, "more": true }`): five stage 1 files and three
+      stage 2 files reprint it.
+    - Vectors to play: `lend-leave-bound` (steps 141 to 147); stage 1's `cancel-all`. A build that
+      reads on past the 64 is red at step 141 (order 66 goes) and at 145 (a clock step).
+14. **K2a reads lendable shares: `SL > 0` of the generation the leg would take from** (19 Dec;
+    actions-2.md at K2a). A generation whose lend row has `SL = 0` is an ordinary level to K2 and
+    K2a: a `payBack`'s sale takes from it while somebody is outside. Service: test `SL > 0`, not
+    the presence of the row. Vector: `payback-lend-level-ended`, step 26 (`stopped` 0, 432,394,171
+    repaid; a build that tests the row answers `stopped` 2, 408,077,866).
+15. **`pool is lent out` stays, and vectors reach it** (19 Dec; actions-2.md at 7L, 18b and the
+    texts). Service: keep both tests: before a lend order's interest is paid (`claim`, `cancel`,
+    `cancelAll`: the POOL row's balance of the token against the interest due, refusing the whole
+    action) and in `claimExit` (the row's balance against each token's payment). Vectors:
+    `lend-earn-pool-lent-out` (steps 15, 16, 17, 19 refused; 14 and 21 paid) and
+    `exit-claim-pool-lent-out` (steps 15, 17 refused; 19 paid). Page: the text means "the pool
+    cannot pay this yet; it can when borrowers have repaid"; a lender's `cancel` can be refused by
+    it.
+16. **The model's planted faults are at 254 of 256** (new: `CancelAllReadsOn`, `K2aByRow`,
+    `ExitPoolUnchecked`).
 
 #### For the caller of enterInProportion (PSI-dev)
 

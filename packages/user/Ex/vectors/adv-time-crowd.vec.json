@@ -2327,7 +2327,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.crowd0.16.0", "amount": "100", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 810, "x": -3, "o": "1" } },
           { "token": 2, "from": "ex.ex.19.4298965782", "to": "ex.crowd0.16.0", "amount": "9875", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 790, "x": -3, "o": "2" } }
@@ -2359,7 +2359,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.crowd1.16.0", "amount": "101", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 811, "x": -3, "o": "3" } },
           { "token": 2, "from": "ex.ex.19.4298965781", "to": "ex.crowd1.16.0", "amount": "9962", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 789, "x": -3, "o": "4" } }
@@ -2391,7 +2391,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.crowd2.16.0", "amount": "102", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 812, "x": -3, "o": "5" } },
           { "token": 2, "from": "ex.ex.19.4298965780", "to": "ex.crowd2.16.0", "amount": "10047", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 788, "x": -3, "o": "6" } }
@@ -2423,7 +2423,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.crowd3.16.0", "amount": "103", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 813, "x": -3, "o": "7" } },
           { "token": 2, "from": "ex.ex.19.4298965779", "to": "ex.crowd3.16.0", "amount": "10133", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 787, "x": -3, "o": "8" } }
@@ -2455,7 +2455,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.crowd4.16.0", "amount": "104", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 814, "x": -3, "o": "9" } },
           { "token": 2, "from": "ex.ex.19.4298965778", "to": "ex.crowd4.16.0", "amount": "10218", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 786, "x": -3, "o": "10" } }
@@ -2487,7 +2487,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.crowd5.16.0", "amount": "105", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 815, "x": -3, "o": "11" } },
           { "token": 2, "from": "ex.ex.19.4298965777", "to": "ex.crowd5.16.0", "amount": "10304", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 785, "x": -3, "o": "12" } }
@@ -2519,7 +2519,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.crowd6.16.0", "amount": "106", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 816, "x": -3, "o": "13" } },
           { "token": 2, "from": "ex.ex.19.4298965776", "to": "ex.crowd6.16.0", "amount": "10388", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 784, "x": -3, "o": "14" } }
@@ -2551,7 +2551,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.crowd7.16.0", "amount": "107", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 817, "x": -3, "o": "15" } },
           { "token": 2, "from": "ex.ex.19.4298965775", "to": "ex.crowd7.16.0", "amount": "10473", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 783, "x": -3, "o": "16" } }

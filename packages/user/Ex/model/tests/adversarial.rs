@@ -370,7 +370,11 @@ fn a_crowd_of_old_orders_costs_others_nothing() {
     for i in steps(&crowd) - 8..steps(&crowd) {
         let who = crowd["steps"][i]["sender"].as_str().unwrap();
         assert_eq!(time(i), time(4 + shift));
-        assert_eq!(result(&crowd, i), 2);
+        // (19 Dec: `cancelAll` answers how many it cancelled and whether more remain.)
+        assert_eq!(
+            result(&crowd, i),
+            &serde_json::json!({ "cancelled": 2, "more": false })
+        );
         let moved = transfers(&crowd, i);
         assert_eq!(moved.len(), 2);
         assert!(moved

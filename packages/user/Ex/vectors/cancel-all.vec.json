@@ -2,7 +2,7 @@
   "v": 1,
   "name": "cancel-all",
   "rules": ["7b"],
-  "note": "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers 32; again: 2; again: `nothing done`. Another account's orders are not touched.",
+  "note": "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers cancelled 32, more true (19 Dec: the answer says whether more of the sender's orders of the market remain beyond the last one it judged); again: 2, more false; again: `nothing done`. Another account's orders are not touched.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -929,7 +929,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 32,
+        "result": { "cancelled": 32, "more": true },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965692", "to": "ex.bob.16.0", "amount": "8750", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 700, "x": -3, "o": "2" } },
           { "token": 2, "from": "ex.ex.19.4298965693", "to": "ex.bob.16.0", "amount": "8763", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 701, "x": -3, "o": "3" } },
@@ -1231,7 +1231,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 2,
+        "result": { "cancelled": 2, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965724", "to": "ex.bob.16.0", "amount": "9150", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 732, "x": -3, "o": "34" } },
           { "token": 2, "from": "ex.ex.19.4298965725", "to": "ex.bob.16.0", "amount": "9163", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 733, "x": -3, "o": "35" } }

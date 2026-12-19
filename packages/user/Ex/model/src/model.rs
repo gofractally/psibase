@@ -215,6 +215,16 @@ pub struct EnterResult {
     pub levels: u32,
 }
 
+/// Rule 7b's result (run 5, 19 Dec). `cancelled`: the orders it cancelled, at most
+/// `CANCEL_ALL_MAX`. `more`: an order of the sender's in the market lies beyond the last one
+/// the action judged; the orders it judged and left (a lend order that may not leave now)
+/// are not "more": calling again would only meet them again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CancelAllResult {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PlaceResult {
     pub order: u64,
@@ -238,6 +248,9 @@ pub struct TakeResult {
 pub enum Answer {
     None,
     Number(u32),
+    /// Rule 7b: how many it cancelled, and whether more of the sender's orders remain
+    /// beyond those it looked at.
+    CancelAll(CancelAllResult),
     /// An amount of a token (rule 4b).
     Amount(u64),
     Enter(EnterResult),
@@ -863,7 +876,7 @@ impl Run {
             } => self.exit(*market, *shares, *at_least).map(|_| Answer::None),
             Action::PlaceLimit(o) => self.place(o).map(Answer::Place),
             Action::Cancel { order } => self.cancel(*order).map(|_| Answer::None),
-            Action::CancelAll { market } => self.cancel_all(*market).map(Answer::Number),
+            Action::CancelAll { market } => self.cancel_all(*market).map(Answer::CancelAll),
             Action::Claim { order } => self.claim(*order).map(|_| Answer::None),
             Action::Take {
                 market,
@@ -1921,41 +1934,62 @@ impl Run {
     }
 
     // Rule 7b.
-    fn cancel_all(&mut self, mk: u32) -> R<u32> {
+    //
+    // THE BOUND ON WHAT IT READS (run 5, the coordinator's decision of 19 Dec): it examines
+    // the first `CANCEL_ALL_EXAMINED` (64) of the sender's orders of the market, in the
+    // order of their ids, and reads one row more to say whether an order lies beyond them.
+    // (In a service: the index (owner, market, order id); at most 64 rows and one.) Of those
+    // it cancels what may leave, in that order, until `CANCEL_ALL_MAX` (32) are cancelled.
+    // `more`: an order of the sender's in the market lies beyond the last one it judged
+    // (past the 64, or past the one at which the 32 were reached). Whatever decides its
+    // clock step and its K1 is read among the 64, never by a search of all.
+    // PLANTED (CancelAllReadsOn): it reads on past the 64, as it did.
+    fn cancel_all(&mut self, mk: u32) -> R<CancelAllResult> {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
-        let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
-        self.lenders_clock2(mk)?;
-        // E of 22:30: K1 first where the sender has a lend order in the market; a lend order
-        // that may leave but is held (somebody is still outside) stays, and event 18 names it.
-        // C of 21:50: the orders are taken ONE BY ONE, each judged as the state stands when
-        // its turn comes (the lend orders taken before it are out of the count): a lend
-        // order whose notice has ended leaves after the covers its leaving causes, or stays
-        // (event 18) where they do not fit the action's cover steps; any other must be free.
-        let refused = self.f().has(Fault::TakeOutRefused);
-        let lends = self
-            .m
-            .s2
-            .lend_orders
-            .values()
-            .any(|lo| lo.key.0 == mk && lo.owner == self.sender);
-        if lends && !refused {
-            self.k1_out(mk)?;
-        }
-        let ids: Vec<u64> = self
+        let f = self.f();
+        let most = CANCEL_ALL_MAX + f.has(Fault::CancelAllBoundOff) as usize;
+        let examined = if f.has(Fault::CancelAllReadsOn) {
+            usize::MAX
+        } else {
+            CANCEL_ALL_EXAMINED
+        };
+        let mut ids: Vec<u64> = self
             .m
             .orders
             .iter()
             .filter(|(_, o)| o.market == mk && o.owner == self.sender)
             .map(|(id, _)| *id)
+            .take(examined.saturating_add(1))
             .collect();
+        // The one row more.
+        let beyond = ids.len() > examined;
+        ids.truncate(examined);
+        // 7L: C1 where an order of kind LEND is among those it examines.
+        // E of 22:30: K1 first there; a lend order that may leave but is held (somebody is
+        // still outside) stays, and event 18 names it.
+        // C of 21:50: the orders are taken ONE BY ONE, each judged as the state stands when
+        // its turn comes (the lend orders taken before it are out of the count): a lend
+        // order whose notice has ended leaves after the covers its leaving causes, or stays
+        // (event 18) where they do not fit the action's cover steps; any other must be free.
+        let lends = self.lenders_clock2(mk, &ids)?;
+        let refused = f.has(Fault::TakeOutRefused);
+        if lends && !refused {
+            self.k1_out(mk)?;
+        }
         let (mut done, mut held) = (0usize, 0usize);
+        // An examined order the limit left unjudged.
+        let mut left = false;
         for id in ids {
             if done >= most {
+                left = true;
                 break;
             }
-            if !(self.free2(id) || self.f().has(Fault::CancelAllTakesLocked)) {
+            if !self.m.orders.contains_key(&id) {
+                continue;
+            }
+            if !(self.free2(id) || f.has(Fault::CancelAllTakesLocked)) {
                 continue;
             }
             if self.m.s2.lend_orders.contains_key(&id) {
@@ -1976,10 +2010,14 @@ impl Run {
             self.lend_gone2(id);
             done += 1;
         }
-        if done == 0 && held == 0 {
+        let more = beyond || left;
+        if done == 0 && held == 0 && !more {
             return no("nothing done");
         }
-        Ok(done as u32)
+        Ok(CancelAllResult {
+            cancelled: done as u32,
+            more,
+        })
     }
 
     // Rule 8.

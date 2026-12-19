@@ -23,6 +23,9 @@ pub const X_MAX: i8 = 64;
 /// N6: the quote floor of a pool, and the atoms part of the base floor.
 pub const MIN_ATOMS: u64 = 1 << (GRID_BITS + 1);
 pub const CANCEL_ALL_MAX: usize = 32;
+/// Rule 7b: how many of the sender's orders of the market `cancelAll` examines (twice what
+/// it may cancel), in the order of their ids. One row more is read to answer `more`.
+pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;
 pub const MAX_FEE_PPM: u32 = 100_000;
 pub const MAX_LEVELS_DEFAULT: u32 = 32;
 pub const MAX_LEVELS_MOST: u32 = 1024;
