@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -110,7 +110,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "levelChanged",
@@ -139,7 +139,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1002]
+            "fields": [1, "1870079266324480", 1002, 1]
           },
           {
             "name": "levelChanged",
@@ -147,7 +147,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -202,7 +202,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1005]
+            "fields": [1, "1870079266324480", 1005, 1]
           },
           {
             "name": "positionChanged",
@@ -229,7 +229,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1006]
+            "fields": [1, "1870079266324480", 1006, 1]
           },
           {
             "name": "poolChanged",
@@ -303,7 +303,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870081798527461", 1009]
+            "fields": [1, "1870081798527461", 1009, 1]
           },
           {
             "name": "poolChanged",
@@ -337,7 +337,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870082639783127", 1010]
+            "fields": [1, "1870082639783127", 1010, 1]
           },
           {
             "name": "poolChanged",
@@ -387,7 +387,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870083479636700", 1011]
+            "fields": [1, "1870083479636700", 1011, 1]
           },
           {
             "name": "poolChanged",
@@ -419,7 +419,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870084318090517", 1012]
+            "fields": [1, "1870084318090517", 1012, 1]
           },
           {
             "name": "poolChanged",
@@ -471,7 +471,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1866008078849908", 4612]
+            "fields": [1, "1866008078849908", 4612, 0]
           },
           {
             "name": "poolChanged",
@@ -491,7 +491,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0", 0, "0", "0", 0, "79022870319798", "79022870319798"]
+            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "79022870319798", "79022870319798"]
           },
           {
             "name": "covered",
@@ -669,11 +669,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 4612, "slow": "1866008078849908", "referenceReserves": { "base": "1005025343", "quote": "99499978451" } }
+              "clock": { "time": 4612, "slow": "1866008078849908", "coverTurn": 0, "referenceReserves": { "base": "1005025343", "quote": "99499978451" } }
             }
           }
         }
@@ -708,13 +708,13 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "4950000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "79022870319798", "snap": "79022870319798", "lendable": "4911736896", "earning": true }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "4950000000", "noticedShares": "0", "interestAcc": "79022870319798", "snap": "79022870319798", "lendable": "4911736896", "earning": true }
                 }
               ]
             }

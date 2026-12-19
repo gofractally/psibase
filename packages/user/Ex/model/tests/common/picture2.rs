@@ -81,8 +81,8 @@ pub struct Picture2 {
     pub borrow_since: u32,
     pub defaults: MarginParams,
     pub params: BTreeMap<u32, MarginParams>,
-    /// `(slow, time)`.
-    pub clock: BTreeMap<u32, (i64, u32)>,
+    /// `(slow, time, K1's turn)`.
+    pub clock: BTreeMap<u32, (i64, u32, u8)>,
     /// By (market, generation).
     pub gens: BTreeMap<(u32, u32), Gen>,
     /// By market: `(newest generation, retired, paidAt)`.
@@ -104,18 +104,7 @@ pub struct Picture2 {
     pub lend_orders: BTreeMap<u64, (String, u128, u128, u64, u64, u32)>,
 }
 
-pub type LendPic = (
-    u128,
-    u128,
-    ex_model::wide::W,
-    u128,
-    u32,
-    u128,
-    ex_model::wide::W,
-    u32,
-    u128,
-    u128,
-);
+pub type LendPic = (u128, u128, u128, u128);
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
 /// the plugin's own arithmetic, bit by bit of `b` (value = value * 2 +
@@ -168,10 +157,7 @@ impl Picture2 {
                     let price = ex_model::Price::from_rank(key.2);
                     (
                         (key.0, key.1, (price.m, price.x), *g),
-                        (
-                            lg.sl, lg.sn, lg.e, lg.due, lg.base, lg.sn0, lg.e0, lg.base0, lg.gacc,
-                            lg.snap_a,
-                        ),
+                        (lg.sl, lg.sn, lg.gacc, lg.snap_a),
                     )
                 })
                 .collect(),
@@ -195,7 +181,7 @@ impl Picture2 {
         };
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
-            p.clock.insert(*id, (m2.slow, m2.time));
+            p.clock.insert(*id, (m2.slow, m2.time, m2.cover_turn));
             let mk = &m.markets[id];
             for (t, token) in [mk.base, mk.quote].into_iter().enumerate() {
                 let d = &m2.debt[t];
@@ -254,8 +240,13 @@ impl Picture2 {
                 Event2::ParamsChanged { market, params } => {
                     self.params.insert(market, params);
                 }
-                Event2::ClockChanged { market, slow, time } => {
-                    self.clock.insert(market, (slow, time));
+                Event2::ClockChanged {
+                    market,
+                    slow,
+                    time,
+                    turn,
+                } => {
+                    self.clock.insert(market, (slow, time, turn));
                 }
                 Event2::DebtChanged {
                     market,
@@ -394,19 +385,11 @@ impl Picture2 {
                     generation,
                     sl,
                     sn,
-                    e,
-                    due,
-                    base,
-                    sn0,
-                    e0,
-                    base0,
                     gacc,
                     snap_a,
                 } => {
-                    self.lend.insert(
-                        (market, side, price, generation),
-                        (sl, sn, e, due, base, sn0, e0, base0, gacc, snap_a),
-                    );
+                    self.lend
+                        .insert((market, side, price, generation), (sl, sn, gacc, snap_a));
                 }
                 Event2::LendOrderChanged {
                     account,

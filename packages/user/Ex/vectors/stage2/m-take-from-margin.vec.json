@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -108,7 +108,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "positionChanged",
@@ -132,7 +132,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1002]
+            "fields": [1, "1870079266324480", 1002, 1]
           },
           {
             "name": "poolChanged",
@@ -176,7 +176,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870080111800484", 1003]
+            "fields": [1, "1870080111800484", 1003, 1]
           },
           {
             "name": "levelChanged",
@@ -206,7 +206,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870080955867362", 1004]
+            "fields": [1, "1870080955867362", 1004, 1]
           },
           {
             "name": "poolChanged",
@@ -253,7 +253,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870082642950302", 1005]
+            "fields": [1, "1870082642950302", 1005, 1]
           },
           {
             "name": "poolChanged",
@@ -359,11 +359,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1005, "slow": "1870082642950302", "referenceReserves": { "base": "999052339", "quote": "100094855993" } }
+              "clock": { "time": 1005, "slow": "1870082642950302", "coverTurn": 1, "referenceReserves": { "base": "999052339", "quote": "100094855993" } }
             }
           }
         }

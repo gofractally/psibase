@@ -1895,31 +1895,58 @@ impl Run {
         let most = CANCEL_ALL_MAX + self.f().has(Fault::CancelAllBoundOff) as usize;
         self.lenders_clock2(mk)?;
         // E of 22:30: K1 first where the sender has a lend order in the market; a lend order
-        // that is free but held (somebody is still outside) stays, and event 18 names it.
-        let held = self.hold_all2(mk)?;
-        let mine: Vec<u64> = self
+        // that may leave but is held (somebody is still outside) stays, and event 18 names it.
+        // C of 21:50: the orders are taken ONE BY ONE, each judged as the state stands when
+        // its turn comes (the lend orders taken before it are out of the count): a lend
+        // order whose notice has ended leaves after the covers its leaving causes, or stays
+        // (event 18) where they do not fit the action's cover steps; any other must be free.
+        let refused = self.f().has(Fault::TakeOutRefused);
+        let lends = self
+            .m
+            .s2
+            .lend_orders
+            .values()
+            .any(|lo| lo.key.0 == mk && lo.owner == self.sender);
+        if lends && !refused {
+            self.k1_out(mk)?;
+        }
+        let ids: Vec<u64> = self
             .m
             .orders
             .iter()
-            .filter(|(id, o)| {
-                o.market == mk
-                    && o.owner == self.sender
-                    && (self.free2(**id) || self.f().has(Fault::CancelAllTakesLocked))
-                    // K1a: a lend order somebody outside may need stays (7L, run 5).
-                    && !self.held2(**id)
-            })
+            .filter(|(_, o)| o.market == mk && o.owner == self.sender)
             .map(|(id, _)| *id)
-            .take(most)
             .collect();
-        if mine.is_empty() && held == 0 {
+        let (mut done, mut held) = (0usize, 0usize);
+        for id in ids {
+            if done >= most {
+                break;
+            }
+            if !(self.free2(id) || self.f().has(Fault::CancelAllTakesLocked)) {
+                continue;
+            }
+            if self.m.s2.lend_orders.contains_key(&id) {
+                // K1a: a lend order somebody outside may need stays (7L, run 5).
+                let stays = self.held2(id)
+                    || (!refused && self.m.notice_ended(id) && !self.covers_before_leaving(id)?);
+                if stays {
+                    if !refused {
+                        self.x2.waits.push((4, mk, 0, 0, id));
+                        held += 1;
+                    }
+                    continue;
+                }
+            }
+            let interest = self.interest_due2(id)?;
+            self.settle(id, true)?;
+            self.pay_interest2(id, interest)?;
+            self.lend_gone2(id);
+            done += 1;
+        }
+        if done == 0 && held == 0 {
             return no("nothing done");
         }
-        for id in &mine {
-            let interest = self.interest_due2(*id)?;
-            self.settle(*id, true)?;
-            self.pay_interest2(*id, interest)?;
-        }
-        Ok(mine.len() as u32)
+        Ok(done as u32)
     }
 
     // Rule 8.

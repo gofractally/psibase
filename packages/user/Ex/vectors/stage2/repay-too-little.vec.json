@@ -86,7 +86,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -133,7 +133,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1003]
+            "fields": [1, "1870079266324480", 1003, 1]
           },
           {
             "name": "positionChanged",
@@ -158,7 +158,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1004]
+            "fields": [1, "1870079266324480", 1004, 1]
           },
           {
             "name": "poolChanged",
@@ -252,7 +252,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870099587475814", 1007]
+            "fields": [1, "1870099587475814", 1007, 1]
           },
           {
             "name": "poolChanged",
@@ -285,7 +285,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870106338626423", 1008]
+            "fields": [1, "1870106338626423", 1008, 1]
           },
           {
             "name": "poolChanged",
@@ -333,7 +333,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079333094945", 4608]
+            "fields": [1, "1870079333094945", 4608, 1]
           },
           {
             "name": "poolChanged",
@@ -366,7 +366,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079332872562", 4610]
+            "fields": [1, "1870079332872562", 4610, 1]
           },
           {
             "name": "poolChanged",
@@ -413,7 +413,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079332540375", 4613]
+            "fields": [1, "1870079332540375", 4613, 1]
           },
           {
             "name": "poolChanged",
@@ -475,7 +475,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079332325077", 4615]
+            "fields": [1, "1870079332325077", 4615, 1]
           },
           {
             "name": "poolChanged",
@@ -583,11 +583,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 4615, "slow": "1870079332325077", "referenceReserves": { "base": "999999918", "quote": "100000008129" } }
+              "clock": { "time": 4615, "slow": "1870079332325077", "coverTurn": 1, "referenceReserves": { "base": "999999918", "quote": "100000008129" } }
             }
           }
         }

@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -110,7 +110,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "levelChanged",
@@ -161,7 +161,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1004]
+            "fields": [1, "1870079266324480", 1004, 1]
           },
           {
             "name": "positionChanged",
@@ -188,7 +188,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1005]
+            "fields": [1, "1870079266324480", 1005, 1]
           },
           {
             "name": "poolChanged",
@@ -239,7 +239,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870080111800484", 1006]
+            "fields": [1, "1870080111800484", 1006, 1]
           },
           {
             "name": "poolChanged",
@@ -305,7 +305,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870042275453560", 1009]
+            "fields": [1, "1870042275453560", 1009, 1]
           },
           {
             "name": "poolChanged",
@@ -345,7 +345,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870029705354928", 1010]
+            "fields": [1, "1870029705354928", 1010, 1]
           },
           {
             "name": "poolChanged",
@@ -458,11 +458,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1010, "slow": "1870029705354928", "referenceReserves": { "base": "1000061025", "quote": "99993897858" } }
+              "clock": { "time": 1010, "slow": "1870029705354928", "coverTurn": 1, "referenceReserves": { "base": "1000061025", "quote": "99993897858" } }
             }
           }
         }

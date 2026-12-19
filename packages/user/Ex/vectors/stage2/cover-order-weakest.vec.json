@@ -2,7 +2,7 @@
   "v": 1,
   "name": "cover-order-weakest",
   "rules": ["14", "K3", "M1", "M2", "I8"],
-  "note": "Rule 14's order. Carol is long with ample collateral (the oldest debt, never outside). Bob is long and dave short. Dave takes collateral back to his line, to the atom, and in that block alice buys 2,000,000 base: a day on the average has followed the pool up and dave is outside. Bob then takes collateral back to his line (no trade: nobody is covered), and a day later the interest has put him outside too. `cover` with `max` 0 and 9 is `bad number`; in market 9 `no market`. With `max` 3: the weakest owing quote first (bob, not carol who has owed longest), then, bob being inside again, the weakest owing base (dave); the third look finds nobody, and 2 is returned. Then M1 first: carol borrows the price of 20,000,000 base more and bob is outside again; a stranger deposits 100,000,000 quote into his margin row; the cover's look counts it and it repays: he is inside, `nothing to cover`. RUN 5 (K1a and K3): nothing is taken out of a margin row while somebody is outside, so bob takes his collateral back to his line in the block dave does, alice's buy is gone from the script, and two days on it is the INTEREST of one clock step that has put both outside. `cover` with `max` 3 then makes ONE step and returns 1: bob's (quote first), by the least that leaves him inside; that sale moves the pool and the average in dave's favour, and dave is inside again without a step. RUN 5, POINT 6 (K1b): carol's borrow would put bob outside, so her take covers him FIRST, at the state before it, by the least that leaves him inside after her legs (`covers` 1 in her answer): he is inside when she has borrowed. A day's interest then puts him outside again; the stranger's deposit is in his row when the cover looks (M1 first): it repays (the first transfer of that `cover`) and he is inside; the look goes on to the weakest owing base: the day has put dave outside, and the one step made is his (1 is returned; before point 6 this last `cover` was `nothing to cover`).",
+  "note": "Rule 14's order. Carol is long with ample collateral (the oldest debt, never outside). Bob is long and dave short. Dave takes collateral back to his line, to the atom, and in that block alice buys 2,000,000 base: a day on the average has followed the pool up and dave is outside. Bob then takes collateral back to his line (no trade: nobody is covered), and a day later the interest has put him outside too. `cover` with `max` 0 and 9 is `bad number`; in market 9 `no market`. With `max` 3: the weakest owing quote first (bob, not carol who has owed longest), then, bob being inside again, the weakest owing base (dave); the third look finds nobody, and 2 is returned. Then M1 first: carol borrows the price of 20,000,000 base more and bob is outside again; a stranger deposits 100,000,000 quote into his margin row; the cover's look counts it and it repays: he is inside, `nothing to cover`. RUN 5 (K1a and K3): nothing is taken out of a margin row while somebody is outside, so bob takes his collateral back to his line in the block dave does, alice's buy is gone from the script, and two days on it is the INTEREST of one clock step that has put both outside. `cover` with `max` 3 then makes ONE step and returns 1: bob's (quote first), by the least that leaves him inside; that sale moves the pool and the average in dave's favour, and dave is inside again without a step. RUN 5, POINT 6 (K1b): carol's borrow would put bob outside, so her take covers him FIRST, at the state before it, by the least that leaves him inside after her legs (`covers` 1 in her answer): he is inside when she has borrowed. A day's interest then puts him outside again, and dave too. K1 TAKES TURNS (the coordinator's decision on K1's order, 19 Dec): carol's take covered a position owing quote, so the turn is base's and the last `cover` begins with dave: the one step made is his (1 is returned; before point 6 this last `cover` was `nothing to cover`). The turn is then quote's and the look goes on to bob: the stranger's deposit is in his row (M1 first): it repays (the last transfer of that `cover`; under the fixed order, quote first, it was the first) and he is inside.",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -86,7 +86,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -111,7 +111,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "levelChanged",
@@ -162,7 +162,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1004]
+            "fields": [1, "1870079266324480", 1004, 1]
           },
           {
             "name": "positionChanged",
@@ -189,7 +189,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1005]
+            "fields": [1, "1870079266324480", 1005, 1]
           },
           {
             "name": "poolChanged",
@@ -263,7 +263,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870081798527461", 1008]
+            "fields": [1, "1870081798527461", 1008, 1]
           },
           {
             "name": "poolChanged",
@@ -297,7 +297,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870082639783127", 1009]
+            "fields": [1, "1870082639783127", 1009, 1]
           },
           {
             "name": "poolChanged",
@@ -371,7 +371,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870085155146911", 1012]
+            "fields": [1, "1870085155146911", 1012, 1]
           },
           {
             "name": "poolChanged",
@@ -404,7 +404,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870085990808211", 1013]
+            "fields": [1, "1870085990808211", 1013, 1]
           },
           {
             "name": "poolChanged",
@@ -454,7 +454,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1868965601207078", 4613]
+            "fields": [1, "1868965601207078", 4613, 1]
           },
           {
             "name": "poolChanged",
@@ -516,7 +516,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1868881610080256", 177413]
+            "fields": [1, "1868881610080256", 177413, 0]
           },
           {
             "name": "poolChanged",
@@ -575,7 +575,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1867426539307008", 177413]
+            "fields": [1, "1867426539307008", 177413, 0]
           },
           {
             "name": "poolChanged",
@@ -655,16 +655,16 @@
         "refused": null,
         "result": 1,
         "transfers": [
-          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "100000000", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.ex.18.1", "amount": "134365", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 801, "x": -3, "b": "134365", "q": "13453296" } },
           { "token": 2, "from": "ex.dave.17.1", "to": "ex.ex.22.1", "amount": "13453296", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "134365", "q": "13453296" } },
           { "token": 2, "from": "ex.dave.17.1", "to": "ex.ex.18.1", "amount": "20181", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "134365", "q": "13453296", "f": "13454" } },
-          { "token": 2, "from": "ex.dave.17.1", "to": "ex.alice.16.0", "amount": "6726", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "134365", "q": "13453296" } }
+          { "token": 2, "from": "ex.dave.17.1", "to": "ex.alice.16.0", "amount": "6726", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "134365", "q": "13453296" } },
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "100000000", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } }
         ],
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870586551926784", 263813]
+            "fields": [1, "1870586551926784", 263813, 1]
           },
           {
             "name": "poolChanged",
@@ -795,11 +795,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 263813, "slow": "1870586551926784", "referenceReserves": { "base": "999375585", "quote": "100062480402" } }
+              "clock": { "time": 263813, "slow": "1870586551926784", "coverTurn": 1, "referenceReserves": { "base": "999375585", "quote": "100062480402" } }
             }
           }
         }

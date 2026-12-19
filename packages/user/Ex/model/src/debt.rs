@@ -219,55 +219,18 @@ impl Model {
                 .gens
                 .get(g)
                 .filter(|gen| gen.open && gen.s > 0)?;
-            // W (run 5, the coordinator's 19:40 line): with `sf = SL - SN - SN0 - due`,
-            // `sf + clamp(floor((E - now * SN) / notice_secs), 0, SN)`, read
-            // from the level's stored figures (what a service has on the walk).
-            // `SN` and `E` are the level's current BATCH of notices: those given
-            // while none of the batch had run out (`giveNotice` re-bases). The
-            // shares in `due` count nothing. Within a batch a notice that has
-            // run out and that nobody has ended still counts negative against
-            // the others of the batch, never below 0 for the batch, until
-            // anybody ends it (16b).
-            // Run 5, the coordinator's 20:00 line: TWO batches side by side.
-            // The older one (`SN0`, `E0`) counts by the same formula of its
-            // own, so a notice of it that still runs when a new batch starts
-            // goes on thinning: nothing is dropped.
-            let (now, secs) = (m2.time, m2.params.notice_secs.max(1));
-            let unclamped = self.faults.has(Fault::NoticeNotClamped);
-            let mut counted = lg.free();
-            let mut under = 0u128;
-            // PLANTED (OlderNotCounted): the current batch only.
-            let older = if self.faults.has(Fault::OlderNotCounted) {
-                (0, W::ZERO)
+            // W (run 5, the coordinator's 21:50 decision, C: NO THINNING): a level
+            // counts ALL its lendable shares `SL`, those under notice too. A noticed
+            // order counts WHOLE until it has left: by its owner's `cancel` or
+            // `cancelAll` or anybody's `endNotice`, at or after its end and after the
+            // covers its leaving causes (`covers_before_leaving`). Nothing of W reads
+            // the time or `notice_secs`.
+            // PLANTED (NoticeCountedLess): the shares under notice count for nothing.
+            let counted = if self.faults.has(Fault::NoticeCountedLess) {
+                lg.free()
             } else {
-                (lg.sn0, lg.e0)
+                lg.sl
             };
-            for (sn, e) in [(lg.sn, lg.e), older] {
-                let spent = w(sn).mul(w(now));
-                counted += if e <= spent {
-                    0
-                } else if self.faults.has(Fault::NoticeNotThinned) {
-                    // PLANTED: the whole commitment until the end.
-                    sn
-                } else {
-                    e.sub(spent)
-                        .div_floor(w(secs))
-                        .to_u128()
-                        .map_or(sn, |v| v.min(sn))
-                };
-                if unclamped && e < spent {
-                    // PLANTED (NoticeNotClamped): no clamp at 0: what a batch's notices are
-                    // past their end is taken from the orders of the level that gave no notice.
-                    under = under.saturating_add(
-                        spent
-                            .sub(e)
-                            .div_ceil(w(secs))
-                            .to_u128()
-                            .unwrap_or(u128::MAX),
-                    );
-                }
-            }
-            counted = counted.saturating_sub(under);
             Some((
                 *key,
                 *g,
@@ -327,6 +290,43 @@ impl Model {
 
     pub fn inside_position(&self, mk: u32, p: &Position) -> bool {
         self.inside_less(mk, p, 0)
+    }
+
+    /// M3 WITH A LEND ORDER GONE (L2; and C of 21:50, the covers a leaving causes): whether
+    /// `p` is inside its line for the token the order `id` offers when the order's counted
+    /// size, `ceil(sl * R / S)`, is taken out of `B` (where `p` reaches the order's level
+    /// and the level is in the walk). True where the order is not lendable or `p` does not
+    /// owe that token.
+    pub fn inside_without(&self, mk: u32, p: &Position, id: u64) -> bool {
+        let Some(lo) = self
+            .s2
+            .lend_orders
+            .get(&id)
+            .filter(|lo| lo.sl > 0 && lo.key.0 == mk)
+        else {
+            return true;
+        };
+        let t = crate::lend::lent_token(lo.key.1);
+        if p.ds[t] == 0 {
+            return true;
+        }
+        let (c, d) = (p.held[1 - t], self.debt(mk, t, p.ds[t]));
+        let line = self.line(mk, t);
+        let (counted, b) = self.reached(&line, mk, c, d);
+        let mine = if counted
+            .iter()
+            .any(|(key, g, _)| *key == lo.key && *g == lo.g)
+        {
+            let gen = &self.levels[&lo.key].gens[&lo.g];
+            w(lo.sl)
+                .mul(w(gen.r))
+                .div_ceil(w(gen.s.max(1)))
+                .to_u128()
+                .unwrap_or(u128::MAX)
+        } else {
+            0
+        };
+        line.inside(c, d, b.saturating_sub(mine))
     }
 
     /// C4's bound, the test (run 5, the 22:30 decision, B): whether a position owing `t`
@@ -767,11 +767,31 @@ impl Run {
 
     // ----- K1, K2 -------------------------------------------------------------
 
-    /// K1 and rule 14, one look: `weakest(quote)`, then `weakest(base)`;
+    /// K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec): the two tokens
+    /// in the order a cover step looks at them: the token whose turn it is (the market's
+    /// `cover_turn`, quote at first), then the other. A step that covered leaves the turn
+    /// with the token it did not cover (`cover_step`).
+    /// PLANTED (CoverFixedOrder): quote, then base, always (the rule before).
+    pub(crate) fn cover_order(&self, mk: u32) -> [usize; 2] {
+        let turn = self
+            .m
+            .s2
+            .markets
+            .get(&mk)
+            .map_or(1, |m2| m2.cover_turn as usize);
+        if self.f().has(Fault::CoverFixedOrder) || turn == 1 {
+            [1, 0]
+        } else {
+            [0, 1]
+        }
+    }
+
+    /// K1 and rule 14, one look: the weakest position of the token whose turn it is,
+    /// then the other token's (`cover_order`);
     /// the first that is not inside (M3 after M1) gets one cover step.
     fn cover_one(&mut self, mk: u32, skip_sender: bool) -> R<bool> {
         let f = self.f();
-        for t in [1usize, 0] {
+        for t in self.cover_order(mk) {
             let skip = skip_sender.then(|| self.sender.clone());
             let who = if f.has(Fault::CoverOldestFirst) {
                 // PLANTED: the position that has owed longest, not the index's first entry.
@@ -833,6 +853,7 @@ impl Run {
         trial.x2.trial = true;
         trial.x2.covering = Some((who.to_string(), mk));
         trial.x2.to_pot = self.x2.to_pot;
+        trial.x2.leaving = self.x2.leaving;
         if !matches!(trial.cover_step(who, mk, t, p.clone()), Ok(true)) {
             return false;
         }
@@ -967,7 +988,8 @@ impl Run {
                 // The action will be refused: it causes nothing.
                 return Ok((n, false));
             }
-            let outside = [1usize, 0].into_iter().find_map(|t| {
+            // (K1's turn decides which of two the trial leaves outside is covered first.)
+            let outside = self.cover_order(mk).into_iter().find_map(|t| {
                 trial
                     .m
                     .s2
@@ -1002,6 +1024,85 @@ impl Run {
             }
             self.x2.k1_covers += 1;
             n += 1;
+        }
+    }
+
+    /// C of 21:50 (NO THINNING; r4's sixth addition: the order leaves at its end, positions
+    /// still needing it are covered THEN): THE COVERS A LEND ORDER'S LEAVING CAUSES ARE MADE
+    /// FIRST, at the state before it leaves. After K1 and K1a's test: while `weakest(t)` of
+    /// the token the order offers, anybody's, would not be inside its line (M3) with the
+    /// order's counted size out of `B` (`inside_without`): if the action has a cover step
+    /// left (`covers_per_action`; K1's steps counted), that position gets ONE cover step
+    /// now, of the least amount (K3's search) after which it is inside WITHOUT the order, or
+    /// owes nothing (the whole debt if no amount does); its penalty goes to the pool's fee
+    /// pot and nobody is rewarded, as for any cover made ahead (K1b). If no step is left the
+    /// order does not leave in this action. Answers whether it leaves. No position but the
+    /// weakest is read. The steps and their transfers are counted with K1's before a taking
+    /// out (`More::out`).
+    /// PLANTED (LeavesBeforeCovers): no cover, it leaves. PLANTED (LeavePastBound): it
+    /// leaves although a position that needs it has had no step.
+    pub(crate) fn covers_before_leaving(&mut self, id: u64) -> R<bool> {
+        let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
+        let leaves = self.leaving_covers(id);
+        self.x2.out_k1.0 += self.transfers.len() - sent;
+        self.x2.out_k1.1 += self.x2.covers.len() - steps;
+        leaves
+    }
+
+    fn leaving_covers(&mut self, id: u64) -> R<bool> {
+        let f = self.f();
+        let Some((mk, t)) = self
+            .m
+            .s2
+            .lend_orders
+            .get(&id)
+            .filter(|lo| lo.sl > 0)
+            .map(|lo| (lo.key.0, crate::lend::lent_token(lo.key.1)))
+        else {
+            return Ok(true);
+        };
+        if !self.m.s2.is_open(bit::COVER) || f.has(Fault::LeavesBeforeCovers) {
+            return Ok(true);
+        }
+        let most = if f.has(Fault::K1Unbounded) {
+            u32::MAX
+        } else {
+            self.par(mk).covers_per_action
+        };
+        loop {
+            let needs = self
+                .m
+                .s2
+                .weakest(mk, t, None)
+                .filter(|(_, p)| !self.m.inside_without(mk, p, id))
+                .map(|(who, _)| who.clone());
+            let Some(who) = needs else {
+                return Ok(true);
+            };
+            if self.x2.k1_covers >= most {
+                return Ok(f.has(Fault::LeavePastBound));
+            }
+            // M1 first, as K1 does.
+            self.x2.covering = Some((who.clone(), mk));
+            if !self.x2.looked.contains(&(who.clone(), mk)) {
+                self.x2.looked.push((who.clone(), mk));
+            }
+            let p = self.count_of(&who, mk)?;
+            if p.ds[t] == 0 || self.m.inside_without(mk, &p, id) {
+                // What M1 counted (a deposit its row held) took it inside without the order.
+                self.x2.covering = None;
+                continue;
+            }
+            self.x2.leaving = Some(id);
+            self.x2.to_pot = true;
+            let covered = !self.left_outside(&who, mk, t, &p) && self.cover_step(&who, mk, t, p)?;
+            self.x2.leaving = None;
+            self.x2.to_pot = false;
+            self.x2.covering = None;
+            if !covered {
+                return Ok(f.has(Fault::LeavePastBound));
+            }
+            self.x2.k1_covers += 1;
         }
     }
 
@@ -1552,6 +1653,7 @@ impl Run {
         d: u64,
         least: u64,
         ahead: Option<crate::model::Action>,
+        leaving: Option<u64>,
     ) -> u64 {
         // (inside or no debt, of size or no debt) after a trial step of `target`.
         let tried =
@@ -1573,7 +1675,13 @@ impl Run {
                             (true, true),
                             |after| {
                                 (
-                                    after.ds[t] == 0 || trial.m.inside_position(mk, after),
+                                    after.ds[t] == 0
+                                        || (trial.m.inside_position(mk, after)
+                                            // C of 21:50: the step is one a lend order's
+                                            // leaving causes: inside WITHOUT the order.
+                                            && leaving.map_or(true, |id| {
+                                                trial.m.inside_without(mk, after, id)
+                                            })),
                                     trial.m.of_size(mk, after),
                                 )
                             },
@@ -1635,8 +1743,8 @@ impl Run {
         if let Some(set) = self.x2.cover_target.take() {
             target = set;
         } else if !f.has(Fault::CoverNotToInside) {
-            let ahead = self.x2.ahead.clone();
-            target = self.least_cover(who, mk, t, &p, d, least, ahead);
+            let (ahead, leaving) = (self.x2.ahead.clone(), self.x2.leaving);
+            target = self.least_cover(who, mk, t, &p, d, least, ahead, leaving);
         }
         // K4.
         let lq0 = clock::lq(m.x, m.y);
@@ -1676,6 +1784,17 @@ impl Run {
             self.m.s2.markets.get_mut(&mk).expect("market").slow += slow_moved;
             if slow_moved != 0 && !self.x2.clock.contains(&mk) {
                 self.x2.clock.push(mk);
+            }
+        }
+        // K1's turn: after a step that covered, the token it did NOT cover is next; event 8
+        // says so. PLANTED (TurnNotKept): the turn stays where it was.
+        if !f.has(Fault::TurnNotKept) {
+            let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
+            if m2.cover_turn as usize != 1 - t {
+                m2.cover_turn = (1 - t) as u8;
+                if !self.x2.clock.contains(&mk) {
+                    self.x2.clock.push(mk);
+                }
             }
         }
         // What was raised repays as M2 without passing through the margin row.

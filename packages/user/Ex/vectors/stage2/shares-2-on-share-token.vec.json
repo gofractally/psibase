@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -159,7 +159,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [2, "2151554243035136", 1001]
+            "fields": [2, "2151554243035136", 1001, 1]
           },
           {
             "name": "poolChanged",
@@ -183,7 +183,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2151554243035136", 1002]
+            "fields": [2, "2151554243035136", 1002, 1]
           },
           {
             "name": "poolChanged",
@@ -245,7 +245,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2151570491799178", 1005]
+            "fields": [2, "2151570491799178", 1005, 1]
           },
           {
             "name": "positionChanged",
@@ -270,7 +270,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2151575890009715", 1006]
+            "fields": [2, "2151575890009715", 1006, 1]
           },
           {
             "name": "poolChanged",
@@ -316,7 +316,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2151584000045302", 1007]
+            "fields": [2, "2151584000045302", 1007, 1]
           },
           {
             "name": "debtChanged",
@@ -344,7 +344,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2151592096564163", 1008]
+            "fields": [2, "2151592096564163", 1008, 1]
           },
           {
             "name": "poolChanged",
@@ -383,7 +383,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2148072502788096", 87408]
+            "fields": [2, "2148072502788096", 87408, 0]
           },
           {
             "name": "poolChanged",
@@ -437,7 +437,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2148072502788096", 87409]
+            "fields": [2, "2148072502788096", 87409, 0]
           },
           {
             "name": "queueChanged",
@@ -465,7 +465,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2147991281270784", 88009]
+            "fields": [2, "2147991281270784", 88009, 0]
           },
           {
             "name": "queueChanged",
@@ -521,7 +521,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2147991281269582", 88010]
+            "fields": [2, "2147991281269582", 88010, 0]
           },
           {
             "name": "queueChanged",
@@ -553,7 +553,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [2, "2147991281267945", 88011]
+            "fields": [2, "2147991281267945", 88011, 0]
           },
           {
             "name": "queueChanged",
@@ -667,11 +667,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1000, "slow": "1870079266324480", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
+              "clock": { "time": 1000, "slow": "1870079266324480", "coverTurn": 1, "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
             }
           }
         }
@@ -706,11 +706,11 @@
         }
       },
       {
-        "query": "public { market(id: 2) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 2) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 88011, "slow": "2147991281267945", "referenceReserves": { "base": "502023360", "quote": "99527576516" } }
+              "clock": { "time": 88011, "slow": "2147991281267945", "coverTurn": 0, "referenceReserves": { "base": "502023360", "quote": "99527576516" } }
             }
           }
         }

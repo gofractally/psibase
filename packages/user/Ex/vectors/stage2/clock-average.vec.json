@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -109,7 +109,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "poolChanged",
@@ -148,7 +148,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870146609895071", 1011]
+            "fields": [1, "1870146609895071", 1011, 1]
           },
           {
             "name": "poolChanged",
@@ -196,7 +196,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870157370071634", 1012]
+            "fields": [1, "1870157370071634", 1012, 1]
           }
         ]
       }
@@ -213,7 +213,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1874233582934201", 1612]
+            "fields": [1, "1874233582934201", 1612, 1]
           }
         ]
       }
@@ -230,7 +230,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1876602715832320", 31537612]
+            "fields": [1, "1876602715832320", 31537612, 1]
           }
         ]
       }
@@ -283,11 +283,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 31537612, "slow": "1876602715832320", "referenceReserves": { "base": "991999999", "quote": "100806451600" } }
+              "clock": { "time": 31537612, "slow": "1876602715832320", "coverTurn": 1, "referenceReserves": { "base": "991999999", "quote": "100806451600" } }
             }
           }
         }

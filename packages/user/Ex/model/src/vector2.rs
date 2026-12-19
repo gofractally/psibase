@@ -256,9 +256,12 @@ pub fn event2(e: &Event2) -> Value {
                 time
             ]),
         ),
-        Event2::ClockChanged { market, slow, time } => {
-            ("clockChanged", json!([market, s(slow), time]))
-        }
+        Event2::ClockChanged {
+            market,
+            slow,
+            time,
+            turn,
+        } => ("clockChanged", json!([market, s(slow), time, turn])),
         Event2::PositionChanged {
             account,
             market,
@@ -334,12 +337,6 @@ pub fn event2(e: &Event2) -> Value {
             generation,
             sl,
             sn,
-            e,
-            due,
-            base,
-            sn0,
-            e0,
-            base0,
             gacc,
             snap_a,
         } => (
@@ -352,12 +349,6 @@ pub fn event2(e: &Event2) -> Value {
                 generation,
                 s(sl),
                 s(sn),
-                s(e),
-                s(due),
-                base,
-                s(sn0),
-                s(e0),
-                base0,
                 s(gacc),
                 s(snap_a)
             ]),
@@ -492,8 +483,8 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }
         let rr = st.reference_reserves(*id, mk.x, mk.y);
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow referenceReserves {{ base quote }} }} }} }}"),
-            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
+            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow coverTurn referenceReserves {{ base quote }} }} }} }}"),
+            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "coverTurn": m2.cover_turn, "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
         }));
         // The figures of debt, once BORROW is open or anything of them has moved.
         let moved = |d: &crate::stage2::Debt| {
@@ -548,10 +539,10 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
                 let lg = &st.lend[&(*key, *g)];
                 let p = crate::math::Price::from_rank(key.2);
                 let lendable = walked.iter().find(|(k, gen, _)| k == key && gen == g).map_or(0, |x| x.2);
-                json!({ "node": { "price": { "m": p.m, "x": p.x }, "generation": g, "lendShares": s(lg.sl), "noticedShares": s(lg.sn), "noticeWeight": s(lg.e), "dueShares": s(lg.due), "noticeBase": lg.base, "olderNoticedShares": s(lg.sn0), "olderNoticeWeight": s(lg.e0), "olderNoticeBase": lg.base0, "interestAcc": s(lg.gacc), "snap": s(lg.snap_a), "lendable": s(lendable), "earning": m.earns(*key) } })
+                json!({ "node": { "price": { "m": p.m, "x": p.x }, "generation": g, "lendShares": s(lg.sl), "noticedShares": s(lg.sn), "interestAcc": s(lg.gacc), "snap": s(lg.snap_a), "lendable": s(lendable), "earning": m.earns(*key) } })
             }).collect();
             queries.push(json!({
-                "query": format!("public {{ lendBook(market: {id}, side: {name}) {{ edges {{ node {{ price {{ m x }} generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning }} }} }} }}"),
+                "query": format!("public {{ lendBook(market: {id}, side: {name}) {{ edges {{ node {{ price {{ m x }} generation lendShares noticedShares interestAcc snap lendable earning }} }} }} }}"),
                 "answer": { "public": { "lendBook": { "edges": edges } } }
             }));
         }

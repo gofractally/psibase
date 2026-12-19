@@ -265,11 +265,10 @@ fn each_owing(
                 continue;
             }
             // The committed levels of the lender side of `t`, best first, the
-            // first `edge_walk_max` of them, each at its WHOLE committed size:
-            // an order under notice is bound to stay until its notice ends,
-            // so until then all of it can buy collateral (W thins its COUNT
-            // to bring the covers on in time); one whose notice has run out
-            // may leave and is left out. Read from the orders.
+            // first `edge_walk_max` of them, each at its WHOLE committed size, the
+            // orders under notice too, until they have LEFT (run 5, C of 21:50:
+            // no thinning; an order leaves only after the covers its leaving
+            // causes). Read from the orders.
             let side = if t == 1 {
                 crate::math::BID
             } else {
@@ -279,28 +278,20 @@ fn each_owing(
                 m.s2.lend
                     .range(((*id, side, 0), 0)..=((*id, side, u32::MAX), u32::MAX))
                     .filter(|(_, lg)| lg.sl > 0)
-                    .filter_map(|((key, g), lg)| {
+                    .filter_map(|((key, g), _)| {
                         let gen = m
                             .levels
                             .get(key)?
                             .gens
                             .get(g)
                             .filter(|gen| gen.open && gen.s > 0)?;
-                        let out: u128 =
+                        let whole: u128 =
                             m.s2.lend_orders
                                 .values()
-                                .filter(|lo| {
-                                    lo.key == *key
-                                        && lo.g == *g
-                                        && lo.notice_ends != 0
-                                        && lo.notice_ends <= m2.time
-                                })
+                                .filter(|lo| lo.key == *key && lo.g == *g)
                                 .map(|lo| lo.sl)
                                 .sum();
-                        let size = w(lg.sl.saturating_sub(out))
-                            .mul(w(gen.r))
-                            .div_floor(w(gen.s))
-                            .to_u64()?;
+                        let size = w(whole).mul(w(gen.r)).div_floor(w(gen.s)).to_u64()?;
                         Some((*key, *g, size))
                     })
                     .collect();
@@ -415,6 +406,41 @@ pub fn never_weaker(
             if !borrowed && !after.inside_position(*id, p) {
                 return fail(format!(
                     "I17: {action:?} left its sender weaker with no margin test passed after it: {figures}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// I18 (run 5, the coordinator's 21:50 decision, C): A LEND ORDER'S LEAVING LEAVES NOBODY
+/// OUTSIDE. Where an action took a lendable order of an OPEN generation out of the count
+/// (its owner's `cancel` or `cancelAll`, anybody's `endNotice`: the order is gone or its
+/// `sl` is 0) and COVER is open: the weakest position owing the token the order offered is
+/// inside its line when the action ends. (An order whose generation CLOSED was bought
+/// whole and keeps its `sl` until it is claimed: K2's and K1b's matter, not a leaving.)
+pub fn leaving_leaves_inside(before: &Model, after: &Model) -> Result<(), String> {
+    if !after.s2.is_open(bit::COVER) {
+        return Ok(());
+    }
+    for (id, lo) in before.s2.lend_orders.iter().filter(|(_, lo)| lo.sl > 0) {
+        if after.s2.lend_orders.get(id).is_some_and(|is| is.sl > 0) {
+            continue;
+        }
+        let open = before
+            .levels
+            .get(&lo.key)
+            .and_then(|l| l.gens.get(&lo.g))
+            .is_some_and(|gen| gen.open);
+        if !open {
+            continue;
+        }
+        let t = crate::lend::lent_token(lo.key.1);
+        if let Some((who, p)) = after.s2.weakest(lo.key.0, t, None) {
+            if !after.inside_position(lo.key.0, p) {
+                return fail(format!(
+                    "I18: lend order {id} left the count of market {} and {who}, owing token {t}, is outside its line",
+                    lo.key.0
                 ));
             }
         }
@@ -623,52 +649,25 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 if mine.is_empty() {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: lend figures kept with no order of kind LEND in it"));
                 }
-                // Run 5: `size` is the EARNING size, of the shares that gave no
-                // notice (`free`); the noticed shares are in the level's batch
-                // (`SN`, `E`) or in `due`, by the side rule: an order whose
-                // notice ends at or after `base` is in the batch. (The split is
-                // exact while `notice_secs` is not lowered while a notice runs;
-                // no stream and no vector lowers it. `SN + due` is exact always.)
+                // Run 5 (C of 21:50, no thinning): `SL` is the shares of the level's
+                // lendable orders and `SN` those of them under notice, both from the
+                // orders; `size` is the EARNING size, of the shares that gave no notice.
                 let (mut size, mut free) = (0u128, 0u128);
                 if open {
                     let sl: u128 = mine.iter().map(|lo| lo.sl).sum();
-                    // Run 5, the 20:00 line: two batches. An order whose notice
-                    // ends at or after `base` is in the current batch; else at or
-                    // after `base0` in the older; else in `due`. And NOTHING IS
-                    // DROPPED: an order in `due` has run out (a third batch is
-                    // never needed).
-                    let zero = crate::wide::W::ZERO;
-                    let (mut sn, mut e, mut sn0, mut e0, mut due) =
-                        (0u128, zero, 0u128, zero, 0u128);
-                    let now = s.markets.get(id).map_or(0, |m2| m2.time);
-                    for lo in mine.iter().filter(|lo| lo.notice_ends != 0) {
-                        if lg.base != 0 && lo.notice_ends >= lg.base {
-                            sn += lo.sl;
-                            e = e.add(w(lo.sl).mul(w(lo.notice_ends)));
-                        } else if lg.base0 != 0 && lo.notice_ends >= lg.base0 {
-                            sn0 += lo.sl;
-                            e0 = e0.add(w(lo.sl).mul(w(lo.notice_ends)));
-                        } else {
-                            due += lo.sl;
-                            if lo.notice_ends > now {
-                                return fail(format!("I11: market {id} level {key:?} generation {g}: an order whose notice runs until {} is out of the level's count at {now}", lo.notice_ends));
-                            }
-                        }
-                    }
-                    if (sl, sn, e, sn0, e0, due) != (lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due) {
-                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {} SN0 {} E0 {} due {} (base {}, base0 {}), its orders say {sl}, {sn}, {e}, {sn0}, {e0}, {due}", lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due, lg.base, lg.base0));
-                    }
-                    if (lg.sn == 0) != (lg.base == 0) || (lg.sn0 == 0) != (lg.base0 == 0) {
-                        return fail(format!(
-                            "I11: market {id} level {key:?} generation {g}: SN {} with base {}, SN0 {} with base0 {}",
-                            lg.sn, lg.base, lg.sn0, lg.base0
-                        ));
+                    let sn: u128 = mine
+                        .iter()
+                        .filter(|lo| lo.notice_ends != 0)
+                        .map(|lo| lo.sl)
+                        .sum();
+                    if (sl, sn) != (lg.sl, lg.sn) {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {}, its orders say {sl}, {sn}", lg.sl, lg.sn));
                     }
                     let gen = gen.expect("open");
                     if lg.sl > gen.s {
                         return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} over the generation's shares {}", lg.sl, gen.s));
                     }
-                    free = sl - sn - sn0 - due;
+                    free = sl - sn;
                     if free > 0 {
                         size = w(free)
                             .mul(w(gen.r))
@@ -676,7 +675,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                             .to_u128()
                             .unwrap_or(u128::MAX);
                     }
-                } else if (lg.sl, lg.sn, lg.due, lg.base, lg.sn0, lg.base0) != (0, 0, 0, 0, 0, 0) {
+                } else if (lg.sl, lg.sn) != (0, 0) {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: closed, and still in the lend index (SL {})", lg.sl));
                 }
                 let earns = d.earn_edge != 0
@@ -997,6 +996,8 @@ pub fn check_step(
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));
     // Rule 15 and I17 (run 5): no action leaves its sender's position weaker untested.
     never_weaker(before, sender, action, after, out)?;
+    // I18 (run 5, C of 21:50): a lend order's leaving leaves nobody outside.
+    leaving_leaves_inside(before, after)?;
     // S2, I10: by the transfers.
     // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
     let looked = |a: &Address| {
@@ -1221,6 +1222,56 @@ pub fn check_step(
                 .sum::<i64>();
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
+        }
+        // K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec), from the
+        // cover steps the action reports, apart from the engine. (1) THE FIGURE: after a
+        // step that covered, the turn is the token it did not cover; with no step it
+        // stays. (2) THE CHOICE, where the action has no legs of its own (`poke`,
+        // `cover`): a step that covered the token whose turn it was NOT says nobody
+        // owing the turn's token was outside then; a cover of the other token moves the
+        // price and the average in that token's favour and takes nothing its debtors
+        // count, so, unless a later step of the action covered it, its weakest position
+        // is inside when the action ends. (Not in a state made by hand where the service
+        // leaves a position outside, H of 22:30.)
+        let mut turn = b.cover_turn as usize;
+        let steps: Vec<usize> = out
+            .more
+            .covers
+            .iter()
+            .filter(|c| c.market == *id)
+            .map(|c| c.t)
+            .collect();
+        let mut passed = vec![];
+        for (i, t) in steps.iter().enumerate() {
+            if *t != turn && !steps[i + 1..].contains(&turn) && !passed.contains(&turn) {
+                passed.push(turn);
+            }
+            turn = 1 - *t;
+        }
+        if m2.cover_turn as usize != turn {
+            return fail(format!(
+                "K1's turn: market {id}: the turn was {} and the action's cover steps covered {steps:?}; it is {} and should be {turn}",
+                b.cover_turn, m2.cover_turn
+            ));
+        }
+        let no_legs = matches!(
+            action,
+            Action::Two(Action2::Poke { .. }) | Action::Two(Action2::Cover { .. })
+        );
+        if no_legs && !after.s2.no_booking {
+            for u in passed {
+                let Some((who, p)) = after.s2.weakest(*id, u, None) else {
+                    continue;
+                };
+                let (c, d) = (p.held[1 - u], after.debt(*id, u, p.ds[u]));
+                let line = after.line(*id, u);
+                let (_, depth) = after.reached(&line, *id, c, d);
+                if p.ds[u] > 0 && !line.inside(c, d, depth) {
+                    return fail(format!(
+                        "K1's turn: market {id}: it was token {u}'s turn, a step covered the other token ({steps:?}), and {who}, owing token {u}, is outside its line"
+                    ));
+                }
+            }
         }
         // C3 and its gate: the rate and `stepped` move only in a clock step
         // that advanced, only while BORROW is open, and `stepped` never

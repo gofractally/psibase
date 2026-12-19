@@ -85,7 +85,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, 1]
           },
           {
             "name": "poolChanged",
@@ -110,7 +110,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, 1]
           },
           {
             "name": "levelChanged",
@@ -118,7 +118,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -173,7 +173,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1004]
+            "fields": [1, "1870079266324480", 1004, 1]
           },
           {
             "name": "positionChanged",
@@ -206,7 +206,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1006]
+            "fields": [1, "1870079266324480", 1006, 1]
           },
           {
             "name": "poolChanged",
@@ -218,7 +218,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "0", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "0", "0", "0", "0"]
           },
           {
             "name": "traded",
@@ -261,7 +261,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870057712736226", 1008]
+            "fields": [1, "1870057712736226", 1008, 1]
           },
           {
             "name": "levelChanged",
@@ -269,7 +269,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 776, -3, 1, "194000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 776, -3, 1, "194000000", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -307,7 +307,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870036230933395", 1010]
+            "fields": [1, "1870036230933395", 1010, 1]
           },
           {
             "name": "levelChanged",
@@ -315,7 +315,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 776, -3, 1, "0", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 776, -3, 1, "0", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -354,7 +354,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870014820676902", 1012]
+            "fields": [1, "1870014820676902", 1012, 1]
           },
           {
             "name": "poolChanged",
@@ -395,7 +395,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870004142304035", 1013]
+            "fields": [1, "1870004142304035", 1013, 1]
           },
           {
             "name": "poolChanged",
@@ -478,11 +478,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1013, "slow": "1870004142304035", "referenceReserves": { "base": "1000092502", "quote": "99990750574" } }
+              "clock": { "time": 1013, "slow": "1870004142304035", "coverTurn": 1, "referenceReserves": { "base": "1000092502", "quote": "99990750574" } }
             }
           }
         }

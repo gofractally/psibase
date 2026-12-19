@@ -123,6 +123,10 @@ pub struct Market2 {
     /// THE CLOCK: the time of the last clock step, and the average (Q48 log2 price).
     pub time: u32,
     pub slow: i64,
+    /// K1'S TURN (run 5, the coordinator's decision on K1's order, 19 Dec): the place of
+    /// the token whose weakest position K1's next cover step looks at FIRST (1 quote, at
+    /// first; 0 base). After a step that covered, it is the token that step did NOT cover.
+    pub cover_turn: u8,
     /// Base, quote.
     pub debt: [Debt; 2],
     pub queue: Queue,
@@ -217,62 +221,27 @@ pub struct State {
 
 /// What a level's OPEN generation gains (section 2). Kept while an order of
 /// kind LEND rests in the generation; in THE LEND INDEX while `sl > 0`.
+/// Run 5 (the coordinator's 21:50 decision, C: NO THINNING): the row is the
+/// lendable total and ONE notice figure. A noticed order counts WHOLE in W
+/// until it has left, and earns nothing from `giveNotice` on (the 19:40
+/// line, (1)): the earning size `SL - SN` is all the row still has to know
+/// of notices. (The two batches, their bases, `due` and the side rule of
+/// commit 4954408f82 are gone; that commit stays as the measured alternative.)
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LendGen {
-    /// `SL`: shares of its lendable orders.
+    /// `SL`: shares of its lendable orders, under notice or not: what W counts.
     pub sl: u128,
-    /// `SN`: of those, shares under notice in the level's CURRENT batch of
-    /// notices (run 5: the notices given before the batch's first end).
+    /// `SN`: of those, the shares under notice: they earn nothing.
     pub sn: u128,
-    /// `E`: the sum of `sl * notice_ends` over the current batch.
-    pub e: W,
-    /// Run 5: shares of noticed orders that are in NO batch any more: they
-    /// have run out, count as nothing in W and, like every noticed share,
-    /// earn nothing.
-    pub due: u128,
-    /// Run 5: the earliest `notice_ends` that ever joined the current batch; 0: no batch.
-    pub base: u32,
-    /// Run 5 (the coordinator's 20:00 line, two batches side by side): the
-    /// OLDER batch, the one that was current before this one: its shares,
-    pub sn0: u128,
-    /// its sum of `sl * notice_ends`,
-    pub e0: W,
-    /// and the earliest `notice_ends` that ever joined it; 0: no older batch.
-    pub base0: u32,
     pub gacc: u128,
     pub snap_a: u128,
 }
 
 impl LendGen {
-    /// The shares that gave no notice: `SL - SN - SN0 - due`. They count
-    /// whole in W, and they alone earn (run 5, shape (c)).
+    /// The shares that gave no notice, `SL - SN`: they alone earn.
     pub fn free(&self) -> u128 {
-        self.sl
-            .saturating_sub(self.sn)
-            .saturating_sub(self.sn0)
-            .saturating_sub(self.due)
+        self.sl.saturating_sub(self.sn)
     }
-
-    /// THE SIDE RULE: a noticed order is in the current batch (`SN`, `E`)
-    /// when its notice ends at or after `base`; else in the older batch
-    /// (`SN0`, `E0`) when it ends at or after `base0`; else in `due`.
-    pub fn side(&self, notice_ends: u32) -> Side {
-        if self.base != 0 && notice_ends >= self.base {
-            Side::Current
-        } else if self.base0 != 0 && notice_ends >= self.base0 {
-            Side::Older
-        } else {
-            Side::Due
-        }
-    }
-}
-
-/// Where a noticed order's shares are in its level's notice figures.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Side {
-    Current,
-    Older,
-    Due,
 }
 
 /// What an ORDER of kind LEND gains (section 2), with where it rests.
@@ -473,7 +442,13 @@ pub enum Event2 {
         time: u32,
     },
     /// 8.
-    ClockChanged { market: u32, slow: i64, time: u32 },
+    /// `turn`: K1's turn (`cover_turn`), which a cover step changes.
+    ClockChanged {
+        market: u32,
+        slow: i64,
+        time: u32,
+        turn: u8,
+    },
     /// 10: to the account only.
     PositionChanged {
         account: String,
@@ -535,12 +510,6 @@ pub enum Event2 {
         generation: u32,
         sl: u128,
         sn: u128,
-        e: W,
-        due: u128,
-        base: u32,
-        sn0: u128,
-        e0: W,
-        base0: u32,
         gacc: u128,
         snap_a: u128,
     },
@@ -759,6 +728,8 @@ pub struct Scratch {
     pub(crate) trial: bool,
     /// K1b: the action whose legs follow the cover step being worked out.
     pub(crate) ahead: Option<crate::model::Action>,
+    /// C of 21:50: the lend order whose leaving follows the cover step being worked out.
+    pub(crate) leaving: Option<u64>,
     /// K1b: the action as it was sent.
     pub(crate) action: Option<crate::model::Action>,
     /// K1b (run 5, the coordinator's 19 Dec 00:10 decision): the cover step being made is
@@ -922,6 +893,7 @@ impl Run {
                     params,
                     time: self.time,
                     slow: clock::slow_at(x, y),
+                    cover_turn: 1,
                     debt: [debt(), debt()],
                     queue: Queue::default(),
                 };
@@ -2244,6 +2216,22 @@ impl Run {
                 self.m.s2.markets.get_mut(&mk).expect("market").params = params;
             }
             self.clock_step(mk)?;
+            // D of 21:50: a notice's end is fixed when it is given; a change of
+            // `notice_secs` is for the notices given after it (no state: the order row
+            // holds its own `notice_ends`, and nothing else of a notice reads the period).
+            // PLANTED (NoticeEndFollows): the notices that run move with the period.
+            let old = self.m.s2.markets[&mk].params.notice_secs;
+            if f.has(Fault::NoticeEndFollows) && old != params.notice_secs {
+                for lo in self.m.s2.lend_orders.values_mut() {
+                    if lo.key.0 == mk && lo.notice_ends != 0 {
+                        lo.notice_ends = lo
+                            .notice_ends
+                            .saturating_sub(old)
+                            .saturating_add(params.notice_secs)
+                            .max(1);
+                    }
+                }
+            }
             let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
             // The fraction of a share the queue carries is counted in the OLD
             // `exit_day`: under a shorter one it would be worth many shares
@@ -2283,10 +2271,17 @@ impl Run {
             if !(f.has(Fault::ClockEventOnlyOnMove)
                 && was.markets.get(mk).is_some_and(|b| b.slow == m2.slow))
             {
+                // PLANTED (TurnNotSaid): K1's turn as the action found it.
+                let turn = if f.has(Fault::TurnNotSaid) {
+                    was.markets.get(mk).map_or(1, |b| b.cover_turn)
+                } else {
+                    m2.cover_turn
+                };
                 events.push(Event2::ClockChanged {
                     market: *mk,
                     slow: m2.slow,
                     time: m2.time,
+                    turn,
                 });
             }
         }
@@ -2428,12 +2423,6 @@ impl Run {
                     generation: k.1,
                     sl: lg.sl,
                     sn: lg.sn,
-                    e: lg.e,
-                    due: lg.due,
-                    base: lg.base,
-                    sn0: lg.sn0,
-                    e0: lg.e0,
-                    base0: lg.base0,
                     gacc: lg.gacc,
                     snap_a: lg.snap_a,
                 });
