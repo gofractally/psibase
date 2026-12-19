@@ -2177,20 +2177,19 @@ impl<'a, W: World> Act<'a, W> {
         Ok(true)
     }
 
-    /// Rule 7b's orders: the sender's of the market, lowest id first. As
-    /// many as `cancelAll` may take; where the sender has more, all of
-    /// them: a lend order that is not free is passed over without being
-    /// counted, and whether the sender has an order of kind LEND in the
-    /// market decides the action's clock step. One range read of the
-    /// index by owner and market.
-    fn mine(&mut self) -> Vec<OrderRow> {
-        let first = self
+    /// Rule 7b's orders, AND THE BOUND ON WHAT `cancelAll` READS: the
+    /// first `CANCEL_ALL_EXAMINED` (64) of the sender's orders of the
+    /// market, lowest id first, and whether one lies beyond them. One
+    /// range read of the index by owner, market and order id: 64 rows
+    /// and one more, whatever the sender has. Whatever decides the
+    /// action's clock step and its K1 is read among the 64.
+    fn mine(&mut self) -> (Vec<OrderRow>, bool) {
+        let mut mine = self
             .w
-            .orders_of(self.sender, self.id(), math::CANCEL_ALL_MAX);
-        if first.len() < math::CANCEL_ALL_MAX {
-            return first;
-        }
-        self.w.orders_of(self.sender, self.id(), usize::MAX)
+            .orders_of(self.sender, self.id(), math::CANCEL_ALL_EXAMINED + 1);
+        let beyond = mine.len() > math::CANCEL_ALL_EXAMINED;
+        mine.truncate(math::CANCEL_ALL_EXAMINED);
+        (mine, beyond)
     }
 
     /// Rule 4, after `zero amount`; under stage 2 after the action's K1
@@ -2952,17 +2951,20 @@ pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
     act.done()
 }
 
-/// Rule 7b. 7L: C1 when the sender has an order of kind LEND in the market.
-pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
+/// Rule 7b: how many orders it cancelled, and whether an order of the
+/// sender's in the market lies beyond the last one it judged. It examines
+/// the first 64 of them and reads no further ([`Act::mine`]). 7L: C1 when
+/// an order of kind LEND is AMONG THOSE IT EXAMINES.
+pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {
     let mut act = Act::quiet(w, market)?;
-    let mine = act.mine();
+    let (mine, beyond) = act.mine();
     let lends = mine.iter().any(|o| o.kind == lend::KIND_LEND);
     if lends {
         act.clock_step()?;
     }
-    let n = act.cancel_all(&mine, lends)?;
+    let out = act.cancel_all(&mine, lends, beyond)?;
     act.done()?;
-    Ok(n)
+    Ok(out)
 }
 
 #[cfg(test)]

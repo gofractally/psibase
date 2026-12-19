@@ -746,22 +746,35 @@ impl<'a, W: World> Act<'a, W> {
         Ok(())
     }
 
-    /// Rule 7b with 7L, after C1 where the sender has an order of kind
-    /// LEND in the market (`lends`): K1 first, then the orders ONE BY
+    /// Rule 7b with 7L, after C1 where an order of kind LEND is among
+    /// the orders examined (`lends`): K1 first, then the orders ONE BY
     /// ONE, lowest id first, each judged as the state stands when its
     /// turn comes (the lend orders taken before it are out of the count).
     /// A lend order that is not free is passed over; one that is held, or
     /// whose notice has ended and whose leaving's covers do not fit the
     /// action, stays (event 18, `action` 4); every other leaves as by
-    /// `cancel`. At most `CANCEL_ALL_MAX` leave. `nothing done`: none
-    /// left and none stayed.
-    pub(super) fn cancel_all(&mut self, mine: &[OrderRow], lends: bool) -> R<u32> {
+    /// `cancel`. At most `CANCEL_ALL_MAX` leave.
+    ///
+    /// `mine`: the orders it examines; `beyond`: one of the sender's lies
+    /// past them. Answers how many left and `more`: an order lies beyond
+    /// the last one JUDGED (past the examined, or past the one at which
+    /// the limit was reached; an order judged and left is not "more").
+    /// `nothing done`: none left, none stayed, and `more` is false.
+    pub(super) fn cancel_all(
+        &mut self,
+        mine: &[OrderRow],
+        lends: bool,
+        beyond: bool,
+    ) -> R<(u32, bool)> {
         if lends {
             self.k1_steps(false)?;
         }
         let (mut done, mut stayed) = (0usize, 0usize);
+        // An examined order the limit left unjudged.
+        let mut left = false;
         for o in mine {
             if done >= math::CANCEL_ALL_MAX {
+                left = true;
                 break;
             }
             if o.kind == KIND_LEND {
@@ -777,10 +790,11 @@ impl<'a, W: World> Act<'a, W> {
             self.take_out(o)?;
             done += 1;
         }
-        if done == 0 && stayed == 0 {
+        let more = beyond || left;
+        if done == 0 && stayed == 0 && !more {
             return Err(NOTHING);
         }
-        Ok(done as u32)
+        Ok((done as u32, more))
     }
 
     // ----- rules 16 and 16b -------------------------------------------------------
@@ -904,7 +918,15 @@ impl<'a, W: World> Act<'a, W> {
         let Some(k) = &mut self.lend.k2 else {
             return false;
         };
-        if k.backlog && self.w.lend_gen(g.market, g.side, g.rank, g.g).is_some() {
+        // K2a: a level at which SHARES ARE LENDABLE (`SL > 0`). A lend row
+        // that stands with none (its lender gave notice of all of it and
+        // is not yet out, or what he lends is netted) ends no leg.
+        if k.backlog
+            && self
+                .w
+                .lend_gen(g.market, g.side, g.rank, g.g)
+                .is_some_and(|l| l.sl > 0)
+        {
             return true;
         }
         let Some(at) = k

@@ -973,7 +973,8 @@ two questions that are open: whether a due leaving is moved along by every actio
   (L1 and `LIN`); it makes no clock step, and the event 7 it may say carries the clock's time, not
   the block's.
 - 7L's CLOCK STEP: `cancel` and `claim` make one for an order of kind LEND, lendable or not;
-  `cancelAll` where the sender has any order of kind LEND in the market, as the model.
+  `cancelAll` where an order of kind LEND is among the 64 orders it examines (until the model's
+  d54388dc04: where the sender had any in the market), as the model.
 - K1a FOR A LEND ORDER IS RULE C's FOR A LENDABLE ONE. Where somebody is outside after K1 the action
   has no cover step left, or the weakest cannot be covered in full, and the covers the leaving
   causes fail for the same reason. K1a's hold shows by itself only for an order of kind LEND that
@@ -983,26 +984,19 @@ two questions that are open: whether a due leaving is moved along by every actio
 
 ### Where the model and the text differ, and what the service does (2e)
 
-- K2a. The text ends the legs before a level "whose open generation has `SL > 0`"; the model ends
-  them before a generation that HAS LEND FIGURES, which includes one whose lend orders are no longer
-  lendable. The service does as the model. FINDING, not decided here (passed to the model's builder
-  on 19 Dec as a difference between the contract's words and the model).
-- `cancelAll` IS AN UNBOUNDED READ, BOUND COMING FROM THE MODEL. It reads the sender's first 32
-  orders of the market, and ALL of them when those 32 are there: a lend order that is not free is
-  passed over without being counted, and whether any of them is of kind LEND decides the clock
-  step. The read is bounded by the sender's own orders in the market, by nothing else. The
-  coordinator's answer (19 Dec): a bound is wanted (no action reads a number of rows that only the
-  sender's own history limits), it is a rule, and the model states it first, with a vector where one
-  order more than the bound exists; until that vector arrives `cancelAll` stays as the model plays
-  it today. The same read is made on ONE refusal's path: 9m's `lender cannot borrow` or `claim
-  filled lend orders first` is chosen by looking at the sender's orders of the market (the action
-  is refused either way).
+- K2a. DECIDED AND BUILT (the model's d54388dc04, see "Rule 7b's bound" below): the text's words
+  are the rule, a level "whose open generation has `SL > 0`". Until then the model and the service
+  ended the legs before a generation that HAD LEND FIGURES, which includes one whose lend orders
+  are no longer lendable.
+- `cancelAll` WAS AN UNBOUNDED READ; ITS BOUND IS BUILT (the model's d54388dc04, see "Rule 7b's
+  bound" below). ONE refusal's path still reads all the sender's orders of the market: 9m's `lender
+  cannot borrow` or `claim filled lend orders first` is chosen by looking at them (the action is
+  refused either way; `lend::lender_text`). The model states no bound for it; a finding, not
+  changed here.
 - `A` and `OWED` saturate at the type's end where the model would stop; no figure of a market
   reaches it.
-- `pool is lent out` (7L) is kept. NO VECTOR REACHES IT (the note of `lend-earn-pool-short` says the
-  same of the model), and no test here shows it. Asked of the model's builder (19 Dec): if no state
-  reaches it, it leaves the model and then the service; if one does, its vector comes. Nothing is
-  changed until then.
+- `pool is lent out` (7L, 18b) is kept, and since the model's d54388dc04 two vectors reach it
+  (see "Rule 7b's bound" below).
 
 ### What 2e did not play as written, and plays as written since the merge of the model at 4e1d285ec9
 
@@ -1215,17 +1209,60 @@ as a commit of its own, and built in the next. No declared shape changes.
   before the entry (red, `fault: leg`); and EP7a, the flag `Act::alone` alone, green over the
   proportion set and kept in EQUIVALENT with its reason.
 
+## Rule 7b's bound and answer, K2a by lendable shares, `pool is lent out` reached (the model's d54388dc04, its notes 13 to 16)
+
+The merge of the model at d54388dc04 is a93b897b5a: a pure merge (27 files of the package, model
+and shared vectors), RED by itself for the vectors that print `cancelAll`'s new answer and for
+`payback-lend-level-ended`. The build that follows it makes them green.
+
+- A DECLARED SHAPE OF A STAGE 1 ACTION CHANGED, accepted by the coordinator (no chain runs `ex`):
+  `cancelAll(market)` answers `CancelAllResult { cancelled: u32, more: bool }` where it answered
+  the count. The stage 1 branch's own service gets the same change from its own builder; the
+  client plugin, the terminal view and the page here submit the action and read no answer of it,
+  and are unchanged. WHAT A PAGE DOES WITH `more` is the model's note 13 and is NOT BUILT HERE:
+  `more` with `cancelled > 0`, send it again; `more` with `cancelled = 0`, the first 64 cannot
+  leave now, offer `cancel` of single orders.
+- THE BOUND ON WHAT IT READS (`Act::mine`): one range read of the index by owner, market and order
+  id, 64 rows and one more (`math::CANCEL_ALL_EXAMINED + 1`), whatever the sender has. The first
+  64 are judged in order, at most 32 leave; the 65th only says that one is there. The clock step
+  and K1 are made when an order of kind LEND is AMONG THE 64, never by a search of all. `more` is
+  true when an order lies beyond the last one judged: a 65th, or an examined one that the limit of
+  32 left unjudged; an order that was judged and stays (passed over as not free, or held with
+  event 18) is not "more". `nothing done` only when nothing left, nothing stayed with event 18 and
+  `more` is false: `{0, true}` is an accepted action that changes nothing. With stage 2 closed the
+  same code answers the count and whether a 33rd order is there.
+- THE DRIVER's audit of C1 follows: a `cancelAll` is held to a clock step when an order of kind
+  LEND is among the first 64 of the sender's in the market as the action found them (it said: any).
+  Without that change `lend-leave-bound` step 145 fails the audit, so it carries no fault of its
+  own beyond the vector's.
+- ONE UNIT TEST, because no vector can see it: `cancel_all_asks_for_sixty_four_orders_and_one`
+  (the recording world of `tests/src/proportion.rs`): beside stage 1's six reads the action asks
+  for one range of at most 65 orders and nothing else. A build that asks the index for all and
+  keeps 65 answers every vector the same and is red there (CB2).
+- K2a (`lend::k2_ends`): the legs end before a level whose generation's lend row has `SL > 0`,
+  not before any that has a lend row. K2 itself already went by lendable shares here (the levels a
+  position counts in `B` come from W, which reads only `SL > 0`). Vector
+  `payback-lend-level-ended` step 26: `stopped` 0, 432,394,171 repaid; the service as it was
+  answered `stopped` 2, 408,077,866 (seen before the build).
+- `pool is lent out` STAYS IN BOTH PLACES and needed no change: before a lend order's interest is
+  paid (`lend::interest_due`: `claim`, `cancel`, `cancelAll`, the POOL row's balance of the token
+  against the interest, refusing the whole action) and in `claimExit` (`queue.rs`, the row's
+  balance against each token's payment). `lend-earn-pool-lent-out` (steps 15, 16, 17, 19 refused;
+  14 and 21 paid) and `exit-claim-pool-lent-out` (steps 15, 17 refused; 19 paid) were green on the
+  service as it was. EXPECTED TO CHANGE by a later merge (the coordinator, 19 Dec): `cancel`,
+  `cancelAll` and `claim` no longer refused by it when they have something else to do, with a
+  "due from the pool" figure and `claimDue`. Built as d54388dc04 has it and no further.
+- OWN VECTORS: `cancel-all-lend-one-by-one` and `cancel-all-lend-stays` reprinted by the model's
+  tool (the answers alone moved).
+- PLANTED (the list's `FAULTS_7B`, 13), and three plants restated on the lines as they are now
+  (CK6, LE45c, LE40): see the list's record for what each showed.
+
 ### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
 
-1. The merge of the model at d54388dc04 (c1e73b6d7c and one commit; 27 files of the package), and
-   items 13 to 16 of the model's list: `cancelAll` answers `CancelAllResult { cancelled, more }`
-   and examines the first 64 of the sender's orders of the market (a declared shape of a stage 1
-   action changes; the coordinator accepted it); K2a and K2's first sentence go by `SL > 0`;
-   `pool is lent out` STAYS and vectors reach it.
-2. The merge of the model's tip 29c75c5890, which holds stage 1's ae4dfb06ca (Tokens'
+1. The merge of the model's tip 29c75c5890, which holds stage 1's ae4dfb06ca (Tokens'
    `transfersIn` from the pair's list; tools from `wt-ex/build/tools-h5`, copied; accounts as
    numbers; the old Exchange package leaves the tree); the psio pin checked after it.
-3. NOT TO BUILD HERE, each comes by a later merge: stage 1's own `cancelAll` port; a stop code 5
+2. NOT TO BUILD HERE, each comes by a later merge: stage 1's own `cancelAll` port; a stop code 5
    for a pool leg that ends because the token is all lent; a "due from the pool" figure with
    `claimDue`; `cancel`, `cancelAll` and `claim` no longer refused `pool is lent out` when they
    have something else to do.

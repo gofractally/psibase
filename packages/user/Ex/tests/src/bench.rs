@@ -566,7 +566,10 @@ impl Bench {
 
     pub fn cancel_all(&mut self, sender: AccountNumber, market: u32) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).cancelAll(market);
-        let result = r.get().map(|n| json!(n)).unwrap_or(Value::Null);
+        let result = r
+            .get()
+            .map(|c| json!({ "cancelled": c.cancelled, "more": c.more }))
+            .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
 

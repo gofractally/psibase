@@ -723,7 +723,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 1,
+        "result": { "cancelled": 1, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "51109245", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "592084", "q": "58616882" } },
           { "token": 1, "from": "ex.carol.17.1", "to": "ex.ex.22.1", "amount": "516255", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "592084", "q": "58616882" } },
@@ -795,7 +795,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 0,
+        "result": { "cancelled": 0, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "58623642", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "592158", "q": "58623642" } },
           { "token": 1, "from": "ex.dave.17.1", "to": "ex.ex.22.1", "amount": "592158", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "592158", "q": "58623642" } },
@@ -871,7 +871,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 0,
+        "result": { "cancelled": 0, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "9949896", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "100504", "q": "9949896" } },
           { "token": 1, "from": "ex.carol.17.1", "to": "ex.ex.22.1", "amount": "100504", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "100504", "q": "9949896" } },
@@ -927,7 +927,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 0,
+        "result": { "cancelled": 0, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "9949896", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "100504", "q": "9949896" } },
           { "token": 1, "from": "ex.dave.17.1", "to": "ex.ex.22.1", "amount": "100504", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "100504", "q": "9949896" } },
@@ -983,7 +983,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 1,
+        "result": { "cancelled": 1, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "9949896", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "100504", "q": "9949896" } },
           { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.22.1", "amount": "100504", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "100504", "q": "9949896" } },

@@ -452,7 +452,7 @@
       "args": { "market": 1 },
       "expect": {
         "refused": null,
-        "result": 1,
+        "result": { "cancelled": 1, "more": false },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.dave.16.0", "amount": "2475000000", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 792, "x": -3, "o": "2" } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.dave.16.0", "amount": "7", "memo": "Lending interest", "data": { "v": 1, "w": "interest", "mk": 1, "s": 0, "m": 792, "x": -3, "o": "2" } }

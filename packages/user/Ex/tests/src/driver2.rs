@@ -56,7 +56,8 @@ use crate::rules::{margin_row, spot, KIND_LEVEL, KIND_POOL};
 use crate::rules::{KIND_MARGIN, KIND_SPOT, TERMS_MARGIN};
 use crate::tables::{ClockRow, ConfigTable, DebtRow, MarketRow, PoolRow, PositionRow};
 use crate::tables::{GenRow, LendOrderRow, OrderRow};
-use crate::{EnterResult, MarginParams, OrderInput, Pair, PlaceResult, TakeResult};
+use crate::TakeResult;
+use crate::{CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult};
 use ex_model::debt::{debt_of, Line};
 use ex_model::wide::w;
 use psibase::services::tokens::{self, Terms, TransferFlags};
@@ -109,6 +110,8 @@ enum Out {
     Take,
     Place,
     Enter,
+    /// Rule 7b's answer: how many it cancelled, and `more`.
+    CancelAll,
 }
 
 /// One transaction of one action, numbered for its sender so that the
@@ -235,7 +238,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
             one(ex.placeLimit(order), Out::Place)
         }
         "cancel" => one(ex.cancel(arg(args, "order")), Out::Nothing),
-        "cancelAll" => one(ex.cancelAll(market()), Out::Number),
+        "cancelAll" => one(ex.cancelAll(market()), Out::CancelAll),
         "claim" => one(ex.claim(arg(args, "order")), Out::Nothing),
         "take" => one(
             ex.take(
@@ -340,8 +343,8 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
 /// The actions that run C1 for the market they name (`actions-2.md` C1
 /// and its list of those that do not). Beside them, by what they name
 /// ([`audit_step`]): `giveNotice`, `endNotice`, a `cancel` or `claim` of
-/// an order of kind LEND, and a `cancelAll` of a sender who has one in
-/// the market.
+/// an order of kind LEND, and a `cancelAll` of a sender who has one
+/// among the first 64 of his orders of the market (those it examines).
 const STEPS_CLOCK: &[&str] = &[
     "enterPool",
     "enterInProportion",
@@ -715,11 +718,15 @@ fn audit_step(
     // C1 is run by the actions of the list, and for an order of kind LEND (7L, rules 16 and 16b).
     let clocked = STEPS_CLOCK.contains(&action)
         || lend_order.is_some()
-        || (action == "cancelAll"
-            && was
-                .orders
+        || (action == "cancelAll" && {
+            // Rule 7b examines the first 64 of the sender's orders of the market, by id (the order table's
+            // own order), and a lend order past them makes no clock step.
+            was.orders
                 .iter()
-                .any(|o| o.owner == sender && Some(o.market) == named && o.kind == 2));
+                .filter(|o| o.owner == sender && Some(o.market) == named)
+                .take(64)
+                .any(|o| o.kind == 2)
+        });
     let covered =
         |a: &tokens::Address| owed(a) && sent.iter().any(|s| s.from == *a && word(s) == "cover");
     let looked = |a: &tokens::Address| {
@@ -1469,6 +1476,10 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
                 Out::Amount => returned::<u64>(&trace).map_or(Value::Null, |n| json!(n)),
                 Out::Take => returned::<TakeResult>(&trace).map_or(Value::Null, |t| take_json(&t)),
                 Out::Place => returned::<PlaceResult>(&trace).map_or(Value::Null, |p| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned })),
+                Out::CancelAll => returned::<CancelAllResult>(&trace).map_or(
+                    Value::Null,
+                    |c| json!({ "cancelled": c.cancelled, "more": c.more }),
+                ),
                 Out::Enter => returned::<EnterResult>(&trace)
                     .map_or(Value::Null, |e| json!({ "shares": e.shares, "sold": pair_json(&e.sold), "bought": pair_json(&e.bought), "fee": e.fee, "paidIn": pair_json(&e.paidIn), "returned": pair_json(&e.returned), "levels": e.levels })),
             };

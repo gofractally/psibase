@@ -63,7 +63,7 @@ FAULTS_2AB = [
  ('CK5', 'clockChanged is not said', [(R, '        if self.stepped {\n', '        if false {\n')], 'stage2_clock_average'),
  ('CK6', 'cancel, claim and cancelAll step the clock', [
      (R, '    } else {\n        Act::quiet(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n', '    } else {\n        Act::new(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n'),
-     (R, 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {\n    let mut act = Act::quiet(w, market)?;\n', 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {\n    let mut act = Act::new(w, market)?;\n')], 'the_actions_c1_leaves_out'),
+     (R, 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {\n    let mut act = Act::quiet(w, market)?;\n', 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {\n    let mut act = Act::new(w, market)?;\n')], 'the_actions_c1_leaves_out'),
  # ---- the fixed order of events, and who is sent them
  ('EV1', 'events: an action says clockChanged before paramsChanged', [
      (R, '    pub fn done(mut self) -> R<()> {\n', '    pub fn done(mut self) -> R<()> {\n        if self.stepped {\n            self.w.emit(Event::ClockChanged(self.clock.clone()));\n        }\n'),
@@ -371,7 +371,7 @@ FAULTS_2E = [
  ('LE45', '7b: `cancelAll` takes a lend order that is not free', [(LN, '                if !self.free(o) {\n                    continue;\n', '                if !self.free(o) && o.id == 0 {\n                    continue;\n')], 'stage2_lend_leave_free'),
  ('LE46', '7b: `cancelAll` of a sender with a lend order makes no clock step', [(R, '    if lends {\n        act.clock_step()?;\n', '    if lends && market == 0 {\n        act.clock_step()?;\n')], 'stage2_lend_leave_free'),
  ('LE45b', "7b: event 18 says `cancel`'s number for a `cancelAll`", [(LN, '                    self.stays(4, o.id);\n', '                    self.stays(3, o.id);\n')], 'stage2_b_cancel_all_lend_stays'),
- ('LE45c', '7b: a `cancelAll` that only left a lend order where it is says `nothing done`', [(LN, '        if done == 0 && stayed == 0 {\n', '        if done == 0 && stayed < usize::MAX {\n')], 'stage2_b_cancel_all_lend_stays'),
+ ('LE45c', '7b: a `cancelAll` that only left a lend order where it is says `nothing done`', [(LN, '        if done == 0 && stayed == 0 && !more {\n', '        if done == 0 && stayed < usize::MAX && !more {\n')], 'stage2_b_cancel_all_lend_stays'),
  ('LE45d', '7b: `cancelAll` of a sender with a lend order does not run K1 first', [(LN, '        if lends {\n            self.k1_steps(false)?;\n', '        if lends && mine.is_empty() {\n            self.k1_steps(false)?;\n')], 'stage2_b_cancel_all_lend_stays'),
  ('LE45e', "7b: `cancelAll` takes a lend order whose notice has ended without the covers its leaving causes", [(LN, '                if self.held(o) || (self.notice_ended(o) && !self.covers_before_leaving(o)?) {\n                    self.stays(4, o.id);\n', '                if self.held(o) {\n                    self.stays(4, o.id);\n')], 'stage2_b_cancel_all_lend_stays'),
  ('LE83', "a quiet action's event 7 says the block's time, not the market's clock's", [(D, '                    weak,\n                    self.clock.time,\n', '                    weak,\n                    self.now,\n')], 'stage2_b_lend_level_ordinary_orders'),
@@ -392,7 +392,7 @@ FAULTS_2E = [
  # ---- K2 and K2a
  ('LE39', "K2: a trade takes what the weakest position needs of a lend level", [(LN, '        if !k.line.inside(k.c, k.d, less) {\n            return true;\n', '        if !k.line.inside(k.c, k.d, less) && k.c == u64::MAX {\n            return true;\n')], 'stage2_cover_before'),
  ('LE39b', "K2: the cut of a level's counted size rounded to nothing", [(LN, '        let less = k.b.saturating_sub(cut);\n', '        let less = k.b.saturating_sub(cut.min(1));\n')], 'stage2_cover_before'),
- ('LE40', 'K2a: the legs take a lend level while the weakest was outside when they began', [(LN, '        if k.backlog && self.w.lend_gen(g.market, g.side, g.rank, g.g).is_some() {\n', '        if k.backlog && k.c == u64::MAX && self.w.lend_gen(g.market, g.side, g.rank, g.g).is_some() {\n')], 'stage2_payback_lend_level_held'),
+ ('LE40', 'K2a: the legs take a lend level while the weakest was outside when they began', [(LN, '        if k.backlog\n            && self\n', '        if k.backlog\n            && k.c == u64::MAX\n            && self\n')], 'stage2_payback_lend_level_held'),
  ('LE40b', "K2 does not hold `payBack`'s bounded sale", [(D, '            if o.bounded && self.k2_ends(&g, delivers) {\n', '            if o.bounded && delivers == 0 && self.k2_ends(&g, delivers) {\n')], 'stage2_payback_lend_level_held'),
  # ---- when the action is done: closed generations, LIN, the rows, events 9 and 11
  ('LE41', 'a generation that closed keeps its SL and its place in the lend index', [(LN, '            if now.is_none() && row.sl > 0 {\n', '            if now.is_none() && row.sl > 0 && row.n == 0 {\n')], 'stage2_role_filled_lender'),
@@ -435,7 +435,26 @@ FAULTS_4 = [
  ('EN5', "rule 4: a TRIAL of the entry's legs (K1b) makes K1 too", [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    act.trial = false;\n    act.k1_steps(false)?;\n    act.trial = trial;\n    if base == 0 && quote == 0 {\n')], 'stage2_b_enter_pool_outside_left'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4
+# ---- RULE 7b's BOUND AND ANSWER, K2a BY LENDABLE SHARES, `pool is lent out` REACHED (the model's d54388dc04,
+# ---- its notes 13 to 15): `cancelAll` examines the first 64 of the sender's orders of the market, reads one
+# ---- row more, and answers { cancelled, more }; K2a goes by `SL > 0`; both tests of the POOL row stay.
+FAULTS_7B = [
+ ('CB1', "7b: `cancelAll` reads on past the 64 it examines: all the sender's orders of the market, as before (the model's CancelAllReadsOn)", [(R, '            .orders_of(self.sender, self.id(), math::CANCEL_ALL_EXAMINED + 1);\n        let beyond = mine.len() > math::CANCEL_ALL_EXAMINED;\n        mine.truncate(math::CANCEL_ALL_EXAMINED);\n', '            .orders_of(self.sender, self.id(), usize::MAX);\n        let beyond = false;\n')], 'stage2_lend_leave_bound'),
+ ('CB2', "7b: `cancelAll` asks the index for EVERY order of the sender's in the market and keeps 65 (every answer is the same; the read is bounded by nothing)", [(R, '            .orders_of(self.sender, self.id(), math::CANCEL_ALL_EXAMINED + 1);\n', '            .orders_of(self.sender, self.id(), usize::MAX);\n        mine.truncate(math::CANCEL_ALL_EXAMINED + 1);\n')], 'cancel_all_asks_for_sixty_four_orders_and_one'),
+ ('CB3', '7b: it examines 65 of the orders', [(M, 'pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;\n', 'pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX + 1;\n')], 'stage2_lend_leave_bound'),
+ ('CB3b', '7b: it examines 63 of the orders', [(M, 'pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;\n', 'pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX - 1;\n')], 'stage2_lend_leave_bound'),
+ ('CB4', '7b: `more` forgets the order beyond the 64 examined', [(LN, '        let more = beyond || left;\n', '        let more = left;\n')], 'stage2_lend_leave_bound'),
+ ('CB5', '7b: `more` forgets the examined order that the limit of 32 left unjudged', [(LN, '        let more = beyond || left;\n', '        let more = beyond;\n')], 'vector_cancel_all'),
+ ('CB6', '7b: `nothing done` although an order lies beyond those examined (`{0, true}` is an accepted answer)', [(LN, '        if done == 0 && stayed == 0 && !more {\n', '        if done == 0 && stayed == 0 {\n')], 'stage2_lend_leave_bound'),
+ ('CB7', "7b: the clock step and K1 are decided by a search of ALL the sender's orders of the market, not among the 64 examined", [(R, '    let lends = mine.iter().any(|o| o.kind == lend::KIND_LEND);\n    if lends {\n        act.clock_step()?;\n', '    let lends = act\n        .w\n        .orders_of(act.sender, act.id(), usize::MAX)\n        .iter()\n        .any(|o| o.kind == lend::KIND_LEND);\n    if lends {\n        act.clock_step()?;\n')], 'stage2_lend_leave_bound'),
+ ('CB8', '7b: a lend order passed over (not free) makes `more` true: `more` read as "orders of his remain"', [(LN, '                if !self.free(o) {\n                    continue;\n', '                if !self.free(o) {\n                    left = true;\n                    continue;\n')], 'stage2_lend_leave_free'),
+ ('CB9', '7b: `cancelAll` cancels 33', [(LN, '            if done >= math::CANCEL_ALL_MAX {\n', '            if done > math::CANCEL_ALL_MAX {\n')], 'vector_cancel_all'),
+ ('KA1', "K2a by the generation's lend ROW and not by its lendable shares, the reading before the model's d54388dc04 (a repayment's sale ends before a level whose lend orders are all no longer lendable; the model's K2aByRow)", [(LN, '                .is_some_and(|l| l.sl > 0)\n        {\n            return true;\n', '                .is_some()\n        {\n            return true;\n')], 'stage2_payback_lend_level_ended'),
+ ('PO1', "7L: a lend order's interest is paid without asking the POOL row (`pool is lent out` lost for `claim`, `cancel` and `cancelAll`; the model's InterestPoolUnchecked)", [(LN, '            if self.w.look(token, &at).amount < interest {\n', '            if self.w.look(token, &at).amount < interest && interest == 0 {\n')], 'stage2_lend_earn_pool_lent_out'),
+ ('PO2', "18b: `claimExit` pays without asking the POOL row (`pool is lent out` lost; the model's ExitPoolUnchecked)", [(QU, '            if self.w.look(token, &pool).amount < pays[t] {\n', '            if self.w.look(token, &pool).amount < pays[t] && pays[t] == 0 {\n')], 'stage2_exit_claim_pool_lent_out'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4 + FAULTS_7B
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.

@@ -227,6 +227,31 @@ pub struct EnterResult {
     pub levels: u32,
 }
 
+/// What `cancelAll` did (rule 7b; `actions-2.md` at 7L, 19 Dec: the
+/// answer was the count). `cancelled`: the orders it cancelled, at most
+/// 32. `more`: an order of the sender's in the market lies beyond the
+/// last one the action judged: send it again where `cancelled` is not 0;
+/// where it is 0, none of the first 64 can leave now and the orders
+/// behind them are reached with `cancel(order)`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CancelAllResult {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 /// The UI events' numbers (`event-wire`) and their data: the pssz record
 /// of the fields in the order `actions.md` section 5 gives.
 pub mod ui {
@@ -1380,7 +1405,8 @@ pub mod service {
     use crate::math;
     use crate::rules::{self, two, OrderIn, R};
     use crate::{
-        EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+        CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
+        TakeResult,
     };
     use psibase::*;
 
@@ -1569,12 +1595,18 @@ pub mod service {
         done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
     }
 
-    /// Rule 7b. The sender's orders of the market, lowest id first, at
-    /// most 32; answers how many. 7L: a lend order that is not free is
-    /// passed over; one that somebody outside may need stays (event 18).
+    /// Rule 7b. The sender's orders of the market, lowest id first: it
+    /// examines the first 64 and reads no further, and cancels at most
+    /// 32; answers how many, and whether an order lies beyond the last
+    /// one it judged (`{0, true}` is an accepted answer; `nothing done`
+    /// only when `more` is false too). 7L: a lend order that is not free
+    /// is passed over; one that somebody outside may need stays (event
+    /// 18); the clock step and K1 are made when an order of kind LEND is
+    /// among the 64.
     #[action]
-    fn cancelAll(market: u32) -> u32 {
-        done(rules::cancel_all(&mut OnChain::new(), market))
+    fn cancelAll(market: u32) -> CancelAllResult {
+        let (cancelled, more) = done(rules::cancel_all(&mut OnChain::new(), market));
+        CancelAllResult { cancelled, more }
     }
 
     /// Rule 8. Owner only. 7L: an order of kind LEND is paid its

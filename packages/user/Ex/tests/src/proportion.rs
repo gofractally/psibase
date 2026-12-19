@@ -103,7 +103,7 @@ impl World for Asked {
     fn order(&mut self, _: u64) -> Option<OrderRow> { self.say("order"); None }
     fn put_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
     fn del_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
-    fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { self.say("orders_of"); Vec::new() }
+    fn orders_of(&mut self, _: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> { self.say(&format!("orders_of {market}, at most {limit}")); Vec::new() }
     // Stage 2's rows: the read asks for none of them (no clock step, no queue).
     fn config2(&mut self) -> Config2Row { self.say("config2"); Config2Row { open: crate::params::part::BUILT, borrow_since: 0, defaults: crate::MarginParams::DEFAULTS } }
     fn put_config2(&mut self, _: &Config2Row) { self.say("WRITES config2") }
@@ -344,6 +344,32 @@ fn the_entry_asks_for_its_clock_and_covers_before_its_figure() {
 /// the two amounts at the edge of the u64. (What the answer IS, the model's
 /// own property holds for the model, and the chain's rows below for the
 /// service.)
+/// Rule 7b's BOUND ON WHAT IT READS, which no vector can see (a build
+/// that reads every order of the sender's and keeps 65 answers the same):
+/// beside what every action reads of stage 1, `cancelAll` asks for ONE
+/// range of the sender's orders of the market, at most 64 rows and one,
+/// and with no order of kind LEND among them for nothing of stage 2.
+#[test]
+fn cancel_all_asks_for_sixty_four_orders_and_one() {
+    let mut world = two_markets();
+    for market in [7, 1] {
+        assert_eq!(rules::cancel_all(&mut world, market), Err("nothing done"));
+        assert_eq!(
+            world.asked(),
+            vec![
+                format!("market {market}"),
+                format!("pool {market}"),
+                "config".to_string(),
+                "ex".to_string(),
+                "sender".to_string(),
+                "now".to_string(),
+                format!("orders_of {market}, at most 65"),
+            ],
+            "what cancelAll({market}) asked for"
+        );
+    }
+}
+
 #[test]
 fn the_service_answers_what_the_model_answers() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
